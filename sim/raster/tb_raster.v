@@ -8,13 +8,16 @@ module tb;
     parameter integer NPIX = 128 * 96;
     parameter integer WR1 = 1;          // 1: one register write a cycle, 0: one every 2 cycles
     parameter integer TEXC = 0;         // 1: SDRAM (controller + model) on the gfx port
+    parameter integer BAND = 0;         // 1: the frame is in SDRAM: read it from there at the end
+    parameter integer FBW = 128;
+    parameter integer FBB = 0;          // BAND: SDRAM word address of the frame (256 words a line)
     reg clk = 0, reset = 1;
     wire done;
     wire p_valid; wire [7:0] p_addr; reg [31:0] p_data;
     wire [3:0] d_rvalid; wire [31:0] d_raddr; wire [3:0] d_wvalid; wire [31:0] d_waddr; wire [63:0] d_wdata;
     reg reg_we = 0; reg [4:0] reg_addr = 0; reg [31:0] reg_wdata = 0;
     wire scan_busy, busy;
-    reg [13:0] fb_raddr = 0; wire [15:0] fb_rdata;
+    reg [16:0] fb_raddr = 0; wire [15:0] fb_rdata;
     gpu dut (.clk(clk), .reset(reset), .start(1'b0), .done(done),
         .device_control_write_enable(1'b0), .device_control_data(8'd0),
         .program_mem_read_valid(p_valid), .program_mem_read_address(p_addr),
@@ -32,7 +35,7 @@ module tb;
     wire g_req, g_we; wire [20:0] g_addr; wire [5:0] g_nb; wire [31:0] g_wdata;
     wire g_ack, g_wr_next, g_rv, g_done; wire [31:0] g_rdata;
     integer sd_busy = 0;
-    generate if (TEXC) begin : sd
+    generate if (TEXC || BAND) begin : sd
         wire cke, cs_n, ras_n, cas_n, we_n; wire [10:0] sa; wire [1:0] sba; wire [3:0] dqm;
         wire [31:0] dq_o; wire dq_oe; wire [31:0] dq;
         assign dq = dq_oe ? dq_o : 32'hzzzzzzzz;
@@ -51,6 +54,12 @@ module tb;
     always @* p_data = pmem[p_addr];
     integer f, r, i, cycles, quads, emits, issued, texs;
     reg [8*8-1:0] tok; reg [31:0] a, d;
+    generate if (BAND) begin : bdbg
+        always @(posedge clk) if (!reset && $test$plusargs("bdbg") && (cycles % 1000 == 0))
+            $display("BDBG c=%0d rs=%0d bs=%0d band=%0d nN=%0d nI=%0d nA=%0d aI=%0d ft=%0d ld=%0d cp=%0d ahd_v=%0d stg_n=%0d fl_busy=%0d fl_clr=%0d clr=%0d tri_pend=%0d idle=%0d",
+                cycles, dut.\cores[0].rast.raster_instance.bandc.ctl.rs , dut.\cores[0].rast.raster_instance.bandc.ctl.bs , dut.\cores[0].rast.raster_instance.bandc.ctl.band , dut.\cores[0].rast.raster_instance.bandc.ctl.nN , dut.\cores[0].rast.raster_instance.bandc.ctl.nI , dut.\cores[0].rast.raster_instance.bandc.ctl.nA , dut.\cores[0].rast.raster_instance.bandc.ctl.aI , dut.\cores[0].rast.raster_instance.bandc.ctl.ft , dut.\cores[0].rast.raster_instance.bandc.ctl.loading , dut.\cores[0].rast.raster_instance.bandc.ctl.copying ,
+                dut.\cores[0].rast.raster_instance.bandc.ctl.ahd_v , dut.\cores[0].rast.raster_instance.bandc.ctl.stg_n , dut.\cores[0].rast.raster_instance.bandc.ctl.fl_busy , dut.\cores[0].rast.raster_instance.bandc.ctl.fl_clr , dut.\cores[0].rast.raster_instance.bandc.ctl.clr_busy , dut.\cores[0].rast.raster_instance.bandc.ctl.tri_pend , dut.\cores[0].rast.raster_instance.bandc.ctl.pipe_idle );
+    end endgenerate
     always @(posedge clk) if (!reset) begin
         cycles = cycles + 1;
         quads = quads + dut.\cores[0].rast.raster_instance.quad_take ;
@@ -94,11 +103,19 @@ module tb;
         $fclose(f);
         @(negedge clk); reg_we = 0;
         f = $fopen("fb.hex", "w");
+        if (BAND) begin
+            for (i = 0; i < NPIX; i = i + 1) begin
+                d = sd.mem.mem[FBB + (i / FBW) * 256 + (i % FBW) / 2];
+                $fdisplay(f, "%h", (i % 2) ? d[31:16] : d[15:0]);
+            end
+        end else
         for (i = 0; i < NPIX; i = i + 1) begin
             @(negedge clk); fb_raddr = i; @(negedge clk); @(posedge clk); #1 $fdisplay(f, "%h", fb_rdata);
         end
         $fclose(f);
         $display("RESULT cycles=%0d quads=%0d emits=%0d issued=%0d", cycles, quads, emits, issued);
+        if (BAND) $display("BAND loads=%0d carries=%0d", dut.\cores[0].rast.raster_instance.bandc.ctl.n_tri_bands ,
+                           dut.\cores[0].rast.raster_instance.bandc.ctl.n_carry );
         if (TEXC) $display("TEXC looks=%0d fills=%0d sdram_busy=%0d model_errors=%0d", dut.\cores[0].rast.raster_instance.tcache.n_look ,
                            dut.\cores[0].rast.raster_instance.tcache.n_fill , sd_busy, sd.mem.errors);
         $finish;

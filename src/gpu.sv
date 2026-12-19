@@ -32,7 +32,10 @@ module gpu #(
     parameter TEX_INIT = "",                 // with RASTER: optional texture init file
     parameter DATA_MEM_BANKED = 0,           // 1: LSU j uses data channel j % channels (controller_banked.sv)
     parameter SHARED_LSU = 1,                // with WIDE + PIPELINE: THREADS_PER_BLOCK LSUs per core, shared by its warps
-    parameter TEXC = 0                       // with RASTER: texture in SDRAM behind a cache (gfx_* port)
+    parameter TEXC = 0,                      // with RASTER: texture in SDRAM behind a cache (gfx_* port)
+    parameter BAND = 0,                      // with RASTER: band rendering, frame in SDRAM (FB_W x FB_H up to 1023)
+    parameter BHB = 3,                       // with BAND: log2 band height
+    parameter PP = 1                         // with BAND: two band buffers
 ) (
     input wire clk,
     input wire reset,
@@ -298,7 +301,8 @@ module gpu #(
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
-                         .PAIR((FP_LANES > 0) && FP32), .TEXC(TEXC)) raster_instance (
+                         .PAIR((FP_LANES > 0) && FP32), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP),
+                         .EW(BAND ? 28 : 26)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),

@@ -160,7 +160,10 @@ def setup(tri):
         for val in (e, e + a * (bx1 - bx0 + 1) + b * (by1 - by0 + 1), a, b):
             assert -lim <= val < lim, "edge function out of range"
     m = lambda v: v & ((1 << 32) - 1)
-    writes = [(2, bx0 | (bx1 << 8) | (by0 << 16) | (by1 << 24))]
+    if BAND:
+        writes = [(2, bx0 | (bx1 << 16)), (25, by0 | (by1 << 16))]
+    else:
+        writes = [(2, bx0 | (bx1 << 8) | (by0 << 16) | (by1 << 24))]
     writes += [(3 + i, m(edges[i][0])) for i in range(3)]
     writes += [(6 + i, m(edges[i][1])) for i in range(3)]
     writes += [(9 + i, m(edges[i][2])) for i in range(3)]
@@ -307,6 +310,7 @@ def s32(v, bits):
 
 
 TEXLW = TEXLH = 6
+BAND = 0
 
 
 def model(tris, tex, shader, clear=0x0000):
@@ -407,9 +411,14 @@ W_SCENES.add("bigfloor")
 
 
 def main():
-    global TEXLW, TEXLH
+    global TEXLW, TEXLH, BAND, W, H, EW
     env = os.environ
     texc = int(env.get("TEXC", "0"))
+    BAND = int(env.get("BAND", "0"))
+    bhb = int(env.get("BHB", "3")); pp = int(env.get("PP", "1"))
+    if BAND:
+        texc = 1
+        EW = 28
     TEXLW = TEXLH = int(env.get("TEXLOG", "6"))
     scene = env.get("SCENE", "scene")
     shader = env.get("SHADER", "tex")
@@ -434,6 +443,9 @@ def main():
         else:                     # affine: u, v straight, z = depth
             tris_in = [tuple((x, y, 0.05 + 0.9 * (wz - wmin) / (wmax - wmin), u, v) for (x, y, wz, u, v) in t)
                        for t in tris_in]
+    if BAND:                      # scenes are drawn for 128 x 96: scale them to 320 x 240
+        W, H = 320, 240
+        tris_in = [tuple((p[0] * 2.5, p[1] * 2.5) + tuple(p[2:]) for p in t) for t in tris_in]
     sets = [s for s in (setup(t) for t in tris_in) if s]
     prog, labels = asm.assemble(SHADERS[shader], want_labels=True)
     entry = labels.get("main", 0)
@@ -443,14 +455,25 @@ def main():
     npre = int(env.get("NPRE", "3"))                  # shaders read R1 z, R2 u, R3 v only
     cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
     if texc:                                          # texture to SDRAM in tile order
-        base = 0x100000
+        base = 0x180000
         cmds += [f"1a {base:x}", f"1b {(TEXLH << 4) | TEXLW:x}", f"15 {base:x}"]
         cmds += [f"16 {w:x}" for w in tile_order(tex, TEXLW, TEXLH)]
     else:
         cmds += ["15 0"] + [f"16 {t:x}" for t in tex]     # texture upload
     cmds += [f"18 {entry:x}"]                         # ENTRY: where later quads start
-    cmds += [f"17 {clear:x}", "01 2", "i", "c 0"]     # clear
-    for rep in range(int(env.get("REPEAT", "1"))):    # REPEAT=2: draw again (warm texture cache)
+    if BAND:
+        # frame at 0, records, bins, active lists; colour for the band clears
+        cmds += ["1c 0", "1d 40000", "1e c0000", "1f e0000", f"17 {clear:x}", "i", "c 0"]
+        for rep in range(int(env.get("REPEAT", "1"))):
+            if rep:
+                cmds += [f"c {2 * rep}"]
+            cmds += ["01 4", "i"]                     # new frame: empty bins
+            for k, (writes, _) in enumerate(sets):
+                cmds += ["w"] + [f"{a:02x} {d:x}" for (a, d) in writes]
+            cmds += ["w", f"c {2 * rep + 100}", "01 8", "i", f"c {2 * rep + 1}"]   # render all bands
+    else:
+        cmds += [f"17 {clear:x}", "01 2", "i", "c 0"]     # clear
+    for rep in range(0 if BAND else int(env.get("REPEAT", "1"))):    # REPEAT=2: draw again (warm texture cache)
         if rep:
             cmds += [f"17 {clear:x}", "01 2", "i", f"c {2 * rep}"]
         for k, (writes, _) in enumerate(sets):
@@ -476,16 +499,18 @@ def main():
     net = os.path.join(out, "gpu.v")
     srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
     G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
-         f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc}")
+         f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
+         f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H}")
     subprocess.run(["yowasp-yosys", "-q", "-p",
                     f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")
-    extra = [os.path.join(ROOT, "src", "sdram_ctrl.sv"), os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if texc else []
-    subprocess.run(["iverilog", "-g2012", "-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}", "-o", simbin,
+    extra = [os.path.join(ROOT, "src", "sdram_ctrl.sv"), os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if (texc or BAND) else []
+    subprocess.run(["iverilog", "-g2012", "-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
+                    "-P", f"tb.BAND={BAND}", "-P", f"tb.FBW={W}", "-P", f"tb.NPIX={W * H}", "-o", simbin,
                     os.path.join(HERE, "tb_raster.v"), net] + extra, check=True)
     r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
-    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM"))]
+    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM", "BAND"))]
     print("\n".join(lines))
 
     got = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]
