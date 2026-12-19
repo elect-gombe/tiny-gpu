@@ -67,6 +67,8 @@ module core_pipe_wide #(
     parameter RASTER = 0,          // 1: TEX / EMIT instructions and register preload for fragment warps
     parameter LOGIC = 0,           // 1: AND / OR / SHL / SHR (opcode 0 group)
     parameter RCP = 1,             // 1: FRCP (FCVT sub 3) in the FP unit
+    parameter SHLSU = 0,           // 1: T LSUs shared by the warps (one memory op at a time, on ports 0..T-1)
+    parameter MSHIFT = 1,          // 1: SHL / SHR go through the lane's multiplier (no barrel shifters)
     parameter TEX_AB = 12          // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
 ) (
     input wire clk,
@@ -182,6 +184,10 @@ module core_pipe_wide #(
     wire fp_recent = (FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0]);
 
     reg tex_pending;                   // a TEX issued in the last cycle (TEX issues every 2 cycles at most)
+    reg mem_claim;                     // SHLSU: a memory op is between issue and completion
+    function automatic is_mem(input [IW-1:0] ins);
+        is_mem = (ins[31:28] == OP_LDR) || (ins[31:28] == OP_STR);
+    endfunction
 
     reg [WB-1:0] last_issue;
     reg issue_fire;
@@ -192,7 +198,8 @@ module core_pipe_wide #(
         for (int k = 1; k <= WARPS; k = k + 1) begin
             automatic int w = (last_issue + k) % WARPS;
             if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) &&
-                !(is_tex(ibuf[w]) && tex_pending) && !(is_emit(ibuf[w]) && !emit_ok)) begin
+                !(is_tex(ibuf[w]) && tex_pending) && !(is_emit(ibuf[w]) && !emit_ok) &&
+                !(SHLSU && is_mem(ibuf[w]) && mem_claim)) begin
                 issue_fire = 1'b1;
                 issue_w = w[WB-1:0];
             end
@@ -211,7 +218,7 @@ module core_pipe_wide #(
     reg [7:0] s3_next_pc;
 
     // Memory-op state per warp (LSU side)
-    reg [WARPS-1:0] mem_busy;          // waiting for LSUs
+    (* keep *) reg [WARPS-1:0] mem_busy;   // waiting for LSUs (kept: testbenches count stalls with it)
     reg [WARPS-1:0] mem_rd_en, mem_wr_en;
     reg [WARPS-1:0] mem_kick;          // one-cycle "REQUEST" pulse to the LSUs
     reg [WARPS-1:0] mem_release;       // one-cycle "UPDATE" pulse to return LSUs to IDLE
@@ -233,9 +240,72 @@ module core_pipe_wide #(
     endgenerate
 
     // ------------------------------------------------------------------
-    // LSUs (reuse lsu.sv; drive its core_state with REQUEST / UPDATE pulses)
+    // LSUs
     // ------------------------------------------------------------------
-    generate
+    generate if (SHLSU) begin : shlsu
+        // T LSUs for the whole core, like the FP unit: the warp whose LDR / STR is in EXEC
+        // takes them (issue lets one memory op at a time past ISSUE) and waits. Lane l drives
+        // data port l straight from its registers; the other ports stay idle.
+        reg mu_busy;
+        reg [WB-1:0] mu_w;
+        reg [T-1:0] mu_en, mu_done, mu_rv, mu_wv;
+        reg [DATA_MEM_ADDR_BITS-1:0] mu_addr [T-1:0];
+        reg [D-1:0] mu_wd [T-1:0];
+        reg [D-1:0] mu_out [T-1:0];
+        wire mu_fin = mu_busy && (&(mu_done | ~mu_en));
+        always @(posedge clk) begin
+            if (reset) begin
+                mu_busy <= 1'b0; mu_rv <= '0; mu_wv <= '0; mu_done <= '0; mem_claim <= 1'b0;
+            end else begin
+                if (issue_fire && is_mem(ibuf[issue_w])) mem_claim <= 1'b1;
+                if (mu_fin) begin mu_busy <= 1'b0; mem_claim <= 1'b0; end
+                if (s2_valid && is_mem(s2_ins)) begin
+                    mu_busy <= 1'b1;
+                    mu_w <= s2_w;
+                    mu_done <= '0;
+                    for (int l = 0; l < T; l = l + 1) begin
+                        mu_en[l] <= l < thread_count[s2_w];
+                        mu_rv[l] <= (l < thread_count[s2_w]) && (s2_ins[31:28] == OP_LDR);
+                        mu_wv[l] <= (l < thread_count[s2_w]) && (s2_ins[31:28] == OP_STR);
+                        mu_addr[l] <= s2_rs[l][DATA_MEM_ADDR_BITS-1:0];
+                        mu_wd[l] <= s2_rt[l];
+                    end
+                end else begin
+                    for (int l = 0; l < T; l = l + 1) begin
+                        if (mu_rv[l] && data_mem_read_ready[l]) begin
+                            mu_rv[l] <= 1'b0; mu_done[l] <= 1'b1; mu_out[l] <= data_mem_read_data[l];
+                        end
+                        if (mu_wv[l] && data_mem_write_ready[l]) begin
+                            mu_wv[l] <= 1'b0; mu_done[l] <= 1'b1;
+                        end
+                    end
+                end
+            end
+        end
+        for (gw = 0; gw < WARPS; gw = gw + 1) begin : wdone
+            assign mem_complete[gw] = mu_fin && (mu_w == gw);
+            for (gl = 0; gl < T; gl = gl + 1) begin : lane
+                assign lsu_out[gw * T + gl] = mu_out[gl];
+            end
+        end
+        for (gl = 0; gl < NL; gl = gl + 1) begin : port
+            if (gl < T) begin : used
+                assign data_mem_read_valid[gl] = mu_rv[gl];
+                assign data_mem_read_address[gl] = mu_addr[gl];
+                assign data_mem_write_valid[gl] = mu_wv[gl];
+                assign data_mem_write_address[gl] = mu_addr[gl];
+                assign data_mem_write_data[gl] = mu_wd[gl];
+            end else begin : idle
+                assign data_mem_read_valid[gl] = 1'b0;
+                assign data_mem_read_address[gl] = '0;
+                assign data_mem_write_valid[gl] = 1'b0;
+                assign data_mem_write_address[gl] = '0;
+                assign data_mem_write_data[gl] = '0;
+            end
+        end
+    end else begin : perlsu
+        // one LSU per thread per warp (lsu.sv; core_state carries REQUEST / UPDATE pulses)
+        always @(posedge clk) mem_claim <= 1'b0;
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wlsu
             wire [T-1:0] lane_done;
             assign mem_complete[gw] = mem_busy[gw] && !mem_kick[gw] && (&lane_done);
@@ -265,7 +335,7 @@ module core_pipe_wide #(
                 );
             end
         end
-    endgenerate
+    end endgenerate
 
     // ------------------------------------------------------------------
     // READ stage helpers: R29..R31 are ids, the rest come from the LUT RAMs
@@ -289,6 +359,19 @@ module core_pipe_wide #(
         g = c[10:5] * f;
         cscale = {rb[21:17], g[10:5], rb[9:5]};
     endfunction
+    // One multiplier per lane serves MUL (low half), MULHU (high half) and, with MSHIFT, the
+    // shifts: rs << n = low half of rs * 2^n, rs >> n = high half of rs * 2^(16 - n).
+    wire op_shl = LOGIC && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_SHL);
+    wire op_shr = LOGIC && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_SHR);
+    reg [D:0] mb [T-1:0];
+    reg [2*D:0] prod [T-1:0];
+    always @(*) begin
+        for (int l = 0; l < T; l = l + 1) begin
+            mb[l] = (MSHIFT && op_shl) ? ((D+1)'(1) << s2_rt[l][3:0]) :
+                    (MSHIFT && op_shr) ? ((D+1)'(1) << (5'd16 - {1'b0, s2_rt[l][3:0]})) : {1'b0, s2_rt[l]};
+            prod[l] = s2_rs[l] * mb[l];
+        end
+    end
     reg [D-1:0] alu [T-1:0];
     always @(*) begin
         for (int l = 0; l < T; l = l + 1) begin
@@ -296,16 +379,16 @@ module core_pipe_wide #(
                 OP_CMP:   alu[l] = {{(D-3){1'b0}}, (s2_rs[l] - s2_rt[l] > 0), (s2_rs[l] - s2_rt[l] == 0), (s2_rs[l] - s2_rt[l] < 0)};
                 OP_ADD:   alu[l] = s2_rs[l] + s2_rt[l];
                 OP_SUB:   alu[l] = s2_rs[l] - s2_rt[l];
-                OP_MUL:   alu[l] = s2_rs[l] * s2_rt[l];
+                OP_MUL:   alu[l] = prod[l][D-1:0];
                 OP_DIV:   alu[l] = HAS_DIV ? s2_rs[l] / s2_rt[l] : {D{1'b0}};
                 OP_CONST: alu[l] = s2_ins[15:0];
                 OP_NOP:   case (s2_ins[11:8])
                               SUB_AND: alu[l] = LOGIC ? (s2_rs[l] & s2_rt[l]) : {D{1'b0}};
                               SUB_OR:  alu[l] = LOGIC ? (s2_rs[l] | s2_rt[l]) : {D{1'b0}};
-                              SUB_SHL: alu[l] = LOGIC ? (s2_rs[l] << s2_rt[l][3:0]) : {D{1'b0}};
-                              SUB_SHR: alu[l] = LOGIC ? (s2_rs[l] >> s2_rt[l][3:0]) : {D{1'b0}};
+                              SUB_SHL: alu[l] = !LOGIC ? {D{1'b0}} : MSHIFT ? prod[l][D-1:0] : (s2_rs[l] << s2_rt[l][3:0]);
+                              SUB_SHR: alu[l] = !LOGIC ? {D{1'b0}} : MSHIFT ? prod[l][2*D-1:D] : (s2_rs[l] >> s2_rt[l][3:0]);
                               SUB_CSCALE: alu[l] = LOGIC ? cscale(s2_rs[l], s2_rt[l][5:0]) : {D{1'b0}};
-                              SUB_MULHU: alu[l] = LOGIC ? D'(({{D{1'b0}}, s2_rs[l]} * {{D{1'b0}}, s2_rt[l]}) >> D) : {D{1'b0}};
+                              SUB_MULHU: alu[l] = LOGIC ? prod[l][2*D-1:D] : {D{1'b0}};
                               default: alu[l] = {D{1'b0}};
                           endcase
                 default:  alu[l] = {D{1'b0}};

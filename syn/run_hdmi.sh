@@ -1,16 +1,16 @@
 #!/bin/sh
-# Usage: [WARPS=4] [FP_LANES=2] [LOGIC=1] [HAS_DIV=0] [RCP=1] [SCENE=scene] [SHADER=tex] [SEED=1] syn/run_hdmi.sh   (from the repo root)
+# Usage: [WARPS=4] [FP_LANES=2] [LOGIC=1] [HAS_DIV=0] [RCP=1] [SCENE=scene] [SHADER=tex] [SEED=1] [DCH=4] syn/run_hdmi.sh   (from the repo root)
 # Board build with HDMI: ROM / texture / command files, synthesis of syn/fpga_raster_hdmi.sv,
 # place & route on GW2AR-LV18QN88C8/I7, and a bitstream (needs apycula's gowin_pack).
 set -e
-NW=${WARPS:-4}; FPL=${FP_LANES:-2}; LG=${LOGIC:-1}; DIV=${HAS_DIV:-0}; RC=${RCP:-1}; SC=${SCENE:-scene}
+NW=${WARPS:-4}; FPL=${FP_LANES:-2}; LG=${LOGIC:-1}; DIV=${HAS_DIV:-0}; RC=${RCP:-1}; SC=${SCENE:-scene}; DC=${DCH:-4}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 FREQ=${FREQ:-63}   # nextpnr target for every clock (the GPU clock is 63 MHz)
-SFX=""; [ "$DIV" = 1 ] && SFX="${SFX}_div1"; [ "$RC" = 0 ] && SFX="${SFX}_rcp0"; [ "$SC" != scene ] && SFX="${SFX}_$SC"; true
+SFX=""; [ "$DIV" = 1 ] && SFX="${SFX}_div1"; [ "$RC" = 0 ] && SFX="${SFX}_rcp0"; [ "$SC" != scene ] && SFX="${SFX}_$SC"; [ "$DC" != 4 ] && SFX="${SFX}_dch$DC"; true
 OUT=$ROOT/syn/build/hdmi_w${NW}_fp${FPL}_lg${LG}${SFX}_${SHADER:-tex}_f${FREQ}; mkdir -p "$OUT"
 NOSIM=1 OUT=$OUT python3 "$ROOT/sim/raster/run_raster.py"
 SRC="$(ls $ROOT/src/*.sv | tr '\n' ' ')"
-G="-G WARPS_PER_CORE=$NW -G FP_LANES=$FPL -G LOGIC=$LG -G HAS_DIV=$DIV -G RCP=$RC -G PROG_HEX=\"$OUT/prog.hex\" -G CMD_HEX=\"$OUT/cmd.hex\" -G TEX_HEX=\"$OUT/tex.hex\""
+G="-G WARPS_PER_CORE=$NW -G FP_LANES=$FPL -G LOGIC=$LG -G HAS_DIV=$DIV -G RCP=$RC -G DCH=$DC -G PROG_HEX=\"$OUT/prog.hex\" -G CMD_HEX=\"$OUT/cmd.hex\" -G TEX_HEX=\"$OUT/tex.hex\""
 yowasp-yosys -q -l $OUT/yosys.log -p "read_slang -j 1 --top fpga_raster_hdmi $G $SRC $ROOT/syn/gowin_prims.sv $ROOT/syn/raster_system.sv $ROOT/syn/fpga_raster_hdmi.sv; hierarchy -top fpga_raster_hdmi; proc; setattr -set fsm_encoding \"none\" w:*; synth_gowin -top fpga_raster_hdmi -family gw2a -json $OUT/top.json; tee -q -o $OUT/stat.txt stat"
 yowasp-nextpnr-himbaechel-gowin --json $OUT/top.json --write $OUT/pnr.json --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt cst=$ROOT/syn/tangnano20k_hdmi.cst --freq $FREQ --seed ${SEED:-1} > $OUT/pnr.log 2>&1 || true
 grep -E "Max frequency for clock" $OUT/pnr.log | tail -3

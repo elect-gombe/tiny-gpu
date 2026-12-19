@@ -407,3 +407,92 @@ Board build after routing (nextpnr target 63 MHz):
 CSCALE uses 4 more multipliers. The GPU-side critical path of the tex build runs from the
 operand registers through a multiplier to the result register (integer MUL / CSCALE); the
 margin over 63 MHz is smaller than before but positive in both builds.
+
+## Cost per triangle (feat/perf2, round 3)
+
+`SCENE=many SIZE=s NTRI=300` draws 300 seeded triangles about `s` pixels across at random
+places and depths (texture-only shader). Cycles per triangle, from the first register write to
+idle:
+
+| size | covered quads / tri | before | after |
+|---|---|---|---|
+| 2 px | 0.6 | 45.9 | 22.1 |
+| 4 px | 1.7 | 50.2 | 22.1 |
+| 8 px | 5.1 | 63.8 | 24.7 |
+| 16 px | 15.9 | 108.9 | 58.3 |
+| 32 px | 53.3 | 274.9 | 191.7 |
+
+- Before, a triangle cost its 20 register writes at 2 cycles each (40 cycles, not overlapped
+  with scanning) plus one cycle for every quad of its bounding box, empty or not.
+- Now the host writes the next triangle into shadow registers while the scanner works (the
+  scanner copies them in the cycle it finishes), the scanner leaves a row as soon as both
+  right-hand pixels of a quad fail an edge that does not grow to the right, and the host (the
+  testbench and the board's command player) writes one register a cycle. A small triangle
+  costs about 22 cycles: its 20 writes. With 2 cycles a write (WR1=0) the 4 px case is 41.1.
+- QSKIP=1 also looks one quad ahead and steps over two empty quads at once (16 px 53.4,
+  32 px 172.1 cycles), but its adders did not fit on the 20K, so it is off.
+- 10,000 triangles at 63 MHz: about 3.5 ms at 128x96 (small triangles, write bound; before
+  8 ms). At 640x480 with ~30 px triangles roughly 35 cycles each, 5.6 ms (before ~13 ms), if
+  the colour and Z buffers and the triangle stream could be fed from SDRAM.
+- The 5-triangle scene: tex 15,266 -> 13,019 cycles, fog 26,948 -> 25,175.
+
+## Perspective-correct texturing (FRCP)
+
+- `src/frcp.sv`: FRCP (FCVT sub 3) next to each FP lane, FP16 and FP32-18. A 128-entry
+  table of 10-bit r0 ~ 1/m (in LUTs, no BSRAM) and one Newton step r1 = r0 + r0 (1 - m r0),
+  two multipliers per lane, 2 cycles like the other FP ops. `sim/fpu/frcp_model.py` is the
+  bit-exact model: FP16 within 0.51 ulp of 1/x for every normal input (99.4% correctly
+  rounded), FP32-18 within 4.6 ulp (mean 0.6 ulp) over 20,000 random inputs; a 256-entry
+  table would give 1.7 ulp. `sim/fpu/check_exec.py` (fp_exec with FRCP mixed in, 16,000
+  lanes) matches the model exactly.
+- MULHU (opcode 0 group, sub 8): high half of the unsigned 16x16 product, for fixed-point
+  multiplies on the integer lanes.
+- fp_exec now registers its inputs (IREG=1): the FP-instruction decode sat in front of the
+  multiplier in the same cycle and the board build missed 63 MHz (53-58 MHz). FP results
+  come one cycle later (FP mix test 481 / 755 / 1437 -> 488 / 704 / 1447 cycles).
+- `SCENE=floor`: a checkered floor seen at a slant (view depth 1.5 to 12), two triangles.
+  `SHADER=persp`: the host sets up q = 1/w (scaled to the nearest vertex) in the z slot and
+  s = 4 u q, t = 4 v q in the u, v slots, so the scanner interpolates them linearly. The
+  shader: q >> 1, FCVT to FP32-18, FRCP, FMUL by 2048 * 32767, FCVT to int (w in 4.11),
+  MULHU s, w and t, w, shift to 8.8, TEX, depth = 0xFFFF - q (a 1/w buffer). 12
+  instructions, 4 of them FP. 0 mismatches against the model.
+
+| floor, 969 quads | draw cycles | cycles / quad |
+|---|---|---|
+| affine (tex shader) | 3,505 | 3.6 |
+| perspective-correct, per pixel (FRCP) | 17,755 | 18.3 |
+| per quad, multiply in the shader (timing stand-in) | 9,194 | 9.5 |
+
+- The per-pixel shader is bound by issue (12 instructions a quad, one instruction a cycle for
+  the whole core) and by the FP unit (4 FP instructions x 2 passes).
+- Correcting once per quad: a reciprocal unit in the scanner (about 300 LUT4 and 2
+  multipliers, estimated, not built) gives w for the quad's origin. With the multiply in the
+  shader it costs 7 instructions a quad (measured with a stand-in value, 9.5 cycles); with
+  the multiply in the scanner too (8 more multipliers) the shader is the affine one and runs
+  at about 3.6 cycles a quad. Its error grows with the slope of w across a quad.
+
+## LUT4 by module (board build at 6d4c3e2, tex shader, 4 warps, FP 2 lanes, HAS_DIV=1)
+
+Synthesized with the hierarchy kept (`read_slang --keep-hierarchy`, `synth_gowin -noflatten`);
+the big modules (core_pipe_wide, raster) were cut by source-line ranges with `submod`. Kept
+boundaries stop optimization across modules: LUT4 22,277 instead of the flat 15,970 (ALU 3,913
+vs 4,178, DFF 6,406 vs 6,350, BSRAM 33 either way), so read the rows as proportions.
+
+| part | LUT4 | ALU | DFF | other |
+|---|---|---|---|---|
+| FP, 2 lanes (alu32f x2, fp_exec, operand / result muxes) | 4,763 | 716 | 693 | 2 MULT |
+| LSUs and data-memory controllers (compute kernels only) | 4,375 | 164 | 1,902 | |
+| register files (16 pair modules 800 + read / write muxes) | 3,973 | 59 | 0 | 256 RAM16 |
+| pipeline: issue, read, exec control, write back (incl. ~920 untagged) | 2,296 | 78 | 674 | |
+| program-memory controller | 1,306 | 0 | 195 | |
+| AND / OR / SHL / SHR / CSCALE | 1,285 | 0 | 0 | 8 MULT |
+| HDMI and board side (ROM players, video, top) | 939 | 206 | 210 | |
+| launcher (incl. ~880 untagged raster logic) | 883 | 9 | 83 | 5 RAM16 |
+| instruction cache | 764 | 0 | 228 | 1 BSRAM |
+| ROP and clear | 567 | 76 | 407 | 24 BSRAM |
+| integer DIV | 513 | 1,504 | 0 | |
+| TEX (core side + texture memory) | 183 | 0 | 221 | 8 BSRAM |
+| scanner | 150 | 936 | 365 | |
+| host registers | 107 | 37 | 596 | |
+| integer add / sub / compare | 88 | 128 | 0 | |
+| integer MUL | 1 | 0 | 0 | 4 MULT |

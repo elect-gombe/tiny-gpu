@@ -14,7 +14,9 @@ module raster_system #(
     parameter BANKED = 1,           // LSU j on channel j % DCH (controller_banked.sv)
     parameter PROG_HEX = "prog.hex",
     parameter CMD_HEX = "cmd.hex",
-    parameter TEX_HEX = "tex.hex"
+    parameter TEX_HEX = "tex.hex",
+    parameter PROG_WORDS = 32,      // shader ROM depth (LUT ROMs: a shallow one needs no wide muxes,
+    parameter CMD_WORDS = 128       // which nextpnr finds hard to place near full)
 ) (
     input wire clk,
     input wire btn_reset,
@@ -26,7 +28,7 @@ module raster_system #(
     output wire [15:0] fb_d
 );
     // program ROM, answers one cycle after the request
-    (* ram_style = "logic" *) reg [31:0] prog [0:255];   // small: LUTs (in BSRAM nextpnr reports hold warnings on its address pins)
+    (* ram_style = "logic" *) reg [31:0] prog [0:PROG_WORDS-1];   // small: LUTs (in BSRAM nextpnr reports hold warnings on its address pins)
     initial $readmemh(PROG_HEX, prog);
     wire p_valid; wire [7:0] p_addr [0:0];
     reg p_ready; reg [31:0] p_data;
@@ -34,12 +36,12 @@ module raster_system #(
     assign p_data_a[0] = p_data;
     always @(posedge clk) begin
         p_ready <= p_valid && !p_ready;
-        p_data <= prog[p_addr[0]];
+        p_data <= prog[p_addr[0][$clog2(PROG_WORDS)-1:0]];
     end
 
     // command player: {op[1:0], 1'b0, addr[4:0], data[31:0]}; op 0 write, 1 wait scanner,
     // 2 wait idle, 3 stop
-    (* ram_style = "logic" *) reg [39:0] cmd [0:255];   // small: LUTs, leaves BSRAM for shared memory
+    (* ram_style = "logic" *) reg [39:0] cmd [0:CMD_WORDS-1];   // small: LUTs, leaves BSRAM for shared memory
     initial $readmemh(CMD_HEX, cmd);
     reg [7:0] pc;
     reg [39:0] cw;
@@ -55,12 +57,12 @@ module raster_system #(
         end else if (!running) begin
             if (btn_start) begin running <= 1'b1; pc <= 8'd0; fetched <= 1'b0; end
         end else if (!fetched) begin
-            fetched <= 1'b1; cw <= cmd[pc]; pc <= pc + 8'd1;
+            fetched <= 1'b1; cw <= cmd[pc[$clog2(CMD_WORDS)-1:0]]; pc <= pc + 8'd1;
         end else begin
             case (cw[39:38])
-                2'd0: begin reg_we <= 1'b1; reg_addr <= cw[36:32]; reg_wdata <= cw[31:0]; cw <= cmd[pc]; pc <= pc + 8'd1; end
-                2'd1: if (!scan_busy && !reg_we) begin cw <= cmd[pc]; pc <= pc + 8'd1; end
-                2'd2: if (!busy && !reg_we) begin cw <= cmd[pc]; pc <= pc + 8'd1; end
+                2'd0: begin reg_we <= 1'b1; reg_addr <= cw[36:32]; reg_wdata <= cw[31:0]; cw <= cmd[pc[$clog2(CMD_WORDS)-1:0]]; pc <= pc + 8'd1; end
+                2'd1: if (!scan_busy && !reg_we) begin cw <= cmd[pc[$clog2(CMD_WORDS)-1:0]]; pc <= pc + 8'd1; end
+                2'd2: if (!busy && !reg_we) begin cw <= cmd[pc[$clog2(CMD_WORDS)-1:0]]; pc <= pc + 8'd1; end
                 default: running <= 1'b0;
             endcase
         end
