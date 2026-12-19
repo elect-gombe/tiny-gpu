@@ -25,7 +25,8 @@
 //                        the cycle after EXEC; the ROP takes a quad per cycle, so EMIT finishes
 //                        in WB like an ALU instruction (no EMIT issues while emit_ok is low)
 //   LOGIC = 1 adds 3 AND, 4 OR, 5 SHL rd, rs, rt (by rt[3:0]), 6 SHR (logical),
-//   7 CSCALE rd, rs, rt: each RGB565 channel of rs times rt[5:0] / 32 (rt = 0..32).
+//   7 CSCALE rd, rs, rt: each RGB565 channel of rs times rt[5:0] / 32 (rt = 0..32),
+//   8 MULHU rd, rs, rt: high half of the unsigned product rs * rt.
 //   EMIT with ins[12] set (EMIT.R) also ends the warp, like a RET after it. RET and EMIT.R
 //   mark the warp done as they issue.
 //   Fragment warps get their inputs written into their registers before they start
@@ -65,6 +66,7 @@ module core_pipe_wide #(
     parameter FP32 = 1,            // FP32-18 (register pairs) as well as FP16
     parameter RASTER = 0,          // 1: TEX / EMIT instructions and register preload for fragment warps
     parameter LOGIC = 0,           // 1: AND / OR / SHL / SHR (opcode 0 group)
+    parameter RCP = 1,             // 1: FRCP (FCVT sub 3) in the FP unit
     parameter TEX_AB = 12          // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
 ) (
     input wire clk,
@@ -127,7 +129,7 @@ module core_pipe_wide #(
         is_fp = HAS_FP && (ins[31:28] >= OP_FADD) && (ins[31:28] <= OP_FCVT);
     endfunction
     localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6,
-               SUB_CSCALE = 4'd7;
+               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8;
     // the warp is finished once this issues: RET, or EMIT with ins[12] set (EMIT.R)
     function automatic is_last(input [IW-1:0] ins);
         is_last = (ins[31:28] == OP_RET) || (RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT) && ins[12]);
@@ -139,7 +141,7 @@ module core_pipe_wide #(
         is_emit = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT);
     endfunction
     function automatic is_logic(input [IW-1:0] ins);
-        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_CSCALE);
+        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_MULHU);
     endfunction
 
     // ------------------------------------------------------------------
@@ -303,6 +305,7 @@ module core_pipe_wide #(
                               SUB_SHL: alu[l] = LOGIC ? (s2_rs[l] << s2_rt[l][3:0]) : {D{1'b0}};
                               SUB_SHR: alu[l] = LOGIC ? (s2_rs[l] >> s2_rt[l][3:0]) : {D{1'b0}};
                               SUB_CSCALE: alu[l] = LOGIC ? cscale(s2_rs[l], s2_rt[l][5:0]) : {D{1'b0}};
+                              SUB_MULHU: alu[l] = LOGIC ? D'(({{D{1'b0}}, s2_rs[l]} * {{D{1'b0}}, s2_rt[l]}) >> D) : {D{1'b0}};
                               default: alu[l] = {D{1'b0}};
                           endcase
                 default:  alu[l] = {D{1'b0}};
@@ -383,10 +386,10 @@ module core_pipe_wide #(
                 assign b[gl] = src32 ? {s2_rt_hi[gl], s2_rt[gl]} : {16'd0, s2_rt[gl]};
             end
             wire unused_busy;
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP)) fp_exec_instance (
                 .clk(clk), .reset(reset),
-                .start(s2_valid && s2_is_fp), .w(s2_w), .op(s2_op), .fmt(s2_f32),
-                .sub(s2_ins[11:10]), .rd(s2_ins[27:23]), .rs(a), .rt(b), .busy(unused_busy),
+                .start_p(s2_valid && s2_is_fp), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
+                .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
                 .done(fp_done), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
                 .done_wide(fp_done_wide), .res(fp_res), .done_nzp(fp_done_nzp));
         end else begin : nofpu

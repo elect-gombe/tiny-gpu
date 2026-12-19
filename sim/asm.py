@@ -4,7 +4,9 @@ Encoding: op[31:28] rd[27:23] rs[22:18] rt[17:13]; CONST imm16[15:0];
 BRnzp nzp[27:25] (n=bit 27, z=bit 26, p=bit 25) target[7:0].
 R29 = %blockIdx, R30 = %blockDim, R31 = %threadIdx.
 Opcode 0 group (sub-op ins[11:8]): TEX rd, rs, rt (1), EMIT rs, rt (2),
-AND / OR / SHL / SHR rd, rs, rt (3..6), CSCALE rd, rs, rt (7);
+AND / OR / SHL / SHR rd, rs, rt (3..6), CSCALE rd, rs, rt (7), MULHU rd, rs, rt (8);
+FP: FADD / FSUB / FMUL rd, rs, rt, FCMP rs, rt, FCVT rd, rs, kind (0 int16 -> float,
+1 float -> int16, 2 -> the other format), FRCP rd, rs; add .32 for FP32-18 (register pairs).
 EMITR rs, rt = EMIT that also ends the warp.
 Usage: python3 sim/asm.py in.s out.hex
 """
@@ -12,7 +14,8 @@ import re, sys
 
 OPS = {"NOP": 0, "BR": 1, "CMP": 2, "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6,
        "LDR": 7, "STR": 8, "CONST": 9, "RET": 15}
-GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7}
+GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8}
+FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FRCP": 0xE}
 SPECIAL = {"%blockidx": 29, "%blockdim": 30, "%threadidx": 31}
 
 def reg(t):
@@ -39,6 +42,21 @@ def assemble(src, want_labels=False):
         mnem, _, rest = line.partition(" ")
         args = [a.strip() for a in rest.split(",")] if rest.strip() else []
         m = mnem.upper()
+        f32 = 0
+        if m.endswith(".32"):
+            m, f32 = m[:-3], 1
+        if m in FPOPS:
+            op = FPOPS[m] << 28
+            if m == "FCMP":
+                word = op | (reg(args[0]) << 18) | (reg(args[1]) << 13)
+            elif m == "FCVT":
+                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (int(args[2], 0) << 10)
+            elif m == "FRCP":
+                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (3 << 10)
+            else:
+                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13)
+            out.append(word | (f32 << 12))
+            continue
         if m.startswith("BR"):
             flags = m[2:] or "NZP"
             nzp = (4 if "N" in flags else 0) | (2 if "Z" in flags else 0) | (1 if "P" in flags else 0)

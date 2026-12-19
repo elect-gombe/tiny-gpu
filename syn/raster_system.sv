@@ -8,6 +8,7 @@ module raster_system #(
     parameter FP_LANES = 2,
     parameter FP32 = 1,
     parameter HAS_DIV = 1,
+    parameter RCP = 1,
     parameter LOGIC = 1,
     parameter DCH = 4,              // data memory channels (compute kernels only)
     parameter BANKED = 1,           // LSU j on channel j % DCH (controller_banked.sv)
@@ -84,7 +85,7 @@ module raster_system #(
 
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
-        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RASTER(1), .LOGIC(LOGIC),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(128), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .TEX_INIT(TEX_HEX), .DATA_MEM_BANKED(BANKED)
     ) gpu_instance (

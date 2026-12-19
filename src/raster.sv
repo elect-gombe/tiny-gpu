@@ -39,7 +39,8 @@ module raster #(
     parameter TEX_AB = 12,
     parameter EW = 26,             // edge function bits (signed)
     parameter TEX_INIT = "",       // optional $readmemh file for the texture (FPGA builds)
-    parameter PAIR = 0             // 1: register files take a pair write (preload 2 registers a cycle)
+    parameter PAIR = 0,            // 1: register files take a pair write (preload 2 registers a cycle)
+    parameter QSKIP = 0            // 1: look at the next quad too and step over two empty quads at once
 ) (
     input wire clk,
     input wire reset,
@@ -225,7 +226,7 @@ module raster #(
     wire last_x2 = ({1'b0, qx} + 9'd4 > {1'b0, bx1});
     wire last_y = ({1'b0, qy} + 9'd2 > {1'b0, by1});
     // this quad empty and the next one too: step over both (or end the row)
-    wire skip2 = !(|covq) && !last_x && !(|covn);
+    wire skip2 = (QSKIP != 0) && !(|covq) && !last_x && !(|covn);
     wire row_end = last_x || dead_c || (skip2 && (dead_n || last_x2));
     wire scan_last = advance && row_end && last_y;
     wire tri_load = tri_pend && (!scanning || scan_last);

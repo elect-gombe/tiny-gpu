@@ -7,8 +7,8 @@ module tb;
     reg start = 0; reg [3:0] op; reg fmt; reg [1:0] sub; reg [1:0] w; reg [3:0] rd;
     reg [127:0] rs, rt;
     wire busy, done, wide; wire [1:0] dw; wire [3:0] dop, drd; wire [127:0] res; wire [2:0] nzp;
-    fp_exec dut (.clk(clk), .reset(reset), .start(start), .w(w), .op(op),
-        .fmt(fmt), .sub(sub), .rd(rd), .rs(rs), .rt(rt), .busy(busy), .done(done), .done_w(dw), .done_op(dop),
+    fp_exec dut (.clk(clk), .reset(reset), .start_p(start), .w_p(w), .op_p(op),
+        .fmt_p(fmt), .sub_p(sub), .rd_p(rd), .rs_p(rs), .rt_p(rt), .busy(busy), .done(done), .done_w(dw), .done_op(dop),
         .done_rd(drd), .done_wide(wide), .res(res), .done_nzp(nzp));
     integer i, k, f, sent, got, cyc;
     initial begin
