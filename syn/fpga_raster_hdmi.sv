@@ -1,8 +1,10 @@
 `default_nettype none
 // Tang Nano 20K board top with HDMI: draws the scene once after reset (or again on S2) and
 // shows the 128 x 96 colour buffer at 640 x 480 @ 60 Hz (each pixel as a 5 x 5 block) on
-// the HDMI port. Everything runs on the 25.2 MHz pixel clock.
+// the HDMI port. The GPU runs at 63 MHz, the video at the 25.2 MHz pixel clock; they meet at
+// the colour buffer, whose read port is on the pixel clock.
 //   27 MHz -> rPLL 126 MHz (serial clock, DDR = 252 Mbit/s per lane) -> CLKDIV /5 = 25.2 MHz
+//   rPLL CLKOUTD = 126 / 2 = 63 MHz for the GPU
 //   video_dvi makes the TMDS symbols, OSER10 serialises them, TLVDS_OBUF drives the pairs.
 // Pins in syn/tangnano20k_hdmi.cst (Sipeed's HDMI example). LEDs are active low.
 module fpga_raster_hdmi #(
@@ -26,7 +28,7 @@ module fpga_raster_hdmi #(
     output wire [2:0] tmds_d_p, output wire [2:0] tmds_d_n
 );
     // clocks
-    wire clk_ser, lock, clk_pix;
+    wire clk_ser, lock, clk_pix, clk_gpu;
     rPLL #(
         .FCLKIN("27"), .IDIV_SEL(2), .FBDIV_SEL(13), .ODIV_SEL(8),   // 27 * 14 / 3 = 126 MHz, VCO 1008 MHz
         .DYN_IDIV_SEL("false"), .DYN_FBDIV_SEL("false"), .DYN_ODIV_SEL("false"),
@@ -34,23 +36,29 @@ module fpga_raster_hdmi #(
         .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"), .DYN_DA_EN("false"),
         .CLKOUTD_SRC("CLKOUT"), .CLKOUTD3_SRC("CLKOUT"), .DEVICE("GW2AR-18C")
     ) pll (
-        .CLKIN(clk), .CLKOUT(clk_ser), .LOCK(lock), .CLKOUTP(), .CLKOUTD(), .CLKOUTD3(),
+        .CLKIN(clk), .CLKOUT(clk_ser), .LOCK(lock), .CLKOUTP(), .CLKOUTD(clk_gpu), .CLKOUTD3(),
         .RESET(1'b0), .RESET_P(1'b0), .CLKFB(1'b0), .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
         .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
     );
     CLKDIV #(.DIV_MODE("5"), .GSREN("false")) div (
         .HCLKIN(clk_ser), .RESETN(lock), .CALIB(1'b1), .CLKOUT(clk_pix));
 
-    // reset and start, in the pixel clock domain
-    reg [2:0] rs = 3'b111;
+    // reset and start: synchronised into each clock domain
+    reg [2:0] rs = 3'b111;             // pixel clock
+    reg [2:0] rg = 3'b111;             // GPU clock
     reg [1:0] st = 2'b00;
     reg [7:0] boot = 8'd0;
     always @(posedge clk_pix or negedge lock) begin
         if (!lock) rs <= 3'b111;
         else rs <= {rs[1:0], btn_reset};
     end
-    wire reset = rs[2];
-    always @(posedge clk_pix) begin
+    always @(posedge clk_gpu or negedge lock) begin
+        if (!lock) rg <= 3'b111;
+        else rg <= {rg[1:0], btn_reset};
+    end
+    wire reset_pix = rs[2];
+    wire reset = rg[2];
+    always @(posedge clk_gpu) begin
         st <= {st[0], btn_start};
         if (reset) boot <= 8'd0;
         else if (boot != 8'hFF) boot <= boot + 8'd1;
@@ -64,15 +72,15 @@ module fpga_raster_hdmi #(
     raster_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .HAS_DIV(HAS_DIV), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
         .PROG_HEX(PROG_HEX), .CMD_HEX(CMD_HEX), .TEX_HEX(TEX_HEX)) sys (
-        .clk(clk_pix), .btn_reset(reset), .btn_start(start), .led_done(done),
-        .led_x(unused_x), .fb_a(fb_a), .fb_d(fb_d));
+        .clk(clk_gpu), .btn_reset(reset), .btn_start(start), .led_done(done),
+        .led_x(unused_x), .fb_clk(clk_pix), .fb_a(fb_a), .fb_d(fb_d));
     assign led_done_n = !done;
     assign led_lock_n = !lock;
 
     // video
     wire [9:0] t0, t1, t2;
     wire unused_fs;
-    video_dvi vid (.clk(clk_pix), .reset(reset), .fb_raddr(fb_a), .fb_rdata(fb_d),
+    video_dvi vid (.clk(clk_pix), .reset(reset_pix), .fb_raddr(fb_a), .fb_rdata(fb_d),
                    .tmds0(t0), .tmds1(t1), .tmds2(t2), .frame_start(unused_fs));
 
     wire [9:0] sym [0:3];
@@ -86,7 +94,7 @@ module fpga_raster_hdmi #(
         OSER10 #(.GSREN("false"), .LSREN("true")) s (
             .Q(ser[i]), .D0(sym[i][0]), .D1(sym[i][1]), .D2(sym[i][2]), .D3(sym[i][3]),
             .D4(sym[i][4]), .D5(sym[i][5]), .D6(sym[i][6]), .D7(sym[i][7]), .D8(sym[i][8]),
-            .D9(sym[i][9]), .PCLK(clk_pix), .FCLK(clk_ser), .RESET(reset));
+            .D9(sym[i][9]), .PCLK(clk_pix), .FCLK(clk_ser), .RESET(reset_pix));
     end
     for (i = 0; i < 3; i = i + 1) begin : dpairs
         TLVDS_OBUF o (.I(ser[i]), .O(tmds_d_p[i]), .OB(tmds_d_n[i]));

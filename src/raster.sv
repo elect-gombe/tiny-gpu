@@ -75,7 +75,8 @@ module raster #(
     input wire [D-1:0] emit_z [T-1:0],
     output wire emit_ok,
 
-    // colour buffer read-back
+    // colour buffer read-back, on its own clock (the video clock on the board)
+    input wire fb_clk,
     input wire [$clog2(FB_W*FB_H)-1:0] fb_raddr,
     output wire [15:0] fb_rdata
 );
@@ -374,13 +375,13 @@ module raster #(
                     zbuf[wa] <= clearing ? 16'hFFFF : w_z[gb];
                     cbuf[wa] <= clearing ? clear_color : w_color[gb];
                 end
-                fr <= cbuf[f_addr];
             end
+            always @(posedge fb_clk) fr <= cbuf[f_addr];
         end
     endgenerate
 
+    always @(posedge fb_clk) f_bank <= {fb_raddr[XB], fb_raddr[0]};
     always @(posedge clk) begin
-        f_bank <= {fb_raddr[XB], fb_raddr[0]};
         if (reset) begin
             w_mask <= 4'd0;
             lw_valid <= 4'd0;

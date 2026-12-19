@@ -20,6 +20,7 @@ module raster_system #(
     input wire btn_start,
     output wire led_done,
     output wire led_x,
+    input wire fb_clk,
     input wire [13:0] fb_a,
     output wire [15:0] fb_d
 );
@@ -96,6 +97,6 @@ module raster_system #(
         .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wvalid),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
-        .fb_raddr(fb_a), .fb_rdata(fb_d)
+        .fb_clk(fb_clk), .fb_raddr(fb_a), .fb_rdata(fb_d)
     );
 endmodule

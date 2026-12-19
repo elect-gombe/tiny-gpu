@@ -7,7 +7,7 @@ module tb;
     wire done, x;
     reg [13:0] fb_a = 0; wire [15:0] fb_d;
     raster_system sys (.clk(clk), .btn_reset(rst), .btn_start(start), .led_done(done),
-                       .led_x(x), .fb_a(fb_a), .fb_d(fb_d));
+                       .led_x(x), .fb_clk(clk), .fb_a(fb_a), .fb_d(fb_d));
     integer f, i, cyc;
     initial begin
         repeat (4) @(posedge clk); #1 rst = 0;

@@ -44,7 +44,7 @@ module tb;
         .data_mem_read_ready(d_rready), .data_mem_read_data(d_rdata),
         .data_mem_write_valid(d_wvalid), .data_mem_write_address(d_waddr),
         .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wready),
-        .reg_we(1'b0), .reg_addr(5'd0), .reg_wdata(32'd0), .fb_raddr(14'd0)
+        .reg_we(1'b0), .reg_addr(5'd0), .reg_wdata(32'd0), .fb_clk(1'b0), .fb_raddr(14'd0)
     );
 
     reg [`PW-1:0] pmem [0:255];

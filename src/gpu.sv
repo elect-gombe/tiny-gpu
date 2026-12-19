@@ -64,6 +64,7 @@ module gpu #(
     input wire [31:0] reg_wdata,
     output wire raster_scan_busy,
     output wire raster_busy,
+    input wire fb_clk,                       // clock of the colour buffer read port
     input wire [$clog2(FB_W*FB_H)-1:0] fb_raddr,
     output wire [15:0] fb_rdata
 );
@@ -265,7 +266,7 @@ module gpu #(
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
-                    .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
+                    .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
             end else begin : norast
                 assign r_mode = 1'b0;
                 assign r_reset = {W{1'b1}};
