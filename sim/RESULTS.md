@@ -496,3 +496,20 @@ vs 4,178, DFF 6,406 vs 6,350, BSRAM 33 either way), so read the rows as proporti
 | host registers | 107 | 37 | 596 | |
 | integer add / sub / compare | 88 | 128 | 0 | |
 | integer MUL | 1 | 0 | 0 | 4 MULT |
+
+## Shared LSUs, direct memory paths, shifts on the multiplier (5f33fdc)
+
+- 4 LSUs per core instead of 16 (one per thread per warp): the warp whose LDR / STR reaches
+  EXEC takes them and waits; issue lets one memory op at a time through. On one core with one
+  data channel per lane the LSUs drive the channels directly (no controller, no register
+  stage). The instruction cache's refill port goes straight to program memory.
+- SHL / SHR use the lane multiplier (rs * 2^n, high half of rs * 2^(16-n)), shared with MUL
+  and MULHU.
+- Board build (tex shader, flat synthesis): LUT4 15,153 -> 14,260 (73% -> 68%), DFF 7,150 ->
+  5,933, ALU 2,684 -> 2,690, multipliers unchanged (14 MULT18X18 + 4 MULT9X9).
+- Compute (4 channels, banked config): matadd 105 / 183 -> 68 / 161 cycles, matmul 442 / 1051
+  -> 426 / 839 (latency 0 / 16), 0 errors. FP mix 488 / 704 / 1447 -> 492 / 609 / 1227, 0
+  mismatches. Raster: tex 13,014, fog 25,160, floor persp 17,732 cycles, all 0 mismatches;
+  board system sims tex 16,095, fog 28,249, floor persp 20,851 cycles, identical images.
+- P&R (63 MHz target): tex GPU 80.8 MHz, floor persp 96.1 MHz; the fog build's first placement
+  gave 52.6 MHz (the FP lane's first stage), other seeds tried.
