@@ -241,6 +241,8 @@ module gpu #(
             wire [W-1:0] r_reset, r_start, r_pl_we;
             wire [4:0] r_pl_ra;
             wire [DATA_MEM_DATA_BITS-1:0] r_pl_d [THREADS_PER_BLOCK-1:0];
+            wire [DATA_MEM_DATA_BITS-1:0] r_pl_d_hi [THREADS_PER_BLOCK-1:0];
+            wire r_pl_wide;
             wire [TAB-1:0] r_tex_addr_a, r_tex_addr_b;
             wire [DATA_MEM_DATA_BITS-1:0] r_tex_data_a, r_tex_data_b;
             wire r_emit_valid, r_emit_ok;
@@ -249,12 +251,14 @@ module gpu #(
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
-                         .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT)) raster_instance (
+                         .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
+                         .PAIR((FP_LANES > 0) && FP32)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
                     .warp_reset(r_reset), .warp_start(r_start), .warp_done(warp_done),
                     .preload_we(r_pl_we), .preload_ra(r_pl_ra), .preload_d(r_pl_d),
+                    .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
@@ -266,11 +270,13 @@ module gpu #(
                 assign r_start = {W{1'b0}};
                 assign r_pl_we = {W{1'b0}};
                 assign r_pl_ra = 5'd0;
+                assign r_pl_wide = 1'b0;
                 assign r_tex_data_a = '0;
                 assign r_tex_data_b = '0;
                 assign r_emit_ok = 1'b1;
                 for (genvar q = 0; q < THREADS_PER_BLOCK; q = q + 1) begin : z
                     assign r_pl_d[q] = '0;
+                    assign r_pl_d_hi[q] = '0;
                 end
                 if (i == 0) begin : st
                     assign raster_scan_busy = 1'b0;
@@ -351,6 +357,8 @@ module gpu #(
                     .preload_we(r_pl_we),
                     .preload_ra(r_pl_ra),
                     .preload_d(r_pl_d),
+                    .preload_wide(r_pl_wide),
+                    .preload_d_hi(r_pl_d_hi),
                     .tex_raddr_a(r_tex_addr_a),
                     .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a),

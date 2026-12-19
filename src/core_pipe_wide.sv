@@ -92,6 +92,8 @@ module core_pipe_wide #(
     input wire [WARPS-1:0] preload_we,                     // write preload_d into register preload_ra of every lane
     input wire [4:0] preload_ra,
     input wire [DATA_MEM_DATA_BITS-1:0] preload_d [THREADS_PER_BLOCK-1:0],
+    input wire preload_wide,                               // pair write {R(ra+1), R(ra)} (needs FP32 pairs)
+    input wire [DATA_MEM_DATA_BITS-1:0] preload_d_hi [THREADS_PER_BLOCK-1:0],
     output reg [TEX_AB-1:0] tex_raddr_a,                   // texture memory, two read ports,
     output reg [TEX_AB-1:0] tex_raddr_b,                   // data one cycle later
     input wire [DATA_MEM_DATA_BITS-1:0] tex_rdata_a,
@@ -576,8 +578,8 @@ module core_pipe_wide #(
                 wire [D-1:0] wd = pl_hit ? preload_d[gl] : tx_hit ? tex_res[gl] : fp_hit ? fp_res[gl][D-1:0] : (ld_hit ? lsu_out[L] : s3_val[gl]);
                 if (HAS_FP && FP32) begin : pair
                     regfile_pair #(.WIDTH(D), .DEPTH(32)) rf_instance (
-                        .clk(clk), .we(we), .wide(fp_hit && fp_done_wide), .wa(wa), .wd(wd),
-                        .wd_hi(fp_res[gl][31:16]),
+                        .clk(clk), .we(we), .wide(pl_hit ? preload_wide : (fp_hit && fp_done_wide)), .wa(wa), .wd(wd),
+                        .wd_hi(pl_hit ? preload_d_hi[gl] : fp_res[gl][31:16]),
                         .ra1(s1_ins[22:18]), .rd1(rf_rs[L]), .rd1_hi(rf_rs_hi[L]),
                         .ra2(s1_ins[17:13]), .rd2(rf_rt[L]), .rd2_hi(rf_rt_hi[L])
                     );
