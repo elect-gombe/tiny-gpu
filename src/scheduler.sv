@@ -13,9 +13,7 @@
 //   the same control flow at once.
 // > Technically, different instructions can branch to different PCs, requiring "branch divergence." In
 //   this minimal implementation, we assume no branch divergence (naive approach for simplicity)
-module scheduler #(
-    parameter THREADS_PER_BLOCK = 4
-) (
+module scheduler (
     input wire clk,
     input wire reset,
     input wire start,
@@ -26,12 +24,15 @@ module scheduler #(
     input reg decoded_ret,
 
     // Memory Access State
-    input reg [2:0] fetcher_state,
-    input reg [1:0] lsu_state [THREADS_PER_BLOCK-1:0],
+    input wire [2:0] fetcher_state,
+    input wire lsu_busy,          // Any LSU of this warp still REQUESTING / WAITING
+
+    // Shared execution units: this warp may enter EXECUTE only when granted
+    input wire exec_grant,
 
     // Current & Next PC
     output reg [7:0] current_pc,
-    input reg [7:0] next_pc [THREADS_PER_BLOCK-1:0],
+    input wire [7:0] next_pc,
 
     // Execution State
     output reg [2:0] core_state,
@@ -75,19 +76,8 @@ module scheduler #(
                     core_state <= WAIT;
                 end
                 WAIT: begin
-                    // Wait for all LSUs to finish their request before continuing
-                    automatic reg any_lsu_waiting;
-                    any_lsu_waiting = 1'b0;
-                    for (int i = 0; i < THREADS_PER_BLOCK; i++) begin
-                        // Make sure no lsu_state = REQUESTING or WAITING
-                        if (lsu_state[i] == 2'b01 || lsu_state[i] == 2'b10) begin
-                            any_lsu_waiting = 1'b1;
-                            break;
-                        end
-                    end
-
-                    // If no LSU is waiting for a response, move onto the next stage
-                    if (!any_lsu_waiting) begin
+                    // Wait for all LSUs of this warp, then for a free slot on the shared ALUs
+                    if (!lsu_busy && exec_grant) begin
                         core_state <= EXECUTE;
                     end
                 end
@@ -102,7 +92,7 @@ module scheduler #(
                         core_state <= DONE;
                     end else begin 
                         // TODO: Branch divergence. For now assume all next_pc converge
-                        current_pc <= next_pc[THREADS_PER_BLOCK-1];
+                        current_pc <= next_pc;
 
                         // Update is synchronous so we move on after one cycle
                         core_state <= FETCH;

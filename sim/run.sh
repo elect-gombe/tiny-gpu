@@ -10,7 +10,8 @@ NET=$OUT/gpu_${NC}c${NW}w.v
 GPARAMS="-G NUM_CORES=$NC"
 grep -q WARPS_PER_CORE "$ROOT/src/gpu.sv" && GPARAMS="$GPARAMS -G WARPS_PER_CORE=$NW"
 yowasp-yosys -q -p "read_slang -j 1 --top gpu $GPARAMS $(ls $ROOT/src/*.sv | tr '\n' ' '); hierarchy -top gpu; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $NET"
+DEFS=""; [ "$NC" = 1 ] && grep -q WARPS_PER_CORE "$ROOT/src/gpu.sv" && DEFS="-DCORE_STATS -DNW=$NW"
 for T in 0 1; do for L in 0 2 4 8 16; do
-  iverilog -g2005 -o "$OUT/sim_${NC}c${NW}w" -P tb.LAT=$L -P tb.TEST=$T "$ROOT/sim/tb.v" "$NET"
+  iverilog -g2005 $DEFS -o "$OUT/sim_${NC}c${NW}w" -P tb.LAT=$L -P tb.TEST=$T "$ROOT/sim/tb.v" "$NET"
   (cd "$ROOT/sim" && vvp -n "$OUT/sim_${NC}c${NW}w" | grep RESULT | sed "s/^/cores=$NC warps=$NW /")
 done; done

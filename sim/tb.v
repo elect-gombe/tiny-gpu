@@ -62,6 +62,25 @@ module tb;
         end
     end
 
+
+`ifdef CORE_STATS
+    // Activity of core 0 (single-core builds). NW = warps per core.
+    wire [3*`NW-1:0] cst  = dut.\cores[0].core_instance.core_state ;
+    wire [`NW-1:0]   busy = dut.\cores[0].core_instance.lsu_busy ;
+    wire [2:0]       ast  = dut.\cores[0].core_instance.alu_core_state ;
+    integer alu_cycles = 0, stall_cycles = 0, w;
+    reg any_wait, all_blocked;
+    always @(posedge clk) if (start && !done) begin
+        any_wait = 0; all_blocked = 1;
+        for (w = 0; w < `NW; w = w + 1) begin
+            if (cst[3*w +: 3] == 3'b100 && busy[w]) any_wait = 1;
+            else if (cst[3*w +: 3] != 3'b000 && cst[3*w +: 3] != 3'b111) all_blocked = 0;
+        end
+        if (any_wait && all_blocked) stall_cycles = stall_cycles + 1;
+        if (ast == 3'b101) alu_cycles = alu_cycles + 1;
+    end
+`endif
+
     initial begin
         for (i = 0; i < 256; i = i + 1) begin pmem[i] = 0; dmem[i] = 0; end
         for (c = 0; c < 4; c = c + 1) begin rc[c] = 0; wc[c] = 0; end
@@ -91,7 +110,11 @@ module tb;
                     if (dmem[32 + r*4 + col] !== (acc & 8'hff)) errors = errors + 1;
                 end
         end
+`ifdef CORE_STATS
+        $display("RESULT test=%0d lat=%0d cycles=%0d errors=%0d done=%0d alu_busy=%0d mem_stall=%0d", TEST, LAT, cycles, errors, done, alu_cycles, stall_cycles);
+`else
         $display("RESULT test=%0d lat=%0d cycles=%0d errors=%0d done=%0d", TEST, LAT, cycles, errors, done);
+`endif
         $finish;
     end
 endmodule
