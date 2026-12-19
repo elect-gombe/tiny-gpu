@@ -229,3 +229,71 @@ real 64-word data RAM.
 Run: `python3 sim/fpu/check.py 32`, `python3 sim/fpu/check_exec.py`,
 `python3 sim/fp/run_fp.py 2` (`KERNEL=poly16|poly32`, `WARPS=2|4`), and
 `LIGHT=1 FP_LANES=2 sh syn/run.sh 1 4 1 1 1 1` (also `FP32=0`, `HAS_DIV=0`).
+
+# Rasterizing triangles (feat/raster, on feat/fp), 2026-12-19
+
+`RASTER=1` (with `WIDE=1`, `PIPELINE=1`, `ICACHE=1`, one core) adds `src/raster.sv` around the
+shader core, so the GPU draws Z-tested, textured triangles.
+
+## Split between fixed function and shaders
+
+| step | where |
+|---|---|
+| triangle setup: bounding box, 3 edge functions, z / u / v planes (fixed point, vertices on a 1/16 pixel grid) | host (`sim/raster/run_raster.py`), as a 3dfx Voodoo 1 driver does |
+| scan the box in 2x2 quads, coverage (edge functions >= 0, top-left rule), interpolate z / u / v | raster unit, one quad per cycle |
+| start a fragment warp per covered quad, write its inputs into its registers (R1 z, R2 u, R3 v, R4 x, R5 y) | raster unit (launcher), one register per cycle |
+| colour: texture fetch and any arithmetic | fragment shader on the core's warps (`TEX`, integer ops, `AND OR SHL SHR`) |
+| Z test (new < old), write Z and colour | ROP, one pixel per cycle, `EMIT` hands it a quad |
+
+New instructions (opcode 0 group, sub-op `ins[11:8]`, `sim/asm.py` knows them):
+`TEX rd, rs, rt` (1) reads the texel at u = rs, v = rt (8.8 texel units, wraps, nearest, affine);
+`EMIT rs, rt` (2) sends colour rs and depth rt of each lane to the ROP; with `LOGIC=1`
+`AND` (3), `OR` (4), `SHL` (5), `SHR` (6). TEX and EMIT park the warp like LDR; one of each is in flight at a time.
+
+Memories (BSRAM, shared, no register files): colour and Z buffers 128 x 96 x 16 bit (24 blocks;
+x5 gives 640 x 480 for HDMI later), texture 64 x 64 RGB565 (4 blocks), instruction cache now
+128 lines (still 1 block). The host loads the texture and reads the colour buffer back.
+
+## Correctness
+
+`python3 sim/raster/run_raster.py` (`SHADER=tex|fog`) draws a floor (2 triangles), two triangles
+that cut through each other in depth, and one in front that runs off the screen edge; a Python
+model of the same fixed-point arithmetic draws it too and every pixel is compared.
+
+| shader | instructions | triangles | pixels drawn | mismatches | draw cycles |
+|---|---|---|---|---|---|
+| tex (texture only) | 3 | 5 | 9,727 of 12,288 | 0 | ~40,100 |
+| fog (texture x per-channel depth fade) | 25 | 5 | 9,727 | 0 | ~114,700 |
+
+3,809 quads. The plain shader is limited by EMIT / ROP (one EMIT at a time, 4 cycles per quad
+in the ROP); the fog shader by instruction issue. Compute kernels still give the same results and
+cycle counts on the raster build in compute mode (matmul 445 / 1054 cycles at latency 0 / 16,
+FP mix kernel 0 mismatches).
+
+## Data-memory controller
+
+The original controller lets every one of its channels search all LSUs, one channel after another.
+With 4 warps x 4 lanes and 4 channels it was about 5,400 LUT4 (raster build, 4 warps, no FP:
+17,308 LUT4 with 4 channels, does not place; 11,914 with 1 channel). `controller_banked.sv`
+(`DATA_MEM_BANKED=1`) gives LSU j to channel j % 4, which is its lane: same cycle counts in every
+test, and 4 channels cost about as much as 1 did.
+
+## Place & route, GW2AR-LV18QN88C8/I7 (nextpnr, after routing)
+
+`syn/fpga_raster.sv`: gpu + shader ROM + texture as BSRAM init + a player that replays the
+host's register writes. Compute data memory is a hash, as in the `LIGHT=1` runs.
+
+| build | Fmax | LUT4 | ALU | DFF | LUT RAM | BSRAM | MULT18X18 |
+|---|---|---|---|---|---|---|---|
+| 4 warps + 2 FP lanes + raster + logic, banked 4 ch | 75.7 MHz | 15,095 (72%) | 3,962 | 7,028 | 261 | 32 | 6 |
+| 2 warps + 2 FP lanes + raster + logic, old 4 ch | 73.3 MHz | 14,361 (69%) | 3,900 | 5,038 | 128 | 32 | 6 |
+| 4 warps + raster + logic, no FP, old 1 ch | 87.1 MHz | 11,914 (57%) | 3,028 | 5,812 | 261 | 32 | 4 |
+| 4 warps + raster, no FP, no logic, old 1 ch | 79.9 MHz | 11,283 (54%) | 3,016 | 5,812 | 261 | 32 | 4 |
+| 4 warps + raster + logic, no FP, old 4 ch | does not place | 17,308 (83%) | 3,080 | 6,319 | 261 | 32 | 4 |
+
+BSRAM: 29 in the gpu (colour 12, Z 12, texture 4, icache 1), 3 in the wrapper's ROMs.
+The critical path of the first row is in the FP unit, as before. Logic ops cost about 630 LUT4.
+Not done yet: HDMI scan-out and a bitstream tried on a board; perspective-correct texturing.
+
+Run: `python3 sim/raster/run_raster.py`, `SHADER=fog python3 sim/raster/run_raster.py`,
+`sh syn/run_raster.sh` (`WARPS`, `FP_LANES`, `LOGIC`, `DCH`, `BANKED`).

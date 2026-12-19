@@ -31,7 +31,7 @@ module tb;
     reg [8*8-1:0] tok; reg [31:0] a, d;
     always @(posedge clk) if (!reset) begin
         cycles = cycles + 1;
-        quads = quads + (|dut.\cores[0].rast.raster_instance.preload_we && dut.\cores[0].rast.raster_instance.pl_k == 3'd4);
+        quads = quads + dut.\cores[0].rast.raster_instance.quad_take ;
         emits = emits + dut.\cores[0].rast.raster_instance.emit_release ;
         issued = issued + dut.\cores[0].wide.core_instance.issue_fire ;
     end
