@@ -24,7 +24,10 @@
 //     2 EMIT rs, rt      colour rs and depth rt of each lane go to the ROP (Z test, framebuffer)
 //                        the cycle after EXEC; the ROP takes a quad per cycle, so EMIT finishes
 //                        in WB like an ALU instruction (no EMIT issues while emit_ok is low)
-//   LOGIC = 1 adds 3 AND, 4 OR, 5 SHL rd, rs, rt (by rt[3:0]), 6 SHR (logical).
+//   LOGIC = 1 adds 3 AND, 4 OR, 5 SHL rd, rs, rt (by rt[3:0]), 6 SHR (logical),
+//   7 CSCALE rd, rs, rt: each RGB565 channel of rs times rt[5:0] / 32 (rt = 0..32).
+//   EMIT with ins[12] set (EMIT.R) also ends the warp, like a RET after it. RET and EMIT.R
+//   mark the warp done as they issue.
 //   Fragment warps get their inputs written into their registers before they start
 //   (preload port; the raster unit writes R1 x, R2 y, R3 z, R4 u, R5 v).
 //
@@ -121,7 +124,12 @@ module core_pipe_wide #(
     function automatic is_fp(input [IW-1:0] ins);
         is_fp = HAS_FP && (ins[31:28] >= OP_FADD) && (ins[31:28] <= OP_FCVT);
     endfunction
-    localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6;
+    localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6,
+               SUB_CSCALE = 4'd7;
+    // the warp is finished once this issues: RET, or EMIT with ins[12] set (EMIT.R)
+    function automatic is_last(input [IW-1:0] ins);
+        is_last = (ins[31:28] == OP_RET) || (RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT) && ins[12]);
+    endfunction
     function automatic is_tex(input [IW-1:0] ins);
         is_tex = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_TEX);
     endfunction
@@ -129,7 +137,7 @@ module core_pipe_wide #(
         is_emit = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT);
     endfunction
     function automatic is_logic(input [IW-1:0] ins);
-        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_SHR);
+        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_CSCALE);
     endfunction
 
     // ------------------------------------------------------------------
@@ -268,6 +276,15 @@ module core_pipe_wide #(
     // EXEC stage: lane ALUs (same arithmetic as alu.sv)
     // ------------------------------------------------------------------
     wire [3:0] s2_op = s2_ins[31:28];
+    // CSCALE: each RGB565 channel of c times f / 32 (f = 0..32). Red and blue share one
+    // multiply ({r, 7'b0, b} * f keeps them apart), green has its own.
+    function automatic [15:0] cscale(input [15:0] c, input [5:0] f);
+        reg [22:0] rb;
+        reg [11:0] g;
+        rb = {c[15:11], 7'b0, c[4:0]} * f;
+        g = c[10:5] * f;
+        cscale = {rb[21:17], g[10:5], rb[9:5]};
+    endfunction
     reg [D-1:0] alu [T-1:0];
     always @(*) begin
         for (int l = 0; l < T; l = l + 1) begin
@@ -283,6 +300,7 @@ module core_pipe_wide #(
                               SUB_OR:  alu[l] = LOGIC ? (s2_rs[l] | s2_rt[l]) : {D{1'b0}};
                               SUB_SHL: alu[l] = LOGIC ? (s2_rs[l] << s2_rt[l][3:0]) : {D{1'b0}};
                               SUB_SHR: alu[l] = LOGIC ? (s2_rs[l] >> s2_rt[l][3:0]) : {D{1'b0}};
+                              SUB_CSCALE: alu[l] = LOGIC ? cscale(s2_rs[l], s2_rt[l][5:0]) : {D{1'b0}};
                               default: alu[l] = {D{1'b0}};
                           endcase
                 default:  alu[l] = {D{1'b0}};
@@ -331,7 +349,7 @@ module core_pipe_wide #(
             end
 
             // ---- EXEC -> WB (memory ops go to the LSUs instead)
-            s3_valid <= s2_valid && !s2_is_mem && !s2_is_fp && !s2_is_tex;
+            s3_valid <= s2_valid && !s2_is_mem && !s2_is_fp && !s2_is_tex && !is_last(s2_ins);
             s3_w <= s2_w;
             s3_rd <= s2_ins[27:23];
             s3_we <= (s2_op == OP_ADD) || (s2_op == OP_SUB) || (s2_op == OP_MUL) ||
@@ -655,10 +673,16 @@ module core_pipe_wide #(
                     end
 
                     // ---- issue
+                    // RET / EMIT.R finish the warp as they issue: nothing after them needs it,
+                    // and they don't write back (EMIT.R still reaches the ROP from EXEC)
                     if (issue_fire && issue_w == gw) begin
-                        inflight[gw] <= 1'b1;
                         ibuf_valid[gw] <= 1'b0;
-                        if (ibuf[gw][31:28] == OP_RET) retiring[gw] <= 1'b1;
+                        if (is_last(ibuf[gw])) begin
+                            retiring[gw] <= 1'b1;
+                            done[gw] <= 1'b1;
+                        end else begin
+                            inflight[gw] <= 1'b1;
+                        end
                     end
 
                     // ---- EXEC hands a memory op to the LSUs

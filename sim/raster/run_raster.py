@@ -145,16 +145,27 @@ def setup(tri):
 # Shaders
 # ----------------------------------------------------------------------------------------
 SHADERS = {
-    # texture only
+    # texture only; EMITR sends the quad to the ROP and ends the warp
     "tex": """
         TEX R6, R2, R3
-        EMIT R6, R1
-        RET
+        EMITR R6, R1
     """,
     # texture, then fade with depth: each RGB565 channel times f / 32, f = 32 - (z >> 12)
-    # (near pixels keep their colour, the farthest drop to about half) -- uses the logic ops.
-    # The constants are loaded once per warp: later quads start at "main" (register ENTRY).
+    # (near pixels keep their colour, the farthest drop to about half). CSCALE does the
+    # per-channel multiply. The constants are loaded once per warp: later quads start at
+    # "main" (register ENTRY).
     "fog": """
+        CONST R7, 12
+        CONST R9, 32
+    main:
+        TEX R6, R2, R3
+        SHR R8, R1, R7       ; z >> 12   (0..15)
+        SUB R8, R9, R8       ; f = 32 - (z >> 12)
+        CSCALE R6, R6, R8
+        EMITR R6, R1
+    """,
+    # the same fog in plain integer ops (unpack, multiply, repack): 18 instructions a quad
+    "fog_ops": """
         CONST R7, 12
         CONST R9, 32
         CONST R16, 11
@@ -163,24 +174,23 @@ SHADERS = {
         CONST R13, 5
     main:
         TEX R6, R2, R3
-        SHR R8, R1, R7       ; z >> 12   (0..15)
-        SUB R8, R9, R8       ; f = 32 - (z >> 12)
-        SHR R12, R6, R16     ; red
+        SHR R8, R1, R7
+        SUB R8, R9, R8
+        SHR R12, R6, R16
         MUL R12, R12, R8
         SHR R12, R12, R13
         SHL R12, R12, R16
-        SHR R14, R6, R13     ; green
+        SHR R14, R6, R13
         AND R14, R14, R11
         MUL R14, R14, R8
         SHR R14, R14, R13
         SHL R14, R14, R13
-        AND R15, R6, R10     ; blue
+        AND R15, R6, R10
         MUL R15, R15, R8
         SHR R15, R15, R13
         OR R6, R12, R14
         OR R6, R6, R15
-        EMIT R6, R1
-        RET
+        EMITR R6, R1
     """,
 }
 
@@ -188,7 +198,7 @@ SHADERS = {
 def shade_model(name, texel, z):
     if name == "tex":
         return texel
-    if name == "fog":
+    if name in ("fog", "fog_ops"):
         f = 32 - (z >> 12)
         r = (((texel >> 11) * f) >> 5) << 11
         g = (((((texel >> 5) & 63) * f) >> 5) << 5) & 0xFFFF
