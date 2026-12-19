@@ -17,13 +17,18 @@
 // > Loads and stores park the warp until its LSUs finish, then write back
 //   directly. Register files are per warp, so that write never collides with WB.
 // > Branches use lane 0's NZP (tiny-gpu has no divergence support).
+// > ICACHE=1: instead of one fetcher per warp, all warps share a direct-mapped
+//   instruction cache with one lookup per cycle (synchronous read, BSRAM-style).
+//   A miss refills one word through program port 0; other warps keep hitting.
 module core_pipe #(
     parameter DATA_MEM_ADDR_BITS = 8,
     parameter DATA_MEM_DATA_BITS = 8,
     parameter PROGRAM_MEM_ADDR_BITS = 8,
     parameter PROGRAM_MEM_DATA_BITS = 16,
     parameter THREADS_PER_BLOCK = 4,
-    parameter WARPS = 4
+    parameter WARPS = 4,
+    parameter ICACHE = 0,          // 1: shared instruction cache, refills through program port 0
+    parameter ICACHE_LINES = 64    // one 16-bit instruction per line, direct-mapped
 ) (
     input wire clk,
     input wire reset,
@@ -35,8 +40,8 @@ module core_pipe #(
     input wire [7:0] block_id [WARPS-1:0],
     input wire [$clog2(THREADS_PER_BLOCK):0] thread_count [WARPS-1:0],
 
-    output reg [WARPS-1:0] program_mem_read_valid,
-    output reg [PROGRAM_MEM_ADDR_BITS-1:0] program_mem_read_address [WARPS-1:0],
+    output wire [WARPS-1:0] program_mem_read_valid,
+    output wire [PROGRAM_MEM_ADDR_BITS-1:0] program_mem_read_address [WARPS-1:0],
     input wire [WARPS-1:0] program_mem_read_ready,
     input wire [PROGRAM_MEM_DATA_BITS-1:0] program_mem_read_data [WARPS-1:0],
 
@@ -74,19 +79,15 @@ module core_pipe #(
     reg [WARPS-1:0] ibuf_valid;
     reg [WARPS-1:0] fetching;
     reg [7:0]  fetch_pc [WARPS-1:0];
+    reg [WARPS-1:0] pf_valid;                       // per-warp fetchers (ICACHE=0)
+    reg [7:0] pf_addr [WARPS-1:0];
+    wire [7:0] next_target [WARPS-1:0];            // PC this warp wants after this cycle's write-backs
 
     wire [WARPS-1:0] running;
     wire [7:0] fetch_target [WARPS-1:0];
     wire [WARPS-1:0] can_issue;
 
     genvar gw, gl;
-    generate
-        for (gw = 0; gw < WARPS; gw = gw + 1) begin : wstate
-            assign running[gw] = start[gw] && !done[gw];
-            assign fetch_target[gw] = inflight[gw] ? pc[gw] + 8'd1 : pc[gw];
-            assign can_issue[gw] = running[gw] && !inflight[gw] && ibuf_valid[gw] && (ibuf_pc[gw] == pc[gw]);
-        end
-    endgenerate
 
     // ------------------------------------------------------------------
     // ISSUE: round-robin over warps that can issue
@@ -126,6 +127,16 @@ module core_pipe #(
     wire [1:0] lsu_state [NL-1:0];
     wire [7:0] lsu_out [NL-1:0];
     wire [WARPS-1:0] mem_complete;
+
+    generate
+        for (gw = 0; gw < WARPS; gw = gw + 1) begin : wstate
+            assign running[gw] = start[gw] && !done[gw];
+            assign fetch_target[gw] = inflight[gw] ? pc[gw] + 8'd1 : pc[gw];
+            assign can_issue[gw] = running[gw] && !inflight[gw] && ibuf_valid[gw] && (ibuf_pc[gw] == pc[gw]);
+            assign next_target[gw] = (s3_valid && s3_w == gw) ? s3_next_pc :
+                                     mem_complete[gw] ? pc[gw] + 8'd1 : fetch_target[gw];
+        end
+    endgenerate
 
     // ------------------------------------------------------------------
     // LSUs (reuse lsu.sv; drive its core_state with REQUEST / UPDATE pulses)
@@ -235,6 +246,132 @@ module core_pipe #(
         end
     end
 
+    // ------------------------------------------------------------------
+    // Shared instruction cache (ICACHE = 1)
+    // ------------------------------------------------------------------
+    localparam IB = $clog2(ICACHE_LINES);
+    localparam TB = 8 - IB;
+
+    wire [WARPS-1:0] ic_want;
+    reg  ic_req;
+    reg  [WB-1:0] ic_w;
+    reg  [WB-1:0] ic_last;
+    reg  [WARPS-1:0] ic_release;
+    reg  [WARPS-1:0] ic_deliver;
+    reg  [15:0] ic_word;
+    reg  [7:0]  ic_word_pc;
+
+    generate
+        for (gw = 0; gw < WARPS; gw = gw + 1) begin : icw
+            assign ic_want[gw] = running[gw] && !retiring[gw] && !ibuf_valid[gw] && !fetching[gw];
+        end
+    endgenerate
+
+    // one lookup per cycle, round-robin between warps that need a word
+    always @(*) begin
+        ic_req = 1'b0;
+        ic_w = ic_last;
+        for (int k = 1; k <= WARPS; k = k + 1) begin
+            automatic int w = (ic_last + k) % WARPS;
+            if (ICACHE && ic_want[w] && !ic_req) begin
+                ic_req = 1'b1;
+                ic_w = w[WB-1:0];
+            end
+        end
+    end
+    wire [7:0] ic_pc = fetch_target[ic_w];
+
+    // storage: {tag, instruction} per line, read one cycle after the request
+    reg [TB+15:0] ic_mem [0:ICACHE_LINES-1];
+    reg [ICACHE_LINES-1:0] ic_valid;
+    reg [TB+15:0] ic_rdata;
+    reg ic_rvalid;
+
+    // lookup stage
+    reg lk_valid;
+    reg [WB-1:0] lk_w;
+    reg [7:0] lk_pc;
+    wire lk_hit = lk_valid && ic_rvalid && (ic_rdata[TB+15:16] == lk_pc[7:IB]);
+
+    // refill (one miss at a time)
+    reg miss_busy;
+    reg [WB-1:0] miss_w;
+    reg [7:0] miss_pc;
+    reg miss_valid;
+    wire fill_done = miss_busy && program_mem_read_ready[0];
+
+    always @(posedge clk) begin
+        if (ic_req) ic_rdata <= ic_mem[ic_pc[IB-1:0]];
+        if (fill_done) ic_mem[miss_pc[IB-1:0]] <= {miss_pc[7:IB], program_mem_read_data[0]};
+    end
+
+    always @(*) begin
+        ic_release = {WARPS{1'b0}};
+        ic_deliver = {WARPS{1'b0}};
+        ic_word = ic_rdata[15:0];
+        ic_word_pc = lk_pc;
+        if (lk_valid) begin
+            // a hit ends the lookup; a miss either starts the refill or retries later
+            if (lk_hit) begin
+                ic_release[lk_w] = 1'b1;
+                ic_deliver[lk_w] = (lk_pc == next_target[lk_w]);
+            end else if (miss_busy || program_mem_read_ready[0]) begin
+                ic_release[lk_w] = 1'b1;
+            end
+        end
+        if (fill_done) begin
+            ic_release[miss_w] = 1'b1;
+            ic_deliver[miss_w] = (miss_pc == next_target[miss_w]);
+            ic_word = program_mem_read_data[0];
+            ic_word_pc = miss_pc;
+        end
+    end
+
+    always @(posedge clk) begin
+        if (reset || !ICACHE) begin
+            ic_last <= WARPS - 1;
+            ic_valid <= {ICACHE_LINES{1'b0}};
+            ic_rvalid <= 1'b0;
+            lk_valid <= 1'b0;
+            miss_busy <= 1'b0;
+            miss_valid <= 1'b0;
+            miss_w <= 0;
+            miss_pc <= 8'd0;
+        end else begin
+            lk_valid <= ic_req;
+            if (ic_req) begin
+                ic_last <= ic_w;
+                lk_w <= ic_w;
+                lk_pc <= ic_pc;
+                ic_rvalid <= ic_valid[ic_pc[IB-1:0]];
+            end
+            if (lk_valid && !lk_hit && !miss_busy && !program_mem_read_ready[0]) begin
+                miss_busy <= 1'b1;
+                miss_valid <= 1'b1;
+                miss_w <= lk_w;
+                miss_pc <= lk_pc;
+            end
+            if (fill_done) begin
+                miss_busy <= 1'b0;
+                miss_valid <= 1'b0;
+                ic_valid[miss_pc[IB-1:0]] <= 1'b1;
+            end
+        end
+    end
+
+    // program ports: per-warp fetchers, or the refill unit on port 0
+    generate
+        for (gw = 0; gw < WARPS; gw = gw + 1) begin : pports
+            if (ICACHE) begin : ic
+                assign program_mem_read_valid[gw] = (gw == 0) ? miss_valid : 1'b0;
+                assign program_mem_read_address[gw] = (gw == 0) ? miss_pc : 8'd0;
+            end else begin : pf
+                assign program_mem_read_valid[gw] = pf_valid[gw];
+                assign program_mem_read_address[gw] = pf_addr[gw];
+            end
+        end
+    endgenerate
+
     // Per-warp state, fetch, memory ops and write-back
     generate
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wseq
@@ -250,8 +387,8 @@ module core_pipe #(
                     ibuf_pc[gw] <= 8'd0;
                     fetching[gw] <= 1'b0;
                     fetch_pc[gw] <= 8'd0;
-                    program_mem_read_valid[gw] <= 1'b0;
-                    program_mem_read_address[gw] <= 0;
+                    pf_valid[gw] <= 1'b0;
+                    pf_addr[gw] <= 8'd0;
                     mem_busy[gw] <= 1'b0;
                     mem_rd_en[gw] <= 1'b0;
                     mem_wr_en[gw] <= 1'b0;
@@ -259,30 +396,35 @@ module core_pipe #(
                     mem_release[gw] <= 1'b0;
                     mem_rd[gw] <= 4'd0;
                 end else begin
-                    // PC this warp will want after this cycle's write-backs
-                    automatic reg [7:0] next_target;
-                    if (s3_valid && s3_w == gw) next_target = s3_next_pc;
-                    else if (mem_complete[gw]) next_target = pc[gw] + 8'd1;
-                    else next_target = fetch_target[gw];
-
                     // drop a buffered word that no longer matches the PC
                     if (ibuf_valid[gw] && !inflight[gw] && ibuf_pc[gw] != pc[gw]) ibuf_valid[gw] <= 1'b0;
 
-                    // ---- fetcher
-                    if (!fetching[gw]) begin
-                        if (running[gw] && !retiring[gw] && !ibuf_valid[gw] && !program_mem_read_ready[gw]) begin
-                            fetching[gw] <= 1'b1;
-                            fetch_pc[gw] <= fetch_target[gw];
-                            program_mem_read_valid[gw] <= 1'b1;
-                            program_mem_read_address[gw] <= fetch_target[gw];
+                    // ---- fetcher (one per warp, used when ICACHE = 0)
+                    if (!ICACHE) begin
+                        if (!fetching[gw]) begin
+                            if (running[gw] && !retiring[gw] && !ibuf_valid[gw] && !program_mem_read_ready[gw]) begin
+                                fetching[gw] <= 1'b1;
+                                fetch_pc[gw] <= fetch_target[gw];
+                                pf_valid[gw] <= 1'b1;
+                                pf_addr[gw] <= fetch_target[gw];
+                            end
+                        end else if (program_mem_read_ready[gw]) begin
+                            fetching[gw] <= 1'b0;
+                            pf_valid[gw] <= 1'b0;
+                            // keep the word only if it is still the one we need
+                            if (fetch_pc[gw] == next_target[gw]) begin
+                                ibuf[gw] <= program_mem_read_data[gw];
+                                ibuf_pc[gw] <= fetch_pc[gw];
+                                ibuf_valid[gw] <= 1'b1;
+                            end
                         end
-                    end else if (program_mem_read_ready[gw]) begin
-                        fetching[gw] <= 1'b0;
-                        program_mem_read_valid[gw] <= 1'b0;
-                        // keep the word only if it is still the one we need
-                        if (fetch_pc[gw] == next_target) begin
-                            ibuf[gw] <= program_mem_read_data[gw];
-                            ibuf_pc[gw] <= fetch_pc[gw];
+                    end else begin
+                        // ---- instruction cache side (ICACHE = 1)
+                        if (ic_req && ic_w == gw) fetching[gw] <= 1'b1;
+                        if (ic_release[gw]) fetching[gw] <= 1'b0;
+                        if (ic_deliver[gw]) begin
+                            ibuf[gw] <= ic_word;
+                            ibuf_pc[gw] <= ic_word_pc;
                             ibuf_valid[gw] <= 1'b1;
                         end
                     end

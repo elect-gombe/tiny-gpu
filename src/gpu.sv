@@ -17,7 +17,8 @@ module gpu #(
     parameter NUM_CORES = 2,                 // Number of cores to include in this GPU
     parameter THREADS_PER_BLOCK = 4,         // Number of threads to handle per block (determines the compute resources of each core)
     parameter WARPS_PER_CORE = 1,            // Blocks (warps) each core holds at once; they share the core's ALUs
-    parameter PIPELINE = 0                   // 1: use the 4-stage barrel pipeline core (core_pipe.sv)
+    parameter PIPELINE = 0,                  // 1: use the 4-stage barrel pipeline core (core_pipe.sv)
+    parameter ICACHE = 0                     // 1 (with PIPELINE): shared instruction cache per core
 ) (
     input wire clk,
     input wire reset,
@@ -212,6 +213,7 @@ module gpu #(
 
             if (PIPELINE) begin : pipe
                 core_pipe #(
+                    .ICACHE(ICACHE),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
                     .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
                     .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
