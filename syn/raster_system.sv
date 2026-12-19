@@ -45,20 +45,21 @@ module raster_system #(
     reg running, fetched;
     reg reg_we; reg [4:0] reg_addr; reg [31:0] reg_wdata;
     wire scan_busy, busy;
+    // pc points at the next word; a register write takes one cycle, so the triangle
+    // registers stream in at one word a cycle (into the raster unit's shadow set)
     always @(posedge clk) begin
         reg_we <= 1'b0;
-        cw <= cmd[pc];
         if (btn_reset) begin
             running <= 1'b0; pc <= 8'd0; fetched <= 1'b0;
         end else if (!running) begin
             if (btn_start) begin running <= 1'b1; pc <= 8'd0; fetched <= 1'b0; end
         end else if (!fetched) begin
-            fetched <= 1'b1;                       // cw is valid next cycle
+            fetched <= 1'b1; cw <= cmd[pc]; pc <= pc + 8'd1;
         end else begin
             case (cw[39:38])
-                2'd0: begin reg_we <= 1'b1; reg_addr <= cw[36:32]; reg_wdata <= cw[31:0]; pc <= pc + 8'd1; fetched <= 1'b0; end
-                2'd1: if (!scan_busy && !reg_we) begin pc <= pc + 8'd1; fetched <= 1'b0; end
-                2'd2: if (!busy && !reg_we) begin pc <= pc + 8'd1; fetched <= 1'b0; end
+                2'd0: begin reg_we <= 1'b1; reg_addr <= cw[36:32]; reg_wdata <= cw[31:0]; cw <= cmd[pc]; pc <= pc + 8'd1; end
+                2'd1: if (!scan_busy && !reg_we) begin cw <= cmd[pc]; pc <= pc + 8'd1; end
+                2'd2: if (!busy && !reg_we) begin cw <= cmd[pc]; pc <= pc + 8'd1; end
                 default: running <= 1'b0;
             endcase
         end

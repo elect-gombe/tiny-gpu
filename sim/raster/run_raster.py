@@ -260,7 +260,27 @@ def scene_basic():
     return tris
 
 
-SCENES = {"scene": scene_basic}
+def scene_many():
+    """NTRI small triangles (seeded), each about SIZE pixels across, at random places and
+    depths, for measuring the cost per triangle"""
+    import random
+    rnd = random.Random(int(os.environ.get("SEED", "1")))
+    n = int(os.environ.get("NTRI", "400")); s = float(os.environ.get("SIZE", "4"))
+    tris = []
+    for _ in range(n):
+        cx = rnd.uniform(s, W - s); cy = rnd.uniform(s, H - s); z = rnd.uniform(0.05, 0.95)
+        tu = rnd.choice((0, 32)); tv = rnd.choice((0, 32))
+        pts = []
+        for k in range(3):
+            import math
+            a = rnd.uniform(0, 2 * math.pi)
+            r = s * rnd.uniform(0.4, 0.75)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a), z, tu + rnd.uniform(0.5, 31.5), tv + rnd.uniform(0.5, 31.5)))
+        tris.append(tuple(pts))
+    return tris
+
+
+SCENES = {"scene": scene_basic, "many": scene_many}
 
 
 def main():
@@ -314,7 +334,7 @@ def main():
                     f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")
-    subprocess.run(["iverilog", "-g2005", "-o", simbin, os.path.join(HERE, "tb_raster.v"), net], check=True)
+    subprocess.run(["iverilog", "-g2005", "-P", f"tb.WR1={env.get('WR1', '1')}", "-o", simbin, os.path.join(HERE, "tb_raster.v"), net], check=True)
     r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
     lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT"))]
     print("\n".join(lines))
@@ -323,6 +343,8 @@ def main():
     ref = model([s[1] for s in sets], tex, shader, clear)
     bad = sum(1 for a, b in zip(got, ref) if a != b)
     drawn = sum(1 for a in got if a != clear)
+    boxq = sum(((t[1]['box'][1] - t[1]['box'][0]) // 2 + 1) * ((t[1]['box'][3] - t[1]['box'][2]) // 2 + 1) for t in sets)
+    print(f"STATS box_quads={boxq}")
     print(f"CHECK triangles={len(sets)} pixels={len(got)} drawn={drawn} mismatches={bad}")
 
     try:
