@@ -24,7 +24,11 @@
 //     2 EMIT rs, rt      colour rs and depth rt of each lane go to the ROP (Z test, framebuffer)
 //                        the cycle after EXEC; the ROP takes a quad per cycle, so EMIT finishes
 //                        in WB like an ALU instruction (no EMIT issues while emit_ok is low)
-//   LOGIC = 1 adds 3 AND, 4 OR, 5 SHL rd, rs, rt (by rt[3:0]), 6 SHR (logical).
+//   LOGIC = 1 adds 3 AND, 4 OR, 5 SHL rd, rs, rt (by rt[3:0]), 6 SHR (logical),
+//   7 CSCALE rd, rs, rt: each RGB565 channel of rs times rt[5:0] / 32 (rt = 0..32),
+//   8 MULHU rd, rs, rt: high half of the unsigned product rs * rt.
+//   EMIT with ins[12] set (EMIT.R) also ends the warp, like a RET after it. RET and EMIT.R
+//   mark the warp done as they issue.
 //   Fragment warps get their inputs written into their registers before they start
 //   (preload port; the raster unit writes R1 x, R2 y, R3 z, R4 u, R5 v).
 //
@@ -62,6 +66,9 @@ module core_pipe_wide #(
     parameter FP32 = 1,            // FP32-18 (register pairs) as well as FP16
     parameter RASTER = 0,          // 1: TEX / EMIT instructions and register preload for fragment warps
     parameter LOGIC = 0,           // 1: AND / OR / SHL / SHR (opcode 0 group)
+    parameter RCP = 1,             // 1: FRCP (FCVT sub 3) in the FP unit
+    parameter SHLSU = 0,           // 1: T LSUs shared by the warps (one memory op at a time, on ports 0..T-1)
+    parameter MSHIFT = 1,          // 1: SHL / SHR go through the lane's multiplier (no barrel shifters)
     parameter TEX_AB = 12          // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
 ) (
     input wire clk,
@@ -99,6 +106,8 @@ module core_pipe_wide #(
     output reg [TEX_AB-1:0] tex_raddr_b,                   // data one cycle later
     input wire [DATA_MEM_DATA_BITS-1:0] tex_rdata_a,
     input wire [DATA_MEM_DATA_BITS-1:0] tex_rdata_b,
+    output wire emit_pre,                                  // an EMIT is in EXEC (its warp: emit_pre_w)
+    output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_pre_w,
     output reg emit_valid,                                 // one-cycle EMIT to the ROP
     output reg [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_w,
     output reg [DATA_MEM_DATA_BITS-1:0] emit_color [THREADS_PER_BLOCK-1:0],
@@ -121,7 +130,12 @@ module core_pipe_wide #(
     function automatic is_fp(input [IW-1:0] ins);
         is_fp = HAS_FP && (ins[31:28] >= OP_FADD) && (ins[31:28] <= OP_FCVT);
     endfunction
-    localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6;
+    localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6,
+               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8;
+    // the warp is finished once this issues: RET, or EMIT with ins[12] set (EMIT.R)
+    function automatic is_last(input [IW-1:0] ins);
+        is_last = (ins[31:28] == OP_RET) || (RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT) && ins[12]);
+    endfunction
     function automatic is_tex(input [IW-1:0] ins);
         is_tex = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_TEX);
     endfunction
@@ -129,7 +143,7 @@ module core_pipe_wide #(
         is_emit = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT);
     endfunction
     function automatic is_logic(input [IW-1:0] ins);
-        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_SHR);
+        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_MULHU);
     endfunction
 
     // ------------------------------------------------------------------
@@ -170,6 +184,10 @@ module core_pipe_wide #(
     wire fp_recent = (FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0]);
 
     reg tex_pending;                   // a TEX issued in the last cycle (TEX issues every 2 cycles at most)
+    reg mem_claim;                     // SHLSU: a memory op is between issue and completion
+    function automatic is_mem(input [IW-1:0] ins);
+        is_mem = (ins[31:28] == OP_LDR) || (ins[31:28] == OP_STR);
+    endfunction
 
     reg [WB-1:0] last_issue;
     reg issue_fire;
@@ -180,7 +198,8 @@ module core_pipe_wide #(
         for (int k = 1; k <= WARPS; k = k + 1) begin
             automatic int w = (last_issue + k) % WARPS;
             if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) &&
-                !(is_tex(ibuf[w]) && tex_pending) && !(is_emit(ibuf[w]) && !emit_ok)) begin
+                !(is_tex(ibuf[w]) && tex_pending) && !(is_emit(ibuf[w]) && !emit_ok) &&
+                !(SHLSU && is_mem(ibuf[w]) && mem_claim)) begin
                 issue_fire = 1'b1;
                 issue_w = w[WB-1:0];
             end
@@ -199,7 +218,7 @@ module core_pipe_wide #(
     reg [7:0] s3_next_pc;
 
     // Memory-op state per warp (LSU side)
-    reg [WARPS-1:0] mem_busy;          // waiting for LSUs
+    (* keep *) reg [WARPS-1:0] mem_busy;   // waiting for LSUs (kept: testbenches count stalls with it)
     reg [WARPS-1:0] mem_rd_en, mem_wr_en;
     reg [WARPS-1:0] mem_kick;          // one-cycle "REQUEST" pulse to the LSUs
     reg [WARPS-1:0] mem_release;       // one-cycle "UPDATE" pulse to return LSUs to IDLE
@@ -221,9 +240,72 @@ module core_pipe_wide #(
     endgenerate
 
     // ------------------------------------------------------------------
-    // LSUs (reuse lsu.sv; drive its core_state with REQUEST / UPDATE pulses)
+    // LSUs
     // ------------------------------------------------------------------
-    generate
+    generate if (SHLSU) begin : shlsu
+        // T LSUs for the whole core, like the FP unit: the warp whose LDR / STR is in EXEC
+        // takes them (issue lets one memory op at a time past ISSUE) and waits. Lane l drives
+        // data port l straight from its registers; the other ports stay idle.
+        reg mu_busy;
+        reg [WB-1:0] mu_w;
+        reg [T-1:0] mu_en, mu_done, mu_rv, mu_wv;
+        reg [DATA_MEM_ADDR_BITS-1:0] mu_addr [T-1:0];
+        reg [D-1:0] mu_wd [T-1:0];
+        reg [D-1:0] mu_out [T-1:0];
+        wire mu_fin = mu_busy && (&(mu_done | ~mu_en));
+        always @(posedge clk) begin
+            if (reset) begin
+                mu_busy <= 1'b0; mu_rv <= '0; mu_wv <= '0; mu_done <= '0; mem_claim <= 1'b0;
+            end else begin
+                if (issue_fire && is_mem(ibuf[issue_w])) mem_claim <= 1'b1;
+                if (mu_fin) begin mu_busy <= 1'b0; mem_claim <= 1'b0; end
+                if (s2_valid && is_mem(s2_ins)) begin
+                    mu_busy <= 1'b1;
+                    mu_w <= s2_w;
+                    mu_done <= '0;
+                    for (int l = 0; l < T; l = l + 1) begin
+                        mu_en[l] <= l < thread_count[s2_w];
+                        mu_rv[l] <= (l < thread_count[s2_w]) && (s2_ins[31:28] == OP_LDR);
+                        mu_wv[l] <= (l < thread_count[s2_w]) && (s2_ins[31:28] == OP_STR);
+                        mu_addr[l] <= s2_rs[l][DATA_MEM_ADDR_BITS-1:0];
+                        mu_wd[l] <= s2_rt[l];
+                    end
+                end else begin
+                    for (int l = 0; l < T; l = l + 1) begin
+                        if (mu_rv[l] && data_mem_read_ready[l]) begin
+                            mu_rv[l] <= 1'b0; mu_done[l] <= 1'b1; mu_out[l] <= data_mem_read_data[l];
+                        end
+                        if (mu_wv[l] && data_mem_write_ready[l]) begin
+                            mu_wv[l] <= 1'b0; mu_done[l] <= 1'b1;
+                        end
+                    end
+                end
+            end
+        end
+        for (gw = 0; gw < WARPS; gw = gw + 1) begin : wdone
+            assign mem_complete[gw] = mu_fin && (mu_w == gw);
+            for (gl = 0; gl < T; gl = gl + 1) begin : lane
+                assign lsu_out[gw * T + gl] = mu_out[gl];
+            end
+        end
+        for (gl = 0; gl < NL; gl = gl + 1) begin : port
+            if (gl < T) begin : used
+                assign data_mem_read_valid[gl] = mu_rv[gl];
+                assign data_mem_read_address[gl] = mu_addr[gl];
+                assign data_mem_write_valid[gl] = mu_wv[gl];
+                assign data_mem_write_address[gl] = mu_addr[gl];
+                assign data_mem_write_data[gl] = mu_wd[gl];
+            end else begin : idle
+                assign data_mem_read_valid[gl] = 1'b0;
+                assign data_mem_read_address[gl] = '0;
+                assign data_mem_write_valid[gl] = 1'b0;
+                assign data_mem_write_address[gl] = '0;
+                assign data_mem_write_data[gl] = '0;
+            end
+        end
+    end else begin : perlsu
+        // one LSU per thread per warp (lsu.sv; core_state carries REQUEST / UPDATE pulses)
+        always @(posedge clk) mem_claim <= 1'b0;
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wlsu
             wire [T-1:0] lane_done;
             assign mem_complete[gw] = mem_busy[gw] && !mem_kick[gw] && (&lane_done);
@@ -253,7 +335,7 @@ module core_pipe_wide #(
                 );
             end
         end
-    endgenerate
+    end endgenerate
 
     // ------------------------------------------------------------------
     // READ stage helpers: R29..R31 are ids, the rest come from the LUT RAMs
@@ -268,6 +350,28 @@ module core_pipe_wide #(
     // EXEC stage: lane ALUs (same arithmetic as alu.sv)
     // ------------------------------------------------------------------
     wire [3:0] s2_op = s2_ins[31:28];
+    // CSCALE: each RGB565 channel of c times f / 32 (f = 0..32). Red and blue share one
+    // multiply ({r, 7'b0, b} * f keeps them apart), green has its own.
+    function automatic [15:0] cscale(input [15:0] c, input [5:0] f);
+        reg [22:0] rb;
+        reg [11:0] g;
+        rb = {c[15:11], 7'b0, c[4:0]} * f;
+        g = c[10:5] * f;
+        cscale = {rb[21:17], g[10:5], rb[9:5]};
+    endfunction
+    // One multiplier per lane serves MUL (low half), MULHU (high half) and, with MSHIFT, the
+    // shifts: rs << n = low half of rs * 2^n, rs >> n = high half of rs * 2^(16 - n).
+    wire op_shl = LOGIC && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_SHL);
+    wire op_shr = LOGIC && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_SHR);
+    reg [D:0] mb [T-1:0];
+    reg [2*D:0] prod [T-1:0];
+    always @(*) begin
+        for (int l = 0; l < T; l = l + 1) begin
+            mb[l] = (MSHIFT && op_shl) ? ((D+1)'(1) << s2_rt[l][3:0]) :
+                    (MSHIFT && op_shr) ? ((D+1)'(1) << (5'd16 - {1'b0, s2_rt[l][3:0]})) : {1'b0, s2_rt[l]};
+            prod[l] = s2_rs[l] * mb[l];
+        end
+    end
     reg [D-1:0] alu [T-1:0];
     always @(*) begin
         for (int l = 0; l < T; l = l + 1) begin
@@ -275,14 +379,16 @@ module core_pipe_wide #(
                 OP_CMP:   alu[l] = {{(D-3){1'b0}}, (s2_rs[l] - s2_rt[l] > 0), (s2_rs[l] - s2_rt[l] == 0), (s2_rs[l] - s2_rt[l] < 0)};
                 OP_ADD:   alu[l] = s2_rs[l] + s2_rt[l];
                 OP_SUB:   alu[l] = s2_rs[l] - s2_rt[l];
-                OP_MUL:   alu[l] = s2_rs[l] * s2_rt[l];
+                OP_MUL:   alu[l] = prod[l][D-1:0];
                 OP_DIV:   alu[l] = HAS_DIV ? s2_rs[l] / s2_rt[l] : {D{1'b0}};
                 OP_CONST: alu[l] = s2_ins[15:0];
                 OP_NOP:   case (s2_ins[11:8])
                               SUB_AND: alu[l] = LOGIC ? (s2_rs[l] & s2_rt[l]) : {D{1'b0}};
                               SUB_OR:  alu[l] = LOGIC ? (s2_rs[l] | s2_rt[l]) : {D{1'b0}};
-                              SUB_SHL: alu[l] = LOGIC ? (s2_rs[l] << s2_rt[l][3:0]) : {D{1'b0}};
-                              SUB_SHR: alu[l] = LOGIC ? (s2_rs[l] >> s2_rt[l][3:0]) : {D{1'b0}};
+                              SUB_SHL: alu[l] = !LOGIC ? {D{1'b0}} : MSHIFT ? prod[l][D-1:0] : (s2_rs[l] << s2_rt[l][3:0]);
+                              SUB_SHR: alu[l] = !LOGIC ? {D{1'b0}} : MSHIFT ? prod[l][2*D-1:D] : (s2_rs[l] >> s2_rt[l][3:0]);
+                              SUB_CSCALE: alu[l] = LOGIC ? cscale(s2_rs[l], s2_rt[l][5:0]) : {D{1'b0}};
+                              SUB_MULHU: alu[l] = LOGIC ? prod[l][2*D-1:D] : {D{1'b0}};
                               default: alu[l] = {D{1'b0}};
                           endcase
                 default:  alu[l] = {D{1'b0}};
@@ -331,7 +437,7 @@ module core_pipe_wide #(
             end
 
             // ---- EXEC -> WB (memory ops go to the LSUs instead)
-            s3_valid <= s2_valid && !s2_is_mem && !s2_is_fp && !s2_is_tex;
+            s3_valid <= s2_valid && !s2_is_mem && !s2_is_fp && !s2_is_tex && !is_last(s2_ins);
             s3_w <= s2_w;
             s3_rd <= s2_ins[27:23];
             s3_we <= (s2_op == OP_ADD) || (s2_op == OP_SUB) || (s2_op == OP_MUL) ||
@@ -363,10 +469,10 @@ module core_pipe_wide #(
                 assign b[gl] = src32 ? {s2_rt_hi[gl], s2_rt[gl]} : {16'd0, s2_rt[gl]};
             end
             wire unused_busy;
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP)) fp_exec_instance (
                 .clk(clk), .reset(reset),
-                .start(s2_valid && s2_is_fp), .w(s2_w), .op(s2_op), .fmt(s2_f32),
-                .sub(s2_ins[11:10]), .rd(s2_ins[27:23]), .rs(a), .rt(b), .busy(unused_busy),
+                .start_p(s2_valid && s2_is_fp), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
+                .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
                 .done(fp_done), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
                 .done_wide(fp_done_wide), .res(fp_res), .done_nzp(fp_done_nzp));
         end else begin : nofpu
@@ -385,38 +491,39 @@ module core_pipe_wide #(
     // ------------------------------------------------------------------
     // Texture unit and EMIT (RASTER = 1)
     // ------------------------------------------------------------------
-    // TEX: the texture memory has two read ports. EXEC latches the lanes' (u, v); lanes 0, 1
-    // are addressed in the next cycle (t1), lanes 2, 3 in the one after (t2); their texels
-    // arrive a cycle later, and all four are written back together (tex_done). A new TEX can
-    // enter every 2 cycles, so the unit is pipelined across warps.
+    // TEX: the texture memory has two read ports. In EXEC lanes 0, 1 are addressed straight
+    // from the operands; lanes 2, 3 in the next cycle (t2). Lanes 0, 1 come back in t2 and are
+    // kept (t3_res); lanes 2, 3 come back a cycle later, when all four are written back
+    // (tex_done, straight from the memory output). A new TEX can enter every 2 cycles.
     localparam TH = TEX_AB / 2;
-    reg t1_valid, t2_valid, t3_valid;
-    reg [WB-1:0] t1_w, t2_w, t3_w;
-    reg [4:0] t1_rd, t2_rd, t3_rd;
-    reg [TEX_AB-1:0] t1_addr [T-1:0];
+    reg t2_valid;
+    reg [WB-1:0] t2_w;
+    reg [4:0] t2_rd;
     reg [TEX_AB-1:0] t2_addr [1:0];
     reg [D-1:0] t3_res [1:0];
-    reg tex_done;                          // write-back pulse
+    reg tex_done;                          // write-back this cycle
     reg [WB-1:0] tex_w;
     reg [4:0] tex_rd;
-    reg [D-1:0] tex_res [T-1:0];
+    wire [D-1:0] tex_res [T-1:0];
+    assign tex_res[0] = t3_res[0];
+    assign tex_res[1] = t3_res[1];
+    assign tex_res[2] = tex_rdata_a;
+    assign tex_res[3] = tex_rdata_b;
+    wire tex_now = s2_valid && s2_is_tex;
+    assign emit_pre = s2_valid && s2_is_emit;
+    assign emit_pre_w = s2_w;
     always @(posedge clk) begin
         if (reset || !RASTER) begin
-            t1_valid <= 1'b0; t2_valid <= 1'b0; t3_valid <= 1'b0; tex_done <= 1'b0;
+            t2_valid <= 1'b0; tex_done <= 1'b0;
             tex_pending <= 1'b0; emit_valid <= 1'b0;
         end else begin
-            t1_valid <= s2_valid && s2_is_tex;
-            t1_w <= s2_w;
-            t1_rd <= s2_ins[27:23];
-            for (int l = 0; l < T; l = l + 1)
-                t1_addr[l] <= {s2_rt[l][8+TH-1:8], s2_rs[l][8+TH-1:8]};
-            t2_valid <= t1_valid; t2_w <= t1_w; t2_rd <= t1_rd;
-            t2_addr[0] <= t1_addr[2]; t2_addr[1] <= t1_addr[3];
-            t3_valid <= t2_valid; t3_w <= t2_w; t3_rd <= t2_rd;
+            t2_valid <= tex_now;
+            t2_w <= s2_w;
+            t2_rd <= s2_ins[27:23];
+            t2_addr[0] <= {s2_rt[2][8+TH-1:8], s2_rs[2][8+TH-1:8]};
+            t2_addr[1] <= {s2_rt[3][8+TH-1:8], s2_rs[3][8+TH-1:8]};
             t3_res[0] <= tex_rdata_a; t3_res[1] <= tex_rdata_b;      // lanes 0, 1
-            tex_done <= t3_valid; tex_w <= t3_w; tex_rd <= t3_rd;
-            tex_res[0] <= t3_res[0]; tex_res[1] <= t3_res[1];
-            tex_res[2] <= tex_rdata_a; tex_res[3] <= tex_rdata_b;    // lanes 2, 3
+            tex_done <= t2_valid; tex_w <= t2_w; tex_rd <= t2_rd;
 
             // a TEX does not issue in the cycle after another one
             tex_pending <= issue_fire && is_tex(ibuf[issue_w]);
@@ -431,8 +538,8 @@ module core_pipe_wide #(
         end
     end
     always @(*) begin
-        tex_raddr_a = t1_valid ? t1_addr[0] : t2_addr[0];
-        tex_raddr_b = t1_valid ? t1_addr[1] : t2_addr[1];
+        tex_raddr_a = tex_now ? {s2_rt[0][8+TH-1:8], s2_rs[0][8+TH-1:8]} : t2_addr[0];
+        tex_raddr_b = tex_now ? {s2_rt[1][8+TH-1:8], s2_rs[1][8+TH-1:8]} : t2_addr[1];
     end
 
     // ------------------------------------------------------------------
@@ -655,10 +762,16 @@ module core_pipe_wide #(
                     end
 
                     // ---- issue
+                    // RET / EMIT.R finish the warp as they issue: nothing after them needs it,
+                    // and they don't write back (EMIT.R still reaches the ROP from EXEC)
                     if (issue_fire && issue_w == gw) begin
-                        inflight[gw] <= 1'b1;
                         ibuf_valid[gw] <= 1'b0;
-                        if (ibuf[gw][31:28] == OP_RET) retiring[gw] <= 1'b1;
+                        if (is_last(ibuf[gw])) begin
+                            retiring[gw] <= 1'b1;
+                            done[gw] <= 1'b1;
+                        end else begin
+                            inflight[gw] <= 1'b1;
+                        end
                     end
 
                     // ---- EXEC hands a memory op to the LSUs

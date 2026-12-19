@@ -25,11 +25,13 @@ module gpu #(
     parameter HAS_DIV = 1,                   // with WIDE: 0 drops the single-cycle integer divider
     parameter RASTER = 0,                    // with WIDE, ICACHE, NUM_CORES = 1: raster unit (raster.sv), TEX / EMIT
     parameter LOGIC = 0,                     // with WIDE: AND / OR / SHL / SHR
+    parameter RCP = 1,                       // with FP_LANES: FRCP
     parameter ICACHE_LINES = 64,             // instruction cache lines (one instruction each)
     parameter FB_W = 128,                    // with RASTER: colour / Z buffer size
     parameter FB_H = 96,
     parameter TEX_INIT = "",                 // with RASTER: optional texture init file
-    parameter DATA_MEM_BANKED = 0            // 1: LSU j uses data channel j % channels (controller_banked.sv)
+    parameter DATA_MEM_BANKED = 0,           // 1: LSU j uses data channel j % channels (controller_banked.sv)
+    parameter SHARED_LSU = 1                 // with WIDE + PIPELINE: THREADS_PER_BLOCK LSUs per core, shared by its warps
 ) (
     input wire clk,
     input wire reset,
@@ -82,6 +84,10 @@ module gpu #(
 
     // LSU <> Data Memory Controller Channels
     localparam NUM_LSUS = NUM_SLOTS * THREADS_PER_BLOCK;
+    // shared LSUs on one core with one channel per lane: lane l drives channel l directly,
+    // with no controller and no register stage in between
+    localparam SHL = SHARED_LSU && WIDE && PIPELINE;
+    localparam DIRECT = SHL && (NUM_CORES == 1) && (DATA_MEM_NUM_CHANNELS == THREADS_PER_BLOCK);
     reg [NUM_LSUS-1:0] lsu_read_valid;
     reg [DATA_MEM_ADDR_BITS-1:0] lsu_read_address [NUM_LSUS-1:0];
     reg [NUM_LSUS-1:0] lsu_read_ready;
@@ -109,7 +115,9 @@ module gpu #(
     );
 
     // Data Memory Controller
-    generate if (DATA_MEM_BANKED) begin : dbank
+    generate if (DIRECT) begin : ddirect
+        // driven from cores[0] below
+    end else if (DATA_MEM_BANKED) begin : dbank
         controller_banked #(
             .ADDR_BITS(DATA_MEM_ADDR_BITS),
             .DATA_BITS(DATA_MEM_DATA_BITS),
@@ -169,7 +177,22 @@ module gpu #(
 
     end endgenerate
 
-    // Program Memory Controller
+    // Program Memory Controller. With the shared instruction cache on one core only its refill
+    // (fetcher port 0) reads program memory, so that port goes straight to channel 0.
+    localparam PDIRECT = ICACHE && WIDE && PIPELINE && (NUM_CORES == 1) && (PROGRAM_MEM_NUM_CHANNELS == 1);
+    generate if (PDIRECT) begin : pdirect
+        assign program_mem_read_valid[0] = fetcher_read_valid[0];
+        assign program_mem_read_address[0] = fetcher_read_address[0];
+        for (genvar f = 0; f < NUM_FETCHERS; f = f + 1) begin : fr
+            if (f == 0) begin : p0
+                assign fetcher_read_ready[f] = program_mem_read_ready[0];
+                assign fetcher_read_data[f] = program_mem_read_data[0];
+            end else begin : pn
+                assign fetcher_read_ready[f] = 1'b0;
+                assign fetcher_read_data[f] = '0;
+            end
+        end
+    end else begin : pctrl
     controller #(
         .ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
         .DATA_BITS(PROGRAM_MEM_DATA_BITS),
@@ -190,6 +213,7 @@ module gpu #(
         .mem_read_ready(program_mem_read_ready),
         .mem_read_data(program_mem_read_data)
     );
+    end endgenerate
 
     // Dispatcher
     dispatch #(
@@ -248,7 +272,8 @@ module gpu #(
             wire r_pl_wide;
             wire [TAB-1:0] r_tex_addr_a, r_tex_addr_b;
             wire [DATA_MEM_DATA_BITS-1:0] r_tex_data_a, r_tex_data_b;
-            wire r_emit_valid, r_emit_ok;
+            wire r_emit_valid, r_emit_ok, r_emit_pre;
+            wire [WBI-1:0] r_emit_pre_w;
             wire [WBI-1:0] r_emit_w;
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
@@ -264,6 +289,7 @@ module gpu #(
                     .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
+                    .emit_pre(r_emit_pre), .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
                     .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
@@ -306,6 +332,24 @@ module gpu #(
                 assign warp_fetch_data[k] = fetcher_read_data[s];
             end
 
+            if (DIRECT) begin : direct
+                for (j = 0; j < CL; j = j + 1) begin : dl
+                    if (j < THREADS_PER_BLOCK) begin : ch
+                        assign data_mem_read_valid[j] = core_lsu_read_valid[j];
+                        assign data_mem_read_address[j] = core_lsu_read_address[j];
+                        assign data_mem_write_valid[j] = core_lsu_write_valid[j];
+                        assign data_mem_write_address[j] = core_lsu_write_address[j];
+                        assign data_mem_write_data[j] = core_lsu_write_data[j];
+                        assign core_lsu_read_ready[j] = data_mem_read_ready[j];
+                        assign core_lsu_read_data[j] = data_mem_read_data[j];
+                        assign core_lsu_write_ready[j] = data_mem_write_ready[j];
+                    end else begin : none
+                        assign core_lsu_read_ready[j] = 1'b0;
+                        assign core_lsu_read_data[j] = '0;
+                        assign core_lsu_write_ready[j] = 1'b0;
+                    end
+                end
+            end else
             for (j = 0; j < CL; j = j + 1) begin : lsus
                 localparam lsu_index = i * CL + j;
                 always @(posedge clk) begin 
@@ -329,7 +373,7 @@ module gpu #(
                     .FP32(FP32),
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
-                    .LOGIC(LOGIC),
+                    .LOGIC(LOGIC), .RCP(RCP), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
                     .TEX_AB(TAB),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
@@ -371,6 +415,8 @@ module gpu #(
                     .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a),
                     .tex_rdata_b(r_tex_data_b),
+                    .emit_pre(r_emit_pre),
+                    .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid),
                     .emit_w(r_emit_w),
                     .emit_color(r_emit_color),

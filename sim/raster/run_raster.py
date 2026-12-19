@@ -145,16 +145,27 @@ def setup(tri):
 # Shaders
 # ----------------------------------------------------------------------------------------
 SHADERS = {
-    # texture only
+    # texture only; EMITR sends the quad to the ROP and ends the warp
     "tex": """
         TEX R6, R2, R3
-        EMIT R6, R1
-        RET
+        EMITR R6, R1
     """,
     # texture, then fade with depth: each RGB565 channel times f / 32, f = 32 - (z >> 12)
-    # (near pixels keep their colour, the farthest drop to about half) -- uses the logic ops.
-    # The constants are loaded once per warp: later quads start at "main" (register ENTRY).
+    # (near pixels keep their colour, the farthest drop to about half). CSCALE does the
+    # per-channel multiply. The constants are loaded once per warp: later quads start at
+    # "main" (register ENTRY).
     "fog": """
+        CONST R7, 12
+        CONST R9, 32
+    main:
+        TEX R6, R2, R3
+        SHR R8, R1, R7       ; z >> 12   (0..15)
+        SUB R8, R9, R8       ; f = 32 - (z >> 12)
+        CSCALE R6, R6, R8
+        EMITR R6, R1
+    """,
+    # the same fog in plain integer ops (unpack, multiply, repack): 18 instructions a quad
+    "fog_ops": """
         CONST R7, 12
         CONST R9, 32
         CONST R16, 11
@@ -163,32 +174,88 @@ SHADERS = {
         CONST R13, 5
     main:
         TEX R6, R2, R3
-        SHR R8, R1, R7       ; z >> 12   (0..15)
-        SUB R8, R9, R8       ; f = 32 - (z >> 12)
-        SHR R12, R6, R16     ; red
+        SHR R8, R1, R7
+        SUB R8, R9, R8
+        SHR R12, R6, R16
         MUL R12, R12, R8
         SHR R12, R12, R13
         SHL R12, R12, R16
-        SHR R14, R6, R13     ; green
+        SHR R14, R6, R13
         AND R14, R14, R11
         MUL R14, R14, R8
         SHR R14, R14, R13
         SHL R14, R14, R13
-        AND R15, R6, R10     ; blue
+        AND R15, R6, R10
         MUL R15, R15, R8
         SHR R15, R15, R13
         OR R6, R12, R14
         OR R6, R6, R15
-        EMIT R6, R1
-        RET
+        EMITR R6, R1
+    """,
+    # perspective-correct texture: the scanner interpolates q = 1/w (normalized to the
+    # scene's nearest vertex, in the z slot), s = u q and t = v q (6.10 in R2, R3). The shader
+    # turns q back into w with FRCP (FP32-18) and multiplies in fixed point:
+    # w_fix = 2048 / q (4.11), u = (s * w_fix) >> 16 << 3 (8.8). Depth is 1/w: 0xFFFF - q.
+    "persp": """
+        CONST R7, 1
+        CONST R15, 3
+        CONST R12, 0xFE00     ; K = 32767 * 2048 as FP32-18 (0x4C7FFE00), low half
+        CONST R13, 0x4C7F     ; high half
+        CONST R18, 0xFFFF
+    main:
+        SHR R8, R1, R7        ; q15 = q16 >> 1
+        FCVT.32 R10, R8, 0    ; float
+        FRCP.32 R10, R10      ; 1 / q15
+        FMUL.32 R10, R10, R12 ; w * 2048
+        FCVT.32 R8, R10, 1    ; w_fix (int16)
+        MULHU R14, R2, R8
+        SHL R14, R14, R15     ; u (8.8)
+        MULHU R16, R3, R8
+        SHL R16, R16, R15     ; v (8.8)
+        TEX R6, R14, R16
+        SUB R17, R18, R1      ; depth
+        EMITR R6, R17
     """,
 }
+
+# timing stand-in for correcting once per quad: the same shader without the FP part, with
+# R4 (the quad's x here, NPRE=4) where the scanner's per-quad w_fix would be. The picture
+# is wrong; only the cycle count means something.
+SHADERS["persp_q_timing"] = """
+        CONST R15, 3
+        CONST R18, 0xFFFF
+    main:
+        MULHU R14, R2, R4
+        SHL R14, R14, R15
+        MULHU R16, R3, R4
+        SHL R16, R16, R15
+        TEX R6, R14, R16
+        SUB R17, R18, R1
+        EMITR R6, R17
+"""
+
+PERSP_K = 0x4C7FFE00
+
+
+def persp_model(q16, s, t):
+    """bit-exact model of the persp shader's arithmetic: (u, v) in 8.8 and the depth"""
+    sys.path.insert(0, os.path.join(ROOT, 'sim', 'fpu'))
+    import check as C
+    import frcp_model as R
+    q15 = q16 >> 1
+    f = C.ref(0xE, 1, 0, q15, 0, 1, 0)[1]
+    r = R.frcp(f, 1)
+    w = C.ref(0xC, 1, 0, r, PERSP_K, 1, 0)[1]
+    wi = C.ref(0xE, 1, 1, w, 0, 1, 0)[1] & 0xFFFF
+    u = (((s * wi) >> 16) << 3) & 0xFFFF
+    v = (((t * wi) >> 16) << 3) & 0xFFFF
+    return u, v, (0xFFFF - q16) & 0xFFFF
 
 
 def shade_model(name, texel, z):
     if name == "tex":
         return texel
-    if name == "fog":
+    if name in ("fog", "fog_ops"):
         f = 32 - (z >> 12)
         r = (((texel >> 11) * f) >> 5) << 11
         g = (((((texel >> 5) & 63) * f) >> 5) << 5) & 0xFFFF
@@ -220,8 +287,10 @@ def model(tris, tex, shader, clear=0x0000):
                 z = vals[0] >> 16
                 u = (vals[1] >> 8) & 0xFFFF
                 v = (vals[2] >> 8) & 0xFFFF
+                if shader == "persp":
+                    u, v, z = persp_model(z, u, v)
                 texel = tex[(((v >> 8) & 63) << 6) | ((u >> 8) & 63)]
-                c = shade_model(shader, texel, z)
+                c = texel if shader == "persp" else shade_model(shader, texel, z)
                 i = py * W + px
                 if z < zb[i]:
                     zb[i] = z
@@ -250,7 +319,39 @@ def scene_basic():
     return tris
 
 
-SCENES = {"scene": scene_basic}
+def scene_many():
+    """NTRI small triangles (seeded), each about SIZE pixels across, at random places and
+    depths, for measuring the cost per triangle"""
+    import random
+    rnd = random.Random(int(os.environ.get("SEED", "1")))
+    n = int(os.environ.get("NTRI", "400")); s = float(os.environ.get("SIZE", "4"))
+    tris = []
+    for _ in range(n):
+        cx = rnd.uniform(s, W - s); cy = rnd.uniform(s, H - s); z = rnd.uniform(0.05, 0.95)
+        tu = rnd.choice((0, 32)); tv = rnd.choice((0, 32))
+        pts = []
+        for k in range(3):
+            import math
+            a = rnd.uniform(0, 2 * math.pi)
+            r = s * rnd.uniform(0.4, 0.75)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a), z, tu + rnd.uniform(0.5, 31.5), tv + rnd.uniform(0.5, 31.5)))
+        tris.append(tuple(pts))
+    return tris
+
+
+def scene_floor():
+    """a checkered floor seen at a slant: y = -1, view depth w from 1.5 to 12, two triangles.
+    Vertices are (x, y, w, u, v): the third value is the view depth, see main()"""
+    f = 60.0
+    def P(x, wz, u, v):
+        return (W / 2 + f * x / wz, H / 2 + f * 1.0 / wz, wz, u, v)
+    a = P(-3, 12.0, 0.5, 0.5); b = P(3, 12.0, 31.5, 0.5)
+    c = P(3, 1.5, 31.5, 31.5); d = P(-3, 1.5, 0.5, 31.5)
+    return [(a, b, c), (a, c, d)]
+
+
+SCENES = {"scene": scene_basic, "many": scene_many, "floor": scene_floor}
+W_SCENES = {"floor"}            # vertices carry the view depth w instead of z
 
 
 def main():
@@ -265,13 +366,25 @@ def main():
 
     tex = make_texture()
     tris_in = SCENES[scene]()
+    if scene in W_SCENES:
+        wmin = min(p[2] for t in tris_in for p in t); wmax = max(p[2] for t in tris_in for p in t)
+        if shader.startswith("persp"):
+            # q = 1/w scaled so the nearest vertex has q = 1; s = 4 u q, t = 4 v q (the
+            # preload's 8.8 view of them is then 6.10)
+            assert wmax / wmin < 16, "w_fix (4.11) needs w / wmin < 16"
+            c = 0.999 * wmin          # keeps q16 under 0x10000 at the nearest pixel
+            tris_in = [tuple((x, y, c / wz, 4 * u * c / wz, 4 * v * c / wz) for (x, y, wz, u, v) in t)
+                       for t in tris_in]
+        else:                     # affine: u, v straight, z = depth
+            tris_in = [tuple((x, y, 0.05 + 0.9 * (wz - wmin) / (wmax - wmin), u, v) for (x, y, wz, u, v) in t)
+                       for t in tris_in]
     sets = [s for s in (setup(t) for t in tris_in) if s]
     prog, labels = asm.assemble(SHADERS[shader], want_labels=True)
     entry = labels.get("main", 0)
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = rgb565(16, 16, 24)
-    npre = 3                                          # shaders read R1 z, R2 u, R3 v only
+    npre = int(env.get("NPRE", "3"))                  # shaders read R1 z, R2 u, R3 v only
     cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
     cmds += ["15 0"] + [f"16 {t:x}" for t in tex]     # texture upload
     cmds += [f"18 {entry:x}"]                         # ENTRY: where later quads start
@@ -304,15 +417,17 @@ def main():
                     f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")
-    subprocess.run(["iverilog", "-g2005", "-o", simbin, os.path.join(HERE, "tb_raster.v"), net], check=True)
+    subprocess.run(["iverilog", "-g2005", "-P", f"tb.WR1={env.get('WR1', '1')}", "-o", simbin, os.path.join(HERE, "tb_raster.v"), net], check=True)
     r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
     lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT"))]
     print("\n".join(lines))
 
     got = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]
-    ref = model([s[1] for s in sets], tex, shader, clear)
+    ref = model([s[1] for s in sets], tex, "tex" if shader == "persp_q_timing" else shader, clear)
     bad = sum(1 for a, b in zip(got, ref) if a != b)
     drawn = sum(1 for a in got if a != clear)
+    boxq = sum(((t[1]['box'][1] - t[1]['box'][0]) // 2 + 1) * ((t[1]['box'][3] - t[1]['box'][2]) // 2 + 1) for t in sets)
+    print(f"STATS box_quads={boxq}")
     print(f"CHECK triangles={len(sets)} pixels={len(got)} drawn={drawn} mismatches={bad}")
 
     try:

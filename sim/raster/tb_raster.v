@@ -6,6 +6,7 @@
 module tb;
     parameter integer MAXCYC = 4000000;
     parameter integer NPIX = 128 * 96;
+    parameter integer WR1 = 1;          // 1: one register write a cycle, 0: one every 2 cycles
     reg clk = 0, reset = 1;
     wire done;
     wire p_valid; wire [7:0] p_addr; reg [31:0] p_data;
@@ -36,7 +37,10 @@ module tb;
         issued = issued + dut.\cores[0].wide.core_instance.issue_fire ;
     end
     task wr(input [4:0] ad, input [31:0] da);
-        begin @(negedge clk); reg_we = 1; reg_addr = ad; reg_wdata = da; @(negedge clk); reg_we = 0; end
+        begin
+            @(negedge clk); reg_we = 1; reg_addr = ad; reg_wdata = da;
+            if (!WR1) begin @(negedge clk); reg_we = 0; end
+        end
     endtask
     initial begin
         cycles = 0; quads = 0; emits = 0; issued = 0;
@@ -47,10 +51,12 @@ module tb;
         while (!$feof(f)) begin
             r = $fscanf(f, "%s", tok);
             if (r == 1) begin
+                if (tok != "w" && tok != "i" && tok != "c") ;
+                else begin @(negedge clk); reg_we = 0; end
                 if (tok == "w") begin
-                    @(negedge clk); while (scan_busy) @(negedge clk);
+                    while (scan_busy) @(negedge clk);
                 end else if (tok == "i") begin
-                    @(negedge clk); while (busy) @(negedge clk);
+                    while (busy) @(negedge clk);
                 end else if (tok == "c") begin
                     r = $fscanf(f, "%d", a);
                     $display("MARK cycle=%0d tag=%0d quads=%0d emits=%0d issued=%0d", cycles, a, quads, emits, issued);
@@ -63,6 +69,7 @@ module tb;
             if (cycles > MAXCYC) begin $display("TIMEOUT"); $finish; end
         end
         $fclose(f);
+        @(negedge clk); reg_we = 0;
         f = $fopen("fb.hex", "w");
         for (i = 0; i < NPIX; i = i + 1) begin
             @(negedge clk); fb_raddr = i; @(negedge clk); @(posedge clk); #1 $fdisplay(f, "%h", fb_rdata);

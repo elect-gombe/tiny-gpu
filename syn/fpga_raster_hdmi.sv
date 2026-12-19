@@ -12,6 +12,7 @@ module fpga_raster_hdmi #(
     parameter FP_LANES = 2,
     parameter FP32 = 1,
     parameter HAS_DIV = 1,
+    parameter RCP = 1,
     parameter LOGIC = 1,
     parameter DCH = 4,
     parameter BANKED = 1,
@@ -70,7 +71,7 @@ module fpga_raster_hdmi #(
     wire [13:0] fb_a;
     wire [15:0] fb_d;
     raster_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
-        .HAS_DIV(HAS_DIV), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
+        .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
         .PROG_HEX(PROG_HEX), .CMD_HEX(CMD_HEX), .TEX_HEX(TEX_HEX)) sys (
         .clk(clk_gpu), .btn_reset(reset), .btn_start(start), .led_done(done),
         .led_x(unused_x), .fb_clk(clk_pix), .fb_a(fb_a), .fb_d(fb_d));

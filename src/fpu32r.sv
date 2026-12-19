@@ -98,12 +98,48 @@ module alu32f #(
     wire zx = u_zero(xx, f32), zy = u_zero(yy, f32);
     wire [9:0] dd = ex - ey;
     wire [4:0] dc = (dd > 10'(AW)) ? 5'(AW) : dd[4:0];
-    wire [2*AW-1:0] tt = {u_sig(yy, f32), 3'b000, {AW{1'b0}}} >> dc;
-    wire [AW-1:0] my_al = zy ? '0 : {tt[2*AW-1:AW+1], tt[AW] | (|tt[AW-1:0])};
-    wire [AW-1:0] mx_al = zx ? '0 : {u_sig(xx, f32), 3'b000};
     wire a_nan = u_nan(rs, f32) || u_nan(rt, f32) ||
                  (u_inf(rs, f32) && u_inf(rt, f32) && ((u_s(rs, f32) ^ u_s(rt, f32)) != bsub));
     wire a_inf = u_inf(rs, f32) || u_inf(rt, f32);
+
+    // ---- compares (from the original operands, before the split)
+    wire [2:0] fcmp_a;
+    wire za0 = u_zero(rs, f32), zb0 = u_zero(rt, f32);
+    wire f_eq0 = (za0 && zb0) || (u_s(rs, f32) == u_s(rt, f32) && ka == kb);
+    wire f_lt0 = (u_s(rs, f32) != u_s(rt, f32)) ? (u_s(rs, f32) && !(za0 && zb0)) :
+                 (u_s(rs, f32) ? (ka > kb) : (ka < kb));
+    assign fcmp_a = (u_nan(rs, f32) || u_nan(rt, f32)) ? 3'b000 : {!f_eq0 && !f_lt0, f_eq0, f_lt0};
+
+    // ------------------------------------------------------------------
+    // PIPE = 2: a register here splits stage 1 (compare / swap / exponent difference, then
+    // alignment, conversions and the multiplier). The names below the split are the
+    // registered copies; with PIPE < 2 they are the same signals.
+    // ------------------------------------------------------------------
+    reg [3:0] op_b; reg [1:0] sub_b; reg f32_b;
+    reg [31:0] rs_b, rt_b, xx_b, yy_b;
+    reg sx_b, sy_b, zx_b, zy_b, an_b, ai_b, bsub_b;
+    reg [9:0] ex_b; reg [4:0] dc_b; reg [2:0] fcmp_b;
+    generate
+        if (PIPE >= 2) begin : g_split
+            always @(posedge clk) if (en) begin
+                op_b <= op; sub_b <= sub; f32_b <= f32; rs_b <= rs; rt_b <= rt; xx_b <= xx; yy_b <= yy;
+                sx_b <= sx; sy_b <= sy; zx_b <= zx; zy_b <= zy; an_b <= a_nan; ai_b <= a_inf; bsub_b <= bsub;
+                ex_b <= ex; dc_b <= dc; fcmp_b <= fcmp_a;
+            end
+        end else begin : g_nosplit
+            always @(*) begin
+                op_b = op; sub_b = sub; f32_b = f32; rs_b = rs; rt_b = rt; xx_b = xx; yy_b = yy;
+                sx_b = sx; sy_b = sy; zx_b = zx; zy_b = zy; an_b = a_nan; ai_b = a_inf; bsub_b = bsub;
+                ex_b = ex; dc_b = dc; fcmp_b = fcmp_a;
+            end
+        end
+    endgenerate
+    wire is_fmul_b = (op_b == OP_FMUL);
+    wire is_fadd_b = (op_b == OP_FADD) || (op_b == OP_FSUB);
+    wire is_cvtf_b = (op_b == OP_FCVT) && (sub_b != 2'd1);
+    wire [2*AW-1:0] tt = {u_sig(yy_b, f32_b), 3'b000, {AW{1'b0}}} >> dc_b;
+    wire [AW-1:0] my_al = zy_b ? '0 : {tt[2*AW-1:AW+1], tt[AW] | (|tt[AW-1:0])};
+    wire [AW-1:0] mx_al = zx_b ? '0 : {u_sig(xx_b, f32_b), 3'b000};
 
     // ---- conversions into the adder's second stage
     reg c_s, c_nan, c_inf, c_zero;
@@ -117,84 +153,79 @@ module alu32f #(
         reg signed [10:0] e;
         reg [SW+15:0] v;
         c_s = 0; c_nan = 0; c_inf = 0; c_zero = 0; c_e = 0; c_n = 0;
-        if (sub == 2'd0) begin                       // int16 -> float
-            a = rs[15] ? -rs[15:0] : rs[15:0];
+        if (sub_b == 2'd0) begin                       // int16 -> float
+            a = rs_b[15] ? -rs_b[15:0] : rs_b[15:0];
             lz = lzc16(a);
             tmp = {a << lz, 16'd0};
-            c_s = rs[15];
+            c_s = rs_b[15];
             c_zero = (a == 0);
             c_e = 10'(BIAS + 15) - {5'd0, lz};
             c_n = {tmp[31:32-AW+1], |tmp[32-AW:0]};
         end else begin                               // float -> other format (exact widening or rounding)
-            c_s = u_s(rs, f32);
-            c_nan = u_nan(rs, f32);
-            c_inf = u_inf(rs, f32);
-            c_zero = u_zero(rs, f32);
-            c_e = u_e(rs, f32);
-            c_n = {u_sig(rs, f32), 3'b000};
+            c_s = u_s(rs_b, f32_b);
+            c_nan = u_nan(rs_b, f32_b);
+            c_inf = u_inf(rs_b, f32_b);
+            c_zero = u_zero(rs_b, f32_b);
+            c_e = u_e(rs_b, f32_b);
+            c_n = {u_sig(rs_b, f32_b), 3'b000};
         end
         // float -> int16, toward zero, saturating, NaN -> 0
-        e = $signed({1'b0, u_e(rs, f32)}) - $signed(11'(BIAS));
-        v = {16'd0, u_sig(rs, f32)} << ((e > 0) ? e[3:0] : 4'd0);
-        if (u_nan(rs, f32) || u_zero(rs, f32) || e < 0) f2i = 16'd0;
-        else if (e >= 15) f2i = u_s(rs, f32) ? 16'h8000 : 16'h7FFF;
+        e = $signed({1'b0, u_e(rs_b, f32_b)}) - $signed(11'(BIAS));
+        v = {16'd0, u_sig(rs_b, f32_b)} << ((e > 0) ? e[3:0] : 4'd0);
+        if (u_nan(rs_b, f32_b) || u_zero(rs_b, f32_b) || e < 0) f2i = 16'd0;
+        else if (e >= 15) f2i = u_s(rs_b, f32_b) ? 16'h8000 : 16'h7FFF;
         else begin
             a = v[SW+15:MW];
-            f2i = u_s(rs, f32) ? -a : a;
+            f2i = u_s(rs_b, f32_b) ? -a : a;
         end
     end
 
     // ---- multiplier (FMUL of both formats and integer MUL share it)
-    wire [MULW-1:0] ma = (is_fmul || !INTOPS) ? MULW'(u_sig(rs, f32)) : MULW'(rs[15:0]);
-    wire [MULW-1:0] mb = (is_fmul || !INTOPS) ? MULW'(u_sig(rt, f32)) : MULW'(rt[15:0]);
+    wire [MULW-1:0] ma = (is_fmul_b || !INTOPS) ? MULW'(u_sig(rs_b, f32_b)) : MULW'(rs_b[15:0]);
+    wire [MULW-1:0] mb = (is_fmul_b || !INTOPS) ? MULW'(u_sig(rt_b, f32_b)) : MULW'(rt_b[15:0]);
     wire [2*MULW-1:0] prod = ma * mb;
-    wire [9:0] m_e = u_e(rs, f32) + u_e(rt, f32) - 10'(BIAS);
-    wire m_s = u_s(rs, f32) ^ u_s(rt, f32);
-    wire m_zin = u_zero(rs, f32) || u_zero(rt, f32);
-    wire m_nan = u_nan(rs, f32) || u_nan(rt, f32) || ((u_inf(rs, f32) || u_inf(rt, f32)) && m_zin);
-    wire m_inf = u_inf(rs, f32) || u_inf(rt, f32);
+    wire [9:0] m_e = u_e(rs_b, f32_b) + u_e(rt_b, f32_b) - 10'(BIAS);
+    wire m_s = u_s(rs_b, f32_b) ^ u_s(rt_b, f32_b);
+    wire m_zin = u_zero(rs_b, f32_b) || u_zero(rt_b, f32_b);
+    wire m_nan = u_nan(rs_b, f32_b) || u_nan(rt_b, f32_b) || ((u_inf(rs_b, f32_b) || u_inf(rt_b, f32_b)) && m_zin);
+    wire m_inf = u_inf(rs_b, f32_b) || u_inf(rt_b, f32_b);
 
     // ---- compares
-    wire signed [15:0] srs = rs[15:0], srt = rt[15:0];
-    wire [2:0] icmp = {srs > srt, rs[15:0] == rt[15:0], srs < srt};
-    wire za = u_zero(rs, f32), zb = u_zero(rt, f32);
-    wire f_eq = (za && zb) || (u_s(rs, f32) == u_s(rt, f32) && ka == kb);
-    wire f_lt = (u_s(rs, f32) != u_s(rt, f32)) ? (u_s(rs, f32) && !(za && zb)) :
-                (u_s(rs, f32) ? (ka > kb) : (ka < kb));
-    wire f_un = u_nan(rs, f32) || u_nan(rt, f32);
-    wire [2:0] fcmp = f_un ? 3'b000 : {!f_eq && !f_lt, f_eq, f_lt};
+    wire signed [15:0] srs = rs_b[15:0], srt = rt_b[15:0];
+    wire [2:0] icmp = {srs > srt, rs_b[15:0] == rt_b[15:0], srs < srt};
+    wire [2:0] fcmp = fcmp_b;
 
     // ---- integer results
     reg [15:0] ires;
     always @(*) begin
         if (!INTOPS) ires = f2i;
-        else case (op)
-            OP_ADD:  ires = rs[15:0] + rt[15:0];
-            OP_SUB:  ires = rs[15:0] - rt[15:0];
+        else case (op_b)
+            OP_ADD:  ires = rs_b[15:0] + rt_b[15:0];
+            OP_SUB:  ires = rs_b[15:0] - rt_b[15:0];
             OP_MUL:  ires = prod[15:0];
-            OP_DIV:  ires = INTDIV ? rs[15:0] / rt[15:0] : 16'd0;
+            OP_DIV:  ires = INTDIV ? rs_b[15:0] / rt_b[15:0] : 16'd0;
             OP_FCVT: ires = f2i;
             default: ires = 16'd0;
         endcase
     end
 
     // what goes into the adder's second stage
-    wire        p_cvt = is_cvtf;
-    wire        p_s   = p_cvt ? c_s : sx;
-    wire [9:0]  p_e   = p_cvt ? c_e : ex;
+    wire        p_cvt = is_cvtf_b;
+    wire        p_s   = p_cvt ? c_s : sx_b;
+    wire [9:0]  p_e   = p_cvt ? c_e : ex_b;
     wire [AW-1:0] p_mx = p_cvt ? (c_zero ? '0 : c_n) : mx_al;
     wire [AW-1:0] p_my = p_cvt ? '0 : my_al;
-    wire        p_sub = p_cvt ? 1'b0 : (sx ^ sy);
-    wire        p_nan = p_cvt ? c_nan : a_nan;
-    wire        p_inf = p_cvt ? c_inf : a_inf;
-    wire        p_zs  = p_cvt ? c_s : (sx & sy);          // sign of an exact zero
-    wire        o_fmt = (op == OP_FCVT && sub == 2'd2) ? !f32 : f32;
+    wire        p_sub = p_cvt ? 1'b0 : (sx_b ^ sy_b);
+    wire        p_nan = p_cvt ? c_nan : an_b;
+    wire        p_inf = p_cvt ? c_inf : ai_b;
+    wire        p_zs  = p_cvt ? c_s : (sx_b & sy_b);          // sign of an exact zero
+    wire        o_fmt = (op_b == OP_FCVT && sub_b == 2'd2) ? !f32_b : f32_b;
 
     // ------------------------------------------------------------------
     // stage register
     // ------------------------------------------------------------------
     localparam W = 3 + 1 + 16 + 3 + 1 + 10 + AW + AW + 1 + 1 + 1 + 1 + 1 + 10 + 2*MULW + 1 + 1 + 1 + 1;
-    wire [W-1:0] s1 = {is_fadd, is_fmul, p_cvt, o_fmt, ires, (op == OP_FCMP || !INTOPS) ? fcmp : icmp,
+    wire [W-1:0] s1 = {is_fadd_b, is_fmul_b, p_cvt, o_fmt, ires, (op_b == OP_FCMP || !INTOPS) ? fcmp : icmp,
                        p_s, p_e, p_mx, p_my, p_sub, p_nan, p_inf, p_zs, m_s, m_e, prod, m_zin, m_nan, m_inf, 1'b0};
     reg [W-1:0] q;
     generate

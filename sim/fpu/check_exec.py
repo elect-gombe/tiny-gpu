@@ -3,6 +3,7 @@
 import os, random, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check as C
+import frcp_model as R
 
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 4000
@@ -14,7 +15,7 @@ def main():
     insts = []
     for i in range(n):
         lanes = C.gen(4, [0, 1], rng, with_int=False)
-        f = rng.choice([0, 1]); op = rng.choice([0xA, 0xB, 0xC, 0xD, 0xE]); sub = rng.choice([0, 1, 2])
+        f = rng.choice([0, 1]); op = rng.choice([0xA, 0xB, 0xC, 0xD, 0xE]); sub = rng.choice([0, 1, 2, 3] if os.environ.get('RCP', '1') != '0' else [0, 1, 2])
         lanes = [(op, f, sub, C.rand_float(f, rng) if not (op == 0xE and sub == 0) else rng.getrandbits(16),
                   C.rand_float(f, rng)) for _ in range(4)]
         insts.append((op, f, sub, lanes))
@@ -23,8 +24,10 @@ def main():
             fh.write('%01x%01x%01x' % (op, f, sub) + ''.join('%08x' % l[3] for l in lanes) + ''.join('%08x' % l[4] for l in lanes) + '\n')
     root = C.ROOT
     net = os.path.join(work, 'dut.v')
-    subprocess.run(['yowasp-yosys', '-q', '-p', 'read_slang -j 1 --top fp_exec -G NFP=%d %s/src/fpu32r.sv %s/src/fp_exec.sv; '
-                    'hierarchy -top fp_exec; proc; flatten; opt_clean; write_verilog -noattr %s' % (nfp, root, root, net)], check=True)
+    rcp = os.environ.get('RCP', '1')
+    cmd = ('read_slang -j 1 --top fp_exec -G NFP=%d -G RCP=%s %s/src/fpu32r.sv %s/src/frcp.sv %s/src/fp_exec.sv; '
+           'hierarchy -top fp_exec; proc; flatten; opt_clean; write_verilog -noattr %s' % (nfp, rcp, root, root, root, net))
+    subprocess.run(['yowasp-yosys', '-q', '-p', cmd], check=True)
     exe = os.path.join(work, 'sim')
     subprocess.run(['iverilog', '-g2005', '-o', exe, '-P', 'tb.N=%d' % n, '-P', 'tb.GAP=%d' % gap, '-P', 'tb.NFP=%d' % nfp,
                     os.path.join(C.HERE, 'tb_exec.v'), net], check=True)
@@ -37,7 +40,11 @@ def main():
         outs = [int(x, 16) for x in parts[:4]]
         nzp = int(parts[4], 2)
         for k, (o, l) in enumerate(zip(outs, lanes)):
-            kind, want = C.ref(op, f, sub, l[3], l[4], 1, 0)
+            if op == 0xE and sub == 3:
+                kind, want = 'f', R.frcp(l[3] & (0xFFFFFFFF if f else 0xFFFF), f) & (0xFFFFFFFF if f else 0xFFFF)
+                o &= 0xFFFFFFFF if f else 0xFFFF
+            else:
+                kind, want = C.ref(op, f, sub, l[3], l[4], 1, 0)
             if kind == 'nzp':
                 ok = (k != 0) or nzp == want
             elif kind == 'i':

@@ -8,6 +8,8 @@
 //   LDR / STR to the LSUs, and the warp waits. The first NFP lanes enter at once; the rest
 //   wait in a small operand buffer. The core must not hand over a new FP instruction
 //   while busy is high (with T = 4 and NFP = 2: not in the cycle right after a start).
+// > IREG = 1 registers every input first, so results come one cycle later (LAT + 1 after
+//   start_p); the issue spacing stays the same.
 // > All threads' results come out together, LAT = T/NFP + 1 cycles after start,
 //   with the warp number and destination register, so the core can write them back.
 module fp_exec #(
@@ -15,19 +17,22 @@ module fp_exec #(
     parameter NFP = 2,
     parameter WB = 2,
     parameter HAS32 = 1,
-    parameter RW = 5           // register-number bits
+    parameter RW = 5,          // register-number bits
+    parameter RCP = 1,         // 1: FRCP (FCVT sub 3), a reciprocal unit next to each lane
+    parameter IREG = 1,        // 1: register the inputs (one more cycle of latency, shorter paths)
+    parameter FPIPE = 2        // alu32f PIPE: 2 splits its first stage (one more cycle of latency)
 ) (
     input  wire clk,
     input  wire reset,
 
-    input  wire start,
-    input  wire [WB-1:0] w,
-    input  wire [3:0] op,
-    input  wire fmt,
-    input  wire [1:0] sub,
-    input  wire [RW-1:0] rd,
-    input  wire [31:0] rs [T-1:0],
-    input  wire [31:0] rt [T-1:0],
+    input  wire start_p,
+    input  wire [WB-1:0] w_p,
+    input  wire [3:0] op_p,
+    input  wire fmt_p,
+    input  wire [1:0] sub_p,
+    input  wire [RW-1:0] rd_p,
+    input  wire [31:0] rs_p [T-1:0],
+    input  wire [31:0] rt_p [T-1:0],
     output wire busy,
 
     output wire done,
@@ -39,7 +44,26 @@ module fp_exec #(
     output wire [2:0] done_nzp       // lane 0's compare result (branches use lane 0)
 );
     localparam P = T / NFP;          // passes per instruction
-    localparam LAT = P + 1;          // start -> done
+    localparam LAT = P + FPIPE;      // start -> done (one more with IREG, counted from start_p)
+
+    // ---- optional input register: the core's decode and operand muxes end here
+    reg start; reg [WB-1:0] w; reg [3:0] op; reg fmt; reg [1:0] sub; reg [RW-1:0] rd;
+    reg [31:0] rs [T-1:0];
+    reg [31:0] rt [T-1:0];
+    generate
+        if (IREG) begin : ireg
+            always @(posedge clk) begin
+                start <= reset ? 1'b0 : start_p;
+                w <= w_p; op <= op_p; fmt <= fmt_p; sub <= sub_p; rd <= rd_p;
+                for (int l = 0; l < T; l = l + 1) begin rs[l] <= rs_p[l]; rt[l] <= rt_p[l]; end
+            end
+        end else begin : noireg
+            always @(*) begin
+                start = start_p; w = w_p; op = op_p; fmt = fmt_p; sub = sub_p; rd = rd_p;
+                for (int l = 0; l < T; l = l + 1) begin rs[l] = rs_p[l]; rt[l] = rt_p[l]; end
+            end
+        end
+    endgenerate
 
     // ---- operand buffer for passes 1..P-1
     reg [31:0] buf_rs [T-1:0];
@@ -55,7 +79,7 @@ module fp_exec #(
             for (int l = 0; l < T; l = l + 1) begin buf_rs[l] <= rs[l]; buf_rt[l] <= rt[l]; end
         end
     end
-    assign busy = (pass != 0);                       // a start now would collide
+    assign busy = IREG ? (start || (pass != 0 && pass != P - 1)) : (pass != 0);   // a start_p now would collide
 
     // ---- the NFP lanes
     wire [3:0] f_op = start ? op : cur_op;
@@ -68,9 +92,24 @@ module fp_exec #(
         for (g = 0; g < NFP; g = g + 1) begin : lane
             wire [31:0] a = start ? rs[g] : buf_rs[pass * NFP + g];
             wire [31:0] b = start ? rt[g] : buf_rt[pass * NFP + g];
-            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(1), .INTDIV(0), .INTOPS(0)) u (
+            wire [31:0] a_out;
+            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0)) u (
                 .clk(clk), .en(1'b1), .op(f_op), .fmt(f_fmt), .sub(f_sub),
-                .rs(a), .rt(b), .out(f_out[g]), .nzp(f_nzp[g]));
+                .rs(a), .rt(b), .out(a_out), .nzp(f_nzp[g]));
+            if (RCP) begin : rcp
+                wire [31:0] r_out;
+                // frcp takes 2 cycles; with FPIPE = 2 its result waits one more
+                reg [FPIPE:0] is_rcp;
+                reg [31:0] r_late;
+                always @(posedge clk) begin
+                    is_rcp <= {is_rcp[FPIPE-1:0], (f_op == 4'hE) && (f_sub == 2'd3)};
+                    r_late <= r_out;
+                end
+                frcp u_rcp (.clk(clk), .fmt(f_fmt && (HAS32 != 0)), .x(a), .y(r_out));
+                assign f_out[g] = is_rcp[FPIPE] ? ((FPIPE >= 2) ? r_late : r_out) : a_out;
+            end else begin : norcp
+                assign f_out[g] = a_out;
+            end
         end
     endgenerate
 
@@ -84,7 +123,7 @@ module fp_exec #(
         if (reset) v_sh <= 0;
         else v_sh <= {v_sh[LAT-2:0], start};
         w_sh[0] <= w; op_sh[0] <= op; rd_sh[0] <= rd;
-        wide_sh[0] <= (op == 4'hE) ? ((sub == 2'd2) ? !fmt : (sub == 2'd0 ? fmt : 1'b0)) : (fmt && op != 4'hD);
+        wide_sh[0] <= (op == 4'hE) ? ((sub == 2'd2) ? !fmt : ((sub == 2'd0 || sub == 2'd3) ? fmt : 1'b0)) : (fmt && op != 4'hD);
         for (int i = 1; i < LAT; i = i + 1) begin
             w_sh[i] <= w_sh[i-1]; op_sh[i] <= op_sh[i-1]; rd_sh[i] <= rd_sh[i-1]; wide_sh[i] <= wide_sh[i-1];
         end
@@ -96,10 +135,10 @@ module fp_exec #(
     reg [$clog2(P+1)-1:0] opass;     // pass whose results are on f_out this cycle
     always @(posedge clk) begin
         if (reset) opass <= 0;
-        else if (v_sh[1]) opass <= (P > 2) ? 1 : 0;      // pass 1 results come the cycle after pass 0's
+        else if (v_sh[FPIPE]) opass <= (P > 2) ? 1 : 0;  // pass 1 results come the cycle after pass 0's
         else if (opass != 0) opass <= (opass == P - 2) ? 0 : opass + 1;
     end
-    wire out_pass0 = v_sh[1];                            // pass 0 results valid now
+    wire out_pass0 = v_sh[FPIPE];                        // pass 0 results valid now
     always @(posedge clk) begin
         for (int gg = 0; gg < NFP; gg = gg + 1) begin
             if (out_pass0) r_buf[gg] <= f_out[gg];
