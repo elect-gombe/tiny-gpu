@@ -31,7 +31,8 @@ module gpu #(
     parameter FB_H = 96,
     parameter TEX_INIT = "",                 // with RASTER: optional texture init file
     parameter DATA_MEM_BANKED = 0,           // 1: LSU j uses data channel j % channels (controller_banked.sv)
-    parameter SHARED_LSU = 1                 // with WIDE + PIPELINE: THREADS_PER_BLOCK LSUs per core, shared by its warps
+    parameter SHARED_LSU = 1,                // with WIDE + PIPELINE: THREADS_PER_BLOCK LSUs per core, shared by its warps
+    parameter TEXC = 0                       // with RASTER: texture in SDRAM behind a cache (gfx_* port)
 ) (
     input wire clk,
     input wire reset,
@@ -68,7 +69,19 @@ module gpu #(
     output wire raster_busy,
     input wire fb_clk,                       // clock of the colour buffer read port
     input wire [$clog2(FB_W*FB_H)-1:0] fb_raddr,
-    output wire [15:0] fb_rdata
+    output wire [15:0] fb_rdata,
+    output wire reg_ready,                   // the host may write a register
+    // SDRAM client port of the raster unit (TEXC = 1), see sdram_ctrl.sv
+    output wire gfx_req,
+    output wire gfx_we,
+    output wire [20:0] gfx_addr,
+    output wire [5:0] gfx_nb,
+    input wire gfx_ack,
+    input wire gfx_wr_next,
+    output wire [31:0] gfx_wdata,
+    input wire gfx_rd_valid,
+    input wire [31:0] gfx_rdata,
+    input wire gfx_done
 );
     // Control
     wire [7:0] thread_count;
@@ -272,6 +285,11 @@ module gpu #(
             wire r_pl_wide;
             wire [TAB-1:0] r_tex_addr_a, r_tex_addr_b;
             wire [DATA_MEM_DATA_BITS-1:0] r_tex_data_a, r_tex_data_b;
+            wire r_tq_valid, r_tq_pop, r_tr_valid;
+            wire [WBI-1:0] r_tq_w, r_tr_w;
+            wire [4:0] r_tq_rd, r_tr_rd;
+            wire [15:0] r_tq_a [THREADS_PER_BLOCK-1:0];
+            wire [DATA_MEM_DATA_BITS-1:0] r_tr_d [THREADS_PER_BLOCK-1:0];
             wire r_emit_valid, r_emit_ok, r_emit_pre;
             wire [WBI-1:0] r_emit_pre_w;
             wire [WBI-1:0] r_emit_w;
@@ -280,7 +298,7 @@ module gpu #(
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
-                         .PAIR((FP_LANES > 0) && FP32)) raster_instance (
+                         .PAIR((FP_LANES > 0) && FP32), .TEXC(TEXC)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
@@ -289,6 +307,11 @@ module gpu #(
                     .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
+                    .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_pop(r_tq_pop),
+                    .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d),
+                    .m_req(gfx_req), .m_we(gfx_we), .m_addr(gfx_addr), .m_nb(gfx_nb), .m_ack(gfx_ack),
+                    .m_wr_next(gfx_wr_next), .m_wdata(gfx_wdata), .m_rd_valid(gfx_rd_valid),
+                    .m_rdata(gfx_rdata), .m_done(gfx_done), .reg_ready(reg_ready),
                     .emit_pre(r_emit_pre), .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
@@ -303,17 +326,28 @@ module gpu #(
                 assign r_tex_data_a = '0;
                 assign r_tex_data_b = '0;
                 assign r_emit_ok = 1'b1;
+                assign r_tq_pop = 1'b0;
+                assign r_tr_valid = 1'b0;
+                assign r_tr_w = '0;
+                assign r_tr_rd = 5'd0;
                 for (genvar q = 0; q < W; q = q + 1) begin : zp
                     assign r_pc[q] = 8'd0;
                 end
                 for (genvar q = 0; q < THREADS_PER_BLOCK; q = q + 1) begin : z
                     assign r_pl_d[q] = '0;
                     assign r_pl_d_hi[q] = '0;
+                    assign r_tr_d[q] = '0;
                 end
                 if (i == 0) begin : st
                     assign raster_scan_busy = 1'b0;
                     assign raster_busy = 1'b0;
                     assign fb_rdata = 16'd0;
+                    assign reg_ready = 1'b1;
+                    assign gfx_req = 1'b0;
+                    assign gfx_we = 1'b0;
+                    assign gfx_addr = 21'd0;
+                    assign gfx_nb = 6'd1;
+                    assign gfx_wdata = 32'd0;
                 end
             end
 
@@ -375,7 +409,7 @@ module gpu #(
                     .RASTER(RA),
                     .LOGIC(LOGIC), .RCP(RCP), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
-                    .TEX_AB(TAB),
+                    .TEX_AB(TAB), .TEXC(TEXC && RA),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
                     .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
                     .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
@@ -415,6 +449,8 @@ module gpu #(
                     .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a),
                     .tex_rdata_b(r_tex_data_b),
+                    .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_pop(r_tq_pop),
+                    .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d),
                     .emit_pre(r_emit_pre),
                     .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid),

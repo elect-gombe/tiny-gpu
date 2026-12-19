@@ -69,7 +69,8 @@ module core_pipe_wide #(
     parameter RCP = 1,             // 1: FRCP (FCVT sub 3) in the FP unit
     parameter SHLSU = 0,           // 1: T LSUs shared by the warps (one memory op at a time, on ports 0..T-1)
     parameter MSHIFT = 1,          // 1: SHL / SHR go through the lane's multiplier (no barrel shifters)
-    parameter TEX_AB = 12          // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
+    parameter TEX_AB = 12,         // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
+    parameter TEXC = 0             // 1: TEX goes to the texture cache (tq / tr ports), which may take longer
 ) (
     input wire clk,
     input wire reset,
@@ -106,6 +107,15 @@ module core_pipe_wide #(
     output reg [TEX_AB-1:0] tex_raddr_b,                   // data one cycle later
     input wire [DATA_MEM_DATA_BITS-1:0] tex_rdata_a,
     input wire [DATA_MEM_DATA_BITS-1:0] tex_rdata_b,
+    output wire tq_valid,                                  // TEXC: a TEX in EXEC, all 4 lanes' texels
+    output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tq_w,
+    output wire [4:0] tq_rd,
+    output wire [15:0] tq_a [THREADS_PER_BLOCK-1:0],       // {v[15:8], u[15:8]}
+    input wire tq_pop,                                     // the cache took a request off its queue
+    input wire tr_valid,                                   // the texels of a TEX, any order
+    input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tr_w,
+    input wire [4:0] tr_rd,
+    input wire [DATA_MEM_DATA_BITS-1:0] tr_d [THREADS_PER_BLOCK-1:0],
     output wire emit_pre,                                  // an EMIT is in EXEC (its warp: emit_pre_w)
     output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_pre_w,
     output reg emit_valid,                                 // one-cycle EMIT to the ROP
@@ -184,6 +194,7 @@ module core_pipe_wide #(
     wire fp_recent = (FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0]);
 
     reg tex_pending;                   // a TEX issued in the last cycle (TEX issues every 2 cycles at most)
+    reg [1:0] tex_credit;              // TEXC: free request slots in the cache (3)
     reg mem_claim;                     // SHLSU: a memory op is between issue and completion
     function automatic is_mem(input [IW-1:0] ins);
         is_mem = (ins[31:28] == OP_LDR) || (ins[31:28] == OP_STR);
@@ -198,7 +209,7 @@ module core_pipe_wide #(
         for (int k = 1; k <= WARPS; k = k + 1) begin
             automatic int w = (last_issue + k) % WARPS;
             if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) &&
-                !(is_tex(ibuf[w]) && tex_pending) && !(is_emit(ibuf[w]) && !emit_ok) &&
+                !(is_tex(ibuf[w]) && (tex_pending || (TEXC && tex_credit == 2'd0))) && !(is_emit(ibuf[w]) && !emit_ok) &&
                 !(SHLSU && is_mem(ibuf[w]) && mem_claim)) begin
                 issue_fire = 1'b1;
                 issue_w = w[WB-1:0];
@@ -501,29 +512,42 @@ module core_pipe_wide #(
     reg [4:0] t2_rd;
     reg [TEX_AB-1:0] t2_addr [1:0];
     reg [D-1:0] t3_res [1:0];
-    reg tex_done;                          // write-back this cycle
-    reg [WB-1:0] tex_w;
-    reg [4:0] tex_rd;
+    reg tex_done_b;                        // write-back this cycle (texture BSRAM)
+    reg [WB-1:0] tex_w_b;
+    reg [4:0] tex_rd_b;
+    wire tex_done = TEXC ? tr_valid : tex_done_b;
+    wire [WB-1:0] tex_w = TEXC ? tr_w : tex_w_b;
+    wire [4:0] tex_rd = TEXC ? tr_rd : tex_rd_b;
     wire [D-1:0] tex_res [T-1:0];
-    assign tex_res[0] = t3_res[0];
-    assign tex_res[1] = t3_res[1];
-    assign tex_res[2] = tex_rdata_a;
-    assign tex_res[3] = tex_rdata_b;
+    assign tex_res[0] = TEXC ? tr_d[0] : t3_res[0];
+    assign tex_res[1] = TEXC ? tr_d[1] : t3_res[1];
+    assign tex_res[2] = TEXC ? tr_d[2] : tex_rdata_a;
+    assign tex_res[3] = TEXC ? tr_d[3] : tex_rdata_b;
     wire tex_now = s2_valid && s2_is_tex;
+    assign tq_valid = TEXC && tex_now;
+    assign tq_w = s2_w;
+    assign tq_rd = s2_ins[27:23];
+    genvar gq;
+    for (gq = 0; gq < T; gq = gq + 1) begin : tqa
+        assign tq_a[gq] = {s2_rt[gq][15:8], s2_rs[gq][15:8]};
+    end
     assign emit_pre = s2_valid && s2_is_emit;
     assign emit_pre_w = s2_w;
     always @(posedge clk) begin
         if (reset || !RASTER) begin
-            t2_valid <= 1'b0; tex_done <= 1'b0;
+            t2_valid <= 1'b0; tex_done_b <= 1'b0;
             tex_pending <= 1'b0; emit_valid <= 1'b0;
+            tex_credit <= 2'd3;
         end else begin
-            t2_valid <= tex_now;
+            t2_valid <= tex_now && !TEXC;
+            tex_credit <= tex_credit - ((TEXC && issue_fire && is_tex(ibuf[issue_w])) ? 2'd1 : 2'd0)
+                                     + ((TEXC && tq_pop) ? 2'd1 : 2'd0);
             t2_w <= s2_w;
             t2_rd <= s2_ins[27:23];
             t2_addr[0] <= {s2_rt[2][8+TH-1:8], s2_rs[2][8+TH-1:8]};
             t2_addr[1] <= {s2_rt[3][8+TH-1:8], s2_rs[3][8+TH-1:8]};
             t3_res[0] <= tex_rdata_a; t3_res[1] <= tex_rdata_b;      // lanes 0, 1
-            tex_done <= t2_valid; tex_w <= t2_w; tex_rd <= t2_rd;
+            tex_done_b <= t2_valid; tex_w_b <= t2_w; tex_rd_b <= t2_rd;
 
             // a TEX does not issue in the cycle after another one
             tex_pending <= issue_fire && is_tex(ibuf[issue_w]);

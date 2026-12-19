@@ -40,7 +40,8 @@ module raster #(
     parameter EW = 26,             // edge function bits (signed)
     parameter TEX_INIT = "",       // optional $readmemh file for the texture (FPGA builds)
     parameter PAIR = 0,            // 1: register files take a pair write (preload 2 registers a cycle)
-    parameter QSKIP = 0            // 1: look at the next quad too and step over two empty quads at once
+    parameter QSKIP = 0,           // 1: look at the next quad too and step over two empty quads at once
+    parameter TEXC = 0             // 1: texture in SDRAM behind tex_cache.sv (up to 256 x 256)
 ) (
     input wire clk,
     input wire reset,
@@ -68,6 +69,30 @@ module raster #(
     input wire [TEX_AB-1:0] tex_raddr_b,
     output reg [D-1:0] tex_rdata_a,
     output reg [D-1:0] tex_rdata_b,
+
+    // texture requests of the core (TEXC = 1)
+    input wire tq_valid,
+    input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tq_w,
+    input wire [4:0] tq_rd,
+    input wire [15:0] tq_a [T-1:0],
+    output wire tq_pop,
+    output wire tr_valid,
+    output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tr_w,
+    output wire [4:0] tr_rd,
+    output wire [D-1:0] tr_d [T-1:0],
+
+    // SDRAM client port (TEXC = 1): see sdram_ctrl.sv
+    output reg m_req,
+    output reg m_we,
+    output reg [20:0] m_addr,
+    output reg [5:0] m_nb,
+    input wire m_ack,
+    input wire m_wr_next,
+    output reg [31:0] m_wdata,
+    input wire m_rd_valid,
+    input wire [31:0] m_rdata,
+    input wire m_done,
+    output wire reg_ready,          // the host may write a register this cycle
 
     // EMIT holding register of the core
     input wire emit_pre,                       // EMIT in EXEC: latch its quad's origin and coverage
@@ -112,6 +137,10 @@ module raster #(
     reg [31:0] ady [0:2];
     reg tri_pend;
     reg [TEX_AB-1:0] tex_waddr;
+    reg [20:0] up_addr;                // TEXC: SDRAM word address of the next upload chunk
+    reg [20:0] tex_base;
+    reg [3:0] tex_lw, tex_lh;
+    reg tex_inval;
     reg [15:0] clear_color;
     reg [7:0] entry;
     assign raster_mode = mode;
@@ -119,7 +148,10 @@ module raster #(
     reg clear_go;
     always @(posedge clk) begin
         clear_go <= 1'b0;
+        tex_inval <= 1'b0;
         if (reset) begin
+            tex_base <= 21'd0;
+            tex_lw <= 4'd6; tex_lh <= 4'd6;
             mode <= 1'b0;
             npre <= 3'd5;
             tex_waddr <= 0;
@@ -139,7 +171,9 @@ module raster #(
                 5'd12, 5'd13, 5'd14: h_a0[reg_addr - 5'd12] <= reg_wdata;
                 5'd15, 5'd16, 5'd17: h_adx[reg_addr - 5'd15] <= reg_wdata;
                 5'd18, 5'd19, 5'd20: h_ady[reg_addr - 5'd18] <= reg_wdata;
-                5'd21: tex_waddr <= reg_wdata[TEX_AB-1:0];
+                5'd21: begin tex_waddr <= reg_wdata[TEX_AB-1:0]; tex_inval <= 1'b1; end
+                5'd26: begin tex_base <= reg_wdata[20:0]; tex_inval <= 1'b1; end
+                5'd27: begin tex_lw <= reg_wdata[3:0]; tex_lh <= reg_wdata[7:4]; tex_inval <= 1'b1; end
                 5'd22: tex_waddr <= tex_waddr + 1'b1;
                 5'd23: clear_color <= reg_wdata[15:0];
                 5'd24: entry <= reg_wdata[7:0];
@@ -148,16 +182,86 @@ module raster #(
         end
     end
 
-    // texture memory (BSRAM, dual port): host writes through port A, the core reads both
-    reg [15:0] tex_mem [0:(1 << TEX_AB) - 1];
-    initial if (TEX_INIT != "") $readmemh(TEX_INIT, tex_mem);
     wire tex_we = reg_we && reg_addr == 5'd22;
-    wire [TEX_AB-1:0] tex_pa = tex_we ? tex_waddr : tex_raddr_a;
-    always @(posedge clk) begin
-        if (tex_we) tex_mem[tex_pa] <= reg_wdata[15:0];
-        tex_rdata_a <= tex_mem[tex_pa];
-    end
-    always @(posedge clk) tex_rdata_b <= tex_mem[tex_raddr_b];
+    wire tc_busy;
+    generate if (!TEXC) begin : tbram
+        // texture memory (BSRAM, dual port): host writes through port A, the core reads both.
+        // no_rw_check: the host never writes while the core reads, so yosys need not keep
+        // read-first order between the ports (without it the memory is built twice)
+        (* no_rw_check *) reg [15:0] tex_mem [0:(1 << TEX_AB) - 1];
+        initial if (TEX_INIT != "") $readmemh(TEX_INIT, tex_mem);
+        wire [TEX_AB-1:0] tex_pa = tex_we ? tex_waddr : tex_raddr_a;
+        always @(posedge clk) begin
+            if (tex_we) tex_mem[tex_pa] <= reg_wdata[15:0];
+            tex_rdata_a <= tex_mem[tex_pa];
+        end
+        always @(posedge clk) tex_rdata_b <= tex_mem[tex_raddr_b];
+        assign tq_pop = 1'b0;
+        assign tr_valid = 1'b0;
+        assign tr_w = '0;
+        assign tr_rd = 5'd0;
+        for (genvar l = 0; l < T; l = l + 1) begin : z
+            assign tr_d[l] = '0;
+        end
+        assign tc_busy = 1'b0;
+        assign reg_ready = 1'b1;
+        always @(*) begin m_req = 1'b0; m_we = 1'b0; m_addr = 21'd0; m_nb = 6'd1; m_wdata = 32'd0; end
+    end else begin : tcache
+        // ---- texture upload: TEXDATA writes two texels (one SDRAM word); 8 words make a
+        //      burst to up_addr (the host sends the texture in the cache's tile order).
+        //      Two 8-word chunks in LUT RAM, so the host rarely waits.
+        reg [31:0] ubuf [0:15];
+        reg [3:0] u_wp;                // next word to write
+        reg [3:0] u_rp;                // next word to send
+        reg [1:0] u_full;              // chunks ready to send
+        always @(posedge clk) if (tex_we) ubuf[u_wp] <= reg_wdata;
+        assign reg_ready = (u_full != 2'd2);
+        // ---- the cache
+        wire c_req, c_busy; wire [20:0] c_addr;
+        reg c_ack, c_rv, c_done;
+        wire [31:0] n_look, n_fill;
+        tex_cache #(.WB(WB), .T(T), .D(D)) cache (
+            .clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval),
+            .busy(c_busy), .q_valid(tq_valid), .q_w(tq_w), .q_rd(tq_rd), .q_a(tq_a), .q_pop(tq_pop),
+            .r_valid(tr_valid), .r_w(tr_w), .r_rd(tr_rd), .r_d(tr_d),
+            .m_req(c_req), .m_addr(c_addr), .m_ack(c_ack), .m_rd_valid(c_rv), .m_rdata(m_rdata),
+            .m_done(c_done), .n_look(n_look), .n_fill(n_fill));
+        // ---- SDRAM port: the cache's fills first, then uploads. The owner is chosen when the
+        //      request goes out and kept until done.
+        reg own_c, own_u, busy_m, reqing;
+        always @(*) begin
+            c_ack = own_c && m_ack;
+            c_rv = own_c && m_rd_valid;
+            c_done = own_c && m_done;
+            m_nb = 6'd1;
+            m_req = reqing;
+            m_we = own_u;
+            m_addr = own_c ? c_addr : up_addr;
+        end
+        wire u_chunk = tex_we && u_wp[2:0] == 3'd7;          // this write fills a chunk
+        wire u_sent = busy_m && m_done && own_u;
+        always @(posedge clk) begin
+            if (reset) begin
+                busy_m <= 1'b0; own_c <= 1'b0; own_u <= 1'b0; reqing <= 1'b0;
+                u_wp <= 4'd0; u_rp <= 4'd0; u_full <= 2'd0; up_addr <= 21'd0;
+            end else begin
+                if (!busy_m && (c_req || u_full != 2'd0)) begin
+                    busy_m <= 1'b1; reqing <= 1'b1; own_c <= c_req; own_u <= !c_req;
+                end
+                if (m_ack) reqing <= 1'b0;
+                if (busy_m && m_done) begin
+                    busy_m <= 1'b0; own_c <= 1'b0; own_u <= 1'b0;
+                end
+                if (u_sent) up_addr <= up_addr + 21'd8;
+                if (reg_we && reg_addr == 5'd21) begin up_addr <= reg_wdata[20:0]; u_wp <= 4'd0; u_rp <= 4'd0; end
+                else if (tex_we) u_wp <= u_wp + 4'd1;
+                u_full <= u_full + (u_chunk ? 2'd1 : 2'd0) - (u_sent ? 2'd1 : 2'd0);
+                if (own_u && m_wr_next) u_rp <= u_rp + 4'd1;
+            end
+        end
+        always @(posedge clk) if (own_u && m_wr_next) m_wdata <= ubuf[u_rp];
+        assign tc_busy = c_busy || busy_m || (u_full != 2'd0);
+    end endgenerate
 
     // ------------------------------------------------------------------
     // Scanner
@@ -465,5 +569,5 @@ module raster #(
         end
     end
 
-    assign busy = scan_busy || scanning || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go;
+    assign busy = tc_busy || scan_busy || scanning || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go;
 endmodule

@@ -37,6 +37,37 @@ FONT = {  # 3 x 5 pixel letters
 }
 
 
+def tile_order(tex, lw, lh):
+    """texture -> SDRAM words in the cache's order: 4 x 4 tiles, row by row; in a tile
+    word k holds row k // 2, texels (k & 1) * 2 (low half) and + 1 (high half)"""
+    w, h = 1 << lw, 1 << lh
+    words = []
+    for tv in range(h // 4):
+        for tu in range(w // 4):
+            for k in range(8):
+                y = tv * 4 + k // 2; x = tu * 4 + (k & 1) * 2
+                words.append(tex[y * w + x] | (tex[y * w + x + 1] << 16))
+    return words
+
+
+def make_texture_big(lw):
+    """2^lw square: grey checker with an orange ring every 64 texels and thin grid lines,
+    so a floor shows detail far beyond the 64 x 64 window the cache holds at once"""
+    n = 1 << lw
+    t = [0] * (n * n)
+    for v in range(n):
+        for u in range(n):
+            c = ((u >> 3) ^ (v >> 3)) & 1
+            r, g, b = (220, 220, 225) if c else (70, 80, 95)
+            du, dv = (u & 63) - 31.5, (v & 63) - 31.5
+            if 20 ** 2 <= du * du + dv * dv <= 26 ** 2:
+                r, g, b = 250, 140 + (u * 97 // n), 40
+            if u % 32 == 0 or v % 32 == 0:
+                r, g, b = 30, 40 + (v * 200 // n), 200
+            t[v * n + u] = rgb565(int(r), int(g), int(b))
+    return t
+
+
 def make_texture():
     """64 x 64 atlas of four 32 x 32 tiles, so each triangle can wear its own:
     (0,0) grey checker for the floor, (32,0) orange with a red ring,
@@ -234,10 +265,13 @@ SHADERS["persp_q_timing"] = """
         EMITR R6, R17
 """
 
+# for textures up to 256 texels: s = u q (not 4 u q), so the shift is 5 (u = (s w_fix) >> 16 << 5)
+SHADERS["persp8"] = SHADERS["persp"].replace("CONST R15, 3", "CONST R15, 5")
+
 PERSP_K = 0x4C7FFE00
 
 
-def persp_model(q16, s, t):
+def persp_model(q16, s, t, sh=3):
     """bit-exact model of the persp shader's arithmetic: (u, v) in 8.8 and the depth"""
     sys.path.insert(0, os.path.join(ROOT, 'sim', 'fpu'))
     import check as C
@@ -247,8 +281,8 @@ def persp_model(q16, s, t):
     r = R.frcp(f, 1)
     w = C.ref(0xC, 1, 0, r, PERSP_K, 1, 0)[1]
     wi = C.ref(0xE, 1, 1, w, 0, 1, 0)[1] & 0xFFFF
-    u = (((s * wi) >> 16) << 3) & 0xFFFF
-    v = (((t * wi) >> 16) << 3) & 0xFFFF
+    u = (((s * wi) >> 16) << sh) & 0xFFFF
+    v = (((t * wi) >> 16) << sh) & 0xFFFF
     return u, v, (0xFFFF - q16) & 0xFFFF
 
 
@@ -272,6 +306,9 @@ def s32(v, bits):
     return v - (1 << bits) if v >> (bits - 1) else v
 
 
+TEXLW = TEXLH = 6
+
+
 def model(tris, tex, shader, clear=0x0000):
     zb = [0xFFFF] * (W * H)
     cb = [clear] * (W * H)
@@ -287,10 +324,10 @@ def model(tris, tex, shader, clear=0x0000):
                 z = vals[0] >> 16
                 u = (vals[1] >> 8) & 0xFFFF
                 v = (vals[2] >> 8) & 0xFFFF
-                if shader == "persp":
-                    u, v, z = persp_model(z, u, v)
-                texel = tex[(((v >> 8) & 63) << 6) | ((u >> 8) & 63)]
-                c = texel if shader == "persp" else shade_model(shader, texel, z)
+                if shader in ("persp", "persp8"):
+                    u, v, z = persp_model(z, u, v, 5 if shader == "persp8" else 3)
+                texel = tex[(((v >> 8) & ((1 << TEXLH) - 1)) << TEXLW) | ((u >> 8) & ((1 << TEXLW) - 1))]
+                c = texel if shader in ("persp", "persp8") else shade_model(shader, texel, z)
                 i = py * W + px
                 if z < zb[i]:
                     zb[i] = z
@@ -354,8 +391,26 @@ SCENES = {"scene": scene_basic, "many": scene_many, "floor": scene_floor}
 W_SCENES = {"floor"}            # vertices carry the view depth w instead of z
 
 
+def scene_bigfloor():
+    """the slanted floor with a big texture: 8 repeats of 32 texels in u, far side at w = 12"""
+    f = 60.0
+    n = 1 << TEXLW
+    def P(x, wz, u, v):
+        return (W / 2 + f * x / wz, H / 2 + f * 1.0 / wz, wz, u, v)
+    a = P(-3, 12.0, 0.5, 0.5); b = P(3, 12.0, n - 0.5, 0.5)
+    c = P(3, 1.5, n - 0.5, n - 0.5); d = P(-3, 1.5, 0.5, n - 0.5)
+    return [(a, b, c), (a, c, d)]
+
+
+SCENES["bigfloor"] = scene_bigfloor
+W_SCENES.add("bigfloor")
+
+
 def main():
+    global TEXLW, TEXLH
     env = os.environ
+    texc = int(env.get("TEXC", "0"))
+    TEXLW = TEXLH = int(env.get("TEXLOG", "6"))
     scene = env.get("SCENE", "scene")
     shader = env.get("SHADER", "tex")
     warps = int(env.get("WARPS", "4"))
@@ -364,7 +419,7 @@ def main():
     out = env.get("OUT", os.path.join(ROOT, "sim", "build", f"raster_{scene}_{shader}_w{warps}"))
     os.makedirs(out, exist_ok=True)
 
-    tex = make_texture()
+    tex = make_texture() if TEXLW == 6 else make_texture_big(TEXLW)
     tris_in = SCENES[scene]()
     if scene in W_SCENES:
         wmin = min(p[2] for t in tris_in for p in t); wmax = max(p[2] for t in tris_in for p in t)
@@ -373,7 +428,8 @@ def main():
             # preload's 8.8 view of them is then 6.10)
             assert wmax / wmin < 16, "w_fix (4.11) needs w / wmin < 16"
             c = 0.999 * wmin          # keeps q16 under 0x10000 at the nearest pixel
-            tris_in = [tuple((x, y, c / wz, 4 * u * c / wz, 4 * v * c / wz) for (x, y, wz, u, v) in t)
+            k = 1 if shader == "persp8" else 4
+            tris_in = [tuple((x, y, c / wz, k * u * c / wz, k * v * c / wz) for (x, y, wz, u, v) in t)
                        for t in tris_in]
         else:                     # affine: u, v straight, z = depth
             tris_in = [tuple((x, y, 0.05 + 0.9 * (wz - wmin) / (wmax - wmin), u, v) for (x, y, wz, u, v) in t)
@@ -386,12 +442,20 @@ def main():
     clear = rgb565(16, 16, 24)
     npre = int(env.get("NPRE", "3"))                  # shaders read R1 z, R2 u, R3 v only
     cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
-    cmds += ["15 0"] + [f"16 {t:x}" for t in tex]     # texture upload
+    if texc:                                          # texture to SDRAM in tile order
+        base = 0x100000
+        cmds += [f"1a {base:x}", f"1b {(TEXLH << 4) | TEXLW:x}", f"15 {base:x}"]
+        cmds += [f"16 {w:x}" for w in tile_order(tex, TEXLW, TEXLH)]
+    else:
+        cmds += ["15 0"] + [f"16 {t:x}" for t in tex]     # texture upload
     cmds += [f"18 {entry:x}"]                         # ENTRY: where later quads start
     cmds += [f"17 {clear:x}", "01 2", "i", "c 0"]     # clear
-    for k, (writes, _) in enumerate(sets):
-        cmds += ["w"] + [f"{a:02x} {d:x}" for (a, d) in writes]
-    cmds += ["i", "c 1"]
+    for rep in range(int(env.get("REPEAT", "1"))):    # REPEAT=2: draw again (warm texture cache)
+        if rep:
+            cmds += [f"17 {clear:x}", "01 2", "i", f"c {2 * rep}"]
+        for k, (writes, _) in enumerate(sets):
+            cmds += ["w"] + [f"{a:02x} {d:x}" for (a, d) in writes]
+        cmds += ["i", f"c {2 * rep + 1}"]
     with open(os.path.join(out, "cmds.txt"), "w") as f:
         f.write("\n".join(cmds) + "\n")
     # the same commands for syn/fpga_raster.sv (texture goes in as BSRAM init data instead)
@@ -412,14 +476,16 @@ def main():
     net = os.path.join(out, "gpu.v")
     srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
     G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
-         f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32")
+         f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc}")
     subprocess.run(["yowasp-yosys", "-q", "-p",
                     f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")
-    subprocess.run(["iverilog", "-g2005", "-P", f"tb.WR1={env.get('WR1', '1')}", "-o", simbin, os.path.join(HERE, "tb_raster.v"), net], check=True)
+    extra = [os.path.join(ROOT, "src", "sdram_ctrl.sv"), os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if texc else []
+    subprocess.run(["iverilog", "-g2012", "-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}", "-o", simbin,
+                    os.path.join(HERE, "tb_raster.v"), net] + extra, check=True)
     r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
-    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT"))]
+    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM"))]
     print("\n".join(lines))
 
     got = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]

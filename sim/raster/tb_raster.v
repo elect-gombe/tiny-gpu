@@ -7,6 +7,7 @@ module tb;
     parameter integer MAXCYC = 4000000;
     parameter integer NPIX = 128 * 96;
     parameter integer WR1 = 1;          // 1: one register write a cycle, 0: one every 2 cycles
+    parameter integer TEXC = 0;         // 1: SDRAM (controller + model) on the gfx port
     reg clk = 0, reset = 1;
     wire done;
     wire p_valid; wire [7:0] p_addr; reg [31:0] p_data;
@@ -24,7 +25,27 @@ module tb;
         .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wvalid),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
-        .fb_clk(clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
+        .fb_clk(clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata), .reg_ready(reg_ready),
+        .gfx_req(g_req), .gfx_we(g_we), .gfx_addr(g_addr), .gfx_nb(g_nb), .gfx_ack(g_ack),
+        .gfx_wr_next(g_wr_next), .gfx_wdata(g_wdata), .gfx_rd_valid(g_rv), .gfx_rdata(g_rdata), .gfx_done(g_done));
+    wire reg_ready;
+    wire g_req, g_we; wire [20:0] g_addr; wire [5:0] g_nb; wire [31:0] g_wdata;
+    wire g_ack, g_wr_next, g_rv, g_done; wire [31:0] g_rdata;
+    integer sd_busy = 0;
+    generate if (TEXC) begin : sd
+        wire cke, cs_n, ras_n, cas_n, we_n; wire [10:0] sa; wire [1:0] sba; wire [3:0] dqm;
+        wire [31:0] dq_o; wire dq_oe; wire [31:0] dq;
+        assign dq = dq_oe ? dq_o : 32'hzzzzzzzz;
+        sdram_ctrl #(.INIT_CYC(20)) ctrl (.clk(clk), .reset(reset), .req(g_req), .we(g_we), .addr(g_addr), .nb(g_nb),
+            .ack(g_ack), .wr_next(g_wr_next), .wdata(g_wdata), .rd_valid(g_rv), .rdata(g_rdata), .done(g_done), .ready(),
+            .sd_cke(cke), .sd_cs_n(cs_n), .sd_ras_n(ras_n), .sd_cas_n(cas_n), .sd_we_n(we_n),
+            .sd_addr(sa), .sd_ba(sba), .sd_dqm(dqm), .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(dq));
+        sdram_model #(.MEMW(21), .TCK(10), .TAC(2.0)) mem (.clk(~clk), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
+            .addr(sa), .ba(sba), .dqm(dqm), .dq(dq));
+        always @(posedge clk) if (ctrl.st != 4'd5) sd_busy = sd_busy + 1;
+    end else begin : nosd
+        assign g_ack = 1'b0; assign g_wr_next = 1'b0; assign g_rv = 1'b0; assign g_done = 1'b0; assign g_rdata = 32'd0;
+    end endgenerate
     reg [31:0] pmem [0:255];
     always #5 clk = ~clk;
     always @* p_data = pmem[p_addr];
@@ -38,7 +59,9 @@ module tb;
     end
     task wr(input [4:0] ad, input [31:0] da);
         begin
-            @(negedge clk); reg_we = 1; reg_addr = ad; reg_wdata = da;
+            @(negedge clk); reg_we = 0;
+            while (!reg_ready) @(negedge clk);
+            reg_we = 1; reg_addr = ad; reg_wdata = da;
             if (!WR1) begin @(negedge clk); reg_we = 0; end
         end
     endtask
@@ -76,6 +99,8 @@ module tb;
         end
         $fclose(f);
         $display("RESULT cycles=%0d quads=%0d emits=%0d issued=%0d", cycles, quads, emits, issued);
+        if (TEXC) $display("TEXC looks=%0d fills=%0d sdram_busy=%0d model_errors=%0d", dut.\cores[0].rast.raster_instance.tcache.n_look ,
+                           dut.\cores[0].rast.raster_instance.tcache.n_fill , sd_busy, sd.mem.errors);
         $finish;
     end
 endmodule
