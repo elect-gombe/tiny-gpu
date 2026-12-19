@@ -511,5 +511,15 @@ vs 4,178, DFF 6,406 vs 6,350, BSRAM 33 either way), so read the rows as proporti
   -> 426 / 839 (latency 0 / 16), 0 errors. FP mix 488 / 704 / 1447 -> 492 / 609 / 1227, 0
   mismatches. Raster: tex 13,014, fog 25,160, floor persp 17,732 cycles, all 0 mismatches;
   board system sims tex 16,095, fog 28,249, floor persp 20,851 cycles, identical images.
-- P&R (63 MHz target): tex GPU 80.8 MHz, floor persp 96.1 MHz; the fog build's first placement
-  gave 52.6 MHz (the FP lane's first stage), other seeds tried.
+- P&R (63 MHz target) at 5f33fdc: tex GPU 80.8 MHz, floor persp 96.1 MHz, but the fog build
+  missed on six placements (50-57 MHz), always in the FP lane's first stage.
+
+## FP lane first stage split (alu32f PIPE=2, 5e80e39)
+
+- Stage 1a: compare, swap, exponent difference; stage 1b: alignment, conversions, multiplier.
+  FP results one cycle later (FRCP delayed to match). FP mix 469 / 595 / 1235 cycles, fp_exec
+  check with FRCP 0 mismatches, floor persp 17,732 -> 18,026 cycles (board 21,114), tex 13,014,
+  fog 25,160, all 0 mismatches; matmul 426 / 839 unchanged.
+- Board builds (63 MHz target, seed 1): tex GPU 68.7 MHz, fog 64.2 MHz (now the FP lane's
+  rounding stage is the slowest), floor persp 73.8 MHz; LUT4 14,214-14,402 (68-69%), ALU ~2,700,
+  DFF ~6,300, 14 MULT18X18 + 4 MULT9X9, BSRAM 33.
