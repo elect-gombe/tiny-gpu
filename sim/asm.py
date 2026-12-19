@@ -1,0 +1,61 @@
+"""Tiny assembler for the wide tiny-gpu ISA (32-bit instructions, 32 registers).
+
+Encoding: op[31:28] rd[27:23] rs[22:18] rt[17:13]; CONST imm16[15:0];
+BRnzp nzp[27:25] (n=bit 27, z=bit 26, p=bit 25) target[7:0].
+R29 = %blockIdx, R30 = %blockDim, R31 = %threadIdx.
+Usage: python3 sim/asm.py in.s out.hex
+"""
+import re, sys
+
+OPS = {"NOP": 0, "BR": 1, "CMP": 2, "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6,
+       "LDR": 7, "STR": 8, "CONST": 9, "RET": 15}
+SPECIAL = {"%blockidx": 29, "%blockdim": 30, "%threadidx": 31}
+
+def reg(t):
+    t = t.strip().lower()
+    if t in SPECIAL:
+        return SPECIAL[t]
+    m = re.fullmatch(r"r(\d+)", t)
+    if not m or int(m.group(1)) > 31:
+        raise ValueError(f"bad register {t}")
+    return int(m.group(1))
+
+def assemble(src):
+    lines, labels = [], {}
+    for raw in src.splitlines():
+        line = raw.split(";")[0].strip()
+        if not line:
+            continue
+        if line.endswith(":"):
+            labels[line[:-1].strip()] = len(lines)
+            continue
+        lines.append(line)
+    out = []
+    for line in lines:
+        mnem, _, rest = line.partition(" ")
+        args = [a.strip() for a in rest.split(",")] if rest.strip() else []
+        m = mnem.upper()
+        if m.startswith("BR"):
+            flags = m[2:] or "NZP"
+            nzp = (4 if "N" in flags else 0) | (2 if "Z" in flags else 0) | (1 if "P" in flags else 0)
+            word = (OPS["BR"] << 28) | (nzp << 25) | (labels[args[0]] & 0xFF)
+        elif m in ("ADD", "SUB", "MUL", "DIV"):
+            word = (OPS[m] << 28) | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13)
+        elif m == "CMP":
+            word = (OPS[m] << 28) | (reg(args[0]) << 18) | (reg(args[1]) << 13)
+        elif m == "LDR":
+            word = (OPS[m] << 28) | (reg(args[0]) << 23) | (reg(args[1]) << 18)
+        elif m == "STR":
+            word = (OPS[m] << 28) | (reg(args[0]) << 18) | (reg(args[1]) << 13)
+        elif m == "CONST":
+            word = (OPS[m] << 28) | (reg(args[0]) << 23) | (int(args[1].lstrip("#"), 0) & 0xFFFF)
+        elif m in ("RET", "NOP"):
+            word = OPS[m] << 28
+        else:
+            raise ValueError(f"unknown instruction {line}")
+        out.append(word)
+    return out
+
+if __name__ == "__main__":
+    words = assemble(open(sys.argv[1]).read())
+    open(sys.argv[2], "w").write("".join(f"{w:08x}\n" for w in words))

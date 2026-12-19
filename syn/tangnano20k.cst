@@ -7,3 +7,5 @@ IO_LOC "btn_start" 87;
 IO_PORT "btn_start" IO_TYPE=LVCMOS33;
 IO_LOC "led_done" 15;
 IO_PORT "led_done" IO_TYPE=LVCMOS33;
+IO_LOC "led_x" 16;
+IO_PORT "led_x" IO_TYPE=LVCMOS33;

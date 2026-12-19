@@ -74,3 +74,65 @@ With the cache, 4 warps issue 268 instructions in 445 cycles (0.60 per cycle), c
 the 4-channel run (429). At L16 the 4 data-memory channels shared by 16 LSUs become the limit.
 
 Run: `sh sim/run.sh 1 4 1 1 1` and `sh syn/run.sh 1 4 1 1 1`.
+
+## Correction to the Fmax figures above (2026-12-19)
+
+Some nextpnr runs above were cut off during routing, and the figure quoted was the
+estimate printed after placement. nextpnr prints Fmax twice; the second (after routing)
+is the real one. Re-run to completion:
+
+| build | Fmax quoted above | Fmax after routing | time L0 (matmul) |
+|---|---|---|---|
+| pipeline, 2 warps + icache | 64.9 MHz | 64.3 MHz | 11.7 us |
+| pipeline, 4 warps | 51.4 MHz | 57.7 MHz | 19.7 us |
+| pipeline, 4 warps, 4 program channels | 51.5 MHz | 59.2 MHz | 7.2 us |
+| pipeline, 4 warps + icache | 54.1 MHz | 58.8 MHz | 7.6 us |
+
+The original, 2-warp, and pipeline 2-warp rows were already after routing.
+
+# 16-bit data, 32 registers (feat/wide-regs), 2026-12-19
+
+`WIDE=1` (with `PIPELINE=1`, `DATA_MEM_DATA_BITS=16`, `PROGRAM_MEM_DATA_BITS=32`) uses
+`src/core_pipe_wide.sv`:
+
+- Registers and data words are 16 bits. 32 registers per thread: R0-R28 general,
+  R29 %blockIdx, R30 %blockDim, R31 %threadIdx (read-only, as R13-R15 were).
+- Register files are in LUT RAM (`src/regfile_lutram.sv`, `ram_style = "distributed"`),
+  one 32x16 file per thread per warp, two read ports. LUT RAM has no reset, so kernels
+  must write a register before reading it. BSRAM is not used for registers.
+- Instructions grow to 32 bits so 5-bit register fields fit:
+  `op[31:28] rd[27:23] rs[22:18] rt[17:13]`, `CONST rd, imm16[15:0]`,
+  `BRnzp nzp[27:25] target[7:0]`. Opcodes are unchanged. `sim/asm.py` assembles it.
+- ALU is 16 bits (MUL uses MULT18X18, DIV is still single-cycle), CMP keeps the original
+  flag behaviour. LSU takes a width parameter; addresses are the low 8 bits of rs.
+- The instruction cache lines are now 34 bits, and yosys put the cache in one BSRAM
+  (SDPX9B). That is a cache, which fits the "BSRAM for caches" rule; it can be forced to
+  LUT RAM (about 36 RAM16SDP4) if BSRAM should stay at 0.
+
+Test kernels: `sim/matadd_wide.s` and `sim/matmul4_wide.s` (matmul uses R16-R28), with
+values large enough that results exceed 255. All runs correct at latencies 0-16; cycle
+counts are identical to the 8-bit icache build.
+
+Placed on GW2AR-LV18QN88C8/I7 (nextpnr, after routing). Matmul at latency 0.
+
+2 warps, harness with a real 64-word data RAM:
+
+| build | cycles | Fmax | time | LUT4 | ALU | DFF | LUT RAM | BSRAM | multipliers |
+|---|---|---|---|---|---|---|---|---|---|
+| 8-bit icache | 749 | 64.3 MHz | 11.7 us | 10205 | 634 | 2770 | 20 | 0 | 4x 9x9 |
+| 16-bit, 32 regs | 749 | 81.0 MHz | 9.2 us | 14542 | 1986 | 3727 | 128 | 1 | 4x 18x18 |
+
+4 warps: the 16-bit build with the real-RAM harness does not fit (needs 20076 of 20736
+LUT4, placement fails). The harness RAM alone is about 6k LUT4 at 16 bits, so both 4-warp
+builds were placed with `LIGHT=1`, where the data memory answers with a hash of the address:
+
+| build | cycles | Fmax | time | LUT4 | ALU | DFF | LUT RAM | BSRAM | multipliers |
+|---|---|---|---|---|---|---|---|---|---|
+| 8-bit icache | 445 | 56.7 MHz | 7.8 us | 12514 | 734 | 4095 | 20 | 0 | 4x 9x9 |
+| 16-bit, 32 regs | 445 | 80.2 MHz | 5.5 us | 13861 | 2126 | 4901 | 256 | 1 | 4x 18x18 |
+
+Moving the registers out of flip-flops removed the wide read mux across warps, which is
+why Fmax went up even though the datapath doubled. The 16-bit single-cycle divider is
+most of the ALU growth.
+
+Run: `sh sim/run.sh 1 4 1 1 1 1` and `LIGHT=1 sh syn/run.sh 1 4 1 1 1 1`.

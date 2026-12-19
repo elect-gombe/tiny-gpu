@@ -5,7 +5,10 @@
 // > Handles asynchronous memory load and store operations and waits for response
 // > Each thread in each core has it's own LSU
 // > LDR, STR instructions are executed here
-module lsu (
+module lsu #(
+    parameter DATA_BITS = 8,   // register / memory word width
+    parameter ADDR_BITS = 8    // data memory address width (low bits of rs)
+) (
     input wire clk,
     input wire reset,
     input wire enable, // If current block has less threads then block size, some LSUs will be inactive
@@ -18,22 +21,22 @@ module lsu (
     input reg decoded_mem_write_enable,
 
     // Registers
-    input reg [7:0] rs,
-    input reg [7:0] rt,
+    input reg [DATA_BITS-1:0] rs,
+    input reg [DATA_BITS-1:0] rt,
 
     // Data Memory
     output reg mem_read_valid,
-    output reg [7:0] mem_read_address,
+    output reg [ADDR_BITS-1:0] mem_read_address,
     input reg mem_read_ready,
-    input reg [7:0] mem_read_data,
+    input reg [DATA_BITS-1:0] mem_read_data,
     output reg mem_write_valid,
-    output reg [7:0] mem_write_address,
-    output reg [7:0] mem_write_data,
+    output reg [ADDR_BITS-1:0] mem_write_address,
+    output reg [DATA_BITS-1:0] mem_write_data,
     input reg mem_write_ready,
 
     // LSU Outputs
     output reg [1:0] lsu_state,
-    output reg [7:0] lsu_out
+    output reg [DATA_BITS-1:0] lsu_out
 );
     localparam IDLE = 2'b00, REQUESTING = 2'b01, WAITING = 2'b10, DONE = 2'b11;
 
@@ -58,7 +61,7 @@ module lsu (
                     end
                     REQUESTING: begin 
                         mem_read_valid <= 1;
-                        mem_read_address <= rs;
+                        mem_read_address <= rs[ADDR_BITS-1:0];
                         lsu_state <= WAITING;
                     end
                     WAITING: begin
@@ -88,7 +91,7 @@ module lsu (
                     end
                     REQUESTING: begin 
                         mem_write_valid <= 1;
-                        mem_write_address <= rs;
+                        mem_write_address <= rs[ADDR_BITS-1:0];
                         mem_write_data <= rt;
                         lsu_state <= WAITING;
                     end
