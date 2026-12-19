@@ -25,7 +25,7 @@ module raster_system #(
     output wire [15:0] fb_d
 );
     // program ROM, answers one cycle after the request
-    reg [31:0] prog [0:255];
+    (* ram_style = "logic" *) reg [31:0] prog [0:255];   // small: LUTs (in BSRAM nextpnr reports hold warnings on its address pins)
     initial $readmemh(PROG_HEX, prog);
     wire p_valid; wire [7:0] p_addr [0:0];
     reg p_ready; reg [31:0] p_data;
