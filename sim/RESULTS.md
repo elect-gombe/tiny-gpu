@@ -25,3 +25,29 @@ ALU busy cycles: 268 in both (7.7% -> 15.1% of the run).
 Register files stay in flip-flops, so most of the per-warp cost is registers and their read muxes.
 
 Run: `sh sim/run.sh <NUM_CORES> <WARPS_PER_CORE>` (needs yowasp-yosys and iverilog).
+
+# Pipeline experiment (feat/pipeline), 2026-12-19
+
+`PIPELINE=1` uses `src/core_pipe.sv`: a 4-stage barrel pipeline (ISSUE, READ, EXEC, WB)
+shared by all warps. Each warp has at most one instruction in flight and issue rotates
+between warps, so back-to-back instructions are always from different warps: no
+forwarding and no stall logic. Each warp prefetches PC+1. LDR/STR park the warp at the
+LSUs. BSRAM stays unused (reserved for caches / shared textures).
+
+4x4 matmul cycles (all runs errors=0; matadd also correct at every latency):
+
+| build | prog ch | matmul L0 | matmul L16 | Fmax (nextpnr) | time L0 | LUT+ALU | FF | MULT9X9 |
+|---|---|---|---|---|---|---|---|---|
+| 1 core 1 warp (original) | 1 | 2910 | 3486 | 76.5 MHz | 38.0 us | 3251 | 1204 | 4 |
+| 1 core 2 warps (no pipeline) | 1 | 1462 | 1771 | 56.5 MHz | 25.9 us | 6741 | 2221 | 4 |
+| pipeline, 2 warps | 1 | 1140 | 1355 | 65.2 MHz | 17.5 us | 6372 | 2153 | 4 |
+| pipeline, 4 warps | 1 | 1136 | 1308 | 51.4 MHz | 22.1 us | 12302 | 3982 | 4 |
+| pipeline, 4 warps | 4 | 429 | 992 | 51.5 MHz | 8.3 us | 13434 | 4024 | 4 |
+
+- With one program-memory channel the controller hands out one instruction about every
+  4 cycles, so 4 warps cannot issue faster than 2. Instruction fetch is the bottleneck.
+- Fmax comes from nextpnr-himbaechel (GW2AR-LV18QN88C8/I7) on `syn/fpga_top.sv`, which wraps
+  the gpu with a small ROM / RAM; resource counts are the bare gpu from synth_gowin.
+- Fmax falls as warps are added: the register-read mux across warps gets wider.
+
+Run: `sh sim/run.sh 1 4 1 4` and `sh syn/run.sh 1 4 1 4` (cores, warps, pipeline, program channels).

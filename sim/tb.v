@@ -11,10 +11,13 @@ module tb;
     reg [7:0] dcr_data = 0;
     wire done;
 
-    wire        p_valid;
-    wire [7:0]  p_addr;
-    reg         p_ready;
-    reg  [15:0] p_data;
+`ifndef PCH
+`define PCH 1
+`endif
+    wire [`PCH-1:0]    p_valid;
+    wire [8*`PCH-1:0]  p_addr;
+    reg  [`PCH-1:0]    p_ready;
+    reg  [16*`PCH-1:0] p_data;
 
     wire [3:0]  d_rvalid;
     wire [31:0] d_raddr;
@@ -46,7 +49,7 @@ module tb;
 
     always @* begin
         p_ready = p_valid;
-        p_data  = pmem[p_addr];
+        for (c = 0; c < `PCH; c = c + 1) p_data[c*16 +: 16] = pmem[p_addr[c*8 +: 8]];
         for (c = 0; c < 4; c = c + 1) begin
             d_rready[c]       = d_rvalid[c] && (rc[c] >= LAT);
             d_rdata[c*8 +: 8] = dmem[d_raddr[c*8 +: 8]];
@@ -65,9 +68,9 @@ module tb;
 
 `ifdef CORE_STATS
     // Activity of core 0 (single-core builds). NW = warps per core.
-    wire [3*`NW-1:0] cst  = dut.\cores[0].core_instance.core_state ;
-    wire [`NW-1:0]   busy = dut.\cores[0].core_instance.lsu_busy ;
-    wire [2:0]       ast  = dut.\cores[0].core_instance.alu_core_state ;
+    wire [3*`NW-1:0] cst  = dut.\cores[0].multi.core_instance.core_state ;
+    wire [`NW-1:0]   busy = dut.\cores[0].multi.core_instance.lsu_busy ;
+    wire [2:0]       ast  = dut.\cores[0].multi.core_instance.alu_core_state ;
     integer alu_cycles = 0, stall_cycles = 0, w;
     reg any_wait, all_blocked;
     always @(posedge clk) if (start && !done) begin
@@ -78,6 +81,18 @@ module tb;
         end
         if (any_wait && all_blocked) stall_cycles = stall_cycles + 1;
         if (ast == 3'b101) alu_cycles = alu_cycles + 1;
+    end
+`endif
+
+`ifdef PIPE_STATS
+    // Pipelined core 0: issued instructions and cycles where every live warp waits on memory
+    wire          issue = dut.\cores[0].pipe.core_instance.issue_fire ;
+    wire [`NW-1:0] mbusy = dut.\cores[0].pipe.core_instance.mem_busy ;
+    wire [`NW-1:0] runw  = dut.\cores[0].pipe.core_instance.running ;
+    integer alu_cycles = 0, stall_cycles = 0;
+    always @(posedge clk) if (start && !done) begin
+        if (issue) alu_cycles = alu_cycles + 1;
+        if (runw != 0 && (runw & ~mbusy) == 0) stall_cycles = stall_cycles + 1;
     end
 `endif
 
@@ -110,7 +125,7 @@ module tb;
                     if (dmem[32 + r*4 + col] !== (acc & 8'hff)) errors = errors + 1;
                 end
         end
-`ifdef CORE_STATS
+`ifdef ANY_STATS
         $display("RESULT test=%0d lat=%0d cycles=%0d errors=%0d done=%0d alu_busy=%0d mem_stall=%0d", TEST, LAT, cycles, errors, done, alu_cycles, stall_cycles);
 `else
         $display("RESULT test=%0d lat=%0d cycles=%0d errors=%0d done=%0d", TEST, LAT, cycles, errors, done);
