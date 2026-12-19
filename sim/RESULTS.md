@@ -375,3 +375,35 @@ warnings on those small ROMs' address pins.
 Start to done on the board (simulated `raster_system`, clear included): tex shader 2.08 ms ->
 0.43 ms; fog shader 87,985 cycles = 1.40 ms. Bitstreams: `syn/build/hdmi_*_f63/tiny_gpu_raster.fs`.
 Not tried on a real board yet.
+
+# Faster rasterizing, round 2 (feat/perf2, on feat/perf), 2026-12-19
+
+Same scene and checks (0 mismatching pixels in every run; compute kernels still correct).
+
+| step | change | tex shader | fog shader |
+|---|---|---|---|
+| before (feat/perf) | tex: TEX, EMIT, RET; fog: 19 instructions a quad | 24,100 | 84,781 |
+| E | RET and EMIT.R (EMIT with ins[12] set) end the warp as they issue; tex shader is TEX + EMITR | 17,138 | 77,258 (same fog code with EMITR) |
+| F | `CSCALE rd, rs, rt`: each RGB565 channel of rs times rt / 32 in one instruction (red and blue share one multiply); fog body 19 -> 5 instructions | | 28,776 |
+| G | TEX addresses lanes 0, 1 in EXEC and writes back straight from the memory: 2 cycles shorter | 15,407 | 27,333 |
+| H | launcher takes a warp as soon as it is done; the ROP latches the quad's origin while EMIT is in EXEC | 15,266 | 26,948 |
+| | total since feat/raster | 2.63x (40,140 -> 15,266) | 4.26x (114,685 -> 26,948) |
+
+The fog picture is identical: CSCALE does the same arithmetic as the 19-instruction version
+(`SHADER=fog_ops` keeps that version). Compute kernels are 3 cycles shorter because RET now
+ends the warp at issue (matmul 442 / 1051 cycles at latency 0 / 16).
+
+Board (simulated `raster_system`, GPU at 63 MHz, clear included): tex 27,201 -> 18,363 cycles
+(0.43 -> 0.29 ms), fog 87,985 -> 30,018 cycles (1.40 -> 0.48 ms).
+
+Board build after routing (nextpnr target 63 MHz):
+
+| build | GPU clock domain | pixel clock domain | LUT4 | ALU | DFF | LUT RAM | BSRAM | MULT18X18 | hold |
+|---|---|---|---|---|---|---|---|---|---|
+| tex shader (feat/perf) | 83.2 MHz | 117.3 MHz | 15,853 (76%) | 4,178 | 6,390 | 261 | 33 | 6 | clean |
+| tex shader (feat/perf2) | 68.7 MHz (needs 63) | 114.4 MHz | 15,970 (77%) | 4,178 | 6,350 | 261 | 33 | 10 | clean |
+| fog shader (feat/perf2) | 86.6 MHz (needs 63) | 109.3 MHz | 16,003 (77%) | 4,182 | 6,409 | 261 | 33 | 10 | clean |
+
+CSCALE uses 4 more multipliers. The GPU-side critical path of the tex build runs from the
+operand registers through a multiplier to the result register (integer MUL / CSCALE); the
+margin over 63 MHz is smaller than before but positive in both builds.
