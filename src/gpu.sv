@@ -16,7 +16,8 @@ module gpu #(
     parameter PROGRAM_MEM_NUM_CHANNELS = 1,  // Number of concurrent channels for sending requests to program memory
     parameter NUM_CORES = 2,                 // Number of cores to include in this GPU
     parameter THREADS_PER_BLOCK = 4,         // Number of threads to handle per block (determines the compute resources of each core)
-    parameter WARPS_PER_CORE = 1             // Blocks (warps) each core holds at once; they share the core's ALUs
+    parameter WARPS_PER_CORE = 1,            // Blocks (warps) each core holds at once; they share the core's ALUs
+    parameter PIPELINE = 0                   // 1: use the 4-stage barrel pipeline core (core_pipe.sv)
 ) (
     input wire clk,
     input wire reset,
@@ -209,36 +210,69 @@ module gpu #(
                 end
             end
 
-            core #(
-                .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
-                .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
-                .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
-                .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS),
-                .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
-                .WARPS(W)
-            ) core_instance (
-                .clk(clk),
-                .reset(reset),
-                .warp_reset(warp_reset),
-                .start(warp_start),
-                .done(warp_done),
-                .block_id(warp_block_id),
-                .thread_count(warp_thread_count),
-                
-                .program_mem_read_valid(warp_fetch_valid),
-                .program_mem_read_address(warp_fetch_address),
-                .program_mem_read_ready(warp_fetch_ready),
-                .program_mem_read_data(warp_fetch_data),
-
-                .data_mem_read_valid(core_lsu_read_valid),
-                .data_mem_read_address(core_lsu_read_address),
-                .data_mem_read_ready(core_lsu_read_ready),
-                .data_mem_read_data(core_lsu_read_data),
-                .data_mem_write_valid(core_lsu_write_valid),
-                .data_mem_write_address(core_lsu_write_address),
-                .data_mem_write_data(core_lsu_write_data),
-                .data_mem_write_ready(core_lsu_write_ready)
-            );
+            if (PIPELINE) begin : pipe
+                core_pipe #(
+                    .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
+                    .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
+                    .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
+                    .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS),
+                    .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+                    .WARPS(W)
+                ) core_instance (
+                    .clk(clk),
+                    .reset(reset),
+                    .warp_reset(warp_reset),
+                    .start(warp_start),
+                    .done(warp_done),
+                    .block_id(warp_block_id),
+                    .thread_count(warp_thread_count),
+                    
+                    .program_mem_read_valid(warp_fetch_valid),
+                    .program_mem_read_address(warp_fetch_address),
+                    .program_mem_read_ready(warp_fetch_ready),
+                    .program_mem_read_data(warp_fetch_data),
+    
+                    .data_mem_read_valid(core_lsu_read_valid),
+                    .data_mem_read_address(core_lsu_read_address),
+                    .data_mem_read_ready(core_lsu_read_ready),
+                    .data_mem_read_data(core_lsu_read_data),
+                    .data_mem_write_valid(core_lsu_write_valid),
+                    .data_mem_write_address(core_lsu_write_address),
+                    .data_mem_write_data(core_lsu_write_data),
+                    .data_mem_write_ready(core_lsu_write_ready)
+                );
+            end else begin : multi
+                core #(
+                    .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
+                    .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
+                    .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
+                    .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS),
+                    .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+                    .WARPS(W)
+                ) core_instance (
+                    .clk(clk),
+                    .reset(reset),
+                    .warp_reset(warp_reset),
+                    .start(warp_start),
+                    .done(warp_done),
+                    .block_id(warp_block_id),
+                    .thread_count(warp_thread_count),
+                    
+                    .program_mem_read_valid(warp_fetch_valid),
+                    .program_mem_read_address(warp_fetch_address),
+                    .program_mem_read_ready(warp_fetch_ready),
+                    .program_mem_read_data(warp_fetch_data),
+    
+                    .data_mem_read_valid(core_lsu_read_valid),
+                    .data_mem_read_address(core_lsu_read_address),
+                    .data_mem_read_ready(core_lsu_read_ready),
+                    .data_mem_read_data(core_lsu_read_data),
+                    .data_mem_write_valid(core_lsu_write_valid),
+                    .data_mem_write_address(core_lsu_write_address),
+                    .data_mem_write_data(core_lsu_write_data),
+                    .data_mem_write_ready(core_lsu_write_ready)
+                );
+            end
         end
     endgenerate
 endmodule
