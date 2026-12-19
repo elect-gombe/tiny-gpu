@@ -17,7 +17,8 @@ module tb;
         .data_mem_read_valid(d_rvalid), .data_mem_read_address(d_raddr),
         .data_mem_read_ready(d_rready), .data_mem_read_data(d_rdata),
         .data_mem_write_valid(d_wvalid), .data_mem_write_address(d_waddr),
-        .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wready));
+        .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wready),
+        .reg_we(1'b0), .reg_addr(5'd0), .reg_wdata(32'd0), .fb_raddr(14'd0));
     reg [31:0] pmem [0:255];
     reg [15:0] dmem [0:255];
     integer rc [0:3]; integer wc [0:3];
