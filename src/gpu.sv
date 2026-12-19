@@ -19,7 +19,10 @@ module gpu #(
     parameter WARPS_PER_CORE = 1,            // Blocks (warps) each core holds at once; they share the core's ALUs
     parameter PIPELINE = 0,                  // 1: use the 4-stage barrel pipeline core (core_pipe.sv)
     parameter ICACHE = 0,                    // 1 (with PIPELINE): shared instruction cache per core
-    parameter WIDE = 0                       // 1 (with PIPELINE): core_pipe_wide.sv; set DATA_MEM_DATA_BITS=16, PROGRAM_MEM_DATA_BITS=32
+    parameter WIDE = 0,                      // 1 (with PIPELINE): core_pipe_wide.sv; set DATA_MEM_DATA_BITS=16, PROGRAM_MEM_DATA_BITS=32
+    parameter FP_LANES = 0,                  // with WIDE: FP16 / FP32-18 lanes per core (0 = no FP)
+    parameter FP32 = 1,                      // with FP_LANES: FP32-18 in register pairs as well as FP16
+    parameter HAS_DIV = 1                    // with WIDE: 0 drops the single-cycle integer divider
 ) (
     input wire clk,
     input wire reset,
@@ -215,6 +218,9 @@ module gpu #(
             if (PIPELINE && WIDE) begin : wide
                 core_pipe_wide #(
                     .ICACHE(ICACHE),
+                    .FP_LANES(FP_LANES),
+                    .FP32(FP32),
+                    .HAS_DIV(HAS_DIV),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
                     .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
                     .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),

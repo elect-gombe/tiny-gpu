@@ -8,6 +8,15 @@
 //     - register files live in LUT RAM (regfile_lutram.sv), one per thread per warp
 //     - instructions are 32 bits: op[31:28] rd[27:23] rs[22:18] rt[17:13];
 //       CONST: imm16[15:0]; BRnzp: nzp[27:25] target[7:0]
+// > FP_LANES > 0: FP16 and FP32-18 instructions run in fp_exec, whose FP_LANES lanes take
+//   a warp's threads in T / FP_LANES passes. Like LDR / STR the warp waits and the result
+//   is written back when it comes out. Format bit f = ins[12] (0 FP16, 1 FP32-18).
+//   FP32-18 values live in a register pair {R(n+1), R(n)}, n even (n <= 26); the
+//   register files are split into even / odd banks (regfile_pair.sv) to read a pair at once.
+//     0xA FADD rd, rs, rt   0xB FSUB   0xC FMUL   0xD FCMP rs, rt (sets NZP like CMP)
+//     0xE FCVT rd, rs, k = ins[11:10]: 0 int16 -> float, 1 float -> int16 (toward zero),
+//                                      2 float -> the other format
+//   An FP instruction does not issue in the T / FP_LANES - 1 cycles after another one.
 //
 // (original description follows)
 // PIPELINED COMPUTE CORE (barrel style)
@@ -38,7 +47,9 @@ module core_pipe_wide #(
     parameter WARPS = 4,
     parameter ICACHE = 0,          // 1: shared instruction cache, refills through program port 0
     parameter ICACHE_LINES = 64,   // one instruction per line, direct-mapped
-    parameter HAS_DIV = 1          // 0: drop the single-cycle divider (DIV returns 0)
+    parameter HAS_DIV = 1,         // 0: drop the single-cycle divider (DIV returns 0)
+    parameter FP_LANES = 0,        // FP lanes (fp_exec) shared by the warps; 0 = no FP
+    parameter FP32 = 1             // FP32-18 (register pairs) as well as FP16
 ) (
     input wire clk,
     input wire reset,
@@ -69,10 +80,17 @@ module core_pipe_wide #(
     localparam WB = (WARPS > 1) ? $clog2(WARPS) : 1;
     localparam D = DATA_MEM_DATA_BITS;
     localparam IW = PROGRAM_MEM_DATA_BITS;
+    localparam HAS_FP = (FP_LANES > 0) && (D == 16);
+    localparam FPP = HAS_FP ? T / FP_LANES : 1;     // passes per FP instruction
 
     localparam OP_NOP = 4'b0000, OP_BR = 4'b0001, OP_CMP = 4'b0010, OP_ADD = 4'b0011,
                OP_SUB = 4'b0100, OP_MUL = 4'b0101, OP_DIV = 4'b0110, OP_LDR = 4'b0111,
-               OP_STR = 4'b1000, OP_CONST = 4'b1001, OP_RET = 4'b1111;
+               OP_STR = 4'b1000, OP_CONST = 4'b1001, OP_RET = 4'b1111,
+               OP_FADD = 4'hA, OP_FSUB = 4'hB, OP_FMUL = 4'hC, OP_FCMP = 4'hD, OP_FCVT = 4'hE;
+
+    function automatic is_fp(input [IW-1:0] ins);
+        is_fp = HAS_FP && (ins[31:28] >= OP_FADD) && (ins[31:28] <= OP_FCVT);
+    endfunction
 
     // ------------------------------------------------------------------
     // Per-warp architectural state
@@ -85,6 +103,8 @@ module core_pipe_wide #(
     // Register files: R0..R28 in LUT RAM (one per thread per warp), R29-R31 are ids
     wire [D-1:0] rf_rs [NL-1:0];
     wire [D-1:0] rf_rt [NL-1:0];
+    wire [D-1:0] rf_rs_hi [NL-1:0];    // odd register of the pair (FP32-18)
+    wire [D-1:0] rf_rt_hi [NL-1:0];
 
     // Instruction buffer and fetcher, one per warp
     reg [IW-1:0] ibuf [WARPS-1:0];
@@ -105,6 +125,10 @@ module core_pipe_wide #(
     // ------------------------------------------------------------------
     // ISSUE: round-robin over warps that can issue
     // ------------------------------------------------------------------
+    // FP issue spacing: fp_exec takes a new instruction every FPP cycles
+    reg [FPP:0] fp_hist;               // fp_hist[k]: an FP instruction issued k+1 cycles ago
+    wire fp_recent = (FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0]);
+
     reg [WB-1:0] last_issue;
     reg issue_fire;
     reg [WB-1:0] issue_w;
@@ -113,7 +137,7 @@ module core_pipe_wide #(
         issue_w = last_issue;
         for (int k = 1; k <= WARPS; k = k + 1) begin
             automatic int w = (last_issue + k) % WARPS;
-            if (can_issue[w] && !issue_fire) begin
+            if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent)) begin
                 issue_fire = 1'b1;
                 issue_w = w[WB-1:0];
             end
@@ -125,6 +149,8 @@ module core_pipe_wide #(
     reg s2_valid; reg [WB-1:0] s2_w; reg [IW-1:0] s2_ins; reg [7:0] s2_pc;
     reg [D-1:0] s2_rs [T-1:0];
     reg [D-1:0] s2_rt [T-1:0];
+    reg [D-1:0] s2_rs_hi [T-1:0];
+    reg [D-1:0] s2_rt_hi [T-1:0];
     reg s3_valid; reg [WB-1:0] s3_w; reg [4:0] s3_rd; reg s3_we; reg s3_nzp_we; reg s3_ret;
     reg [D-1:0] s3_val [T-1:0];
     reg [7:0] s3_next_pc;
@@ -215,6 +241,7 @@ module core_pipe_wide #(
     end
     wire s2_taken = (s2_op == OP_BR) && ((nzp[s2_w] & s2_ins[27:25]) != 3'b000);
     wire s2_is_mem = (s2_op == OP_LDR) || (s2_op == OP_STR);
+    wire s2_is_fp = is_fp(s2_ins);
 
     // ------------------------------------------------------------------
     // Sequential logic
@@ -222,12 +249,14 @@ module core_pipe_wide #(
     always @(posedge clk) begin
         if (reset) begin
             last_issue <= WARPS - 1;
+            fp_hist <= '0;
             s1_valid <= 1'b0;
             s2_valid <= 1'b0;
             s3_valid <= 1'b0;
         end else begin
             // ---- ISSUE -> READ
             s1_valid <= issue_fire;
+            fp_hist <= {fp_hist[FPP-1:0], issue_fire && is_fp(ibuf[issue_w])};
             if (issue_fire) begin
                 last_issue <= issue_w;
                 s1_w <= issue_w;
@@ -243,10 +272,14 @@ module core_pipe_wide #(
             for (int l = 0; l < T; l = l + 1) begin
                 s2_rs[l] <= (s1_ins[22:18] >= 5'd29) ? special(s1_w, l, s1_ins[22:18]) : rf_rs[s1_w * T + l];
                 s2_rt[l] <= (s1_ins[17:13] >= 5'd29) ? special(s1_w, l, s1_ins[17:13]) : rf_rt[s1_w * T + l];
+                if (HAS_FP && FP32) begin
+                    s2_rs_hi[l] <= rf_rs_hi[s1_w * T + l];
+                    s2_rt_hi[l] <= rf_rt_hi[s1_w * T + l];
+                end
             end
 
             // ---- EXEC -> WB (memory ops go to the LSUs instead)
-            s3_valid <= s2_valid && !s2_is_mem;
+            s3_valid <= s2_valid && !s2_is_mem && !s2_is_fp;
             s3_w <= s2_w;
             s3_rd <= s2_ins[27:23];
             s3_we <= (s2_op == OP_ADD) || (s2_op == OP_SUB) || (s2_op == OP_MUL) ||
@@ -257,6 +290,45 @@ module core_pipe_wide #(
             for (int l = 0; l < T; l = l + 1) s3_val[l] <= alu[l];
         end
     end
+
+    // ------------------------------------------------------------------
+    // FP unit (FP_LANES > 0)
+    // ------------------------------------------------------------------
+    wire fp_done, fp_done_wide;
+    wire [WB-1:0] fp_done_w;
+    wire [3:0] fp_done_op;
+    wire [4:0] fp_done_rd;
+    wire [31:0] fp_res [T-1:0];
+    wire [2:0] fp_done_nzp;
+    generate
+        if (HAS_FP) begin : fpu
+            wire s2_f32 = FP32 && s2_ins[12];
+            wire src32 = s2_f32 && !(s2_op == OP_FCVT && s2_ins[11:10] == 2'd0);
+            wire [31:0] a [T-1:0];
+            wire [31:0] b [T-1:0];
+            for (gl = 0; gl < T; gl = gl + 1) begin : opnd
+                assign a[gl] = src32 ? {s2_rs_hi[gl], s2_rs[gl]} : {16'd0, s2_rs[gl]};
+                assign b[gl] = src32 ? {s2_rt_hi[gl], s2_rt[gl]} : {16'd0, s2_rt[gl]};
+            end
+            wire unused_busy;
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5)) fp_exec_instance (
+                .clk(clk), .reset(reset),
+                .start(s2_valid && s2_is_fp), .w(s2_w), .op(s2_op), .fmt(s2_f32),
+                .sub(s2_ins[11:10]), .rd(s2_ins[27:23]), .rs(a), .rt(b), .busy(unused_busy),
+                .done(fp_done), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
+                .done_wide(fp_done_wide), .res(fp_res), .done_nzp(fp_done_nzp));
+        end else begin : nofpu
+            assign fp_done = 1'b0;
+            assign fp_done_wide = 1'b0;
+            assign fp_done_w = '0;
+            assign fp_done_op = 4'd0;
+            assign fp_done_rd = 5'd0;
+            assign fp_done_nzp = 3'd0;
+            for (gl = 0; gl < T; gl = gl + 1) begin : z
+                assign fp_res[gl] = 32'd0;
+            end
+        end
+    endgenerate
 
     // ------------------------------------------------------------------
     // Shared instruction cache (ICACHE = 1)
@@ -392,18 +464,28 @@ module core_pipe_wide #(
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wrf
             wire wb_hit = s3_valid && (s3_w == gw) && s3_we && (s3_rd < 5'd29);
             wire ld_hit = mem_complete[gw] && mem_rd_en[gw] && (mem_rd[gw] < 5'd29);
+            wire fp_hit = HAS_FP && fp_done && (fp_done_w == gw) && (fp_done_op != OP_FCMP) && (fp_done_rd < 5'd29);
             for (gl = 0; gl < T; gl = gl + 1) begin : lane
                 localparam L = gw * T + gl;
-                regfile_lutram #(.WIDTH(D), .DEPTH(32)) rf_instance (
-                    .clk(clk),
-                    .we((wb_hit || ld_hit) && (gl < thread_count[gw])),
-                    .wa(ld_hit ? mem_rd[gw] : s3_rd),
-                    .wd(ld_hit ? lsu_out[L] : s3_val[gl]),
-                    .ra1(s1_ins[22:18]),
-                    .rd1(rf_rs[L]),
-                    .ra2(s1_ins[17:13]),
-                    .rd2(rf_rt[L])
-                );
+                wire we = (wb_hit || ld_hit || fp_hit) && (gl < thread_count[gw]);
+                wire [4:0] wa = fp_hit ? fp_done_rd : (ld_hit ? mem_rd[gw] : s3_rd);
+                wire [D-1:0] wd = fp_hit ? fp_res[gl][D-1:0] : (ld_hit ? lsu_out[L] : s3_val[gl]);
+                if (HAS_FP && FP32) begin : pair
+                    regfile_pair #(.WIDTH(D), .DEPTH(32)) rf_instance (
+                        .clk(clk), .we(we), .wide(fp_hit && fp_done_wide), .wa(wa), .wd(wd),
+                        .wd_hi(fp_res[gl][31:16]),
+                        .ra1(s1_ins[22:18]), .rd1(rf_rs[L]), .rd1_hi(rf_rs_hi[L]),
+                        .ra2(s1_ins[17:13]), .rd2(rf_rt[L]), .rd2_hi(rf_rt_hi[L])
+                    );
+                end else begin : single
+                    regfile_lutram #(.WIDTH(D), .DEPTH(32)) rf_instance (
+                        .clk(clk), .we(we), .wa(wa), .wd(wd),
+                        .ra1(s1_ins[22:18]), .rd1(rf_rs[L]),
+                        .ra2(s1_ins[17:13]), .rd2(rf_rt[L])
+                    );
+                    assign rf_rs_hi[L] = '0;
+                    assign rf_rt_hi[L] = '0;
+                end
             end
         end
     endgenerate
@@ -497,6 +579,13 @@ module core_pipe_wide #(
                     if (mem_release[gw]) begin
                         mem_rd_en[gw] <= 1'b0;
                         mem_wr_en[gw] <= 1'b0;
+                    end
+
+                    // ---- FP instruction finished (results go in through the register file port)
+                    if (HAS_FP && fp_done && fp_done_w == gw) begin
+                        inflight[gw] <= 1'b0;
+                        pc[gw] <= pc[gw] + 8'd1;
+                        if (fp_done_op == OP_FCMP) nzp[gw] <= fp_done_nzp;
                     end
 
                     // ---- WB

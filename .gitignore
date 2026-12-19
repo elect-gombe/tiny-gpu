@@ -6,3 +6,7 @@ gds/**/*.gltf
 
 .DS_Store
 results.xml
+sim/fpu/build_*/
+syn/fpu/build/
+sim/fpu/__pycache__/
+sim/fp/build_*/
