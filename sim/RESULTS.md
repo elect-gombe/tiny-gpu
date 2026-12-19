@@ -361,3 +361,17 @@ the colour buffer's read port runs on the 25.2 MHz pixel clock (`fb_clk`), so sc
 drawing don't share a clock. From start to done, including the clear (`raster_system`, board
 build, simulated): 52,451 cycles at 25.2 MHz = 2.08 ms before, 27,201 cycles at 63 MHz = 0.43 ms now
 (0 of 12,288 pixels differ from the testbench-driven run).
+
+Board build (`syn/run_hdmi.sh`, nextpnr target 63 MHz, after routing; GPU at 63 MHz, video at
+25.2 MHz). The shader ROM and the command list sit in LUTs: in BSRAM, nextpnr reported hold
+warnings on those small ROMs' address pins.
+
+| build | GPU clock domain | pixel clock domain | LUT4 | ALU | DFF | LUT RAM | BSRAM | MULT18X18 | hold |
+|---|---|---|---|---|---|---|---|---|---|
+| before: tex shader, everything at 25.2 MHz | 89.3 MHz (one clock) | | 15,321 (73%) | 4,142 | 6,017 | 261 | 30 | 6 | clean |
+| tex shader | 83.2 MHz (needs 63) | 117.3 MHz (needs 25.2) | 15,853 (76%) | 4,178 | 6,390 | 261 | 33 | 6 | clean |
+| fog shader | 74.9 MHz (needs 63) | 114.5 MHz | 15,957 (76%) | 4,184 | 6,485 | 261 | 33 | 6 | clean |
+
+Start to done on the board (simulated `raster_system`, clear included): tex shader 2.08 ms ->
+0.43 ms; fog shader 87,985 cycles = 1.40 ms. Bitstreams: `syn/build/hdmi_*_f63/tiny_gpu_raster.fs`.
+Not tried on a real board yet.
