@@ -403,38 +403,37 @@ module core_pipe_wide #(
     // ------------------------------------------------------------------
     // Texture unit and EMIT (RASTER = 1)
     // ------------------------------------------------------------------
-    // TEX: the texture memory has two read ports. EXEC latches the lanes' (u, v); lanes 0, 1
-    // are addressed in the next cycle (t1), lanes 2, 3 in the one after (t2); their texels
-    // arrive a cycle later, and all four are written back together (tex_done). A new TEX can
-    // enter every 2 cycles, so the unit is pipelined across warps.
+    // TEX: the texture memory has two read ports. In EXEC lanes 0, 1 are addressed straight
+    // from the operands; lanes 2, 3 in the next cycle (t2). Lanes 0, 1 come back in t2 and are
+    // kept (t3_res); lanes 2, 3 come back a cycle later, when all four are written back
+    // (tex_done, straight from the memory output). A new TEX can enter every 2 cycles.
     localparam TH = TEX_AB / 2;
-    reg t1_valid, t2_valid, t3_valid;
-    reg [WB-1:0] t1_w, t2_w, t3_w;
-    reg [4:0] t1_rd, t2_rd, t3_rd;
-    reg [TEX_AB-1:0] t1_addr [T-1:0];
+    reg t2_valid;
+    reg [WB-1:0] t2_w;
+    reg [4:0] t2_rd;
     reg [TEX_AB-1:0] t2_addr [1:0];
     reg [D-1:0] t3_res [1:0];
-    reg tex_done;                          // write-back pulse
+    reg tex_done;                          // write-back this cycle
     reg [WB-1:0] tex_w;
     reg [4:0] tex_rd;
-    reg [D-1:0] tex_res [T-1:0];
+    wire [D-1:0] tex_res [T-1:0];
+    assign tex_res[0] = t3_res[0];
+    assign tex_res[1] = t3_res[1];
+    assign tex_res[2] = tex_rdata_a;
+    assign tex_res[3] = tex_rdata_b;
+    wire tex_now = s2_valid && s2_is_tex;
     always @(posedge clk) begin
         if (reset || !RASTER) begin
-            t1_valid <= 1'b0; t2_valid <= 1'b0; t3_valid <= 1'b0; tex_done <= 1'b0;
+            t2_valid <= 1'b0; tex_done <= 1'b0;
             tex_pending <= 1'b0; emit_valid <= 1'b0;
         end else begin
-            t1_valid <= s2_valid && s2_is_tex;
-            t1_w <= s2_w;
-            t1_rd <= s2_ins[27:23];
-            for (int l = 0; l < T; l = l + 1)
-                t1_addr[l] <= {s2_rt[l][8+TH-1:8], s2_rs[l][8+TH-1:8]};
-            t2_valid <= t1_valid; t2_w <= t1_w; t2_rd <= t1_rd;
-            t2_addr[0] <= t1_addr[2]; t2_addr[1] <= t1_addr[3];
-            t3_valid <= t2_valid; t3_w <= t2_w; t3_rd <= t2_rd;
+            t2_valid <= tex_now;
+            t2_w <= s2_w;
+            t2_rd <= s2_ins[27:23];
+            t2_addr[0] <= {s2_rt[2][8+TH-1:8], s2_rs[2][8+TH-1:8]};
+            t2_addr[1] <= {s2_rt[3][8+TH-1:8], s2_rs[3][8+TH-1:8]};
             t3_res[0] <= tex_rdata_a; t3_res[1] <= tex_rdata_b;      // lanes 0, 1
-            tex_done <= t3_valid; tex_w <= t3_w; tex_rd <= t3_rd;
-            tex_res[0] <= t3_res[0]; tex_res[1] <= t3_res[1];
-            tex_res[2] <= tex_rdata_a; tex_res[3] <= tex_rdata_b;    // lanes 2, 3
+            tex_done <= t2_valid; tex_w <= t2_w; tex_rd <= t2_rd;
 
             // a TEX does not issue in the cycle after another one
             tex_pending <= issue_fire && is_tex(ibuf[issue_w]);
@@ -449,8 +448,8 @@ module core_pipe_wide #(
         end
     end
     always @(*) begin
-        tex_raddr_a = t1_valid ? t1_addr[0] : t2_addr[0];
-        tex_raddr_b = t1_valid ? t1_addr[1] : t2_addr[1];
+        tex_raddr_a = tex_now ? {s2_rt[0][8+TH-1:8], s2_rs[0][8+TH-1:8]} : t2_addr[0];
+        tex_raddr_b = tex_now ? {s2_rt[1][8+TH-1:8], s2_rs[1][8+TH-1:8]} : t2_addr[1];
     end
 
     // ------------------------------------------------------------------
