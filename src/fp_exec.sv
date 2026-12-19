@@ -19,7 +19,8 @@ module fp_exec #(
     parameter HAS32 = 1,
     parameter RW = 5,          // register-number bits
     parameter RCP = 1,         // 1: FRCP (FCVT sub 3), a reciprocal unit next to each lane
-    parameter IREG = 1         // 1: register the inputs (one more cycle of latency, shorter paths)
+    parameter IREG = 1,        // 1: register the inputs (one more cycle of latency, shorter paths)
+    parameter FPIPE = 2        // alu32f PIPE: 2 splits its first stage (one more cycle of latency)
 ) (
     input  wire clk,
     input  wire reset,
@@ -43,7 +44,7 @@ module fp_exec #(
     output wire [2:0] done_nzp       // lane 0's compare result (branches use lane 0)
 );
     localparam P = T / NFP;          // passes per instruction
-    localparam LAT = P + 1;          // start -> done (one more with IREG, counted from start_p)
+    localparam LAT = P + FPIPE;      // start -> done (one more with IREG, counted from start_p)
 
     // ---- optional input register: the core's decode and operand muxes end here
     reg start; reg [WB-1:0] w; reg [3:0] op; reg fmt; reg [1:0] sub; reg [RW-1:0] rd;
@@ -92,18 +93,20 @@ module fp_exec #(
             wire [31:0] a = start ? rs[g] : buf_rs[pass * NFP + g];
             wire [31:0] b = start ? rt[g] : buf_rt[pass * NFP + g];
             wire [31:0] a_out;
-            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(1), .INTDIV(0), .INTOPS(0)) u (
+            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0)) u (
                 .clk(clk), .en(1'b1), .op(f_op), .fmt(f_fmt), .sub(f_sub),
                 .rs(a), .rt(b), .out(a_out), .nzp(f_nzp[g]));
             if (RCP) begin : rcp
                 wire [31:0] r_out;
-                reg is_rcp1, is_rcp;
+                // frcp takes 2 cycles; with FPIPE = 2 its result waits one more
+                reg [FPIPE:0] is_rcp;
+                reg [31:0] r_late;
                 always @(posedge clk) begin
-                    is_rcp1 <= (f_op == 4'hE) && (f_sub == 2'd3);
-                    is_rcp <= is_rcp1;
+                    is_rcp <= {is_rcp[FPIPE-1:0], (f_op == 4'hE) && (f_sub == 2'd3)};
+                    r_late <= r_out;
                 end
                 frcp u_rcp (.clk(clk), .fmt(f_fmt && (HAS32 != 0)), .x(a), .y(r_out));
-                assign f_out[g] = is_rcp ? r_out : a_out;
+                assign f_out[g] = is_rcp[FPIPE] ? ((FPIPE >= 2) ? r_late : r_out) : a_out;
             end else begin : norcp
                 assign f_out[g] = a_out;
             end
@@ -132,10 +135,10 @@ module fp_exec #(
     reg [$clog2(P+1)-1:0] opass;     // pass whose results are on f_out this cycle
     always @(posedge clk) begin
         if (reset) opass <= 0;
-        else if (v_sh[1]) opass <= (P > 2) ? 1 : 0;      // pass 1 results come the cycle after pass 0's
+        else if (v_sh[FPIPE]) opass <= (P > 2) ? 1 : 0;  // pass 1 results come the cycle after pass 0's
         else if (opass != 0) opass <= (opass == P - 2) ? 0 : opass + 1;
     end
-    wire out_pass0 = v_sh[1];                            // pass 0 results valid now
+    wire out_pass0 = v_sh[FPIPE];                        // pass 0 results valid now
     always @(posedge clk) begin
         for (int gg = 0; gg < NFP; gg = gg + 1) begin
             if (out_pass0) r_buf[gg] <= f_out[gg];
