@@ -1,0 +1,126 @@
+`default_nettype none
+`timescale 1ns/1ns
+
+// DVI VIDEO OUT (640 x 480 @ 60 Hz, 25.2 MHz pixel clock)
+// > Reads the 128 x 96 RGB565 colour buffer and shows each pixel as a 5 x 5 block.
+// > Produces the three TMDS 10-bit symbols per pixel clock (ch 0 blue + syncs, ch 1 green,
+//   ch 2 red), bit 0 first. The board wrapper serialises them (OSER10) and drives the pins.
+// > The colour buffer has a one-cycle read latency; syncs and blanking are delayed to match.
+module video_dvi #(
+    parameter FB_W = 128,
+    parameter FB_H = 96,
+    parameter SCALE = 5
+) (
+    input wire clk,                     // pixel clock
+    input wire reset,
+    output reg [$clog2(FB_W*FB_H)-1:0] fb_raddr,
+    input wire [15:0] fb_rdata,
+    output wire [9:0] tmds0,
+    output wire [9:0] tmds1,
+    output wire [9:0] tmds2,
+    output wire frame_start             // one pulse at the first visible pixel of a frame
+);
+    localparam HV = 640, HFP = 16, HS = 96, HBP = 48, HT = 800;
+    localparam VV = 480, VFP = 10, VS = 2, VBP = 33, VT = 525;
+    localparam XB = $clog2(FB_W);
+
+    reg [9:0] hc, vc;
+    reg [2:0] sx, sy;                   // position inside the 5 x 5 block
+    reg [XB-1:0] fx;                    // colour buffer column
+    reg [$clog2(FB_W*FB_H)-1:0] row;    // address of the first pixel of the current row
+
+    wire h_vis = hc < HV;
+    wire v_vis = vc < VV;
+    wire de0 = h_vis && v_vis;
+    wire hs0 = !(hc >= HV + HFP && hc < HV + HFP + HS);   // negative sync
+    wire vs0 = !(vc >= VV + VFP && vc < VV + VFP + VS);
+
+    always @(posedge clk) begin
+        if (reset) begin
+            hc <= 0; vc <= 0; sx <= 0; sy <= 0; fx <= 0; row <= 0;
+        end else begin
+            if (hc == HT - 1) begin
+                hc <= 0;
+                sx <= 0; fx <= 0;
+                if (vc == VT - 1) begin
+                    vc <= 0; sy <= 0; row <= 0;
+                end else begin
+                    vc <= vc + 1'b1;
+                    if (v_vis) begin
+                        if (sy == SCALE - 1) begin sy <= 0; row <= row + FB_W; end
+                        else sy <= sy + 1'b1;
+                    end
+                end
+            end else begin
+                hc <= hc + 1'b1;
+                if (h_vis) begin
+                    if (sx == SCALE - 1) begin sx <= 0; fx <= fx + 1'b1; end
+                    else sx <= sx + 1'b1;
+                end
+            end
+        end
+    end
+    always @(*) fb_raddr = row + fx;
+    assign frame_start = (hc == 0) && (vc == 0);
+
+    // one cycle for the buffer read
+    reg de1, hs1, vs1;
+    always @(posedge clk) begin de1 <= de0; hs1 <= hs0; vs1 <= vs0; end
+    wire [7:0] r = {fb_rdata[15:11], fb_rdata[15:13]};
+    wire [7:0] g = {fb_rdata[10:5], fb_rdata[10:9]};
+    wire [7:0] b = {fb_rdata[4:0], fb_rdata[4:2]};
+
+    tmds_encode e0 (.clk(clk), .reset(reset), .d(b), .c({vs1, hs1}), .de(de1), .q(tmds0));
+    tmds_encode e1 (.clk(clk), .reset(reset), .d(g), .c(2'b00), .de(de1), .q(tmds1));
+    tmds_encode e2 (.clk(clk), .reset(reset), .d(r), .c(2'b00), .de(de1), .q(tmds2));
+endmodule
+
+// TMDS 8b/10b encoder (DVI 1.0, section 3.2.2), registered output
+module tmds_encode (
+    input wire clk,
+    input wire reset,
+    input wire [7:0] d,
+    input wire [1:0] c,                 // {c1, c0} during blanking
+    input wire de,
+    output reg [9:0] q
+);
+    function automatic [3:0] ones8(input [7:0] v);
+        ones8 = v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7];
+    endfunction
+    wire [3:0] n1d = ones8(d);
+    wire use_xnor = (n1d > 4) || (n1d == 4 && !d[0]);
+    reg [8:0] qm;
+    always @(*) begin
+        qm[0] = d[0];
+        for (int i = 1; i < 8; i = i + 1)
+            qm[i] = use_xnor ? ~(qm[i-1] ^ d[i]) : (qm[i-1] ^ d[i]);
+        qm[8] = !use_xnor;
+    end
+    wire [3:0] n1q = ones8(qm[7:0]);
+    wire signed [4:0] diff = $signed({1'b0, n1q}) - $signed(5'd4);      // (n1 - n0) / 2
+    reg signed [4:0] cnt;                                                // running disparity / 2
+
+    always @(posedge clk) begin
+        if (reset) begin
+            cnt <= 0;
+            q <= 10'b1101010100;
+        end else if (!de) begin
+            cnt <= 0;
+            case (c)
+                2'b00: q <= 10'b1101010100;
+                2'b01: q <= 10'b0010101011;
+                2'b10: q <= 10'b0101010100;
+                default: q <= 10'b1010101011;
+            endcase
+        end else if (cnt == 0 || diff == 0) begin
+            q <= {~qm[8], qm[8], qm[8] ? qm[7:0] : ~qm[7:0]};
+            cnt <= qm[8] ? cnt + diff : cnt - diff;
+        end else if ((cnt > 0 && diff > 0) || (cnt < 0 && diff < 0)) begin
+            q <= {1'b1, qm[8], ~qm[7:0]};
+            cnt <= cnt + {3'b0, qm[8]} - diff;
+        end else begin
+            q <= {1'b0, qm[8], qm[7:0]};
+            cnt <= cnt - {3'b0, !qm[8]} + diff;
+        end
+    end
+endmodule

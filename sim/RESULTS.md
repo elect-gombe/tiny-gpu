@@ -293,7 +293,36 @@ host's register writes. Compute data memory is a hash, as in the `LIGHT=1` runs.
 
 BSRAM: 29 in the gpu (colour 12, Z 12, texture 4, icache 1), 3 in the wrapper's ROMs.
 The critical path of the first row is in the FP unit, as before. Logic ops cost about 630 LUT4.
-Not done yet: HDMI scan-out and a bitstream tried on a board; perspective-correct texturing.
+Not done yet: perspective-correct texturing (HDMI: see below).
 
 Run: `python3 sim/raster/run_raster.py`, `SHADER=fog python3 sim/raster/run_raster.py`,
 `sh syn/run_raster.sh` (`WARPS`, `FP_LANES`, `LOGIC`, `DCH`, `BANKED`).
+
+## HDMI out and a board bitstream
+
+`src/video_dvi.sv` shows the 128 x 96 colour buffer at 640 x 480 @ 60 Hz (each pixel a 5 x 5
+block) as DVI over the HDMI port: video timing, TMDS 8b/10b encoding (DC balanced), blue
+channel carries the syncs. `syn/fpga_raster_hdmi.sv` is the Tang Nano 20K top:
+27 MHz -> rPLL 126 MHz -> CLKDIV /5 = 25.2 MHz pixel clock; the whole GPU runs on the pixel
+clock; OSER10 + TLVDS_OBUF drive the four TMDS pairs (pins from Sipeed's HDMI example).
+`syn/raster_system.sv` holds the gpu, the shader ROM, the texture as BSRAM init data and the
+command player; after reset (or S2) it draws the scene once. LED0 = done, LED1 = PLL locked.
+
+Checks in simulation (no board here):
+
+| check | result |
+|---|---|
+| `raster_system` as built for the board (sync shader ROM, texture init, command player) vs the testbench-driven run | 0 of 12,288 pixels differ; 52,451 cycles from start to done (2.1 ms at 25.2 MHz) |
+| `video_dvi`: TMDS symbols of a frame decoded back (`sim/video/check_video.py`) vs the colour buffer at 5x | 0 of 307,200 pixels differ; hsync 96 clocks, vsync 2 lines, line disparity within 6 bits |
+
+Place & route of the board top (nextpnr, after routing), bitstream from apycula's gowin_pack:
+
+| build | pixel clock domain Fmax | needed | LUT4 | ALU | DFF | LUT RAM | BSRAM | MULT18X18 | PLL |
+|---|---|---|---|---|---|---|---|---|---|
+| 4 warps + 2 FP lanes + raster + logic + HDMI | 89.3 MHz | 25.2 MHz | 15,321 (73%) | 4,142 | 6,017 | 261 | 30 | 6 | 1 rPLL, 1 CLKDIV |
+
+The command list sits in LUTs (`ram_style = "logic"`): in BSRAM, nextpnr reported hold
+warnings on that ROM's address pins; in LUTs there are none, and it frees 2 BSRAM.
+
+Run: `sh syn/run_hdmi.sh` (writes `syn/build/hdmi_*/tiny_gpu_raster.fs`) and
+`sh sim/video/run_video.sh` (video check, after the raster sim). Not tried on a real board yet.
