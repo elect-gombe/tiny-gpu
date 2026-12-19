@@ -6,7 +6,8 @@ module fpga_top #(
     parameter NUM_CORES = 1,
     parameter WARPS_PER_CORE = 1,
     parameter PIPELINE = 0,
-    parameter PCH = 1
+    parameter PCH = 1,
+    parameter ICACHE = 0
 ) (
     input wire clk,
     input wire btn_reset,
@@ -79,6 +80,7 @@ module fpga_top #(
         .NUM_CORES(NUM_CORES),
         .WARPS_PER_CORE(WARPS_PER_CORE),
         .PIPELINE(PIPELINE),
+        .ICACHE(ICACHE),
         .PROGRAM_MEM_NUM_CHANNELS(PCH)
     ) gpu_instance (
         .clk(clk),

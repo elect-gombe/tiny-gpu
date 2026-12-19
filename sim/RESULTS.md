@@ -51,3 +51,26 @@ LSUs. BSRAM stays unused (reserved for caches / shared textures).
 - Fmax falls as warps are added: the register-read mux across warps gets wider.
 
 Run: `sh sim/run.sh 1 4 1 4` and `sh syn/run.sh 1 4 1 4` (cores, warps, pipeline, program channels).
+
+# Instruction cache (feat/icache), 2026-12-19
+
+`ICACHE=1` (with `PIPELINE=1`): the per-warp fetchers are replaced by one shared,
+direct-mapped instruction cache: 64 lines x (2-bit tag + 16-bit word), one lookup per
+cycle round-robin between warps, synchronous read. A miss refills one word through
+program port 0 while other warps keep hitting. One program-memory channel, as before.
+Yosys mapped the cache to LUT RAM: 20 RAM16SDP4 (3% of the chip's 648). BSRAM: 0.
+Both test programs fit in 64 words, so after the first misses every fetch hits.
+
+4x4 matmul (all runs errors=0; matadd also correct at L0..L16):
+
+| build | matmul L0 | matmul L16 | Fmax | time L0 | LUT+ALU | FF | LUT RAM | BSRAM |
+|---|---|---|---|---|---|---|---|---|
+| pipeline, 2 warps | 1140 | 1355 | 65.2 MHz | 17.5 us | 6372 | 2153 | 0 | 0 |
+| pipeline, 2 warps + icache | 749 | 1085 | 64.9 MHz | 11.5 us | 6517 | 2204 | 20 | 0 |
+| pipeline, 4 warps | 1136 | 1308 | 51.4 MHz | 22.1 us | 12302 | 3982 | 0 | 0 |
+| pipeline, 4 warps + icache | 445 | 1054 | 54.1 MHz | 8.2 us | 13039 | 3965 | 20 | 0 |
+
+With the cache, 4 warps issue 268 instructions in 445 cycles (0.60 per cycle), close to
+the 4-channel run (429). At L16 the 4 data-memory channels shared by 16 LSUs become the limit.
+
+Run: `sh sim/run.sh 1 4 1 1 1` and `sh syn/run.sh 1 4 1 1 1`.
