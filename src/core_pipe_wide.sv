@@ -67,6 +67,7 @@ module core_pipe_wide #(
     input wire clk,
     input wire reset,
     input wire [WARPS-1:0] warp_reset,
+    input wire [7:0] reset_pc [WARPS-1:0],                 // PC a warp starts at after reset
 
     input wire [WARPS-1:0] start,
     output reg [WARPS-1:0] done,
@@ -601,7 +602,7 @@ module core_pipe_wide #(
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wseq
             always @(posedge clk) begin
                 if (warp_reset[gw]) begin
-                    pc[gw] <= 8'd0;
+                    pc[gw] <= reset_pc[gw];
                     nzp[gw] <= 3'b000;
                     inflight[gw] <= 1'b0;
                     retiring[gw] <= 1'b0;

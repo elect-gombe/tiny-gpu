@@ -23,7 +23,7 @@ def reg(t):
         raise ValueError(f"bad register {t}")
     return int(m.group(1))
 
-def assemble(src):
+def assemble(src, want_labels=False):
     lines, labels = [], {}
     for raw in src.splitlines():
         line = raw.split(";")[0].strip()
@@ -62,7 +62,7 @@ def assemble(src):
         else:
             raise ValueError(f"unknown instruction {line}")
         out.append(word)
-    return out
+    return (out, labels) if want_labels else out
 
 if __name__ == "__main__":
     words = assemble(open(sys.argv[1]).read())

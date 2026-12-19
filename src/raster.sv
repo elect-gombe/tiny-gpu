@@ -28,6 +28,8 @@
 //   3..5   E0..E2 at (x0, y0)       6..8 E per pixel in x      9..11 E per pixel in y
 //   12..14 Z, U, V at (x0, y0) (16.16)   15..17 per pixel in x   18..20 per pixel in y
 //   21 TEXADDR   22 TEXDATA (writes a texel, address increments)   23 CLEAR colour
+//   24 ENTRY  PC where a warp starts from its second quad on (the first starts at 0), so a
+//             shader can load its constants once per warp; registers stay between quads
 module raster #(
     parameter WARPS = 4,
     parameter T = 4,
@@ -52,6 +54,7 @@ module raster #(
     // warp control (raster mode)
     output reg [WARPS-1:0] warp_reset,
     output reg [WARPS-1:0] warp_start,
+    output wire [7:0] warp_pc [WARPS-1:0],
     input wire [WARPS-1:0] warp_done,
     output reg [WARPS-1:0] preload_we,
     output reg [4:0] preload_ra,
@@ -96,6 +99,7 @@ module raster #(
     reg [31:0] ady [0:2];
     reg [TEX_AB-1:0] tex_waddr;
     reg [15:0] clear_color;
+    reg [7:0] entry;
     assign raster_mode = mode;
 
     reg draw_go, clear_go;
@@ -107,6 +111,7 @@ module raster #(
             npre <= 3'd5;
             tex_waddr <= 0;
             clear_color <= 16'h0000;
+            entry <= 8'd0;
         end else if (reg_we) begin
             case (reg_addr)
                 5'd0: begin
@@ -124,6 +129,7 @@ module raster #(
                 5'd21: tex_waddr <= reg_wdata[TEX_AB-1:0];
                 5'd22: tex_waddr <= tex_waddr + 1'b1;
                 5'd23: clear_color <= reg_wdata[15:0];
+                5'd24: entry <= reg_wdata[7:0];
                 default: ;
             endcase
         end
@@ -221,6 +227,11 @@ module raster #(
     // (register files with even / odd banks) it writes R1 z, then {R3 v, R2 u} in one cycle,
     // then {R5 y, R4 x}: 2 cycles for the usual 3 registers.
     reg [WARPS-1:0] running;
+    reg [WARPS-1:0] warm;              // has run a quad since raster mode was set
+    genvar gwp;
+    for (gwp = 0; gwp < WARPS; gwp = gwp + 1) begin : wpc
+        assign warp_pc[gwp] = warm[gwp] ? entry : 8'd0;
+    end
     reg pl_busy;
     reg [2:0] pl_k;                    // preload step
     reg [WB-1:0] pl_w;
@@ -282,6 +293,7 @@ module raster #(
         end
         if (reset || !mode) begin
             running <= {WARPS{1'b0}};
+            warm <= {WARPS{1'b0}};
             warp_reset <= {WARPS{1'b1}};
             warp_start <= {WARPS{1'b0}};
             pl_busy <= 1'b0;
@@ -305,6 +317,7 @@ module raster #(
             for (int w = 0; w < WARPS; w = w + 1)
                 if (running[w] && warp_start[w] && warp_done[w]) begin
                     running[w] <= 1'b0;
+                    warm[w] <= 1'b1;
                     warp_reset[w] <= 1'b1;
                     warp_start[w] <= 1'b0;
                 end

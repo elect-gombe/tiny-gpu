@@ -239,6 +239,8 @@ module gpu #(
             localparam TAB = 12;
             wire r_mode;
             wire [W-1:0] r_reset, r_start, r_pl_we;
+            wire [7:0] r_pc [W-1:0];
+            wire [7:0] warp_reset_pc [W-1:0];
             wire [4:0] r_pl_ra;
             wire [DATA_MEM_DATA_BITS-1:0] r_pl_d [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_pl_d_hi [THREADS_PER_BLOCK-1:0];
@@ -256,7 +258,7 @@ module gpu #(
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
-                    .warp_reset(r_reset), .warp_start(r_start), .warp_done(warp_done),
+                    .warp_reset(r_reset), .warp_start(r_start), .warp_pc(r_pc), .warp_done(warp_done),
                     .preload_we(r_pl_we), .preload_ra(r_pl_ra), .preload_d(r_pl_d),
                     .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
@@ -274,6 +276,9 @@ module gpu #(
                 assign r_tex_data_a = '0;
                 assign r_tex_data_b = '0;
                 assign r_emit_ok = 1'b1;
+                for (genvar q = 0; q < W; q = q + 1) begin : zp
+                    assign r_pc[q] = 8'd0;
+                end
                 for (genvar q = 0; q < THREADS_PER_BLOCK; q = q + 1) begin : z
                     assign r_pl_d[q] = '0;
                     assign r_pl_d_hi[q] = '0;
@@ -289,6 +294,7 @@ module gpu #(
             for (k = 0; k < W; k = k + 1) begin : slots
                 localparam s = i * W + k;
                 assign warp_reset[k] = r_mode ? r_reset[k] : core_reset[s];
+                assign warp_reset_pc[k] = r_mode ? r_pc[k] : 8'd0;
                 assign warp_start[k] = r_mode ? r_start[k] : core_start[s];
                 assign core_done[s] = warp_done[k];
                 assign warp_block_id[k] = r_mode ? 8'd0 : core_block_id[s];
@@ -335,6 +341,7 @@ module gpu #(
                     .clk(clk),
                     .reset(reset),
                     .warp_reset(warp_reset),
+                    .reset_pc(warp_reset_pc),
                     .start(warp_start),
                     .done(warp_done),
                     .block_id(warp_block_id),
