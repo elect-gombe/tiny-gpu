@@ -23,7 +23,7 @@ module tb;
         .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wvalid),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
-        .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
+        .fb_clk(clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
     reg [31:0] pmem [0:255];
     always #5 clk = ~clk;
     always @* p_data = pmem[p_addr];
@@ -32,7 +32,7 @@ module tb;
     always @(posedge clk) if (!reset) begin
         cycles = cycles + 1;
         quads = quads + dut.\cores[0].rast.raster_instance.quad_take ;
-        emits = emits + dut.\cores[0].rast.raster_instance.emit_release ;
+        emits = emits + dut.\cores[0].rast.raster_instance.emit_valid ;
         issued = issued + dut.\cores[0].wide.core_instance.issue_fire ;
     end
     task wr(input [4:0] ad, input [31:0] da);

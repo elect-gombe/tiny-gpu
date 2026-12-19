@@ -20,11 +20,12 @@ module raster_system #(
     input wire btn_start,
     output wire led_done,
     output wire led_x,
+    input wire fb_clk,
     input wire [13:0] fb_a,
     output wire [15:0] fb_d
 );
     // program ROM, answers one cycle after the request
-    reg [31:0] prog [0:255];
+    (* ram_style = "logic" *) reg [31:0] prog [0:255];   // small: LUTs (in BSRAM nextpnr reports hold warnings on its address pins)
     initial $readmemh(PROG_HEX, prog);
     wire p_valid; wire [7:0] p_addr [0:0];
     reg p_ready; reg [31:0] p_data;
@@ -96,6 +97,6 @@ module raster_system #(
         .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wvalid),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
-        .fb_raddr(fb_a), .fb_rdata(fb_d)
+        .fb_clk(fb_clk), .fb_raddr(fb_a), .fb_rdata(fb_d)
     );
 endmodule

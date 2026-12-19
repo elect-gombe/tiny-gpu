@@ -33,5 +33,5 @@ module fpga_raster #(
         .HAS_DIV(HAS_DIV), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
         .PROG_HEX(PROG_HEX), .CMD_HEX(CMD_HEX), .TEX_HEX(TEX_HEX)) sys (
         .clk(clk), .btn_reset(btn_reset), .btn_start(btn_start), .led_done(led_done),
-        .led_x(x), .fb_a(fb_a), .fb_d(fb_d));
+        .led_x(x), .fb_clk(clk), .fb_a(fb_a), .fb_d(fb_d));
 endmodule

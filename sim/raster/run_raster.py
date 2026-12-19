@@ -152,21 +152,23 @@ SHADERS = {
         RET
     """,
     # texture, then fade with depth: each RGB565 channel times f / 32, f = 32 - (z >> 12)
-    # (near pixels keep their colour, the farthest drop to about half) -- uses the logic ops
+    # (near pixels keep their colour, the farthest drop to about half) -- uses the logic ops.
+    # The constants are loaded once per warp: later quads start at "main" (register ENTRY).
     "fog": """
-        TEX R6, R2, R3
         CONST R7, 12
-        SHR R8, R1, R7       ; z >> 12   (0..15)
         CONST R9, 32
-        SUB R8, R9, R8       ; f = 32 - (z >> 12)
-        CONST R7, 11
+        CONST R16, 11
         CONST R10, 31
         CONST R11, 63
         CONST R13, 5
-        SHR R12, R6, R7      ; red
+    main:
+        TEX R6, R2, R3
+        SHR R8, R1, R7       ; z >> 12   (0..15)
+        SUB R8, R9, R8       ; f = 32 - (z >> 12)
+        SHR R12, R6, R16     ; red
         MUL R12, R12, R8
         SHR R12, R12, R13
-        SHL R12, R12, R7
+        SHL R12, R12, R16
         SHR R14, R6, R13     ; green
         AND R14, R14, R11
         MUL R14, R14, R8
@@ -264,13 +266,15 @@ def main():
     tex = make_texture()
     tris_in = SCENES[scene]()
     sets = [s for s in (setup(t) for t in tris_in) if s]
-    prog = asm.assemble(SHADERS[shader])
+    prog, labels = asm.assemble(SHADERS[shader], want_labels=True)
+    entry = labels.get("main", 0)
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = rgb565(16, 16, 24)
     npre = 3                                          # shaders read R1 z, R2 u, R3 v only
     cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
     cmds += ["15 0"] + [f"16 {t:x}" for t in tex]     # texture upload
+    cmds += [f"18 {entry:x}"]                         # ENTRY: where later quads start
     cmds += [f"17 {clear:x}", "01 2", "i", "c 0"]     # clear
     for k, (writes, _) in enumerate(sets):
         cmds += ["w"] + [f"{a:02x} {d:x}" for (a, d) in writes]
@@ -279,6 +283,7 @@ def main():
         f.write("\n".join(cmds) + "\n")
     # the same commands for syn/fpga_raster.sv (texture goes in as BSRAM init data instead)
     fw = ["%010x" % ((0 << 38) | (0 << 32) | 1 | (npre << 1)), "%010x" % ((0 << 38) | (0x17 << 32) | clear),
+          "%010x" % ((0 << 38) | (0x18 << 32) | entry),
           "%010x" % ((0 << 38) | (1 << 32) | 2), "%010x" % (2 << 38)]
     for (writes, _) in sets:
         fw.append("%010x" % (1 << 38))

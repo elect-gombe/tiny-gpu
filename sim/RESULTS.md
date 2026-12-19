@@ -326,3 +326,52 @@ warnings on that ROM's address pins; in LUTs there are none, and it frees 2 BSRA
 
 Run: `sh syn/run_hdmi.sh` (writes `syn/build/hdmi_*/tiny_gpu_raster.fs`) and
 `sh sim/video/run_video.sh` (video check, after the raster sim). Not tried on a real board yet.
+
+# Faster rasterizing (feat/perf, on feat/raster), 2026-12-19
+
+Same scene (5 triangles, 3,809 quads, 9,727 pixels) and checks as above: every run below
+matches the bit-exact model on all 12,288 pixels, and the compute kernels give the same
+results and cycle counts as before. Draw cycles = from the first triangle to idle (clear not
+included).
+
+| step | change | tex shader | fog shader |
+|---|---|---|---|
+| before (feat/raster) | | 40,140 | 114,685 |
+| A | ROP takes a whole quad per cycle: colour and Z buffers split into 4 banks by pixel parity; EMIT no longer parks the warp | 39,838 | 111,321 |
+| B | texture memory dual-port, TEX unit pipelined (a new TEX every 2 cycles, 2 texels per cycle) | 25,886 | 107,469 |
+| C | launcher buffers the quad (the scanner walks on), preload writes {R3, R2} in one cycle: 2 cycles for z, u, v | 24,100 | |
+| D | ENTRY register: from a warp's second quad on it starts past the constant loads (fog: 25 -> 19 instructions per quad) | 24,100 | 84,781 |
+| | total | 1.67x | 1.35x |
+
+A changed little by itself (the bottleneck was the single-lane TEX unit, not the ROP), but it
+makes the clear 4x faster (3,072 cycles) and removes the EMIT turn-taking for later steps.
+After B-D the tex shader is limited by warp latency (each quad keeps a warp for about 20
+cycles, 4 warps), the fog shader by instruction issue (0.85 instructions per cycle).
+
+More warps (not taken, they don't fit with the FP lanes):
+
+| warps | tex | fog | LUT4 (raster + FP, pre-route) |
+|---|---|---|---|
+| 4 | 24,100 | 84,781 | 16,106 (77%) |
+| 6 | 17,910 | | 19,958 (96%) |
+| 8 | 15,552 | 73,182 | 23,505 (113%) |
+
+On the board the GPU now has its own clock: rPLL CLKOUTD = 126 / 2 = 63 MHz for the GPU, and
+the colour buffer's read port runs on the 25.2 MHz pixel clock (`fb_clk`), so scan-out and
+drawing don't share a clock. From start to done, including the clear (`raster_system`, board
+build, simulated): 52,451 cycles at 25.2 MHz = 2.08 ms before, 27,201 cycles at 63 MHz = 0.43 ms now
+(0 of 12,288 pixels differ from the testbench-driven run).
+
+Board build (`syn/run_hdmi.sh`, nextpnr target 63 MHz, after routing; GPU at 63 MHz, video at
+25.2 MHz). The shader ROM and the command list sit in LUTs: in BSRAM, nextpnr reported hold
+warnings on those small ROMs' address pins.
+
+| build | GPU clock domain | pixel clock domain | LUT4 | ALU | DFF | LUT RAM | BSRAM | MULT18X18 | hold |
+|---|---|---|---|---|---|---|---|---|---|
+| before: tex shader, everything at 25.2 MHz | 89.3 MHz (one clock) | | 15,321 (73%) | 4,142 | 6,017 | 261 | 30 | 6 | clean |
+| tex shader | 83.2 MHz (needs 63) | 117.3 MHz (needs 25.2) | 15,853 (76%) | 4,178 | 6,390 | 261 | 33 | 6 | clean |
+| fog shader | 74.9 MHz (needs 63) | 114.5 MHz | 15,957 (76%) | 4,184 | 6,485 | 261 | 33 | 6 | clean |
+
+Start to done on the board (simulated `raster_system`, clear included): tex shader 2.08 ms ->
+0.43 ms; fog shader 87,985 cycles = 1.40 ms. Bitstreams: `syn/build/hdmi_*_f63/tiny_gpu_raster.fs`.
+Not tried on a real board yet.

@@ -64,6 +64,7 @@ module gpu #(
     input wire [31:0] reg_wdata,
     output wire raster_scan_busy,
     output wire raster_busy,
+    input wire fb_clk,                       // clock of the colour buffer read port
     input wire [$clog2(FB_W*FB_H)-1:0] fb_raddr,
     output wire [15:0] fb_rdata
 );
@@ -239,36 +240,49 @@ module gpu #(
             localparam TAB = 12;
             wire r_mode;
             wire [W-1:0] r_reset, r_start, r_pl_we;
+            wire [7:0] r_pc [W-1:0];
+            wire [7:0] warp_reset_pc [W-1:0];
             wire [4:0] r_pl_ra;
             wire [DATA_MEM_DATA_BITS-1:0] r_pl_d [THREADS_PER_BLOCK-1:0];
-            wire [TAB-1:0] r_tex_addr;
-            wire [DATA_MEM_DATA_BITS-1:0] r_tex_data;
-            wire r_emit_valid, r_emit_release;
+            wire [DATA_MEM_DATA_BITS-1:0] r_pl_d_hi [THREADS_PER_BLOCK-1:0];
+            wire r_pl_wide;
+            wire [TAB-1:0] r_tex_addr_a, r_tex_addr_b;
+            wire [DATA_MEM_DATA_BITS-1:0] r_tex_data_a, r_tex_data_b;
+            wire r_emit_valid, r_emit_ok;
             wire [WBI-1:0] r_emit_w;
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
-                         .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT)) raster_instance (
+                         .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
+                         .PAIR((FP_LANES > 0) && FP32)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
-                    .warp_reset(r_reset), .warp_start(r_start), .warp_done(warp_done),
+                    .warp_reset(r_reset), .warp_start(r_start), .warp_pc(r_pc), .warp_done(warp_done),
                     .preload_we(r_pl_we), .preload_ra(r_pl_ra), .preload_d(r_pl_d),
-                    .tex_raddr(r_tex_addr), .tex_rdata(r_tex_data),
+                    .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi),
+                    .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
+                    .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
-                    .emit_z(r_emit_z), .emit_release(r_emit_release),
-                    .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
+                    .emit_z(r_emit_z), .emit_ok(r_emit_ok),
+                    .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
             end else begin : norast
                 assign r_mode = 1'b0;
                 assign r_reset = {W{1'b1}};
                 assign r_start = {W{1'b0}};
                 assign r_pl_we = {W{1'b0}};
                 assign r_pl_ra = 5'd0;
-                assign r_tex_data = '0;
-                assign r_emit_release = 1'b0;
+                assign r_pl_wide = 1'b0;
+                assign r_tex_data_a = '0;
+                assign r_tex_data_b = '0;
+                assign r_emit_ok = 1'b1;
+                for (genvar q = 0; q < W; q = q + 1) begin : zp
+                    assign r_pc[q] = 8'd0;
+                end
                 for (genvar q = 0; q < THREADS_PER_BLOCK; q = q + 1) begin : z
                     assign r_pl_d[q] = '0;
+                    assign r_pl_d_hi[q] = '0;
                 end
                 if (i == 0) begin : st
                     assign raster_scan_busy = 1'b0;
@@ -281,6 +295,7 @@ module gpu #(
             for (k = 0; k < W; k = k + 1) begin : slots
                 localparam s = i * W + k;
                 assign warp_reset[k] = r_mode ? r_reset[k] : core_reset[s];
+                assign warp_reset_pc[k] = r_mode ? r_pc[k] : 8'd0;
                 assign warp_start[k] = r_mode ? r_start[k] : core_start[s];
                 assign core_done[s] = warp_done[k];
                 assign warp_block_id[k] = r_mode ? 8'd0 : core_block_id[s];
@@ -327,6 +342,7 @@ module gpu #(
                     .clk(clk),
                     .reset(reset),
                     .warp_reset(warp_reset),
+                    .reset_pc(warp_reset_pc),
                     .start(warp_start),
                     .done(warp_done),
                     .block_id(warp_block_id),
@@ -349,13 +365,17 @@ module gpu #(
                     .preload_we(r_pl_we),
                     .preload_ra(r_pl_ra),
                     .preload_d(r_pl_d),
-                    .tex_raddr(r_tex_addr),
-                    .tex_rdata(r_tex_data),
+                    .preload_wide(r_pl_wide),
+                    .preload_d_hi(r_pl_d_hi),
+                    .tex_raddr_a(r_tex_addr_a),
+                    .tex_raddr_b(r_tex_addr_b),
+                    .tex_rdata_a(r_tex_data_a),
+                    .tex_rdata_b(r_tex_data_b),
                     .emit_valid(r_emit_valid),
                     .emit_w(r_emit_w),
                     .emit_color(r_emit_color),
                     .emit_z(r_emit_z),
-                    .emit_release(r_emit_release)
+                    .emit_ok(r_emit_ok)
                 );
             end else if (PIPELINE) begin : pipe
                 core_pipe #(
