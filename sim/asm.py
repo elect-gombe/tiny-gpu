@@ -3,12 +3,15 @@
 Encoding: op[31:28] rd[27:23] rs[22:18] rt[17:13]; CONST imm16[15:0];
 BRnzp nzp[27:25] (n=bit 27, z=bit 26, p=bit 25) target[7:0].
 R29 = %blockIdx, R30 = %blockDim, R31 = %threadIdx.
+Opcode 0 group (sub-op ins[11:8]): TEX rd, rs, rt (1), EMIT rs, rt (2),
+AND / OR / SHL / SHR rd, rs, rt (3..6).
 Usage: python3 sim/asm.py in.s out.hex
 """
 import re, sys
 
 OPS = {"NOP": 0, "BR": 1, "CMP": 2, "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6,
        "LDR": 7, "STR": 8, "CONST": 9, "RET": 15}
+GROUP0 = {"TEX": 1, "EMIT": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6}
 SPECIAL = {"%blockidx": 29, "%blockdim": 30, "%threadidx": 31}
 
 def reg(t):
@@ -49,6 +52,11 @@ def assemble(src):
             word = (OPS[m] << 28) | (reg(args[0]) << 18) | (reg(args[1]) << 13)
         elif m == "CONST":
             word = (OPS[m] << 28) | (reg(args[0]) << 23) | (int(args[1].lstrip("#"), 0) & 0xFFFF)
+        elif m in GROUP0:
+            if m == "EMIT":
+                word = (reg(args[0]) << 18) | (reg(args[1]) << 13) | (GROUP0[m] << 8)
+            else:
+                word = (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (GROUP0[m] << 8)
         elif m in ("RET", "NOP"):
             word = OPS[m] << 28
         else:

@@ -22,7 +22,12 @@ module gpu #(
     parameter WIDE = 0,                      // 1 (with PIPELINE): core_pipe_wide.sv; set DATA_MEM_DATA_BITS=16, PROGRAM_MEM_DATA_BITS=32
     parameter FP_LANES = 0,                  // with WIDE: FP16 / FP32-18 lanes per core (0 = no FP)
     parameter FP32 = 1,                      // with FP_LANES: FP32-18 in register pairs as well as FP16
-    parameter HAS_DIV = 1                    // with WIDE: 0 drops the single-cycle integer divider
+    parameter HAS_DIV = 1,                   // with WIDE: 0 drops the single-cycle integer divider
+    parameter RASTER = 0,                    // with WIDE, ICACHE, NUM_CORES = 1: raster unit (raster.sv), TEX / EMIT
+    parameter LOGIC = 0,                     // with WIDE: AND / OR / SHL / SHR
+    parameter ICACHE_LINES = 64,             // instruction cache lines (one instruction each)
+    parameter FB_W = 128,                    // with RASTER: colour / Z buffer size
+    parameter FB_H = 96
 ) (
     input wire clk,
     input wire reset,
@@ -49,7 +54,16 @@ module gpu #(
     output wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_valid,
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_write_address [DATA_MEM_NUM_CHANNELS-1:0],
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [DATA_MEM_NUM_CHANNELS-1:0],
-    input wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_ready
+    input wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_ready,
+
+    // Raster unit (RASTER = 1): host registers, status, colour buffer read-back
+    input wire reg_we,
+    input wire [4:0] reg_addr,
+    input wire [31:0] reg_wdata,
+    output wire raster_scan_busy,
+    output wire raster_busy,
+    input wire [$clog2(FB_W*FB_H)-1:0] fb_raddr,
+    output wire [15:0] fb_rdata
 );
     // Control
     wire [7:0] thread_count;
@@ -185,14 +199,58 @@ module gpu #(
             wire [W-1:0] warp_fetch_ready;
             wire [PROGRAM_MEM_DATA_BITS-1:0] warp_fetch_data [W-1:0];
 
+            // raster unit (core 0 only)
+            localparam RA = RASTER && WIDE && PIPELINE && (i == 0);
+            localparam WBI = (W > 1) ? $clog2(W) : 1;
+            localparam TAB = 12;
+            wire r_mode;
+            wire [W-1:0] r_reset, r_start, r_pl_we;
+            wire [4:0] r_pl_ra;
+            wire [DATA_MEM_DATA_BITS-1:0] r_pl_d [THREADS_PER_BLOCK-1:0];
+            wire [TAB-1:0] r_tex_addr;
+            wire [DATA_MEM_DATA_BITS-1:0] r_tex_data;
+            wire r_emit_valid, r_emit_release;
+            wire [WBI-1:0] r_emit_w;
+            wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
+            wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
+            if (RA) begin : rast
+                raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
+                         .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB)) raster_instance (
+                    .clk(clk), .reset(reset),
+                    .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
+                    .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
+                    .warp_reset(r_reset), .warp_start(r_start), .warp_done(warp_done),
+                    .preload_we(r_pl_we), .preload_ra(r_pl_ra), .preload_d(r_pl_d),
+                    .tex_raddr(r_tex_addr), .tex_rdata(r_tex_data),
+                    .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
+                    .emit_z(r_emit_z), .emit_release(r_emit_release),
+                    .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
+            end else begin : norast
+                assign r_mode = 1'b0;
+                assign r_reset = {W{1'b1}};
+                assign r_start = {W{1'b0}};
+                assign r_pl_we = {W{1'b0}};
+                assign r_pl_ra = 5'd0;
+                assign r_tex_data = '0;
+                assign r_emit_release = 1'b0;
+                for (genvar q = 0; q < THREADS_PER_BLOCK; q = q + 1) begin : z
+                    assign r_pl_d[q] = '0;
+                end
+                if (i == 0) begin : st
+                    assign raster_scan_busy = 1'b0;
+                    assign raster_busy = 1'b0;
+                    assign fb_rdata = 16'd0;
+                end
+            end
+
             genvar j, k;
             for (k = 0; k < W; k = k + 1) begin : slots
                 localparam s = i * W + k;
-                assign warp_reset[k] = core_reset[s];
-                assign warp_start[k] = core_start[s];
+                assign warp_reset[k] = r_mode ? r_reset[k] : core_reset[s];
+                assign warp_start[k] = r_mode ? r_start[k] : core_start[s];
                 assign core_done[s] = warp_done[k];
-                assign warp_block_id[k] = core_block_id[s];
-                assign warp_thread_count[k] = core_thread_count[s];
+                assign warp_block_id[k] = r_mode ? 8'd0 : core_block_id[s];
+                assign warp_thread_count[k] = r_mode ? THREADS_PER_BLOCK : core_thread_count[s];
                 assign fetcher_read_valid[s] = warp_fetch_valid[k];
                 assign fetcher_read_address[s] = warp_fetch_address[k];
                 assign warp_fetch_ready[k] = fetcher_read_ready[s];
@@ -221,6 +279,10 @@ module gpu #(
                     .FP_LANES(FP_LANES),
                     .FP32(FP32),
                     .HAS_DIV(HAS_DIV),
+                    .RASTER(RA),
+                    .LOGIC(LOGIC),
+                    .ICACHE_LINES(ICACHE_LINES),
+                    .TEX_AB(TAB),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
                     .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
                     .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
@@ -248,7 +310,18 @@ module gpu #(
                     .data_mem_write_valid(core_lsu_write_valid),
                     .data_mem_write_address(core_lsu_write_address),
                     .data_mem_write_data(core_lsu_write_data),
-                    .data_mem_write_ready(core_lsu_write_ready)
+                    .data_mem_write_ready(core_lsu_write_ready),
+
+                    .preload_we(r_pl_we),
+                    .preload_ra(r_pl_ra),
+                    .preload_d(r_pl_d),
+                    .tex_raddr(r_tex_addr),
+                    .tex_rdata(r_tex_data),
+                    .emit_valid(r_emit_valid),
+                    .emit_w(r_emit_w),
+                    .emit_color(r_emit_color),
+                    .emit_z(r_emit_z),
+                    .emit_release(r_emit_release)
                 );
             end else if (PIPELINE) begin : pipe
                 core_pipe #(

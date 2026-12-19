@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Draws a small scene on tiny-gpu's raster unit in simulation and checks every pixel.
+
+The host side (this script) does triangle setup the way a Voodoo-1 driver does: vertices are
+snapped to 1/16 pixel, and each triangle is sent as a bounding box, three edge functions and
+three attribute planes (z, u, v) in fixed point. The GPU scans the box in 2x2 quads, runs the
+fragment shader (prog) on its warps, and the ROP does the Z test and writes the colour buffer.
+
+A Python model of the same fixed-point arithmetic draws the scene too; the script compares
+both images pixel by pixel and saves a PNG.
+
+Usage: run_raster.py [SCENE=scene] [SHADER=tex|fog] [WARPS=4] [FP_LANES=2] [LOGIC=1] [OUT=dir]
+"""
+import os, subprocess, sys
+from fractions import Fraction as Fr
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, 'sim'))
+import asm
+
+W, H = 128, 96
+TEXB = 6                      # 64 x 64 texture
+SUB = 16                      # sub-pixel steps per pixel
+EW = 26                       # edge function bits in the hardware
+M32 = (1 << 32) - 1
+
+
+def rgb565(r, g, b):
+    return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+
+
+FONT = {  # 3 x 5 pixel letters
+    "G": ["111", "100", "101", "101", "111"],
+    "P": ["111", "101", "111", "100", "100"],
+    "U": ["101", "101", "101", "101", "111"],
+}
+
+
+def make_texture():
+    """64 x 64 atlas of four 32 x 32 tiles, so each triangle can wear its own:
+    (0,0) grey checker for the floor, (32,0) orange with a red ring,
+    (0,32) cyan stripes, (32,32) green with "GPU" written on it"""
+    t = [0] * (64 * 64)
+    for v in range(64):
+        for u in range(64):
+            tu, tv = u & 31, v & 31
+            if u < 32 and v < 32:
+                c = ((tu >> 2) ^ (tv >> 2)) & 1
+                r, g, b = (225, 225, 225) if c else (90, 90, 100)
+            elif v < 32:
+                r, g, b = 250, 150, 40
+                d2 = (tu - 15.5) ** 2 + (tv - 15.5) ** 2
+                if 9 ** 2 <= d2 <= 12 ** 2:
+                    r, g, b = 200, 20, 30
+            elif u < 32:
+                r, g, b = (60, 200, 230) if (tu + tv) // 4 % 2 else (20, 60, 150)
+            else:
+                r, g, b = 40, 170 - 3 * tv, 70
+                for k, ch in enumerate("GPU"):
+                    fx0, fy0, sc = 2 + 10 * k, 9, 3
+                    if fx0 <= tu < fx0 + 3 * sc and fy0 <= tv < fy0 + 5 * sc:
+                        if FONT[ch][(tv - fy0) // sc][(tu - fx0) // sc] == "1":
+                            r, g, b = 255, 255, 255
+            t[v * 64 + u] = rgb565(int(r), int(g), int(b))
+    return t
+
+
+# ----------------------------------------------------------------------------------------
+# Triangle setup (host side)
+# ----------------------------------------------------------------------------------------
+def snap(p):
+    return int(round(p * SUB))
+
+
+def fx(v, frac=16):
+    """value -> fixed point with `frac` fraction bits, two's complement 32-bit"""
+    return int(round(v * (1 << frac))) & M32
+
+
+def setup(tri):
+    """tri: three vertices (x, y, z, u, v); x, y in pixels, z in [0, 1], u, v in texels.
+    Returns the register writes and the model's view of the triangle (None if culled)."""
+    P = [(snap(x), snap(y), z, u, v) for (x, y, z, u, v) in tri]
+    (x0, y0), (x1, y1), (x2, y2) = [(p[0], p[1]) for p in P]
+    area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+    if area2 == 0:
+        return None
+    if area2 < 0:                                # make the winding counter-clockwise in y-down
+        P[1], P[2] = P[2], P[1]
+        area2 = -area2
+    xs = [p[0] for p in P]; ys = [p[1] for p in P]
+    # bounding box in pixels (pixel centre at (i + 0.5) * SUB), clipped to the screen
+    bx0 = max(0, (min(xs) - SUB // 2) // SUB); bx1 = min(W - 1, (max(xs) - SUB // 2) // SUB + 1)
+    by0 = max(0, (min(ys) - SUB // 2) // SUB); by1 = min(H - 1, (max(ys) - SUB // 2) // SUB + 1)
+    if bx0 > bx1 or by0 > by1:
+        return None
+    bx0 &= ~1; by0 &= ~1
+    cx = bx0 * SUB + SUB // 2; cy = by0 * SUB + SUB // 2
+    edges = []
+    for i in range(3):
+        xa, ya = P[i][0], P[i][1]
+        xb, yb = P[(i + 1) % 3][0], P[(i + 1) % 3][1]
+        # E(x, y) = (x - xa) * (yb - ya) - (y - ya) * (xb - xa), >= 0 inside (y-down, CCW on screen)
+        A = -(yb - ya); B = (xb - xa)
+        e = -((cx - xa) * (yb - ya) - (cy - ya) * (xb - xa))
+        # top-left rule: a left edge has the inside to its right (A > 0), a top edge is
+        # horizontal with the inside below it (A == 0, B > 0); other edges exclude pixels on them
+        top_left = A > 0 or (A == 0 and B > 0)
+        if not top_left:
+            e -= 1
+        edges.append((e, A * SUB, B * SUB))
+    # attribute planes: solve a(x, y) = a + b x + c y through the snapped vertices
+    def plane(k, scale):
+        a0_, a1_, a2_ = [Fr(P[i][k]) * scale for i in range(3)]
+        X0, Y0 = Fr(P[0][0], SUB), Fr(P[0][1], SUB)
+        X1, Y1 = Fr(P[1][0], SUB), Fr(P[1][1], SUB)
+        X2, Y2 = Fr(P[2][0], SUB), Fr(P[2][1], SUB)
+        det = (X1 - X0) * (Y2 - Y0) - (X2 - X0) * (Y1 - Y0)
+        dadx = ((a1_ - a0_) * (Y2 - Y0) - (a2_ - a0_) * (Y1 - Y0)) / det
+        dady = ((a2_ - a0_) * (X1 - X0) - (a1_ - a0_) * (X2 - X0)) / det
+        org = a0_ + dadx * (Fr(cx, SUB) - X0) + dady * (Fr(cy, SUB) - Y0)
+        return fx(org), fx(dadx), fx(dady)
+    zp = plane(2, 65535)
+    up = plane(3, 1)         # u, v in 16.16; the shader gets bits [23:8] (8.8)
+    vp = plane(4, 1)
+    for (e, a, b) in edges:
+        lim = 1 << (EW - 1)
+        for val in (e, e + a * (bx1 - bx0 + 1) + b * (by1 - by0 + 1), a, b):
+            assert -lim <= val < lim, "edge function out of range"
+    m = lambda v: v & ((1 << 32) - 1)
+    writes = [(2, bx0 | (bx1 << 8) | (by0 << 16) | (by1 << 24))]
+    writes += [(3 + i, m(edges[i][0])) for i in range(3)]
+    writes += [(6 + i, m(edges[i][1])) for i in range(3)]
+    writes += [(9 + i, m(edges[i][2])) for i in range(3)]
+    planes = [zp, up, vp]
+    writes += [(12 + i, planes[i][0]) for i in range(3)]
+    writes += [(15 + i, planes[i][1]) for i in range(3)]
+    writes += [(18 + i, planes[i][2]) for i in range(3)]
+    writes += [(1, 1)]
+    return writes, dict(box=(bx0, bx1, by0, by1), edges=edges, planes=planes)
+
+
+# ----------------------------------------------------------------------------------------
+# Shaders
+# ----------------------------------------------------------------------------------------
+SHADERS = {
+    # texture only
+    "tex": """
+        TEX R6, R4, R5
+        EMIT R6, R3
+        RET
+    """,
+    # texture, then darken with depth (fog towards black): c = c - ((c >> 1) & 0x7BEF) * k
+    # with k = z >> 15 (0 or 1) -- uses the logic ops
+    "fog": """
+        TEX R6, R4, R5
+        CONST R7, 15
+        SHR R8, R3, R7       ; k = z >> 15
+        CONST R9, 1
+        SHR R10, R6, R9      ; c >> 1
+        CONST R11, 0x7BEF
+        AND R10, R10, R11    ; halve each channel
+        MUL R10, R10, R8     ; only for far pixels
+        SUB R6, R6, R10
+        EMIT R6, R3
+        RET
+    """,
+}
+
+
+def shade_model(name, texel, z):
+    if name == "tex":
+        return texel
+    if name == "fog":
+        k = z >> 15
+        h = ((texel >> 1) & 0x7BEF) * k
+        return (texel - h) & 0xFFFF
+    raise ValueError(name)
+
+
+# ----------------------------------------------------------------------------------------
+# Bit-exact model of scanner + shader + ROP
+# ----------------------------------------------------------------------------------------
+def s32(v, bits):
+    v &= (1 << bits) - 1
+    return v - (1 << bits) if v >> (bits - 1) else v
+
+
+def model(tris, tex, shader, clear=0x0000):
+    zb = [0xFFFF] * (W * H)
+    cb = [clear] * (W * H)
+    for t in tris:
+        bx0, bx1, by0, by1 = t['box']
+        for py in range(by0, by1 + 1):
+            for px in range(bx0, bx1 + 1):
+                dx, dy = px - bx0, py - by0
+                inside = all(s32(e + a * dx + b * dy, EW) >= 0 for (e, a, b) in t['edges'])
+                if not inside:
+                    continue
+                vals = [(o + a * dx + b * dy) & M32 for (o, a, b) in t['planes']]
+                z = vals[0] >> 16
+                u = (vals[1] >> 8) & 0xFFFF
+                v = (vals[2] >> 8) & 0xFFFF
+                texel = tex[(((v >> 8) & 63) << 6) | ((u >> 8) & 63)]
+                c = shade_model(shader, texel, z)
+                i = py * W + px
+                if z < zb[i]:
+                    zb[i] = z
+                    cb[i] = c
+    return cb
+
+
+# ----------------------------------------------------------------------------------------
+# Scenes
+# ----------------------------------------------------------------------------------------
+def scene_basic():
+    """a floor (two triangles, far at the top) and three triangles: two cut through each
+    other in depth, so the Z test decides pixel by pixel along a line, and one stands in
+    front, partly off the right edge of the screen"""
+    tris = []
+    # floor: z 0.95 at the top -> 0.6 at the bottom, grey checker tile
+    a = (2, 34, 0.95, 0.5, 0.5); b = (126, 34, 0.95, 31.5, 0.5)
+    c = (126, 95, 0.60, 31.5, 31.5); d = (2, 95, 0.60, 0.5, 31.5)
+    tris += [(a, b, c), (a, c, d)]
+    # orange: near at the left, far at the right
+    tris.append(((8, 6, 0.20, 32.5, 0.5), (92, 30, 0.85, 63.5, 0.5), (26, 84, 0.30, 32.5, 31.5)))
+    # cyan: far at the left, near at the right
+    tris.append(((38, 22, 0.90, 0.5, 32.5), (120, 8, 0.15, 31.5, 32.5), (98, 86, 0.25, 31.5, 63.5)))
+    # green "GPU" panel in front of everything, partly off the right edge
+    tris.append(((84, 58, 0.05, 32.5, 33.5), (140, 58, 0.05, 63.5, 33.5), (84, 92, 0.05, 32.5, 63.5)))
+    return tris
+
+
+SCENES = {"scene": scene_basic}
+
+
+def main():
+    env = os.environ
+    scene = env.get("SCENE", "scene")
+    shader = env.get("SHADER", "tex")
+    warps = int(env.get("WARPS", "4"))
+    fpl = int(env.get("FP_LANES", "2"))
+    logic = int(env.get("LOGIC", "1"))
+    out = env.get("OUT", os.path.join(ROOT, "sim", "build", f"raster_{scene}_{shader}_w{warps}"))
+    os.makedirs(out, exist_ok=True)
+
+    tex = make_texture()
+    tris_in = SCENES[scene]()
+    sets = [s for s in (setup(t) for t in tris_in) if s]
+    prog = asm.assemble(SHADERS[shader])
+    with open(os.path.join(out, "prog.hex"), "w") as f:
+        f.write("".join(f"{w:08x}\n" for w in prog))
+    clear = rgb565(16, 16, 24)
+    cmds = ["00 1"]                                   # raster mode
+    cmds += ["15 0"] + [f"16 {t:x}" for t in tex]     # texture upload
+    cmds += [f"17 {clear:x}", "01 2", "i", "c 0"]     # clear
+    for k, (writes, _) in enumerate(sets):
+        cmds += ["w"] + [f"{a:02x} {d:x}" for (a, d) in writes]
+    cmds += ["i", "c 1"]
+    with open(os.path.join(out, "cmds.txt"), "w") as f:
+        f.write("\n".join(cmds) + "\n")
+
+    net = os.path.join(out, "gpu.v")
+    srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
+    G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
+         f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32")
+    subprocess.run(["yowasp-yosys", "-q", "-p",
+                    f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
+                    f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
+    simbin = os.path.join(out, "sim")
+    subprocess.run(["iverilog", "-g2005", "-o", simbin, os.path.join(HERE, "tb_raster.v"), net], check=True)
+    r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
+    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT"))]
+    print("\n".join(lines))
+
+    got = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]
+    ref = model([s[1] for s in sets], tex, shader, clear)
+    bad = sum(1 for a, b in zip(got, ref) if a != b)
+    drawn = sum(1 for a in got if a != clear)
+    print(f"CHECK triangles={len(sets)} pixels={len(got)} drawn={drawn} mismatches={bad}")
+
+    try:
+        from PIL import Image
+        def to_img(px, scale=4):
+            im = Image.new("RGB", (W, H))
+            im.putdata([(((c >> 11) & 31) * 255 // 31, ((c >> 5) & 63) * 255 // 63, (c & 31) * 255 // 31) for c in px])
+            return im.resize((W * scale, H * scale), Image.NEAREST)
+        to_img(got).save(os.path.join(out, "gpu.png"))
+        to_img(ref).save(os.path.join(out, "model.png"))
+    except ImportError:
+        pass
+    return 0 if bad == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

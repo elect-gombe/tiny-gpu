@@ -18,6 +18,15 @@
 //                                      2 float -> the other format
 //   An FP instruction does not issue in the T / FP_LANES - 1 cycles after another one.
 //
+// > RASTER = 1: opcode 0 is a group, sub-op ins[11:8] (0 = NOP):
+//     1 TEX rd, rs, rt   texel at u = rs, v = rt (8.8 texel units, wraps) -> rd of every lane;
+//                        a shared unit reads one lane per cycle, the warp waits like LDR
+//     2 EMIT rs, rt      colour rs and depth rt of each lane go to the ROP (Z test, framebuffer);
+//                        the warp waits until the ROP has taken them
+//   LOGIC = 1 adds 3 AND, 4 OR, 5 SHL rd, rs, rt (by rt[3:0]), 6 SHR (logical).
+//   Fragment warps get their inputs written into their registers before they start
+//   (preload port; the raster unit writes R1 x, R2 y, R3 z, R4 u, R5 v).
+//
 // (original description follows)
 // PIPELINED COMPUTE CORE (barrel style)
 // > Same ports as core.sv. WARPS blocks live in the core at once.
@@ -49,7 +58,10 @@ module core_pipe_wide #(
     parameter ICACHE_LINES = 64,   // one instruction per line, direct-mapped
     parameter HAS_DIV = 1,         // 0: drop the single-cycle divider (DIV returns 0)
     parameter FP_LANES = 0,        // FP lanes (fp_exec) shared by the warps; 0 = no FP
-    parameter FP32 = 1             // FP32-18 (register pairs) as well as FP16
+    parameter FP32 = 1,            // FP32-18 (register pairs) as well as FP16
+    parameter RASTER = 0,          // 1: TEX / EMIT instructions and register preload for fragment warps
+    parameter LOGIC = 0,           // 1: AND / OR / SHL / SHR (opcode 0 group)
+    parameter TEX_AB = 12          // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
 ) (
     input wire clk,
     input wire reset,
@@ -73,7 +85,19 @@ module core_pipe_wide #(
     output wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_write_valid,
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_write_address [WARPS*THREADS_PER_BLOCK-1:0],
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [WARPS*THREADS_PER_BLOCK-1:0],
-    input wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_write_ready
+    input wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_write_ready,
+
+    // Fragment warps (RASTER = 1)
+    input wire [WARPS-1:0] preload_we,                     // write preload_d into register preload_ra of every lane
+    input wire [4:0] preload_ra,
+    input wire [DATA_MEM_DATA_BITS-1:0] preload_d [THREADS_PER_BLOCK-1:0],
+    output reg [TEX_AB-1:0] tex_raddr,                     // texture memory, data one cycle later
+    input wire [DATA_MEM_DATA_BITS-1:0] tex_rdata,
+    output reg emit_valid,                                 // EMIT holding register, read by the ROP
+    output reg [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_w,
+    output reg [DATA_MEM_DATA_BITS-1:0] emit_color [THREADS_PER_BLOCK-1:0],
+    output reg [DATA_MEM_DATA_BITS-1:0] emit_z [THREADS_PER_BLOCK-1:0],
+    input wire emit_release                                // ROP is done with the holding register
 );
     localparam T = THREADS_PER_BLOCK;
     localparam NL = WARPS * T;
@@ -90,6 +114,16 @@ module core_pipe_wide #(
 
     function automatic is_fp(input [IW-1:0] ins);
         is_fp = HAS_FP && (ins[31:28] >= OP_FADD) && (ins[31:28] <= OP_FCVT);
+    endfunction
+    localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6;
+    function automatic is_tex(input [IW-1:0] ins);
+        is_tex = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_TEX);
+    endfunction
+    function automatic is_emit(input [IW-1:0] ins);
+        is_emit = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT);
+    endfunction
+    function automatic is_logic(input [IW-1:0] ins);
+        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_SHR);
     endfunction
 
     // ------------------------------------------------------------------
@@ -129,6 +163,9 @@ module core_pipe_wide #(
     reg [FPP:0] fp_hist;               // fp_hist[k]: an FP instruction issued k+1 cycles ago
     wire fp_recent = (FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0]);
 
+    reg tex_pending;                   // a TEX is between ISSUE and write-back (one at a time)
+    reg emit_pending;                  // an EMIT is between ISSUE and the ROP taking it
+
     reg [WB-1:0] last_issue;
     reg issue_fire;
     reg [WB-1:0] issue_w;
@@ -137,7 +174,8 @@ module core_pipe_wide #(
         issue_w = last_issue;
         for (int k = 1; k <= WARPS; k = k + 1) begin
             automatic int w = (last_issue + k) % WARPS;
-            if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent)) begin
+            if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) &&
+                !(is_tex(ibuf[w]) && tex_pending) && !(is_emit(ibuf[w]) && emit_pending)) begin
                 issue_fire = 1'b1;
                 issue_w = w[WB-1:0];
             end
@@ -235,6 +273,13 @@ module core_pipe_wide #(
                 OP_MUL:   alu[l] = s2_rs[l] * s2_rt[l];
                 OP_DIV:   alu[l] = HAS_DIV ? s2_rs[l] / s2_rt[l] : {D{1'b0}};
                 OP_CONST: alu[l] = s2_ins[15:0];
+                OP_NOP:   case (s2_ins[11:8])
+                              SUB_AND: alu[l] = LOGIC ? (s2_rs[l] & s2_rt[l]) : {D{1'b0}};
+                              SUB_OR:  alu[l] = LOGIC ? (s2_rs[l] | s2_rt[l]) : {D{1'b0}};
+                              SUB_SHL: alu[l] = LOGIC ? (s2_rs[l] << s2_rt[l][3:0]) : {D{1'b0}};
+                              SUB_SHR: alu[l] = LOGIC ? (s2_rs[l] >> s2_rt[l][3:0]) : {D{1'b0}};
+                              default: alu[l] = {D{1'b0}};
+                          endcase
                 default:  alu[l] = {D{1'b0}};
             endcase
         end
@@ -242,6 +287,8 @@ module core_pipe_wide #(
     wire s2_taken = (s2_op == OP_BR) && ((nzp[s2_w] & s2_ins[27:25]) != 3'b000);
     wire s2_is_mem = (s2_op == OP_LDR) || (s2_op == OP_STR);
     wire s2_is_fp = is_fp(s2_ins);
+    wire s2_is_tex = is_tex(s2_ins);
+    wire s2_is_emit = is_emit(s2_ins);
 
     // ------------------------------------------------------------------
     // Sequential logic
@@ -279,11 +326,11 @@ module core_pipe_wide #(
             end
 
             // ---- EXEC -> WB (memory ops go to the LSUs instead)
-            s3_valid <= s2_valid && !s2_is_mem && !s2_is_fp;
+            s3_valid <= s2_valid && !s2_is_mem && !s2_is_fp && !s2_is_tex && !s2_is_emit;
             s3_w <= s2_w;
             s3_rd <= s2_ins[27:23];
             s3_we <= (s2_op == OP_ADD) || (s2_op == OP_SUB) || (s2_op == OP_MUL) ||
-                     (s2_op == OP_DIV) || (s2_op == OP_CONST);
+                     (s2_op == OP_DIV) || (s2_op == OP_CONST) || is_logic(s2_ins);
             s3_nzp_we <= (s2_op == OP_CMP);
             s3_ret <= (s2_op == OP_RET);
             s3_next_pc <= s2_taken ? s2_ins[7:0] : s2_pc + 8'd1;
@@ -329,6 +376,59 @@ module core_pipe_wide #(
             end
         end
     endgenerate
+
+    // ------------------------------------------------------------------
+    // Texture unit and EMIT holding register (RASTER = 1)
+    // ------------------------------------------------------------------
+    // TEX: EXEC latches the lanes' (u, v); lane k's address goes out in cycle k,
+    // its texel comes back in cycle k + 1; all T texels are written back together.
+    reg tex_busy;
+    reg [$clog2(T+1)-1:0] tex_k;           // next lane to address
+    reg [WB-1:0] tex_w;
+    reg [4:0] tex_rd;
+    reg [TEX_AB-1:0] tex_addr [T-1:0];
+    reg [D-1:0] tex_res [T-1:0];
+    reg tex_got;                           // a texel arrives this cycle (for lane tex_k - 1)
+    reg tex_done;                          // write-back pulse
+    localparam TH = TEX_AB / 2;
+    always @(posedge clk) begin
+        if (reset || !RASTER) begin
+            tex_busy <= 1'b0; tex_k <= 0; tex_got <= 1'b0; tex_done <= 1'b0;
+            tex_pending <= 1'b0; emit_pending <= 1'b0; emit_valid <= 1'b0;
+        end else begin
+            tex_done <= 1'b0;
+            tex_got <= tex_busy && (tex_k < T);
+            if (s2_valid && s2_is_tex) begin
+                tex_busy <= 1'b1;
+                tex_k <= 0;
+                tex_w <= s2_w;
+                tex_rd <= s2_ins[27:23];
+                for (int l = 0; l < T; l = l + 1)
+                    tex_addr[l] <= {s2_rt[l][8+TH-1:8], s2_rs[l][8+TH-1:8]};
+            end else if (tex_busy) begin
+                if (tex_k < T) tex_k <= tex_k + 1;
+                if (tex_got) begin
+                    tex_res[tex_k - 1] <= tex_rdata;
+                    if (tex_k == T) begin tex_busy <= 1'b0; tex_done <= 1'b1; end
+                end
+            end
+            if (issue_fire && is_tex(ibuf[issue_w])) tex_pending <= 1'b1;
+            if (tex_done) tex_pending <= 1'b0;
+
+            // EMIT: EXEC fills the holding register; the ROP reads it and releases it
+            if (s2_valid && s2_is_emit) begin
+                emit_valid <= 1'b1;
+                emit_w <= s2_w;
+                for (int l = 0; l < T; l = l + 1) begin
+                    emit_color[l] <= s2_rs[l];
+                    emit_z[l] <= s2_rt[l];
+                end
+            end
+            if (emit_release) begin emit_valid <= 1'b0; emit_pending <= 1'b0; end
+            if (issue_fire && is_emit(ibuf[issue_w])) emit_pending <= 1'b1;
+        end
+    end
+    always @(*) tex_raddr = tex_addr[(tex_k < T) ? tex_k : 0];
 
     // ------------------------------------------------------------------
     // Shared instruction cache (ICACHE = 1)
@@ -465,11 +565,13 @@ module core_pipe_wide #(
             wire wb_hit = s3_valid && (s3_w == gw) && s3_we && (s3_rd < 5'd29);
             wire ld_hit = mem_complete[gw] && mem_rd_en[gw] && (mem_rd[gw] < 5'd29);
             wire fp_hit = HAS_FP && fp_done && (fp_done_w == gw) && (fp_done_op != OP_FCMP) && (fp_done_rd < 5'd29);
+            wire tx_hit = RASTER && tex_done && (tex_w == gw) && (tex_rd < 5'd29);
+            wire pl_hit = RASTER && preload_we[gw];
             for (gl = 0; gl < T; gl = gl + 1) begin : lane
                 localparam L = gw * T + gl;
-                wire we = (wb_hit || ld_hit || fp_hit) && (gl < thread_count[gw]);
-                wire [4:0] wa = fp_hit ? fp_done_rd : (ld_hit ? mem_rd[gw] : s3_rd);
-                wire [D-1:0] wd = fp_hit ? fp_res[gl][D-1:0] : (ld_hit ? lsu_out[L] : s3_val[gl]);
+                wire we = ((wb_hit || ld_hit || fp_hit || tx_hit) && (gl < thread_count[gw])) || pl_hit;
+                wire [4:0] wa = pl_hit ? preload_ra : tx_hit ? tex_rd : fp_hit ? fp_done_rd : (ld_hit ? mem_rd[gw] : s3_rd);
+                wire [D-1:0] wd = pl_hit ? preload_d[gl] : tx_hit ? tex_res[gl] : fp_hit ? fp_res[gl][D-1:0] : (ld_hit ? lsu_out[L] : s3_val[gl]);
                 if (HAS_FP && FP32) begin : pair
                     regfile_pair #(.WIDTH(D), .DEPTH(32)) rf_instance (
                         .clk(clk), .we(we), .wide(fp_hit && fp_done_wide), .wa(wa), .wd(wd),
@@ -586,6 +688,16 @@ module core_pipe_wide #(
                         inflight[gw] <= 1'b0;
                         pc[gw] <= pc[gw] + 8'd1;
                         if (fp_done_op == OP_FCMP) nzp[gw] <= fp_done_nzp;
+                    end
+
+                    // ---- TEX written back / EMIT taken by the ROP
+                    if (RASTER && tex_done && tex_w == gw) begin
+                        inflight[gw] <= 1'b0;
+                        pc[gw] <= pc[gw] + 8'd1;
+                    end
+                    if (RASTER && emit_release && emit_w == gw) begin
+                        inflight[gw] <= 1'b0;
+                        pc[gw] <= pc[gw] + 8'd1;
                     end
 
                     // ---- WB
