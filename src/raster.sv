@@ -8,8 +8,9 @@
 // > Scanner: walks the box in 2x2 quads, one quad per cycle. A pixel is covered when all
 //   three edge functions are >= 0 (the host biases non-top-left edges by -1).
 // > Launcher: a covered quad goes to a free warp. Its four lanes' inputs are written into
-//   the warp's registers (R1 x, R2 y, R3 z, R4 u, R5 v; u, v in 8.8 texel units), then the
-//   warp starts at PC 0 and runs the fragment shader. Lane order: 0 (x,y) 1 (x+1,y)
+//   the warp's registers (R1 z, R2 u, R3 v, R4 x, R5 y; u, v in 8.8 texel units; CTRL picks
+//   how many of them, one register per cycle), then the warp starts at PC 0 and runs the
+//   fragment shader. Lane order: 0 (x,y) 1 (x+1,y)
 //   2 (x,y+1) 3 (x+1,y+1).
 // > ROP: an EMIT from a warp hands over the quad's 4 colours and depths. One pixel per
 //   cycle: read Z, compare (new < old), write Z and colour. Uncovered lanes are skipped.
@@ -18,6 +19,7 @@
 //
 // Host registers (reg_we, reg_addr, reg_wdata):
 //   0 CTRL    bit 0: raster mode (warps are driven by the launcher instead of the dispatcher)
+//             bits 3:1: registers to preload (1..5 = R1..Rn; 0 = 5)
 //   1 CMD     1: draw the triangle set up in 2..20, 2: clear colour (reg 23) and Z (to FFFF)
 //   2 BBOX    x0[7:0] x1[15:8] y0[23:16] y1[31:24] (inclusive, x0 and y0 even)
 //   3..5   E0..E2 at (x0, y0)       6..8 E per pixel in x      9..11 E per pixel in y
@@ -30,7 +32,8 @@ module raster #(
     parameter FB_W = 128,          // power of two
     parameter FB_H = 96,
     parameter TEX_AB = 12,
-    parameter EW = 26              // edge function bits (signed)
+    parameter EW = 26,             // edge function bits (signed)
+    parameter TEX_INIT = ""        // optional $readmemh file for the texture (FPGA builds)
 ) (
     input wire clk,
     input wire reset,
@@ -75,6 +78,7 @@ module raster #(
     // Host registers
     // ------------------------------------------------------------------
     reg mode;
+    reg [2:0] pl_last;                 // index of the last preloaded register (0..4)
     reg [7:0] bx0, bx1, by0, by1;
     reg signed [EW-1:0] e0 [0:2];
     reg signed [EW-1:0] edx [0:2];
@@ -92,11 +96,15 @@ module raster #(
         clear_go <= 1'b0;
         if (reset) begin
             mode <= 1'b0;
+            pl_last <= 3'd4;
             tex_waddr <= 0;
             clear_color <= 16'h0000;
         end else if (reg_we) begin
             case (reg_addr)
-                5'd0: mode <= reg_wdata[0];
+                5'd0: begin
+                    mode <= reg_wdata[0];
+                    pl_last <= (reg_wdata[3:1] == 3'd0 || reg_wdata[3:1] > 3'd5) ? 3'd4 : reg_wdata[3:1] - 3'd1;
+                end
                 5'd1: begin draw_go <= reg_wdata[0]; clear_go <= reg_wdata[1]; end
                 5'd2: begin bx0 <= reg_wdata[7:0]; bx1 <= reg_wdata[15:8]; by0 <= reg_wdata[23:16]; by1 <= reg_wdata[31:24]; end
                 5'd3, 5'd4, 5'd5: e0[reg_addr - 5'd3] <= reg_wdata[EW-1:0];
@@ -115,6 +123,7 @@ module raster #(
 
     // texture memory (BSRAM): host writes, core reads
     reg [15:0] tex_mem [0:(1 << TEX_AB) - 1];
+    initial if (TEX_INIT != "") $readmemh(TEX_INIT, tex_mem);
     always @(posedge clk) begin
         if (reg_we && reg_addr == 5'd22) tex_mem[tex_waddr] <= reg_wdata[15:0];
         tex_rdata <= tex_mem[tex_raddr];
@@ -198,7 +207,7 @@ module raster #(
     // ------------------------------------------------------------------
     reg [WARPS-1:0] running;
     reg pl_busy;
-    reg [2:0] pl_k;                    // register being written (0..4 -> R1..R5)
+    reg [2:0] pl_k;                    // register being written (0..pl_last -> R1..)
     reg [WB-1:0] pl_w;
     reg [XB-1:0] wt_x [WARPS-1:0];     // per warp: quad origin and coverage, for the ROP
     reg [YB-1:0] wt_y [WARPS-1:0];
@@ -212,7 +221,7 @@ module raster #(
         for (int w = WARPS - 1; w >= 0; w = w - 1)
             if (!running[w] && !(pl_busy && pl_w == w)) begin free_any = 1'b1; free_w = w[WB-1:0]; end
     end
-    assign quad_take = pl_busy && (pl_k == 3'd4);
+    assign quad_take = pl_busy && (pl_k == pl_last);
 
     always @(*) begin
         preload_we = {WARPS{1'b0}};
@@ -220,11 +229,11 @@ module raster #(
         preload_ra = {2'b00, pl_k} + 5'd1;
         for (int l = 0; l < T; l = l + 1) begin
             case (pl_k)
-                3'd0: preload_d[l] = qx + (l & 1);
-                3'd1: preload_d[l] = qy + (l >> 1);
-                3'd2: preload_d[l] = al[l][0][31:16];
-                3'd3: preload_d[l] = al[l][1][23:8];
-                default: preload_d[l] = al[l][2][23:8];
+                3'd0: preload_d[l] = al[l][0][31:16];
+                3'd1: preload_d[l] = al[l][1][23:8];
+                3'd2: preload_d[l] = al[l][2][23:8];
+                3'd3: preload_d[l] = qx + (l & 1);
+                default: preload_d[l] = qy + (l >> 1);
             endcase
         end
     end
@@ -245,7 +254,7 @@ module raster #(
                 end
             end else begin
                 pl_k <= pl_k + 3'd1;
-                if (pl_k == 3'd4) begin
+                if (pl_k == pl_last) begin
                     pl_busy <= 1'b0;
                     running[pl_w] <= 1'b1;
                     warp_reset[pl_w] <= 1'b0;

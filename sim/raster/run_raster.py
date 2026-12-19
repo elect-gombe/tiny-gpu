@@ -147,23 +147,37 @@ def setup(tri):
 SHADERS = {
     # texture only
     "tex": """
-        TEX R6, R4, R5
-        EMIT R6, R3
+        TEX R6, R2, R3
+        EMIT R6, R1
         RET
     """,
-    # texture, then darken with depth (fog towards black): c = c - ((c >> 1) & 0x7BEF) * k
-    # with k = z >> 15 (0 or 1) -- uses the logic ops
+    # texture, then fade with depth: each RGB565 channel times f / 32, f = 32 - (z >> 12)
+    # (near pixels keep their colour, the farthest drop to about half) -- uses the logic ops
     "fog": """
-        TEX R6, R4, R5
-        CONST R7, 15
-        SHR R8, R3, R7       ; k = z >> 15
-        CONST R9, 1
-        SHR R10, R6, R9      ; c >> 1
-        CONST R11, 0x7BEF
-        AND R10, R10, R11    ; halve each channel
-        MUL R10, R10, R8     ; only for far pixels
-        SUB R6, R6, R10
-        EMIT R6, R3
+        TEX R6, R2, R3
+        CONST R7, 12
+        SHR R8, R1, R7       ; z >> 12   (0..15)
+        CONST R9, 32
+        SUB R8, R9, R8       ; f = 32 - (z >> 12)
+        CONST R7, 11
+        CONST R10, 31
+        CONST R11, 63
+        CONST R13, 5
+        SHR R12, R6, R7      ; red
+        MUL R12, R12, R8
+        SHR R12, R12, R13
+        SHL R12, R12, R7
+        SHR R14, R6, R13     ; green
+        AND R14, R14, R11
+        MUL R14, R14, R8
+        SHR R14, R14, R13
+        SHL R14, R14, R13
+        AND R15, R6, R10     ; blue
+        MUL R15, R15, R8
+        SHR R15, R15, R13
+        OR R6, R12, R14
+        OR R6, R6, R15
+        EMIT R6, R1
         RET
     """,
 }
@@ -173,9 +187,11 @@ def shade_model(name, texel, z):
     if name == "tex":
         return texel
     if name == "fog":
-        k = z >> 15
-        h = ((texel >> 1) & 0x7BEF) * k
-        return (texel - h) & 0xFFFF
+        f = 32 - (z >> 12)
+        r = (((texel >> 11) * f) >> 5) << 11
+        g = (((((texel >> 5) & 63) * f) >> 5) << 5) & 0xFFFF
+        b = ((texel & 31) * f) >> 5
+        return (r | g | b) & 0xFFFF
     raise ValueError(name)
 
 
@@ -252,7 +268,8 @@ def main():
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = rgb565(16, 16, 24)
-    cmds = ["00 1"]                                   # raster mode
+    npre = 3                                          # shaders read R1 z, R2 u, R3 v only
+    cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
     cmds += ["15 0"] + [f"16 {t:x}" for t in tex]     # texture upload
     cmds += [f"17 {clear:x}", "01 2", "i", "c 0"]     # clear
     for k, (writes, _) in enumerate(sets):
@@ -260,6 +277,19 @@ def main():
     cmds += ["i", "c 1"]
     with open(os.path.join(out, "cmds.txt"), "w") as f:
         f.write("\n".join(cmds) + "\n")
+    # the same commands for syn/fpga_raster.sv (texture goes in as BSRAM init data instead)
+    fw = ["%010x" % ((0 << 38) | (0 << 32) | 1 | (npre << 1)), "%010x" % ((0 << 38) | (0x17 << 32) | clear),
+          "%010x" % ((0 << 38) | (1 << 32) | 2), "%010x" % (2 << 38)]
+    for (writes, _) in sets:
+        fw.append("%010x" % (1 << 38))
+        fw += ["%010x" % ((a << 32) | d) for (a, d) in writes]
+    fw += ["%010x" % (2 << 38), "%010x" % (3 << 38)]
+    with open(os.path.join(out, "cmd.hex"), "w") as f:
+        f.write("\n".join(fw) + "\n")
+    with open(os.path.join(out, "tex.hex"), "w") as f:
+        f.write("".join(f"{t:04x}\n" for t in tex))
+    if env.get("NOSIM"):
+        return 0
 
     net = os.path.join(out, "gpu.v")
     srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))

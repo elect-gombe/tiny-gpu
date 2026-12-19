@@ -27,7 +27,9 @@ module gpu #(
     parameter LOGIC = 0,                     // with WIDE: AND / OR / SHL / SHR
     parameter ICACHE_LINES = 64,             // instruction cache lines (one instruction each)
     parameter FB_W = 128,                    // with RASTER: colour / Z buffer size
-    parameter FB_H = 96
+    parameter FB_H = 96,
+    parameter TEX_INIT = "",                 // with RASTER: optional texture init file
+    parameter DATA_MEM_BANKED = 0            // 1: LSU j uses data channel j % channels (controller_banked.sv)
 ) (
     input wire clk,
     input wire reset,
@@ -106,33 +108,65 @@ module gpu #(
     );
 
     // Data Memory Controller
-    controller #(
-        .ADDR_BITS(DATA_MEM_ADDR_BITS),
-        .DATA_BITS(DATA_MEM_DATA_BITS),
-        .NUM_CONSUMERS(NUM_LSUS),
-        .NUM_CHANNELS(DATA_MEM_NUM_CHANNELS)
-    ) data_memory_controller (
-        .clk(clk),
-        .reset(reset),
+    generate if (DATA_MEM_BANKED) begin : dbank
+        controller_banked #(
+            .ADDR_BITS(DATA_MEM_ADDR_BITS),
+            .DATA_BITS(DATA_MEM_DATA_BITS),
+            .NUM_CONSUMERS(NUM_LSUS),
+            .NUM_CHANNELS(DATA_MEM_NUM_CHANNELS)
+        ) data_memory_controller (
+            .clk(clk),
+            .reset(reset),
 
-        .consumer_read_valid(lsu_read_valid),
-        .consumer_read_address(lsu_read_address),
-        .consumer_read_ready(lsu_read_ready),
-        .consumer_read_data(lsu_read_data),
-        .consumer_write_valid(lsu_write_valid),
-        .consumer_write_address(lsu_write_address),
-        .consumer_write_data(lsu_write_data),
-        .consumer_write_ready(lsu_write_ready),
+            .consumer_read_valid(lsu_read_valid),
+            .consumer_read_address(lsu_read_address),
+            .consumer_read_ready(lsu_read_ready),
+            .consumer_read_data(lsu_read_data),
+            .consumer_write_valid(lsu_write_valid),
+            .consumer_write_address(lsu_write_address),
+            .consumer_write_data(lsu_write_data),
+            .consumer_write_ready(lsu_write_ready),
 
-        .mem_read_valid(data_mem_read_valid),
-        .mem_read_address(data_mem_read_address),
-        .mem_read_ready(data_mem_read_ready),
-        .mem_read_data(data_mem_read_data),
-        .mem_write_valid(data_mem_write_valid),
-        .mem_write_address(data_mem_write_address),
-        .mem_write_data(data_mem_write_data),
-        .mem_write_ready(data_mem_write_ready)
-    );
+            .mem_read_valid(data_mem_read_valid),
+            .mem_read_address(data_mem_read_address),
+            .mem_read_ready(data_mem_read_ready),
+            .mem_read_data(data_mem_read_data),
+            .mem_write_valid(data_mem_write_valid),
+            .mem_write_address(data_mem_write_address),
+            .mem_write_data(data_mem_write_data),
+            .mem_write_ready(data_mem_write_ready)
+        );
+
+    end else begin : dfull
+        controller #(
+            .ADDR_BITS(DATA_MEM_ADDR_BITS),
+            .DATA_BITS(DATA_MEM_DATA_BITS),
+            .NUM_CONSUMERS(NUM_LSUS),
+            .NUM_CHANNELS(DATA_MEM_NUM_CHANNELS)
+        ) data_memory_controller (
+            .clk(clk),
+            .reset(reset),
+
+            .consumer_read_valid(lsu_read_valid),
+            .consumer_read_address(lsu_read_address),
+            .consumer_read_ready(lsu_read_ready),
+            .consumer_read_data(lsu_read_data),
+            .consumer_write_valid(lsu_write_valid),
+            .consumer_write_address(lsu_write_address),
+            .consumer_write_data(lsu_write_data),
+            .consumer_write_ready(lsu_write_ready),
+
+            .mem_read_valid(data_mem_read_valid),
+            .mem_read_address(data_mem_read_address),
+            .mem_read_ready(data_mem_read_ready),
+            .mem_read_data(data_mem_read_data),
+            .mem_write_valid(data_mem_write_valid),
+            .mem_write_address(data_mem_write_address),
+            .mem_write_data(data_mem_write_data),
+            .mem_write_ready(data_mem_write_ready)
+        );
+
+    end endgenerate
 
     // Program Memory Controller
     controller #(
@@ -215,7 +249,7 @@ module gpu #(
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
-                         .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB)) raster_instance (
+                         .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
