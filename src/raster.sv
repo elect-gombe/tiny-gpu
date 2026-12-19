@@ -69,6 +69,8 @@ module raster #(
     output reg [D-1:0] tex_rdata_b,
 
     // EMIT holding register of the core
+    input wire emit_pre,                       // EMIT in EXEC: latch its quad's origin and coverage
+    input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_pre_w,
     input wire emit_valid,
     input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_w,
     input wire [D-1:0] emit_color [T-1:0],
@@ -252,8 +254,11 @@ module raster #(
     always @(*) begin
         free_any = 1'b0;
         free_w = 0;
+        // a warp is free once it is done (RET / EMIT.R issued), a cycle before running drops
         for (int w = WARPS - 1; w >= 0; w = w - 1)
-            if (!running[w] && !(pl_busy && pl_w == w)) begin free_any = 1'b1; free_w = w[WB-1:0]; end
+            if ((!running[w] || (warp_start[w] && warp_done[w])) && !(pl_busy && pl_w == w)) begin
+                free_any = 1'b1; free_w = w[WB-1:0];
+            end
     end
     wire accept = quad_valid && free_any && (!pl_busy || pl_end);
     assign quad_take = accept;
@@ -335,9 +340,13 @@ module raster #(
     reg [BA-1:0] c_addr;
     assign emit_ok = !clearing && !clear_go;
 
-    // R stage: the EMIT's quad
-    wire [XB-1:0] ox = wt_x[emit_w];
-    wire [YB-1:0] oy = wt_y[emit_w];
+    // R stage: the EMIT's quad (origin and coverage taken while the EMIT was in EXEC, before
+    // the launcher can hand its warp a new quad)
+    reg [XB-1:0] ox;
+    reg [YB-1:0] oy;
+    reg [T-1:0] omask;
+    always @(posedge clk)
+        if (emit_pre) begin ox <= wt_x[emit_pre_w]; oy <= wt_y[emit_pre_w]; omask <= wt_mask[emit_pre_w]; end
     wire [BA-1:0] r_addr = {oy[YB-1:1], ox[XB-1:1]};
 
     // W stage
@@ -390,7 +399,7 @@ module raster #(
             lw_valid <= w_pass;
             lw_addr <= w_addr;
             for (int l = 0; l < 4; l = l + 1) lw_z[l] <= w_z[l];
-            w_mask <= (emit_valid && !clearing) ? wt_mask[emit_w] : 4'd0;
+            w_mask <= (emit_valid && !clearing) ? omask : 4'd0;
             w_addr <= r_addr;
             for (int l = 0; l < 4; l = l + 1) begin
                 w_z[l] <= emit_z[l];

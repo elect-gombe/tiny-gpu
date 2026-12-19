@@ -102,6 +102,8 @@ module core_pipe_wide #(
     output reg [TEX_AB-1:0] tex_raddr_b,                   // data one cycle later
     input wire [DATA_MEM_DATA_BITS-1:0] tex_rdata_a,
     input wire [DATA_MEM_DATA_BITS-1:0] tex_rdata_b,
+    output wire emit_pre,                                  // an EMIT is in EXEC (its warp: emit_pre_w)
+    output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_pre_w,
     output reg emit_valid,                                 // one-cycle EMIT to the ROP
     output reg [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_w,
     output reg [DATA_MEM_DATA_BITS-1:0] emit_color [THREADS_PER_BLOCK-1:0],
@@ -422,6 +424,8 @@ module core_pipe_wide #(
     assign tex_res[2] = tex_rdata_a;
     assign tex_res[3] = tex_rdata_b;
     wire tex_now = s2_valid && s2_is_tex;
+    assign emit_pre = s2_valid && s2_is_emit;
+    assign emit_pre_w = s2_w;
     always @(posedge clk) begin
         if (reset || !RASTER) begin
             t2_valid <= 1'b0; tex_done <= 1'b0;

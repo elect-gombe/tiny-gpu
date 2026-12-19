@@ -248,7 +248,8 @@ module gpu #(
             wire r_pl_wide;
             wire [TAB-1:0] r_tex_addr_a, r_tex_addr_b;
             wire [DATA_MEM_DATA_BITS-1:0] r_tex_data_a, r_tex_data_b;
-            wire r_emit_valid, r_emit_ok;
+            wire r_emit_valid, r_emit_ok, r_emit_pre;
+            wire [WBI-1:0] r_emit_pre_w;
             wire [WBI-1:0] r_emit_w;
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
@@ -264,6 +265,7 @@ module gpu #(
                     .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
+                    .emit_pre(r_emit_pre), .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
                     .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
@@ -371,6 +373,8 @@ module gpu #(
                     .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a),
                     .tex_rdata_b(r_tex_data_b),
+                    .emit_pre(r_emit_pre),
+                    .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid),
                     .emit_w(r_emit_w),
                     .emit_color(r_emit_color),
