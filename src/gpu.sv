@@ -15,7 +15,8 @@ module gpu #(
     parameter PROGRAM_MEM_DATA_BITS = 16,    // Number of bits in program memory value (16 bit instruction)
     parameter PROGRAM_MEM_NUM_CHANNELS = 1,  // Number of concurrent channels for sending requests to program memory
     parameter NUM_CORES = 2,                 // Number of cores to include in this GPU
-    parameter THREADS_PER_BLOCK = 4          // Number of threads to handle per block (determines the compute resources of each core)
+    parameter THREADS_PER_BLOCK = 4,         // Number of threads to handle per block (determines the compute resources of each core)
+    parameter WARPS_PER_CORE = 1             // Blocks (warps) each core holds at once; they share the core's ALUs
 ) (
     input wire clk,
     input wire reset,
@@ -48,14 +49,16 @@ module gpu #(
     wire [7:0] thread_count;
 
     // Compute Core State
-    reg [NUM_CORES-1:0] core_start;
-    reg [NUM_CORES-1:0] core_reset;
-    reg [NUM_CORES-1:0] core_done;
-    reg [7:0] core_block_id [NUM_CORES-1:0];
-    reg [$clog2(THREADS_PER_BLOCK):0] core_thread_count [NUM_CORES-1:0];
+    // One dispatch slot per warp: slot = core * WARPS_PER_CORE + warp
+    localparam NUM_SLOTS = NUM_CORES * WARPS_PER_CORE;
+    reg [NUM_SLOTS-1:0] core_start;
+    reg [NUM_SLOTS-1:0] core_reset;
+    reg [NUM_SLOTS-1:0] core_done;
+    reg [7:0] core_block_id [NUM_SLOTS-1:0];
+    reg [$clog2(THREADS_PER_BLOCK):0] core_thread_count [NUM_SLOTS-1:0];
 
     // LSU <> Data Memory Controller Channels
-    localparam NUM_LSUS = NUM_CORES * THREADS_PER_BLOCK;
+    localparam NUM_LSUS = NUM_SLOTS * THREADS_PER_BLOCK;
     reg [NUM_LSUS-1:0] lsu_read_valid;
     reg [DATA_MEM_ADDR_BITS-1:0] lsu_read_address [NUM_LSUS-1:0];
     reg [NUM_LSUS-1:0] lsu_read_ready;
@@ -66,7 +69,7 @@ module gpu #(
     reg [NUM_LSUS-1:0] lsu_write_ready;
 
     // Fetcher <> Program Memory Controller Channels
-    localparam NUM_FETCHERS = NUM_CORES;
+    localparam NUM_FETCHERS = NUM_SLOTS;
     reg [NUM_FETCHERS-1:0] fetcher_read_valid;
     reg [PROGRAM_MEM_ADDR_BITS-1:0] fetcher_read_address [NUM_FETCHERS-1:0];
     reg [NUM_FETCHERS-1:0] fetcher_read_ready;
@@ -130,12 +133,12 @@ module gpu #(
         .mem_read_valid(program_mem_read_valid),
         .mem_read_address(program_mem_read_address),
         .mem_read_ready(program_mem_read_ready),
-        .mem_read_data(program_mem_read_data),
+        .mem_read_data(program_mem_read_data)
     );
 
     // Dispatcher
     dispatch #(
-        .NUM_CORES(NUM_CORES),
+        .NUM_CORES(NUM_SLOTS),
         .THREADS_PER_BLOCK(THREADS_PER_BLOCK)
     ) dispatch_instance (
         .clk(clk),
@@ -154,21 +157,44 @@ module gpu #(
     genvar i;
     generate
         for (i = 0; i < NUM_CORES; i = i + 1) begin : cores
-            // EDA: We create separate signals here to pass to cores because of a requirement
-            // by the OpenLane EDA flow (uses Verilog 2005) that prevents slicing the top-level signals
-            reg [THREADS_PER_BLOCK-1:0] core_lsu_read_valid;
-            reg [DATA_MEM_ADDR_BITS-1:0] core_lsu_read_address [THREADS_PER_BLOCK-1:0];
-            reg [THREADS_PER_BLOCK-1:0] core_lsu_read_ready;
-            reg [DATA_MEM_DATA_BITS-1:0] core_lsu_read_data [THREADS_PER_BLOCK-1:0];
-            reg [THREADS_PER_BLOCK-1:0] core_lsu_write_valid;
-            reg [DATA_MEM_ADDR_BITS-1:0] core_lsu_write_address [THREADS_PER_BLOCK-1:0];
-            reg [DATA_MEM_DATA_BITS-1:0] core_lsu_write_data [THREADS_PER_BLOCK-1:0];
-            reg [THREADS_PER_BLOCK-1:0] core_lsu_write_ready;
+            localparam W = WARPS_PER_CORE;
+            localparam CL = WARPS_PER_CORE * THREADS_PER_BLOCK; // LSUs in this core
 
-            // Pass through signals between LSUs and data memory controller
-            genvar j;
-            for (j = 0; j < THREADS_PER_BLOCK; j = j + 1) begin
-                localparam lsu_index = i * THREADS_PER_BLOCK + j;
+            reg [CL-1:0] core_lsu_read_valid;
+            reg [DATA_MEM_ADDR_BITS-1:0] core_lsu_read_address [CL-1:0];
+            reg [CL-1:0] core_lsu_read_ready;
+            reg [DATA_MEM_DATA_BITS-1:0] core_lsu_read_data [CL-1:0];
+            reg [CL-1:0] core_lsu_write_valid;
+            reg [DATA_MEM_ADDR_BITS-1:0] core_lsu_write_address [CL-1:0];
+            reg [DATA_MEM_DATA_BITS-1:0] core_lsu_write_data [CL-1:0];
+            reg [CL-1:0] core_lsu_write_ready;
+
+            wire [W-1:0] warp_reset;
+            wire [W-1:0] warp_start;
+            wire [W-1:0] warp_done;
+            wire [7:0] warp_block_id [W-1:0];
+            wire [$clog2(THREADS_PER_BLOCK):0] warp_thread_count [W-1:0];
+            wire [W-1:0] warp_fetch_valid;
+            wire [PROGRAM_MEM_ADDR_BITS-1:0] warp_fetch_address [W-1:0];
+            wire [W-1:0] warp_fetch_ready;
+            wire [PROGRAM_MEM_DATA_BITS-1:0] warp_fetch_data [W-1:0];
+
+            genvar j, k;
+            for (k = 0; k < W; k = k + 1) begin : slots
+                localparam s = i * W + k;
+                assign warp_reset[k] = core_reset[s];
+                assign warp_start[k] = core_start[s];
+                assign core_done[s] = warp_done[k];
+                assign warp_block_id[k] = core_block_id[s];
+                assign warp_thread_count[k] = core_thread_count[s];
+                assign fetcher_read_valid[s] = warp_fetch_valid[k];
+                assign fetcher_read_address[s] = warp_fetch_address[k];
+                assign warp_fetch_ready[k] = fetcher_read_ready[s];
+                assign warp_fetch_data[k] = fetcher_read_data[s];
+            end
+
+            for (j = 0; j < CL; j = j + 1) begin : lsus
+                localparam lsu_index = i * CL + j;
                 always @(posedge clk) begin 
                     lsu_read_valid[lsu_index] <= core_lsu_read_valid[j];
                     lsu_read_address[lsu_index] <= core_lsu_read_address[j];
@@ -183,25 +209,26 @@ module gpu #(
                 end
             end
 
-            // Compute Core
             core #(
                 .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
                 .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
                 .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
                 .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS),
                 .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+                .WARPS(W)
             ) core_instance (
                 .clk(clk),
-                .reset(core_reset[i]),
-                .start(core_start[i]),
-                .done(core_done[i]),
-                .block_id(core_block_id[i]),
-                .thread_count(core_thread_count[i]),
+                .reset(reset),
+                .warp_reset(warp_reset),
+                .start(warp_start),
+                .done(warp_done),
+                .block_id(warp_block_id),
+                .thread_count(warp_thread_count),
                 
-                .program_mem_read_valid(fetcher_read_valid[i]),
-                .program_mem_read_address(fetcher_read_address[i]),
-                .program_mem_read_ready(fetcher_read_ready[i]),
-                .program_mem_read_data(fetcher_read_data[i]),
+                .program_mem_read_valid(warp_fetch_valid),
+                .program_mem_read_address(warp_fetch_address),
+                .program_mem_read_ready(warp_fetch_ready),
+                .program_mem_read_data(warp_fetch_data),
 
                 .data_mem_read_valid(core_lsu_read_valid),
                 .data_mem_read_address(core_lsu_read_address),
