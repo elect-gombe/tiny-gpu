@@ -241,9 +241,9 @@ module gpu #(
             wire [W-1:0] r_reset, r_start, r_pl_we;
             wire [4:0] r_pl_ra;
             wire [DATA_MEM_DATA_BITS-1:0] r_pl_d [THREADS_PER_BLOCK-1:0];
-            wire [TAB-1:0] r_tex_addr;
-            wire [DATA_MEM_DATA_BITS-1:0] r_tex_data;
-            wire r_emit_valid, r_emit_release;
+            wire [TAB-1:0] r_tex_addr_a, r_tex_addr_b;
+            wire [DATA_MEM_DATA_BITS-1:0] r_tex_data_a, r_tex_data_b;
+            wire r_emit_valid, r_emit_ok;
             wire [WBI-1:0] r_emit_w;
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
@@ -255,9 +255,10 @@ module gpu #(
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
                     .warp_reset(r_reset), .warp_start(r_start), .warp_done(warp_done),
                     .preload_we(r_pl_we), .preload_ra(r_pl_ra), .preload_d(r_pl_d),
-                    .tex_raddr(r_tex_addr), .tex_rdata(r_tex_data),
+                    .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
+                    .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
-                    .emit_z(r_emit_z), .emit_release(r_emit_release),
+                    .emit_z(r_emit_z), .emit_ok(r_emit_ok),
                     .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
             end else begin : norast
                 assign r_mode = 1'b0;
@@ -265,8 +266,9 @@ module gpu #(
                 assign r_start = {W{1'b0}};
                 assign r_pl_we = {W{1'b0}};
                 assign r_pl_ra = 5'd0;
-                assign r_tex_data = '0;
-                assign r_emit_release = 1'b0;
+                assign r_tex_data_a = '0;
+                assign r_tex_data_b = '0;
+                assign r_emit_ok = 1'b1;
                 for (genvar q = 0; q < THREADS_PER_BLOCK; q = q + 1) begin : z
                     assign r_pl_d[q] = '0;
                 end
@@ -349,13 +351,15 @@ module gpu #(
                     .preload_we(r_pl_we),
                     .preload_ra(r_pl_ra),
                     .preload_d(r_pl_d),
-                    .tex_raddr(r_tex_addr),
-                    .tex_rdata(r_tex_data),
+                    .tex_raddr_a(r_tex_addr_a),
+                    .tex_raddr_b(r_tex_addr_b),
+                    .tex_rdata_a(r_tex_data_a),
+                    .tex_rdata_b(r_tex_data_b),
                     .emit_valid(r_emit_valid),
                     .emit_w(r_emit_w),
                     .emit_color(r_emit_color),
                     .emit_z(r_emit_z),
-                    .emit_release(r_emit_release)
+                    .emit_ok(r_emit_ok)
                 );
             end else if (PIPELINE) begin : pipe
                 core_pipe #(

@@ -12,9 +12,12 @@
 //   how many of them, one register per cycle), then the warp starts at PC 0 and runs the
 //   fragment shader. Lane order: 0 (x,y) 1 (x+1,y)
 //   2 (x,y+1) 3 (x+1,y+1).
-// > ROP: an EMIT from a warp hands over the quad's 4 colours and depths. One pixel per
-//   cycle: read Z, compare (new < old), write Z and colour. Uncovered lanes are skipped.
-// > Memories (BSRAM): colour and Z buffers FB_W x FB_H x 16 bit, texture 2^TEX_AB x 16 bit.
+// > ROP: an EMIT from a warp hands over the quad's 4 colours and depths, one quad per cycle:
+//   read the 4 Z values, compare (new < old), write Z and colour. Uncovered lanes are skipped.
+//   The colour and Z buffers are split into 4 banks by pixel parity (x & 1, y & 1), so the
+//   4 pixels of a quad (always at even x, y) sit in different banks.
+// > Memories (BSRAM): colour and Z buffers FB_W x FB_H x 16 bit (4 banks each), texture
+//   2^TEX_AB x 16 bit.
 //   The host loads the texture and reads the colour buffer back (fb_raddr / fb_rdata).
 //
 // Host registers (reg_we, reg_addr, reg_wdata):
@@ -54,19 +57,21 @@ module raster #(
     output reg [D-1:0] preload_d [T-1:0],
 
     // texture port of the core
-    input wire [TEX_AB-1:0] tex_raddr,
-    output reg [D-1:0] tex_rdata,
+    input wire [TEX_AB-1:0] tex_raddr_a,
+    input wire [TEX_AB-1:0] tex_raddr_b,
+    output reg [D-1:0] tex_rdata_a,
+    output reg [D-1:0] tex_rdata_b,
 
     // EMIT holding register of the core
     input wire emit_valid,
     input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_w,
     input wire [D-1:0] emit_color [T-1:0],
     input wire [D-1:0] emit_z [T-1:0],
-    output wire emit_release,
+    output wire emit_ok,
 
     // colour buffer read-back
     input wire [$clog2(FB_W*FB_H)-1:0] fb_raddr,
-    output reg [15:0] fb_rdata
+    output wire [15:0] fb_rdata
 );
     localparam WB = (WARPS > 1) ? $clog2(WARPS) : 1;
     localparam XB = $clog2(FB_W);
@@ -121,13 +126,16 @@ module raster #(
         end
     end
 
-    // texture memory (BSRAM): host writes, core reads
+    // texture memory (BSRAM, dual port): host writes through port A, the core reads both
     reg [15:0] tex_mem [0:(1 << TEX_AB) - 1];
     initial if (TEX_INIT != "") $readmemh(TEX_INIT, tex_mem);
+    wire tex_we = reg_we && reg_addr == 5'd22;
+    wire [TEX_AB-1:0] tex_pa = tex_we ? tex_waddr : tex_raddr_a;
     always @(posedge clk) begin
-        if (reg_we && reg_addr == 5'd22) tex_mem[tex_waddr] <= reg_wdata[15:0];
-        tex_rdata <= tex_mem[tex_raddr];
+        if (tex_we) tex_mem[tex_pa] <= reg_wdata[15:0];
+        tex_rdata_a <= tex_mem[tex_pa];
     end
+    always @(posedge clk) tex_rdata_b <= tex_mem[tex_raddr_b];
 
     // ------------------------------------------------------------------
     // Scanner
@@ -274,72 +282,85 @@ module raster #(
     end
 
     // ------------------------------------------------------------------
-    // ROP and the colour / Z buffers
+    // ROP and the colour / Z buffers, 4 banks each (bank = lane = {y & 1, x & 1})
     // ------------------------------------------------------------------
-    reg [15:0] zbuf [0:N-1];
-    reg [15:0] cbuf [0:N-1];
+    localparam BN = N / 4;                     // pixels per bank
+    localparam BA = AB - 2;                    // bank address bits: {y >> 1, x >> 1}
 
     reg clearing;
-    reg [AB-1:0] c_addr;
-    reg [1:0] rl;                      // lane being read
+    reg [BA-1:0] c_addr;
+    assign emit_ok = !clearing && !clear_go;
+
+    // R stage: the EMIT's quad
     wire [XB-1:0] ox = wt_x[emit_w];
     wire [YB-1:0] oy = wt_y[emit_w];
-    wire [T-1:0] omask = wt_mask[emit_w];
-    wire [AB-1:0] r_addr = {oy + rl[1], {XB{1'b0}}} + (ox + rl[0]);
-    assign emit_release = emit_valid && !clearing && (rl == 2'd3);
+    wire [BA-1:0] r_addr = {oy[YB-1:1], ox[XB-1:1]};
 
     // W stage
-    reg w_valid;
-    reg [AB-1:0] w_addr;
-    reg [15:0] w_z, w_color;
-    reg [15:0] z_rd;
-    reg lw_valid;                      // last cycle's write, for a read of the same pixel
-    reg [AB-1:0] lw_addr;
-    reg [15:0] lw_z;
-    wire [15:0] z_old = (lw_valid && lw_addr == w_addr) ? lw_z : z_rd;
-    wire w_pass = w_valid && (w_z < z_old);
+    reg [T-1:0] w_mask;
+    reg [BA-1:0] w_addr;
+    reg [15:0] w_z [0:3];
+    reg [15:0] w_color [0:3];
+    wire [15:0] z_rd [0:3];
+    reg [3:0] lw_valid;                        // last cycle's writes, for a read of the same quad
+    reg [BA-1:0] lw_addr;
+    reg [15:0] lw_z [0:3];
+    wire [3:0] w_pass;
 
+    // scan-out read: all banks at the same bank address, pick one a cycle later
+    wire [BA-1:0] f_addr = {fb_raddr[AB-1:XB+1], fb_raddr[XB-1:1]};
+    reg [1:0] f_bank;
+    wire [15:0] f_rd [0:3];
+    assign fb_rdata = f_rd[f_bank];
 
-    wire zwe = clearing || w_pass;
-    wire [AB-1:0] zwa = clearing ? c_addr : w_addr;
-    wire [15:0] zwd = clearing ? 16'hFFFF : w_z;
-    wire [15:0] cwd = clearing ? clear_color : w_color;
-
-    always @(posedge clk) begin
-        z_rd <= zbuf[r_addr];
-        if (zwe) begin
-            zbuf[zwa] <= zwd;
-            cbuf[zwa] <= cwd;
+    genvar gb;
+    generate
+        for (gb = 0; gb < 4; gb = gb + 1) begin : bank
+            reg [15:0] zbuf [0:BN-1];
+            reg [15:0] cbuf [0:BN-1];
+            reg [15:0] zr, fr;
+            assign z_rd[gb] = zr;
+            assign f_rd[gb] = fr;
+            wire [15:0] z_old = (lw_valid[gb] && lw_addr == w_addr) ? lw_z[gb] : z_rd[gb];
+            assign w_pass[gb] = w_mask[gb] && (w_z[gb] < z_old);
+            wire we = clearing || w_pass[gb];
+            wire [BA-1:0] wa = clearing ? c_addr : w_addr;
+            always @(posedge clk) begin
+                zr <= zbuf[r_addr];
+                if (we) begin
+                    zbuf[wa] <= clearing ? 16'hFFFF : w_z[gb];
+                    cbuf[wa] <= clearing ? clear_color : w_color[gb];
+                end
+                fr <= cbuf[f_addr];
+            end
         end
-        fb_rdata <= cbuf[fb_raddr];
-    end
+    endgenerate
 
     always @(posedge clk) begin
+        f_bank <= {fb_raddr[XB], fb_raddr[0]};
         if (reset) begin
-            rl <= 2'd0;
-            w_valid <= 1'b0;
-            lw_valid <= 1'b0;
+            w_mask <= 4'd0;
+            lw_valid <= 4'd0;
             clearing <= 1'b0;
         end else begin
             lw_valid <= w_pass;
             lw_addr <= w_addr;
-            lw_z <= w_z;
-            w_valid <= 1'b0;
+            for (int l = 0; l < 4; l = l + 1) lw_z[l] <= w_z[l];
+            w_mask <= (emit_valid && !clearing) ? wt_mask[emit_w] : 4'd0;
+            w_addr <= r_addr;
+            for (int l = 0; l < 4; l = l + 1) begin
+                w_z[l] <= emit_z[l];
+                w_color[l] <= emit_color[l];
+            end
             if (clear_go) begin
                 clearing <= 1'b1;
                 c_addr <= 0;
             end else if (clearing) begin
                 c_addr <= c_addr + 1'b1;
-                if (c_addr == N - 1) clearing <= 1'b0;
-            end else if (emit_valid) begin
-                rl <= rl + 2'd1;
-                w_valid <= omask[rl];
-                w_addr <= r_addr;
-                w_z <= emit_z[rl];
-                w_color <= emit_color[rl];
+                if (c_addr == BN - 1) clearing <= 1'b0;
             end
         end
     end
 
-    assign busy = scan_busy || pl_busy || (|running) || emit_valid || w_valid || clearing || clear_go;
+    assign busy = scan_busy || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go;
 endmodule

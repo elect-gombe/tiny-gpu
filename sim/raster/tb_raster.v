@@ -32,7 +32,7 @@ module tb;
     always @(posedge clk) if (!reset) begin
         cycles = cycles + 1;
         quads = quads + dut.\cores[0].rast.raster_instance.quad_take ;
-        emits = emits + dut.\cores[0].rast.raster_instance.emit_release ;
+        emits = emits + dut.\cores[0].rast.raster_instance.emit_valid ;
         issued = issued + dut.\cores[0].wide.core_instance.issue_fire ;
     end
     task wr(input [4:0] ad, input [31:0] da);
