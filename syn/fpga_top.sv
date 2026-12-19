@@ -9,7 +9,10 @@ module fpga_top #(
     parameter PCH = 1,
     parameter ICACHE = 0,
     parameter WIDE = 0,
-    parameter LIGHT_MEM = 0     // 1: data memory answers with a hash of the address (no storage), for fit / timing only
+    parameter LIGHT_MEM = 0,    // 1: data memory answers with a hash of the address (no storage), for fit / timing only
+    parameter FP_LANES = 0,     // with WIDE: FP lanes; the ROM then holds the FP test kernel of sim/fp/run_fp.py
+    parameter FP32 = 1,
+    parameter HAS_DIV = 1
 ) (
     input wire clk,
     input wire btn_reset,
@@ -87,6 +90,72 @@ module fpga_top #(
         endcase
     endfunction
 
+    function automatic [31:0] romfp(input [7:0] a);
+        case (a)
+            8'd0: romfp = 32'h5077c000;
+            8'd1: romfp = 32'h3003e000;
+            8'd2: romfp = 32'h90800000;
+            8'd3: romfp = 32'h31840000;
+            8'd4: romfp = 32'h720c0000;
+            8'd5: romfp = 32'h90800010;
+            8'd6: romfp = 32'h31840000;
+            8'd7: romfp = 32'h728c0000;
+            8'd8: romfp = 32'hc310a000;
+            8'd9: romfp = 32'ha3188000;
+            8'd10: romfp = 32'hb398a000;
+            8'd11: romfp = 32'h90800020;
+            8'd12: romfp = 32'h31840000;
+            8'd13: romfp = 32'h800cc000;
+            8'd14: romfp = 32'h90800030;
+            8'd15: romfp = 32'h31840000;
+            8'd16: romfp = 32'h800ce000;
+            8'd17: romfp = 32'he4180400;
+            8'd18: romfp = 32'h90800040;
+            8'd19: romfp = 32'h31840000;
+            8'd20: romfp = 32'h800d0000;
+            8'd21: romfp = 32'he4800000;
+            8'd22: romfp = 32'hc4a48000;
+            8'd23: romfp = 32'h90800050;
+            8'd24: romfp = 32'h31840000;
+            8'd25: romfp = 32'h800d2000;
+            8'd26: romfp = 32'he5180800;
+            8'd27: romfp = 32'h90800080;
+            8'd28: romfp = 32'h31840000;
+            8'd29: romfp = 32'h720c0000;
+            8'd30: romfp = 32'h90800090;
+            8'd31: romfp = 32'h31840000;
+            8'd32: romfp = 32'h728c0000;
+            8'd33: romfp = 32'hc3289000;
+            8'd34: romfp = 32'ha3195000;
+            8'd35: romfp = 32'hb4189000;
+            8'd36: romfp = 32'h908000a0;
+            8'd37: romfp = 32'h31840000;
+            8'd38: romfp = 32'h800cc000;
+            8'd39: romfp = 32'h908000b0;
+            8'd40: romfp = 32'h31840000;
+            8'd41: romfp = 32'h800ce000;
+            8'd42: romfp = 32'h908000c0;
+            8'd43: romfp = 32'h31840000;
+            8'd44: romfp = 32'h800d0000;
+            8'd45: romfp = 32'h908000d0;
+            8'd46: romfp = 32'h31840000;
+            8'd47: romfp = 32'h800d2000;
+            8'd48: romfp = 32'he5181800;
+            8'd49: romfp = 32'h908000e0;
+            8'd50: romfp = 32'h31840000;
+            8'd51: romfp = 32'h800d4000;
+            8'd52: romfp = 32'h95800007;
+            8'd53: romfp = 32'hd0189000;
+            8'd54: romfp = 32'h1c000038;
+            8'd55: romfp = 32'h95800009;
+            8'd56: romfp = 32'h908000f0;
+            8'd57: romfp = 32'h31840000;
+            8'd58: romfp = 32'h800d6000;
+            8'd59: romfp = 32'hf0000000;
+            default: romfp = 32'h00000000;
+        endcase
+    endfunction
+
     wire [PCH-1:0] p_valid;
     wire [7:0] p_addr [PCH-1:0];
     wire [PW-1:0] p_data [PCH-1:0];
@@ -102,7 +171,7 @@ module fpga_top #(
     generate
         for (c = 0; c < PCH; c = c + 1) begin : pch
             if (WIDE) begin : w
-                assign p_data[c] = rom32(p_addr[c]);
+                assign p_data[c] = (FP_LANES > 0) ? romfp(p_addr[c]) : rom32(p_addr[c]);
             end else begin : n
                 assign p_data[c] = rom8(p_addr[c]);
             end
@@ -134,6 +203,9 @@ module fpga_top #(
         .PIPELINE(PIPELINE),
         .ICACHE(ICACHE),
         .WIDE(WIDE),
+        .FP_LANES(FP_LANES),
+        .FP32(FP32),
+        .HAS_DIV(HAS_DIV),
         .DATA_MEM_DATA_BITS(DW),
         .PROGRAM_MEM_DATA_BITS(PW),
         .PROGRAM_MEM_NUM_CHANNELS(PCH)

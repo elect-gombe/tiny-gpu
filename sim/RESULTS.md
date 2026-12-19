@@ -136,3 +136,96 @@ why Fmax went up even though the datapath doubled. The 16-bit single-cycle divid
 most of the ALU growth.
 
 Run: `sh sim/run.sh 1 4 1 1 1 1` and `LIGHT=1 sh syn/run.sh 1 4 1 1 1 1`.
+
+# FP16 and FP32-18 (feat/fp, on feat/wide-regs), 2026-12-19
+
+`FP_LANES=2` (with `WIDE=1`) adds an FP unit to `core_pipe_wide.sv`.
+
+- Formats: IEEE FP16, and FP32-18: the FP32 bit layout with only the top 17 fraction
+  bits used (low 6 ignored on input, written as 0). With the hidden bit that is an 18-bit
+  significand, so one 18x18 multiplier does an FP32-18 multiply.
+- One datapath (`src/fpu32r.sv`, `alu32f`): 8-bit exponent, 18-bit significand. FP16 goes
+  through it with its exponent rebiased and its significand padded, and is rounded once at
+  its own position, so FP16 results are exact IEEE results (apart from subnormals, below).
+  Round to nearest even. Subnormal inputs and results are flushed to zero. NaN results are
+  the canonical quiet NaN. Two stages: unpack / align / multiply, then normalize / round.
+- `src/fp_exec.sv`: 2 lanes of `alu32f` take a warp's 4 threads in 2 passes. The core hands
+  an FP instruction over in EXEC like LDR / STR (the warp waits) and the 4 results are
+  written back together 3 cycles later. An FP instruction does not issue in the cycle after
+  another one, so the unit takes one FP instruction every 2 cycles.
+- FP32-18 values live in a register pair {R(n+1), R(n)}, n even. `src/regfile_pair.sv`
+  splits each register file into an even and an odd bank, so a pair reads and writes in one
+  go with the same LUT RAM as before (16 RAM16SDP4 per thread per warp, 256 for 4 warps).
+- Instructions (32-bit ISA, format bit f = ins[12]: 0 FP16, 1 FP32-18):
+  `0xA FADD rd, rs, rt`, `0xB FSUB`, `0xC FMUL`, `0xD FCMP rs, rt` (sets NZP as CMP does),
+  `0xE FCVT rd, rs, k` with k = ins[11:10]: 0 int16 -> float, 1 float -> int16 (toward zero,
+  saturating), 2 float -> the other format.
+
+## Correctness
+
+Exact reference: Python Fractions, rounded once (`sim/fpu/check.py`). All runs: 0 mismatches.
+
+| test | vectors |
+|---|---|
+| `alu32f` FP16 + FP32-18, all ops incl. conversions and integer ops | 20,000 |
+| `alu32f` FP16 only (`HAS32=0`), truncating variant, one-stage variant | 20,000 each |
+| `alu16f` FP16 with subnormals (`DENORM=1`), also against numpy.float16 (IEEE) | 20,000 (11,046 vs numpy, 0 differ) |
+| `fp_exec` with 1, 2, 4 lanes, one instruction per pass slot | 4,000 x 4 threads |
+| whole GPU, 4 warps x 4 threads, kernel using every FP op in both formats (`sim/fp/run_fp.py`) | 160 words, latency 0 / 4 / 16 |
+
+Accuracy of one operation: FP16 relative error <= 4.9e-4 (2^-11), FP32-18 <= 3.8e-6 (2^-18).
+Dropping the 6 low bits of a real FP32 input costs up to 7.5e-6. Flushing subnormals
+changes the result only when an input or the result is below 6.1e-5 (FP16) / 1.2e-38 (FP32).
+
+## Speed (cycles, 1 core, latency 0)
+
+| kernel | 1 FP lane | 2 FP lanes | 4 FP lanes |
+|---|---|---|---|
+| y = y*x + x, 8 times, FP16 (64 FP instructions) | 352 | 230 | 208 |
+| same in FP32-18 | 413* | 288 | 270* |
+| mixed kernel (loads, stores, conversions) | 537* | 484 | 488* |
+
+(*) measured on the earlier 8-bit-ISA build of the same unit; 2-lane rows are on the wide core.
+With 2 warps instead of 4: 346 (FP16) and 442 (FP32-18) cycles.
+
+## One lane ALU (yosys synth_gowin, before place & route)
+
+| build | LUT | ALU | FF* | MULT18X18 |
+|---|---|---|---|---|
+| int16 only (ADD SUB MUL DIV CMP) | 204 | 408 | 19 | 1 |
+| FP16, subnormals flushed | 736 | 597 | 105 | 1 |
+| FP16 with IEEE subnormals | 882 | 618 | 105 | 1 |
+| FP16 + FP32-18 (shared datapath) | 1168 | 766 | 161 | 1 |
+| `fp_exec`, 2 lanes, FP only (operand buffer included) | 2927 | 716 | 683 | 2 |
+
+(*) without the 74 harness flip-flops. Subnormal support costs about 170 LUT per lane.
+
+## Whole GPU on GW2AR-LV18QN88C8/I7 (nextpnr, after routing), 1 core, icache, wide core
+
+4 warps with `LIGHT=1` (data memory is a hash, as in the wide-regs runs); 2 warps with the
+real 64-word data RAM.
+
+| build | Fmax | LUT4 | ALU | DFF | LUT RAM | BSRAM | MULT18X18 |
+|---|---|---|---|---|---|---|---|
+| 4 warps, integer only | 96.5 MHz | 13967 (67%) | 2126 | 4901 | 256 | 1 | 4 |
+| 4 warps + 2 FP lanes, FP16 + FP32-18 | 82.3 MHz | 17659 (85%) | 3002 | 5746 | 256 | 1 | 6 |
+| 4 warps + 2 FP lanes, FP16 + FP32-18, no DIV | does not place | 18660 (90%) | 1340 | | | | |
+| 4 warps + 2 FP lanes, FP16 only, no DIV | 61.4 MHz | 16737 (80%) | 1122 | 5368 | 256 | 1 | 6 |
+| 4 warps, integer only, no DIV | 67.7 MHz | 14953 (72%) | 462 | 4901 | 256 | 1 | 4 |
+| 2 warps + 2 FP lanes, real RAM | 79.2 MHz | 18114 (87%) | 2830 | 4568 | 128 | 1 | 6 |
+| 2 warps + 2 FP lanes, real RAM, no DIV | 59.7 MHz | 17452 (84%) | 1170 | 4568 | 128 | 1 | 6 |
+
+- The 2 FP lanes cost about 3,700 LUT4, 900 ALU, 850 DFF and 2 multipliers, and no BSRAM
+  or extra LUT RAM (register pairs come from the even / odd banks).
+- Dropping the integer divider (`HAS_DIV=0`) made every build larger in LUT4 and slower in
+  this flow, and the ALU count fell sharply: yosys builds the remaining adders differently
+  without it. Cause not checked further; keeping the divider is the better choice here.
+- Multipliers are not the limit (6 of 48). LUTs are: with 4 warps, 4 FP lanes would need
+  about 3,500 LUT4 more than the 2-lane build, past 100%. 2 FP lanes is the most that fits
+  with 4 warps; 4 FP lanes would only fit with 2 warps (estimate, not placed).
+- FP-heavy code with 2 lanes runs within about 10% of 4 lanes (230 vs 208 cycles above),
+  because each warp has one instruction in flight and the issue rate is shared.
+
+Run: `python3 sim/fpu/check.py 32`, `python3 sim/fpu/check_exec.py`,
+`python3 sim/fp/run_fp.py 2` (`KERNEL=poly16|poly32`, `WARPS=2|4`), and
+`LIGHT=1 FP_LANES=2 sh syn/run.sh 1 4 1 1 1 1` (also `FP32=0`, `HAS_DIV=0`).
