@@ -202,6 +202,51 @@ LUT4 (band board build, flat synthesis, nextpnr count incl. LUT RAM):
 
 FMA costs about 550 LUT4 for 2 lanes and no extra multipliers.
 
+## Fitting the band build on the 20K (status)
+
+Board build with `ATTR = 0`, `FMA = 1`, no FRCP, 4 warps, 2 FP lanes, icache 128 lines:
+nextpnr counts 16,611 LUT4 (80%), DFF 51%, LUT RAM 380 / 648, BSRAM 43 / 46. The full
+board-system simulation (boot ROM, SDRAM, bins, bands, 320x240, shader with LDC + FMA) gives 0
+mismatches, and so does the band simulation of the gpu alone.
+
+Placement fails: HeAP stops with "Unable to find legal placement" after about 1.5 hours; with
+`--placer-heap-beta 0.98 --placer-heap-no-ctrl-set` it was still legalising after an hour;
+the SA placer did not finish its initial placement; this nextpnr has no static placer for
+Gowin. Band builds have placed up to about 66% and failed from about 73-75%, so about 1,400
+LUT4 more have to go. 4 warps, 2 FP lanes and 128 icache lines stay.
+
+Tried and dropped:
+
+- A small scanner (one adder per edge, 4 cycles a quad, `SSCAN`): LUT4 16,911 -> 17,023
+  (+112). The adders it removes are carry-chain ALU cells (-330), but the input muxes that let
+  one adder do 4 jobs are LUTs (+442). Texture 34.6 -> 35.8 cycles / 2x2, fog 37.8 -> 38.1.
+- icache 128 -> 64 lines saves 337 LUT4, but the icache stays at 128.
+
+Where the logic is (coarse count of mux / adder / compare bits before mapping, same build):
+core 5,153 (of it the register write-port select ~1,640), FP lanes 5,037, band control
+2,486, raster unit 1,641 (scanner edge adders ~250), texture cache 1,033, register-file
+glue 804, board system 753, video 714, SDRAM controller 679.
+
+The two big items:
+
+1. Register write-port select: each of the 16 register files (4 warps x 4 lanes) picks its
+   write from ALU, FP, TEX, load and launcher preload. Merging sources (one shared write bus
+   for TEX and loads, preload on the FP bus) with a 1-cycle wait on a clash would remove
+   whole mux inputs (roughly 250 LUT4 per input).
+2. Band control (`band_ctl.sv`): binning, the active list (carry) and merging the two lists.
+
+Plan for band control (branch `wip/core-binning`, written but not yet simulated): binning
+moves to a kernel on the core. The bin phase writes each record to SDRAM and {y1, y0} to a y
+table (BSRAM); at render the raster unit launches the kernel on all warps (R1 triangles, R2
+thread, R3 bands); thread t writes the id lists of bands t, t + 16, ... (one id a word at
+BBASE + band * 1024, 0xFFFF at the end) through a store port for core addresses 0x8000..
+(a store to band 31 is dropped, so a miss needs no branch). Then each band loads the
+triangles of its list; a triangle that crosses bands is loaded again and the scanner skips
+the rows above the band, so the carry queue, the active list and the list merge go away.
+Expected about -1,000 to -1,300 LUT4; the y table limits a frame to 1,024 triangles. Still to
+do: the testbench's debug monitor names `band_ctl` signals, then simulation, LUT count and the
+kernel's cycles a frame.
+
 ## Next ideas
 
 - Mipmaps (removes overfetch on minified textures).
