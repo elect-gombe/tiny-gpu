@@ -676,23 +676,26 @@ module raster #(
     wire pipe_idle = !tri_pend && !scanning && !pl_busy && !(|running) && !emit_valid && !(|w_mask);
     wire render_busy;
     generate if (BAND) begin : bandc
-        wire [31:0] h_word [0:23];
-        assign h_word[0] = 32'd0;
-        assign h_word[1] = {{(16 - CB){1'b0}}, h_by1, {(16 - CB){1'b0}}, h_by0};
-        assign h_word[8] = {{(16 - CB){1'b0}}, h_bx1, {(16 - CB){1'b0}}, h_bx0};
-        for (genvar i = 0; i < 3; i = i + 1) begin : hw
-            assign h_word[2 + i] = {{(32 - EW){h_e0[i][EW-1]}}, h_e0[i]};
-            assign h_word[5 + i] = h_a0[i];
-            assign h_word[9 + i] = {{(32 - EW){h_edx[i][EW-1]}}, h_edx[i]};
-            assign h_word[12 + i] = {{(32 - EW){h_edy[i][EW-1]}}, h_edy[i]};
-            assign h_word[16 + i] = h_adx[i];
-            assign h_word[19 + i] = h_ady[i];
-        end
-        assign h_word[15] = 32'd0; assign h_word[22] = 32'd0; assign h_word[23] = 32'd0;
-        wire [31:0] cf_word [0:7];
-        for (genvar i = 0; i < 8; i = i + 1) begin : cw
-            assign cf_word[i] = cq_w[cq_rp][i];
-        end
+        // record view of the shadow registers: every write to one of them also goes into this
+        // LUT RAM at its record word (band_ctl writes the record to SDRAM from it)
+        function automatic [4:0] recw(input [4:0] a);
+            case (a)
+                5'd25: recw = 5'd1;
+                5'd3: recw = 5'd2;  5'd4: recw = 5'd3;  5'd5: recw = 5'd4;
+                5'd12: recw = 5'd5; 5'd13: recw = 5'd6; 5'd14: recw = 5'd7;
+                5'd2: recw = 5'd8;
+                5'd6: recw = 5'd9;  5'd7: recw = 5'd10; 5'd8: recw = 5'd11;
+                5'd9: recw = 5'd12; 5'd10: recw = 5'd13; 5'd11: recw = 5'd14;
+                5'd15: recw = 5'd16; 5'd16: recw = 5'd17; 5'd17: recw = 5'd18;
+                5'd18: recw = 5'd19; 5'd19: recw = 5'd20; 5'd20: recw = 5'd21;
+                default: recw = 5'd31;
+            endcase
+        endfunction
+        reg [31:0] rec [0:31];
+        always @(posedge clk) if (rw_we) rec[recw(rw_addr)] <= rw_wdata;
+        wire [4:0] h_k; wire [2:0] cf_k;
+        wire [31:0] h_rword = rec[h_k];
+        wire [31:0] cf_rword = cq_w[cq_rp][cf_k];
         wire cmd = reg_we && reg_addr == 5'd1;
         (* keep *) wire [31:0] n_tri_bands, n_carry;
         wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
@@ -700,10 +703,10 @@ module raster #(
             .clk(clk), .reset(reset), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
             .bin_busy(bin_busy), .render_busy(render_busy),
-            .h_word(h_word), .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
+            .h_k(h_k), .h_rword(h_rword), .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
             .cur_id(cur_id), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
-            .cf_valid(cq_v[cq_rp]), .cf_word(cf_word), .cf_pop(cf_pop),
+            .cf_valid(cq_v[cq_rp]), .cf_k(cf_k), .cf_rword(cf_rword), .cf_pop(cf_pop),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing),
             .m_req(b_req), .m_we(b_we), .m_addr(b_addr), .m_nb(b_nb), .m_ack(a_ack[1]),

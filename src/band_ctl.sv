@@ -47,7 +47,8 @@ module band_ctl #(
     output wire render_busy,
 
     // the raster unit's shadow registers
-    input wire [31:0] h_word [0:23],             // the record view of them (word 0 unused)
+    output wire [4:0] h_k,                       // record word to read (word 0 unused) ...
+    input wire [31:0] h_rword,                   // ... the record view of them
     input wire [CB-1:0] h_by0,
     output reg hw_we,                            // write h register hw_addr (render phase)
     output reg [4:0] hw_addr,
@@ -62,7 +63,8 @@ module band_ctl #(
 
     // carry entries from the scanner
     input wire cf_valid,
-    input wire [31:0] cf_word [0:7],
+    output wire [2:0] cf_k,                      // word of the oldest entry to read
+    input wire [31:0] cf_rword,
     output reg cf_pop,
 
     // band buffers: write-out read port (data a cycle after the address) and clear
@@ -121,7 +123,8 @@ module band_ctl #(
         if (bb_we) binbuf[bb_wa] <= bb_wd;
         bb_rd <= binbuf[bb_ra];
     end
-    reg [31:0] stg [0:7];                        // chunk staging (bin write-out, render read-in)
+    // chunk staging (bin write-out, render read-in): ids 2k and 2k + 1 of a chunk in LUT RAM
+    reg [15:0] stg_lo [0:7], stg_hi [0:7];
 
     localparam B_IDLE = 3'd0, B_REC = 3'd1, B_CRD = 3'd2, B_CWR = 3'd3, B_ZERO = 3'd4, B_ALL = 3'd5;
     reg [2:0] bs;
@@ -151,7 +154,8 @@ module band_ctl #(
     reg [4:0] stg_n;                             // ids in the staging buffer
     reg [3:0] stg_p;                             // next id there
     reg [12:0] chunk_next;                       // next chunk of the bin to read
-    reg [31:0] ahd [0:7];                        // active list head
+    reg [31:0] ahd [0:7];                        // active list head (LUT RAM)
+    reg [15:0] ahd_id;                           // its word 0
     reg ahd_v;
     // fetch (client 1)
     localparam F_NONE = 2'd0, F_CHUNK = 2'd1, F_AENT = 2'd2, F_REC = 2'd3;
@@ -163,14 +167,24 @@ module band_ctl #(
     reg [2:0] cpk;
     reg loading;                                 // a triangle is being put into the shadow registers
     wire n_have = (stg_n != 0);
-    wire [15:0] n_id = stg_p[0] ? stg[stg_p[3:1]][31:16] : stg[stg_p[3:1]][15:0];
+    wire [15:0] n_id = stg_p[0] ? stg_hi[stg_p[3:1]] : stg_lo[stg_p[3:1]];
     wire n_more = (nI != nN);
     wire a_more = (aI != nA);
     wire n_known = n_have || !n_more;
     wire a_known = ahd_v || !a_more;
-    wire take_a = ahd_v && (!n_have || ahd[0][15:0] < n_id);
+    wire take_a = ahd_v && (!n_have || ahd_id < n_id);
     wire take_n = n_have && !take_a;
     wire band_empty = !n_more && !a_more && !ahd_v && !n_have;
+
+    // staging and active-head write ports (bin phase and render phase never overlap)
+    wire chunk_in = c_rd_valid[1] && ft == F_CHUNK;
+    wire crd_in = bs == B_CRD && bk >= 5'd2 && bk <= 5'd17;
+    wire [4:0] crd_e = bk - 5'd2;
+    always @(posedge clk) begin
+        if (chunk_in || (crd_in && !crd_e[0])) stg_lo[chunk_in ? fk[2:0] : crd_e[3:1]] <= chunk_in ? m_rdata[15:0] : bb_rd;
+        if (chunk_in || (crd_in && crd_e[0])) stg_hi[chunk_in ? fk[2:0] : crd_e[3:1]] <= chunk_in ? m_rdata[31:16] : bb_rd;
+        if (c_rd_valid[1] && ft == F_AENT) ahd[fk[2:0]] <= m_rdata;
+    end
 
     // write-out (client 2)
     reg fl_busy, fl_req;
@@ -218,8 +232,10 @@ module band_ctl #(
         c_wdata[3] = c3_wd;
     end
     always @(posedge clk)
-        if (c_wr_next[3]) c3_wd <= (bs == B_REC) ? ((rk == 5'd0) ? {16'd0, next_id} : h_word[rk]) : stg[rk[2:0]];
+        if (c_wr_next[3]) c3_wd <= (bs == B_REC) ? ((rk == 5'd0) ? {16'd0, next_id} : h_rword) : {stg_hi[rk[2:0]], stg_lo[rk[2:0]]};
     reg [31:0] cw_wd;
+    assign h_k = rk;
+    assign cf_k = cwk;
     always @(*) c_wdata[0] = cw_wd;
     reg c3_req;
     always @(*) c_req[3] = c3_req;
@@ -275,7 +291,6 @@ module band_ctl #(
                     bk <= bk + 5'd1;
                     // entry e comes out of the BSRAM when bk = e + 2
                     if (bk >= 5'd2) begin
-                        if (!bk[0]) stg[(bk - 5'd2) >> 1][15:0] <= bb_rd; else stg[(bk - 5'd2) >> 1][31:16] <= bb_rd;
                     end
                     if (bk == 5'd17) begin bs <= B_CWR; c3_req <= 1'b1; rk <= 5'd0; end
                 end
@@ -303,7 +318,7 @@ module band_ctl #(
 
             // ---------------- carry writer (client 0) ----------------
             if (c_ack[0]) begin cw_busy <= 1'b1; cwk <= 3'd0; end
-            if (cw_busy && c_wr_next[0]) begin cw_wd <= cf_word[cwk]; cwk <= cwk + 3'd1; end
+            if (cw_busy && c_wr_next[0]) begin cw_wd <= cf_rword; cwk <= cwk + 3'd1; end
             if (cw_busy && c_done[0]) begin cw_busy <= 1'b0; cf_pop <= 1'b1; acnt_next <= acnt_next + 16'd1; n_carry <= n_carry + 1; end
 
             // ---------------- write-out (client 2) ----------------
@@ -325,8 +340,7 @@ module band_ctl #(
             if (c_rd_valid[1]) begin
                 fk <= fk + 5'd1;
                 case (ft)
-                    F_CHUNK: stg[fk[2:0]] <= m_rdata;
-                    F_AENT: ahd[fk[2:0]] <= m_rdata;
+                    F_AENT: if (fk == 5'd0) ahd_id <= m_rdata[15:0];
                     F_REC: begin
                         // record words straight into the shadow registers
                         if (wreg(fk + (f_fromA ? 5'd8 : 5'd0)) != 5'd0) begin
@@ -388,7 +402,7 @@ module band_ctl #(
                             // load the next triangle in id order
                             loading <= 1'b1;
                             if (take_a) begin
-                                f_id <= ahd[0][15:0];
+                                f_id <= ahd_id;
                                 ahd_v <= 1'b0; aI <= aI + 16'd1;
                                 copying <= 1'b1; cpk <= 3'd1;
                             end else begin
