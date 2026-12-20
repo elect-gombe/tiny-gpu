@@ -20,7 +20,11 @@ module fp_exec #(
     parameter RW = 5,          // register-number bits
     parameter RCP = 1,         // 1: FRCP (FCVT sub 3), a reciprocal unit next to each lane
     parameter IREG = 1,        // 1: register the inputs (one more cycle of latency, shorter paths)
-    parameter FPIPE = 2        // alu32f PIPE: 2 splits its first stage (one more cycle of latency)
+    parameter FPIPE = 2,       // alu32f PIPE: 2 splits its first stage (one more cycle of latency)
+    parameter FMA = 0          // 1: multiplies go through a multiplier in front of each lane, so
+                               //    FMA (rd = rs * cst + rt) runs at one pass per lane-cycle; FMUL is
+                               //    FMA with addend -0. Multiplies come out FMD cycles later, and the
+                               //    core must not start a non-multiply in the FMD + P - 1 cycles after one.
 ) (
     input  wire clk,
     input  wire reset,
@@ -33,6 +37,9 @@ module fp_exec #(
     input  wire [RW-1:0] rd_p,
     input  wire [31:0] rs_p [T-1:0],
     input  wire [31:0] rt_p [T-1:0],
+    input  wire mul_p,               // FMA = 1: FMUL / FMA (op_p = FMUL)
+    input  wire fma_p,               // FMA: rs * cst_p + rt
+    input  wire [31:0] cst_p,        // FMA's constant (same for all threads)
     output wire busy,
 
     output wire done,
@@ -50,16 +57,19 @@ module fp_exec #(
     reg start; reg [WB-1:0] w; reg [3:0] op; reg fmt; reg [1:0] sub; reg [RW-1:0] rd;
     reg [31:0] rs [T-1:0];
     reg [31:0] rt [T-1:0];
+    reg mul, fma; reg [31:0] cst;
     generate
         if (IREG) begin : ireg
             always @(posedge clk) begin
                 start <= reset ? 1'b0 : start_p;
                 w <= w_p; op <= op_p; fmt <= fmt_p; sub <= sub_p; rd <= rd_p;
+                mul <= (FMA != 0) && mul_p; fma <= (FMA != 0) && fma_p; cst <= cst_p;
                 for (int l = 0; l < T; l = l + 1) begin rs[l] <= rs_p[l]; rt[l] <= rt_p[l]; end
             end
         end else begin : noireg
             always @(*) begin
                 start = start_p; w = w_p; op = op_p; fmt = fmt_p; sub = sub_p; rd = rd_p;
+                mul = (FMA != 0) && mul_p; fma = (FMA != 0) && fma_p; cst = cst_p;
                 for (int l = 0; l < T; l = l + 1) begin rs[l] = rs_p[l]; rt[l] = rt_p[l]; end
             end
         end
@@ -69,6 +79,7 @@ module fp_exec #(
     reg [31:0] buf_rs [T-1:0];
     reg [31:0] buf_rt [T-1:0];
     reg [3:0] cur_op; reg cur_fmt; reg [1:0] cur_sub;
+    reg cur_mul, cur_fma; reg [31:0] cur_cst;
     reg [$clog2(P+1)-1:0] pass;      // pass being fed this cycle (0 = idle or start)
     always @(posedge clk) begin
         if (reset) pass <= 0;
@@ -76,15 +87,37 @@ module fp_exec #(
         else if (pass != 0) pass <= (pass == P - 1) ? 0 : pass + 1;
         if (start) begin
             cur_op <= op; cur_fmt <= fmt; cur_sub <= sub;
+            cur_mul <= mul; cur_fma <= fma; cur_cst <= cst;
             for (int l = 0; l < T; l = l + 1) begin buf_rs[l] <= rs[l]; buf_rt[l] <= rt[l]; end
         end
     end
     assign busy = IREG ? (start || (pass != 0 && pass != P - 1)) : (pass != 0);   // a start_p now would collide
 
     // ---- the NFP lanes
-    wire [3:0] f_op = start ? op : cur_op;
-    wire f_fmt = start ? fmt : cur_fmt;
-    wire [1:0] f_sub = start ? sub : cur_sub;
+    wire [3:0] f_op0 = start ? op : cur_op;
+    wire f_fmt0 = start ? fmt : cur_fmt;
+    wire [1:0] f_sub0 = start ? sub : cur_sub;
+    // FMA: this cycle feeds a multiply pass into the multipliers (pm_*), and FMD cycles later
+    // the products enter the lanes as FADD (product, addend)
+    localparam FMD = 2;
+    wire mfeed = (FMA != 0) && (start ? mul : (pass != 0 && cur_mul));
+    wire mfma = start ? fma : cur_fma;
+    wire [31:0] mcst = start ? cst : cur_cst;
+    reg [FMD-1:0] mf_d, m0_d;        // multiply pass / its pass 0, FMD-1 .. 0 cycles ago
+    reg mfmt_d [FMD-1:0];
+    reg [WB-1:0] mw_d [FMD-1:0];
+    reg [RW-1:0] mrd_d [FMD-1:0];
+    always @(posedge clk) begin
+        if (reset) begin mf_d <= 0; m0_d <= 0; end
+        else begin mf_d <= {mf_d[FMD-2:0], mfeed}; m0_d <= {m0_d[FMD-2:0], mfeed && start}; end
+        mfmt_d[0] <= f_fmt0; mw_d[0] <= w; mrd_d[0] <= rd;
+        for (int i = 1; i < FMD; i = i + 1) begin mfmt_d[i] <= mfmt_d[i-1]; mw_d[i] <= mw_d[i-1]; mrd_d[i] <= mrd_d[i-1]; end
+    end
+    wire mmain = (FMA != 0) && mf_d[FMD-1];                // products enter the lanes now
+    wire mstart = (start && !mul) || (mmain && m0_d[FMD-1]);
+    wire [3:0] f_op = mmain ? 4'hA : f_op0;
+    wire f_fmt = mmain ? mfmt_d[FMD-1] : f_fmt0;
+    wire [1:0] f_sub = mmain ? 2'd0 : f_sub0;
     wire [31:0] f_out [NFP-1:0];
     wire [2:0] f_nzp [NFP-1:0];
     genvar g;
@@ -92,10 +125,27 @@ module fp_exec #(
         for (g = 0; g < NFP; g = g + 1) begin : lane
             wire [31:0] a = start ? rs[g] : buf_rs[pass * NFP + g];
             wire [31:0] b = start ? rt[g] : buf_rt[pass * NFP + g];
+            wire [31:0] la, lb;
+            if (FMA) begin : fm
+                wire [31:0] pm_out;
+                reg [31:0] ad_d [FMD-1:0];             // the addend travels beside the product
+                always @(posedge clk) begin
+                    ad_d[0] <= mfma ? b : (f_fmt0 ? 32'h80000000 : 32'h00008000);
+                    for (int i = 1; i < FMD; i = i + 1) ad_d[i] <= ad_d[i-1];
+                end
+                alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(1), .INTDIV(0), .INTOPS(0)) u_m (
+                    .clk(clk), .en(1'b1), .op(4'hC), .fmt(f_fmt0), .sub(2'd0),
+                    .rs(a), .rt(mfma ? mcst : b), .out(pm_out), .nzp());
+                assign la = mmain ? pm_out : a;
+                assign lb = mmain ? ad_d[FMD-1] : b;
+            end else begin : nofm
+                assign la = a;
+                assign lb = b;
+            end
             wire [31:0] a_out;
-            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0)) u (
+            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0), .HASMUL(FMA == 0)) u (
                 .clk(clk), .en(1'b1), .op(f_op), .fmt(f_fmt), .sub(f_sub),
-                .rs(a), .rt(b), .out(a_out), .nzp(f_nzp[g]));
+                .rs(la), .rt(lb), .out(a_out), .nzp(f_nzp[g]));
             if (RCP) begin : rcp
                 wire [31:0] r_out;
                 // frcp takes 2 cycles; with FPIPE = 2 its result waits one more
@@ -121,9 +171,13 @@ module fp_exec #(
     reg wide_sh [LAT-1:0];
     always @(posedge clk) begin
         if (reset) v_sh <= 0;
-        else v_sh <= {v_sh[LAT-2:0], start};
-        w_sh[0] <= w; op_sh[0] <= op; rd_sh[0] <= rd;
-        wide_sh[0] <= (op == 4'hE) ? ((sub == 2'd2) ? !fmt : ((sub == 2'd0 || sub == 2'd3) ? fmt : 1'b0)) : (fmt && op != 4'hD);
+        else v_sh <= {v_sh[LAT-2:0], mstart};
+        if (mmain) begin
+            w_sh[0] <= mw_d[FMD-1]; op_sh[0] <= 4'hC; rd_sh[0] <= mrd_d[FMD-1]; wide_sh[0] <= mfmt_d[FMD-1];
+        end else begin
+            w_sh[0] <= w; op_sh[0] <= op; rd_sh[0] <= rd;
+            wide_sh[0] <= (op == 4'hE) ? ((sub == 2'd2) ? !fmt : ((sub == 2'd0 || sub == 2'd3) ? fmt : 1'b0)) : (fmt && op != 4'hD);
+        end
         for (int i = 1; i < LAT; i = i + 1) begin
             w_sh[i] <= w_sh[i-1]; op_sh[i] <= op_sh[i-1]; rd_sh[i] <= rd_sh[i-1]; wide_sh[i] <= wide_sh[i-1];
         end

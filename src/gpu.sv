@@ -26,6 +26,7 @@ module gpu #(
     parameter RASTER = 0,                    // with WIDE, ICACHE, NUM_CORES = 1: raster unit (raster.sv), TEX / EMIT
     parameter LOGIC = 0,                     // with WIDE: AND / OR / SHL / SHR
     parameter RCP = 1,                       // with FP_LANES: FRCP
+    parameter FMA = 0,                       // with FP_LANES and RASTER: FMA with a triangle constant
     parameter ICACHE_LINES = 64,             // instruction cache lines (one instruction each)
     parameter FB_W = 128,                    // with RASTER: colour / Z buffer size
     parameter FB_H = 96,
@@ -422,7 +423,7 @@ module gpu #(
                     .FP32(FP32),
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
-                    .LOGIC(LOGIC), .RCP(RCP), .SHLSU(SHL),
+                    .LOGIC(LOGIC), .RCP(RCP), .FMA(FMA), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
                     .TEX_AB(TAB), .TEXC(TEXC && RA),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),

@@ -67,6 +67,7 @@ module core_pipe_wide #(
     parameter RASTER = 0,          // 1: TEX / EMIT instructions and register preload for fragment warps
     parameter LOGIC = 0,           // 1: AND / OR / SHL / SHR (opcode 0 group)
     parameter RCP = 1,             // 1: FRCP (FCVT sub 3) in the FP unit
+    parameter FMA = 0,             // 1: FMA.32 rd, rs, rt, #k = rs * C[k] + rt (C: the warp's triangle constants)
     parameter SHLSU = 0,           // 1: T LSUs shared by the warps (one memory op at a time, on ports 0..T-1)
     parameter MSHIFT = 1,          // 1: SHL / SHR go through the lane's multiplier (no barrel shifters)
     parameter TEX_AB = 12,         // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
@@ -200,6 +201,13 @@ module core_pipe_wide #(
     // FP issue spacing: fp_exec takes a new instruction every FPP cycles
     reg [FPP:0] fp_hist;               // fp_hist[k]: an FP instruction issued k+1 cycles ago
     wire fp_recent = (FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0]);
+    // FMA: a multiply's products enter the FP lanes 2 cycles late, so no other FP op may
+    // follow it within 2 + FPP - 1 cycles (another multiply may)
+    reg [2:0] mul_hist;
+    function automatic is_fmul(input [IW-1:0] ins);
+        is_fmul = HAS_FP && (FMA != 0) && (ins[31:28] == OP_FMUL);
+    endfunction
+    wire mul_recent = (FMA != 0) && (|mul_hist);
 
     reg tex_pending;                   // a TEX issued in the last cycle (TEX issues every 2 cycles at most)
     reg [1:0] tex_credit;              // TEXC: free request slots in the cache (3)
@@ -216,7 +224,7 @@ module core_pipe_wide #(
         issue_w = last_issue;
         for (int k = 1; k <= WARPS; k = k + 1) begin
             automatic int w = (last_issue + k) % WARPS;
-            if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) &&
+            if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) && !(is_fp(ibuf[w]) && !is_fmul(ibuf[w]) && mul_recent) &&
                 !(is_tex(ibuf[w]) && (tex_pending || (TEXC && tex_credit == 2'd0))) && !(is_emit(ibuf[w]) && !emit_ok) &&
                 !(SHLSU && is_mem(ibuf[w]) && mem_claim)) begin
                 issue_fire = 1'b1;
@@ -394,7 +402,14 @@ module core_pipe_wide #(
         end
     end
     // LDC: constant word address from lane 0's rs (register file read in READ)
-    assign c_raddr = RASTER ? (rf_rs[s1_w * T][6:0] + {3'b000, s1_ins[17:14]}) : 7'd0;
+    // per-warp constant block base (the launcher's R1 preload), for FMA's constant
+    reg [6:0] wt_base [WARPS-1:0];
+    always @(posedge clk)
+        for (int w = 0; w < WARPS; w = w + 1)
+            if (RASTER && FMA && preload_we[w] && preload_ra == 5'd1) wt_base[w] <= preload_d[0][6:0];
+    wire s1_fma = (FMA != 0) && (s1_ins[31:28] == OP_FMUL) && s1_ins[11];
+    assign c_raddr = !RASTER ? 7'd0 : s1_fma ? (wt_base[s1_w] + {3'b000, s1_ins[10:7]}) :
+                     (rf_rs[s1_w * T][6:0] + {3'b000, s1_ins[17:14]});
     reg [D-1:0] alu [T-1:0];
     always @(*) begin
         for (int l = 0; l < T; l = l + 1) begin
@@ -436,6 +451,7 @@ module core_pipe_wide #(
         if (reset) begin
             last_issue <= WARPS - 1;
             fp_hist <= '0;
+            mul_hist <= '0;
             s1_valid <= 1'b0;
             s2_valid <= 1'b0;
             s3_valid <= 1'b0;
@@ -443,6 +459,7 @@ module core_pipe_wide #(
             // ---- ISSUE -> READ
             s1_valid <= issue_fire;
             fp_hist <= {fp_hist[FPP-1:0], issue_fire && is_fp(ibuf[issue_w])};
+            mul_hist <= {mul_hist[1:0], issue_fire && is_fmul(ibuf[issue_w])};
             if (issue_fire) begin
                 last_issue <= issue_w;
                 s1_w <= issue_w;
@@ -499,10 +516,11 @@ module core_pipe_wide #(
                 assign b[gl] = src32 ? {s2_rt_hi[gl], s2_rt[gl]} : {16'd0, s2_rt[gl]};
             end
             wire unused_busy;
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP), .FMA(FMA)) fp_exec_instance (
                 .clk(clk), .reset(reset),
                 .start_p(s2_valid && s2_is_fp), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
+                .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(c_q),
                 .done(fp_done), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
                 .done_wide(fp_done_wide), .res(fp_res), .done_nzp(fp_done_nzp));
         end else begin : nofpu

@@ -28,6 +28,8 @@ module fpga_band_hdmi #(
     parameter TCTS = 3,
     parameter TCWAYS = 1,
     parameter ICACHE_LINES = 128,
+    parameter ATTR = 1,             // 0: shaders compute z / u / v (constant memory, LDC)
+    parameter FMA = 0,              // with ATTR = 0: FMA with a triangle constant
     parameter SD2X = 1              // 1: GPU 60 MHz, SDRAM 120 MHz from a second PLL (27 * 40 / 9)
 ) (
     input wire clk,               // 27 MHz
@@ -106,7 +108,7 @@ module fpga_band_hdmi #(
     assign O_sdram_clk = SD2X ? clk_sd : ~clk_gpu;     // SD2X: same phase (sdram_ctrl SAMEPH)
     band_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
-        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TEX_WORDS(TEX_WORDS), .TEX_GEN(TEX_GEN), .BOOT_WORDS(BOOT_WORDS), .ICACHE_LINES(ICACHE_LINES), .SD2X(SD2X),
+        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TEX_WORDS(TEX_WORDS), .TEX_GEN(TEX_GEN), .BOOT_WORDS(BOOT_WORDS), .ICACHE_LINES(ICACHE_LINES), .ATTR(ATTR), .FMA(FMA), .SD2X(SD2X),
         .PROG_HEX(PROG_HEX), .BOOT_HEX(BOOT_HEX)) sys (
         .clk(clk_g), .clk2(clk_sd), .btn_reset(reset), .btn_start(start), .led_done(done), .led_x(unused_x),
         .pclk(clk_pix), .preset(reset_pix), .fb_x(fx), .fb_y(fy), .row_start(row_start),

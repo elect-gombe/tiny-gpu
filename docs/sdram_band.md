@@ -163,6 +163,45 @@ needs them in registers (a constant / uniform register file). Removing the scann
 stepping saves about 690 LUT4 and FRCP about 840. A multiply-add would take a plane from 4 FP
 instructions to 2.
 
+### Constant memory, LDC and FMA (`ATTR = 0`, `FMA = 1`)
+
+With `ATTR = 0` the raster unit no longer steps z/u/v. The host writes each triangle's plane
+coefficients (FP32-18 words, register 12 = CDATA) into an 8-slot constant memory (128 x 32 in
+BSRAM); the launcher preloads R1 = the slot's base, R2 = x, R3 = y. The shader reads a word
+with `LDC.32 rd, R1, #k` (a register pair).
+
+`FMA.32 rd, rs, rt, #k` computes `rs * C[k] + rt`, where C[k] is word k of the warp's triangle
+constants (the core keeps each warp's slot base from the R1 preload, and reads the word in the
+READ stage like LDC). A plane is then `LDC a0; FMA x, dx; FMA y, dy` (3 instructions, was 7).
+Each FP lane gets a multiplier in front (`fp_exec` `FMA = 1`); products enter the lane 2 cycles
+later as an FADD with the addend, so an FMA takes one lane slot, not two. FMUL becomes FMA
+with addend -0 (exact), and the lane's own multiplier goes away. The product is rounded before
+the add (two roundings), and the Python model does the same. A non-multiply FP instruction
+waits 3 cycles after a multiply so the two don't meet at the lane.
+
+Real hardware in simulation (128x96 scene, 3,809 quads, 0 mismatches against the model):
+
+| shader | cycles / 2x2 | fps (320x240, 60 MHz) |
+|---|---|---|
+| texture, scanner z/u/v (`ATTR = 1`) | 3.4 | |
+| texture, planes with LDC + FMUL/FADD | 48.7 | ~64 |
+| texture, planes with FMA | 34.6 | ~90 |
+| texture + fog, LDC + FMUL/FADD | 52.1 | ~60 |
+| texture + fog, FMA | 37.8 | ~83 |
+
+The old FMUL/FADD shader on FMA hardware takes 52.1 (+7%: FMUL's 2 extra cycles of latency).
+
+LUT4 (band board build, flat synthesis, nextpnr count incl. LUT RAM):
+
+| build | LUT4 | DFF | MULT18 |
+|---|---|---|---|
+| base (`ATTR = 1`, FRCP) | 18,616 | 6,426 | 16 |
+| `ATTR = 0` | 17,030 | 5,693 | 16 |
+| `ATTR = 0`, `FMA = 1` | 17,579 | 5,947 | 16 |
+| `ATTR = 0`, `FMA = 1`, no FRCP | 16,911 | 5,732 | 12 |
+
+FMA costs about 550 LUT4 for 2 lanes and no extra multipliers.
+
 ## Next ideas
 
 - Mipmaps (removes overfetch on minified textures).
