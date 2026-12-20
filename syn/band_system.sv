@@ -26,6 +26,9 @@ module band_system #(
     parameter PROG_HEX = "prog.hex",
     parameter BOOT_HEX = "boot.hex",
     parameter TEX_WORDS = 2048,
+    parameter TEX_GEN = 0,          // 1: no texture in the boot ROM; upload words come from tex_gen()
+    parameter TEX_LW = 6,           // TEX_GEN: log2 texture side, log2 tile side
+    parameter TEX_TS = 3,
     parameter BOOT_WORDS = 2304,
     parameter PROG_WORDS = 32,
     parameter SD_INIT = 13000,
@@ -73,12 +76,27 @@ module band_system #(
     reg [31:0] b_q;
     always @(posedge clk) b_q <= boot[b_a];
 
+    // TEX_GEN: the texel at (u, v) (RGB565: red from u, green from v, blue an 8-texel checker;
+    // sim/raster/run_raster.py make_texture_gen is the same), two texels for upload word i in
+    // the cache's tile order (tile row by row; in a tile, row k / 2^(TS-1), texel pair k mod)
+    function automatic [15:0] texel(input [7:0] u, input [7:0] v);
+        texel = {u[5:1], v[5:0], (u[3] ^ v[3]) ? 5'h1f : 5'h04};
+    endfunction
+    function automatic [31:0] tex_gen(input [15:0] i);
+        logic [7:0] u, v;
+        logic [15:0] t;
+        t = i >> (2 * TEX_TS - 1);                               // tile number
+        u = 8'(((t & ((1 << (TEX_LW - TEX_TS)) - 1)) << TEX_TS) | ((i & ((1 << (TEX_TS - 1)) - 1)) << 1));
+        v = 8'(((t >> (TEX_LW - TEX_TS)) << TEX_TS) | ((i >> (TEX_TS - 1)) & ((1 << TEX_TS) - 1)));
+        tex_gen = {texel(u | 8'd1, v), texel(u, v)};
+    endfunction
+
     // command player: 1, 2 fetch a command (3 cycles), 3 run it, 4, 5 upload texture words
     reg [2:0] st;
     reg [8:0] pc;
     reg [7:0] ch;
     reg [39:0] cw;
-    reg [BW-1:0] tx_i;
+    reg [15:0] tx_i;
     reg running;
     reg reg_we; reg [4:0] reg_addr; reg [31:0] reg_wdata;
     wire scan_busy, busy, reg_ready;
@@ -94,7 +112,7 @@ module band_system #(
             3'd6: begin cw <= {ch, b_q}; st <= 3'd3; end
             3'd3: case (cw[39:38])
                 2'd0: if (reg_ready) begin
-                    if (cw[37]) begin tx_i <= '0; b_a <= '0; st <= 3'd4; end
+                    if (cw[37]) begin tx_i <= 16'd0; b_a <= '0; st <= 3'd4; end
                     else begin
                         reg_we <= 1'b1; reg_addr <= cw[36:32]; reg_wdata <= cw[31:0];
                         pc <= pc + 9'd1; b_a <= next_cmd; st <= 3'd1;
@@ -106,10 +124,10 @@ module band_system #(
             endcase
             3'd4: st <= 3'd5;                                                 // b_q: texture word next cycle
             3'd5: if (reg_ready) begin
-                reg_we <= 1'b1; reg_addr <= 5'd22; reg_wdata <= b_q;
-                tx_i <= tx_i + 1'b1;
-                if (tx_i == BW'(cw[31:0] - 1)) begin pc <= pc + 9'd1; b_a <= next_cmd; st <= 3'd1; end
-                else begin b_a <= tx_i + 1'b1; st <= 3'd4; end
+                reg_we <= 1'b1; reg_addr <= 5'd22; reg_wdata <= TEX_GEN ? tex_gen(tx_i) : b_q;
+                tx_i <= tx_i + 16'd1;
+                if (tx_i == cw[15:0] - 16'd1) begin pc <= pc + 9'd1; b_a <= next_cmd; st <= 3'd1; end
+                else begin b_a <= BW'(tx_i + 16'd1); st <= 3'd4; end
             end
             default: ;
         endcase

@@ -51,6 +51,17 @@ def tile_order(tex, lw, lh, ts=2):
     return words
 
 
+def make_texture_gen(lw):
+    """the texture syn/band_system.sv makes itself with TEX_GEN = 1 (texel())"""
+    n = 1 << lw
+    t = []
+    for v in range(n):
+        for u in range(n):
+            b = 0x1f if ((u >> 3) ^ (v >> 3)) & 1 else 0x04
+            t.append((((u >> 1) & 31) << 11) | ((v & 63) << 5) | b)
+    return t
+
+
 def make_texture_big(lw):
     """2^lw square: grey checker with an orange ring every 64 texels and thin grid lines,
     so a floor shows detail far beyond the 64 x 64 window the cache holds at once"""
@@ -429,7 +440,7 @@ def main():
     out = env.get("OUT", os.path.join(ROOT, "sim", "build", f"raster_{scene}_{shader}_w{warps}"))
     os.makedirs(out, exist_ok=True)
 
-    tex = make_texture() if TEXLW == 6 else make_texture_big(TEXLW)
+    tex = make_texture_gen(TEXLW) if env.get("TEXGEN") == "1" else make_texture() if TEXLW == 6 else make_texture_big(TEXLW)
     tris_in = SCENES[scene]()
     if scene in W_SCENES:
         wmin = min(p[2] for t in tris_in for p in t); wmax = max(p[2] for t in tris_in for p in t)
@@ -520,7 +531,8 @@ def main():
             f.write("".join(f"{w:08x}\n" for w in tile_order(tex, TEXLW, TEXLH, int(env.get("TCTS", "2")))))
         tw = tile_order(tex, TEXLW, TEXLH, int(env.get("TCTS", "2")))
         with open(os.path.join(out, "boot.hex"), "w") as f:     # band_system's boot ROM
-            f.write("".join(f"{w:08x}\n" for w in tw))
+            if env.get("TEXGEN") != "1":
+                f.write("".join(f"{w:08x}\n" for w in tw))
             for c in bw:
                 v = int(c, 16)
                 f.write(f"{v >> 32:08x}\n{v & 0xffffffff:08x}\n")
@@ -533,7 +545,7 @@ def main():
         srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
         nboot = sum(1 for _ in open(os.path.join(out, "boot.hex")))
         G = (f"-G WARPS_PER_CORE={warps} -G FP_LANES={fpl} -G LOGIC={logic} -G BHB={bhb} -G PP={pp} "
-             f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')} -G TEX_WORDS={len(tw)} -G BOOT_WORDS={nboot} "
+             f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')} -G TEX_WORDS={0 if env.get('TEXGEN') == '1' else len(tw)} -G TEX_GEN={env.get('TEXGEN', '0')} -G TEX_LW={TEXLW} -G TEX_TS={env.get('TCTS', '2')} -G BOOT_WORDS={nboot} "
              f'-G SD_INIT=20 -G PROG_HEX="{out}/prog.hex" -G BOOT_HEX="{out}/boot.hex"')
         subprocess.run(["yowasp-yosys", "-q", "-p",
                         f"read_slang -j 1 --top band_system {G} {srcs} {os.path.join(ROOT, 'syn', 'band_system.sv')}; hierarchy -top band_system; proc; flatten; "
