@@ -464,6 +464,63 @@ BAND = 0
 _cvt_cache = {}
 
 
+def bin_kernel(bh):
+    """SWBIN: the bin kernel (band_ctl_sw.sv). R1 triangles, R2 thread, R3 bands. Thread t
+    makes the lists of bands t, t + 16, ...: for each triangle (y table at 0x8000 + id:
+    {y1, y0}) it stores the id at its list pointer (0x8000 + band * 1024 + k) and moves the
+    pointer on only when the triangle touches the band (a store to band 31 is dropped, so a
+    miss goes there); 0xFFFF ends the list. Branches follow lane 0, which has the lowest band.
+    CMP sets n when the registers differ and z when equal (the original kernels' flags)."""
+    return f"""
+    kern:
+        CONST R4, 16
+        CONST R5, 0x8000
+        CONST R6, {bh}
+        CONST R7, 1
+        CONST R8, 0xFF
+        CONST R9, 8
+        CONST R10, 15
+        CONST R11, 1024
+        CONST R12, 0x7C00
+        CONST R13, 0xFFFF
+    kb:
+        SUB R24, R2, R3
+        SHR R24, R24, R10
+        CMP R24, R7
+        BRN kdone
+        MUL R14, R2, R6
+        ADD R15, R14, R6
+        SUB R15, R15, R7
+        MUL R16, R2, R11
+        ADD R16, R16, R5
+        CONST R17, 0
+    ki:
+        CMP R17, R1
+        BRZ kend
+        ADD R18, R5, R17
+        LDR R18, R18
+        AND R19, R18, R8
+        SHR R20, R18, R9
+        SUB R21, R15, R19
+        SUB R22, R20, R14
+        OR R21, R21, R22
+        SHR R21, R21, R10
+        SUB R22, R7, R21
+        MUL R23, R21, R12
+        OR R23, R23, R16
+        STR R23, R17
+        ADD R16, R16, R22
+        ADD R17, R17, R7
+        BRNZP ki
+    kend:
+        STR R16, R13
+        ADD R2, R2, R4
+        BRNZP kb
+    kdone:
+        RET
+"""
+
+
 def gen_attrs(gp, px, py):
     """the gtex / gfog shaders' arithmetic, bit-exact: z (unsigned 16), u, v (8.8)"""
     C = _fpu()
@@ -627,7 +684,9 @@ def main():
         W, H = 320, 240
         tris_in = [tuple((p[0] * 2.5, p[1] * 2.5) + tuple(p[2:]) for p in t) for t in tris_in]
     sets = [s for s in (setup(t) for t in tris_in) if s]
-    prog, labels = asm.assemble(SHADERS[shader], want_labels=True)
+    swbin = BAND and env.get("SWBIN") == "1"
+    src = SHADERS[shader] + (bin_kernel(1 << int(env.get("BHB", "3"))) if swbin else "")
+    prog, labels = asm.assemble(src, want_labels=True)
     entry = labels.get("main", 0)
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
@@ -641,6 +700,8 @@ def main():
     else:
         cmds += ["15 0"] + [f"16 {t:x}" for t in tex]     # texture upload
     cmds += [f"18 {entry:x}"]                         # ENTRY: where later quads start
+    if swbin:
+        cmds += [f"0d {labels['kern']:x}"]           # KENTRY: the bin kernel
     if BAND:
         # frame at 0, records, bins, active lists; colour for the band clears
         cmds += ["1c 0", "1d 40000", "1e c0000", "1f e0000", f"17 {clear:x}", "i", "c 0"]
@@ -714,7 +775,7 @@ def main():
         nboot = sum(1 for _ in open(os.path.join(out, "boot.hex")))
         G = (f"-G WARPS_PER_CORE={warps} -G FP_LANES={fpl} -G LOGIC={logic} -G BHB={bhb} -G PP={pp} "
              f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')} -G TEX_WORDS={0 if env.get('TEXGEN') == '1' else len(tw)} -G TEX_GEN={env.get('TEXGEN', '0')} -G TEX_LW={TEXLW} -G TEX_TS={env.get('TCTS', '2')} -G BOOT_WORDS={nboot} "
-             f'-G SD_INIT=20 -G ATTR={0 if GEN else 1} -G FMA={env.get('FMAHW', FMA)} -G PROG_HEX="{out}/prog.hex" -G BOOT_HEX="{out}/boot.hex"')
+             f'-G SD_INIT=20 -G ATTR={0 if GEN else 1} -G FMA={env.get('FMAHW', FMA)} -G SWBIN={env.get('SWBIN', '0')} -G PROG_HEX="{out}/prog.hex" -G BOOT_HEX="{out}/boot.hex"')
         subprocess.run(["yowasp-yosys", "-q", "-p",
                         f"read_slang -j 1 --top band_system {G} {srcs} {os.path.join(ROOT, 'syn', 'band_system.sv')}; hierarchy -top band_system; proc; flatten; "
                         f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
@@ -728,7 +789,7 @@ def main():
         srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
         G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
              f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
-             f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} -G ATTR={0 if GEN else 1} -G FMA={env.get('FMAHW', FMA)} "
+             f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} -G ATTR={0 if GEN else 1} -G FMA={env.get('FMAHW', FMA)} -G SWBIN={env.get('SWBIN', '0')} "
              f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')} -G TCFW={2 if env.get('SD2X', '0') == '1' else 1}")
         subprocess.run(["yowasp-yosys", "-q", "-p",
                         f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "

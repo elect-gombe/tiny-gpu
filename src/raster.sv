@@ -48,7 +48,9 @@ module raster #(
     parameter TCTS = 2,            // with TEXC: log2 texture tile side (2: 4 x 4, 3: 8 x 8)
     parameter TCWAYS = 1,          // with TEXC: cache ways
     parameter TCFW = 1,            // with TEXC: fill words a cycle (2: SDRAM through sdram_2x.sv)
-    parameter ATTR = 1             // 1: z / u / v interpolated here and preloaded; 0: the shader computes
+    parameter ATTR = 1,            // 1: z / u / v interpolated here and preloaded; 0: the shader computes
+    parameter SWBIN = 0,           // with BAND, ATTR = 0, PAIR: binning in a kernel on the core (band_ctl_sw.sv)
+    parameter YTB = 10             // with SWBIN: y table entries (2^YTB triangles a frame)
                                    // them: preload R1 the triangle's constant base (LDC), R2 x, R3 y
 ) (
     input wire clk,
@@ -123,7 +125,19 @@ module raster #(
     // closes the slot. The core reads with LDC (address a cycle before the data).
     // Preload with ATTR = 0: R1 the slot's word base, R2 x, R3 y.
     input wire [6:0] c_raddr,
-    output reg [31:0] c_q
+    output reg [31:0] c_q,
+
+    // SWBIN: the core's loads / stores at addresses 0x8000..0xFFFF, one port per lane.
+    // Loads read the y table (address bits YTB-1..0); stores write a list word (bits 14..0
+    // give the SDRAM word BBASE + them, data the id; band 31 is dropped).
+    input wire [T-1:0] sp_rv,
+    input wire [15:0] sp_ra [T-1:0],
+    output reg [T-1:0] sp_rr,
+    output reg [D-1:0] sp_rd [T-1:0],
+    input wire [T-1:0] sp_wv,
+    input wire [15:0] sp_wa [T-1:0],
+    input wire [D-1:0] sp_wd [T-1:0],
+    output reg [T-1:0] sp_wr
 );
     localparam WB = (WARPS > 1) ? $clog2(WARPS) : 1;
     localparam CB = BAND ? 10 : 8;     // coordinate bits
@@ -164,6 +178,7 @@ module raster #(
     reg tex_inval;
     reg [15:0] clear_color;
     reg [7:0] entry;
+    reg [7:0] kentry;                  // SWBIN: the bin kernel's first instruction (register 13)
     assign raster_mode = mode;
 
     // BAND: while rendering, band_ctl loads triangles into the shadow registers through the
@@ -211,6 +226,7 @@ module raster #(
                 5'd22: tex_waddr <= tex_waddr + 1'b1;
                 5'd23: clear_color <= reg_wdata[15:0];
                 5'd24: entry <= reg_wdata[7:0];
+                5'd13: if (SWBIN && reg_we) kentry <= reg_wdata[7:0];
                 default: ;
             endcase
         end
@@ -392,9 +408,12 @@ module raster #(
     wire cf_full;
     wire row_end_c;
     wire scan_hold = BAND && s_carry && last_y && row_end_c && cf_full;
-    wire quad_valid = scanning && (|covq) && !scan_hold;
+    // SWBIN: a triangle that starts above the band steps down to the band's first line
+    wire [CB-1:0] band_y0;
+    wire skip_row = SWBIN && scanning && (qy < band_y0);
+    wire quad_valid = scanning && (|covq) && !scan_hold && !skip_row;
     wire quad_take;                    // launcher takes the quad this cycle
-    wire advance = scanning && !scan_hold && (!(|covq) || quad_take);
+    wire advance = scanning && !scan_hold && !skip_row && (!(|covq) || quad_take);
     // this quad empty and the next one too: step over both (or end the row)
     wire skip2 = (QSKIP != 0) && !(|covq) && !last_x && !(|covn);
     wire row_end = last_x || dead_c || (skip2 && (dead_n || last_x2));
@@ -402,7 +421,6 @@ module raster #(
     wire scan_last = advance && row_end && last_y;
     wire tri_load = tri_pend && (!scanning || scan_last);
     wire [15:0] cur_id;
-    wire [CB-1:0] band_y0;
     wire [CB:0] band_last = {1'b0, band_y0} + (1 << BHB) - 1;
     // carry entry: the triangle from the line after this band on (to band_ctl)
     reg cq_v [0:1];
@@ -424,7 +442,7 @@ module raster #(
                 bx0 <= h_bx0; bx1 <= h_bx1;
                 // BAND: stop at the band's last line, carry on in the next band
                 by1 <= (BAND && {1'b0, h_by1} > band_last) ? band_last[CB-1:0] : h_by1;
-                s_carry <= BAND && ({1'b0, h_by1} > band_last);
+                s_carry <= BAND && !SWBIN && ({1'b0, h_by1} > band_last);
                 by1_full <= h_by1;
                 s_id <= cur_id;
                 s_slot <= pend_slot;
@@ -435,6 +453,9 @@ module raster #(
                     ec[i] <= h_e0[i]; er[i] <= h_e0[i];
                     ac[i] <= h_a0[i]; ar[i] <= h_a0[i];
                 end
+            end else if (skip_row) begin
+                qy <= qy + 1'b1;
+                for (int i = 0; i < 3; i = i + 1) begin er[i] <= er[i] + edy[i]; ec[i] <= er[i] + edy[i]; end
             end else if (advance) begin
                 if (!row_end) begin
                     qx <= qx + (skip2 ? 4 : 2);
@@ -496,8 +517,13 @@ module raster #(
     reg [WARPS-1:0] running;
     reg [WARPS-1:0] warm;              // has run a quad since raster mode was set
     genvar gwp;
+    reg kmode;                         // SWBIN: the bin kernel is being launched / running
+    reg [WB:0] k_left;                 // launches still to do
+    reg b_kern;                        // the preload in progress is a kernel launch
+    wire k_go;
+    wire [15:0] n_tri;
     for (gwp = 0; gwp < WARPS; gwp = gwp + 1) begin : wpc
-        assign warp_pc[gwp] = warm[gwp] ? entry : 8'd0;
+        assign warp_pc[gwp] = kmode ? kentry : warm[gwp] ? entry : 8'd0;
     end
     reg pl_busy;
     reg [2:0] pl_k;                    // preload step
@@ -526,6 +552,10 @@ module raster #(
             end
     end
     wire accept = quad_valid && free_any && (!pl_busy || pl_end);
+    wire k_accept = SWBIN && kmode && (k_left != 0) && !quad_valid && free_any && (!pl_busy || pl_end);
+    wire k_started = SWBIN && kmode && (k_left == 0) && !pl_busy;
+    wire [WB+1:0] k_tid0 = {(WB + 1)'(WARPS) - k_left, 2'b00};   // first thread of this launch (T = 4)
+    reg [WB+1:0] b_tid0;
     assign quad_take = accept;
 
     always @(*) begin
@@ -536,7 +566,11 @@ module raster #(
                      PAIR ? ((pl_k == 3'd0) ? 5'd1 : (pl_k == 3'd1) ? 5'd2 : 5'd4) : {2'b00, pl_k} + 5'd1;
         for (int l = 0; l < T; l = l + 1) begin
             preload_d_hi[l] = (pl_k == 3'd1) ? b_v[l] : b_y + (l >> 1);
-            if (!ATTR) begin
+            if (!ATTR && SWBIN && b_kern) begin
+                // bin kernel: R1 number of triangles, R2 thread, R3 number of bands
+                preload_d_hi[l] = D'((FB_H + (1 << BHB) - 1) >> BHB);
+                preload_d[l] = (pl_k == 3'd0) ? D'(n_tri) : D'(b_tid0 + l);
+            end else if (!ATTR) begin
                 // R1 constant base (slot * 16 words), R2 x, R3 y ({R3, R2} as a pair)
                 preload_d_hi[l] = b_y + (l >> 1);
                 case (pl_k)
@@ -576,6 +610,9 @@ module raster #(
             end
         end
         if (reset || !mode) begin
+            kmode <= 1'b0;
+            k_left <= '0;
+            b_kern <= 1'b0;
             running <= {WARPS{1'b0}};
             warm <= {WARPS{1'b0}};
             warp_reset <= {WARPS{1'b1}};
@@ -597,7 +634,18 @@ module raster #(
                 pl_busy <= 1'b1;
                 pl_k <= 3'd0;
                 pl_w <= free_w;
+                b_kern <= 1'b0;
+            end else if (k_accept) begin
+                pl_busy <= 1'b1;
+                pl_k <= 3'd0;
+                pl_w <= free_w;
+                b_kern <= 1'b1;
+                b_tid0 <= k_tid0;
+                k_left <= k_left - 1'b1;
             end
+            if (SWBIN && k_go) begin kmode <= 1'b1; k_left <= (WB + 1)'(WARPS); end
+            // the kernel is over: the shader's set-up code runs again on every warp
+            if (SWBIN && kmode && !k_go && k_left == 0 && !pl_busy && !(|running)) begin kmode <= 1'b0; warm <= {WARPS{1'b0}}; end
             for (int w = 0; w < WARPS; w = w + 1)
                 if (running[w] && warp_start[w] && warp_done[w]) begin
                     running[w] <= 1'b0;
@@ -729,7 +777,85 @@ module raster #(
     // ------------------------------------------------------------------
     wire pipe_idle = !tri_pend && !scanning && !pl_busy && !(|running) && !emit_valid && !(|w_mask);
     wire render_busy;
-    generate if (BAND) begin : bandc
+    generate if (BAND && SWBIN) begin : bandsw
+        // record view of the shadow registers (as below); CDATA words go to record words 16..31
+        function automatic [4:0] recw(input [4:0] a);
+            case (a)
+                5'd25: recw = 5'd1;
+                5'd3: recw = 5'd2;  5'd4: recw = 5'd3;  5'd5: recw = 5'd4;
+                5'd2: recw = 5'd8;
+                5'd6: recw = 5'd9;  5'd7: recw = 5'd10; 5'd8: recw = 5'd11;
+                5'd9: recw = 5'd12; 5'd10: recw = 5'd13; 5'd11: recw = 5'd14;
+                default: recw = 5'd31;
+            endcase
+        endfunction
+        reg [31:0] rec [0:31];
+        wire [4:0] rec_wa = (rw_addr == 5'd12) ? 5'd16 + {1'b0, ck} : recw(rw_addr);
+        always @(posedge clk) if (rw_we) rec[rec_wa] <= rw_wdata;
+        wire [4:0] h_k;
+        wire [31:0] h_rword = rec[h_k];
+        wire cmd = reg_we && reg_addr == 5'd1;
+        (* keep *) wire [31:0] n_tri_bands;
+        // y table (BSRAM): written in the bin phase, read by the kernel's loads
+        wire yt_we; wire [YTB-1:0] yt_wa; wire [15:0] yt_wd;
+        (* ram_style = "block", no_rw_check *) reg [15:0] ytab [0:(1 << YTB) - 1];
+        reg [YTB-1:0] yt_ra;
+        reg [15:0] yt_q;
+        always @(posedge clk) begin
+            if (yt_we) ytab[yt_wa] <= yt_wd;
+            yt_q <= ytab[yt_ra];
+        end
+        // loads: one lane a cycle, data the cycle after
+        reg [T-1:0] rd_pend;
+        reg r_v; reg [1:0] r_sel;
+        reg g_any; reg [1:0] g_sel;
+        always @(*) begin
+            g_any = 1'b0; g_sel = 2'd0;
+            for (int l = T - 1; l >= 0; l = l - 1) if (sp_rv[l] && !rd_pend[l]) begin g_any = 1'b1; g_sel = 2'(l); end
+            yt_ra = sp_ra[g_sel][YTB-1:0];
+        end
+        always @(posedge clk) begin
+            if (reset) begin rd_pend <= '0; r_v <= 1'b0; end
+            else begin
+                for (int l = 0; l < T; l = l + 1) if (sp_rr[l]) rd_pend[l] <= 1'b0;
+                r_v <= g_any;
+                if (g_any) begin rd_pend[g_sel] <= 1'b1; r_sel <= g_sel; end
+            end
+        end
+        always @(*) begin
+            for (int l = 0; l < T; l = l + 1) begin
+                sp_rr[l] = r_v && r_sel == l;
+                sp_rd[l] = yt_q;
+            end
+        end
+        // stores: one lane a cycle into band_ctl_sw's list queue
+        reg lw_v; reg [14:0] lw_a; reg [15:0] lw_d; reg [1:0] lw_s;
+        wire lw_rdy;
+        always @(*) begin
+            lw_v = 1'b0; lw_a = 15'd0; lw_d = 16'd0; lw_s = 2'd0;
+            for (int l = T - 1; l >= 0; l = l - 1)
+                if (sp_wv[l]) begin lw_v = 1'b1; lw_a = sp_wa[l][14:0]; lw_d = sp_wd[l]; lw_s = 2'(l); end
+            for (int l = 0; l < T; l = l + 1) sp_wr[l] = lw_rdy && lw_s == l;
+        end
+        wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
+        band_ctl_sw #(.CB(CB), .BHB(BHB), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .YTB(YTB)) ctl (
+            .clk(clk), .reset(reset), .fb_base(fb_base), .r_base(r_base), .b_base(b_base),
+            .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
+            .bin_busy(bin_busy), .render_busy(render_busy),
+            .h_k(h_k), .h_rword(h_rword), .h_by0(h_by0), .h_by1(h_by1), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
+            .cur_id(cur_id), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
+            .band_y0(band_y0), .band_set(band_set),
+            .yt_we(yt_we), .yt_wa(yt_wa), .yt_wd(yt_wd),
+            .k_go(k_go), .k_started(k_started), .n_tri(n_tri),
+            .lw_valid(lw_v), .lw_addr(lw_a), .lw_data(lw_d), .lw_ready(lw_rdy),
+            .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
+            .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing),
+            .m_req(b_req), .m_we(b_we), .m_addr(b_addr), .m_nb(b_nb), .m_ack(a_ack[1]),
+            .m_wr_next(a_wr_next[1]), .m_wdata(b_wdata), .m_rd_valid(a_rd_valid[1]), .m_rdata(m_rdata),
+            .m_done(a_done[1]), .n_tri_bands(n_tri_bands));
+        always @(*) begin a_req[1] = b_req; a_we[1] = b_we; a_addr[1] = b_addr; a_nb[1] = b_nb; a_wdata[1] = b_wdata; end
+        assign cf_pop = 1'b0;
+    end else if (BAND) begin : bandc
         // record view of the shadow registers: every write to one of them also goes into this
         // LUT RAM at its record word (band_ctl writes the record to SDRAM from it)
         function automatic [4:0] recw(input [4:0] a);
@@ -771,6 +897,7 @@ module raster #(
         always @(*) begin a_req[1] = b_req; a_we[1] = b_we; a_addr[1] = b_addr; a_nb[1] = b_nb; a_wdata[1] = b_wdata; end
     end else begin : noband
         assign bin_busy = 1'b0; assign render_busy = 1'b0;
+        assign k_go = 1'b0; assign n_tri = 16'd0;
         assign hw_we = 1'b0; assign hw_addr = 5'd0; assign hw_data = 32'd0;
         assign cur_id = 16'd0; assign tri_go = 1'b0; assign band_y0 = '0; assign band_set = 1'b0;
         assign cf_pop = 1'b0;

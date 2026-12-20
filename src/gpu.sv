@@ -27,6 +27,7 @@ module gpu #(
     parameter LOGIC = 0,                     // with WIDE: AND / OR / SHL / SHR
     parameter RCP = 1,                       // with FP_LANES: FRCP
     parameter FMA = 0,                       // with FP_LANES and RASTER: FMA with a triangle constant
+    parameter SWBIN = 0,                     // with BAND, ATTR = 0: binning in a kernel on the core
     parameter ICACHE_LINES = 64,             // instruction cache lines (one instruction each)
     parameter FB_W = 128,                    // with RASTER: colour / Z buffer size
     parameter FB_H = 96,
@@ -263,12 +264,14 @@ module gpu #(
             localparam W = WARPS_PER_CORE;
             localparam CL = WARPS_PER_CORE * THREADS_PER_BLOCK; // LSUs in this core
 
+            // SWBIN: the core's addresses are 16 bits; 0x8000.. go to the raster unit
+            localparam CAB = (SWBIN && RASTER && BAND && i == 0) ? 16 : DATA_MEM_ADDR_BITS;
             reg [CL-1:0] core_lsu_read_valid;
-            reg [DATA_MEM_ADDR_BITS-1:0] core_lsu_read_address [CL-1:0];
+            reg [CAB-1:0] core_lsu_read_address [CL-1:0];
             reg [CL-1:0] core_lsu_read_ready;
             reg [DATA_MEM_DATA_BITS-1:0] core_lsu_read_data [CL-1:0];
             reg [CL-1:0] core_lsu_write_valid;
-            reg [DATA_MEM_ADDR_BITS-1:0] core_lsu_write_address [CL-1:0];
+            reg [CAB-1:0] core_lsu_write_address [CL-1:0];
             reg [DATA_MEM_DATA_BITS-1:0] core_lsu_write_data [CL-1:0];
             reg [CL-1:0] core_lsu_write_ready;
 
@@ -307,11 +310,18 @@ module gpu #(
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
             wire [6:0] r_c_raddr; wire [31:0] r_c_q;
+            localparam T0 = THREADS_PER_BLOCK;
+            wire [T0-1:0] sp_rv, sp_rr, sp_wv, sp_wr;
+            wire [15:0] sp_ra [T0-1:0];
+            wire [15:0] sp_wa [T0-1:0];
+            wire [DATA_MEM_DATA_BITS-1:0] sp_rd [T0-1:0];
+            wire [DATA_MEM_DATA_BITS-1:0] sp_wd [T0-1:0];
+            localparam SYS = (CAB == 16);
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TCFW(TCFW),
-                         .EW(BAND ? 28 : 26), .ATTR(ATTR)) raster_instance (
+                         .EW(BAND ? 28 : 26), .ATTR(ATTR), .SWBIN(SWBIN)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
@@ -329,8 +339,12 @@ module gpu #(
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
                     .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata),
-                    .c_raddr(r_c_raddr), .c_q(r_c_q));
+                    .c_raddr(r_c_raddr), .c_q(r_c_q),
+                    .sp_rv(sp_rv), .sp_ra(sp_ra), .sp_rr(sp_rr), .sp_rd(sp_rd),
+                    .sp_wv(sp_wv), .sp_wa(sp_wa), .sp_wd(sp_wd), .sp_wr(sp_wr));
             end else begin : norast
+                assign sp_rr = '0; assign sp_wr = '0;
+                for (genvar q = 0; q < T0; q = q + 1) begin : spz assign sp_rd[q] = '0; end
                 assign r_c_q = 32'd0;
                 assign r_mode = 1'b0;
                 assign r_reset = {W{1'b1}};
@@ -385,14 +399,21 @@ module gpu #(
             if (DIRECT) begin : direct
                 for (j = 0; j < CL; j = j + 1) begin : dl
                     if (j < THREADS_PER_BLOCK) begin : ch
-                        assign data_mem_read_valid[j] = core_lsu_read_valid[j];
-                        assign data_mem_read_address[j] = core_lsu_read_address[j];
-                        assign data_mem_write_valid[j] = core_lsu_write_valid[j];
-                        assign data_mem_write_address[j] = core_lsu_write_address[j];
+                        wire rs_ = SYS && core_lsu_read_address[j][CAB-1];
+                        wire ws_ = SYS && core_lsu_write_address[j][CAB-1];
+                        assign data_mem_read_valid[j] = core_lsu_read_valid[j] && !rs_;
+                        assign data_mem_read_address[j] = core_lsu_read_address[j][DATA_MEM_ADDR_BITS-1:0];
+                        assign data_mem_write_valid[j] = core_lsu_write_valid[j] && !ws_;
+                        assign data_mem_write_address[j] = core_lsu_write_address[j][DATA_MEM_ADDR_BITS-1:0];
                         assign data_mem_write_data[j] = core_lsu_write_data[j];
-                        assign core_lsu_read_ready[j] = data_mem_read_ready[j];
-                        assign core_lsu_read_data[j] = data_mem_read_data[j];
-                        assign core_lsu_write_ready[j] = data_mem_write_ready[j];
+                        assign sp_rv[j] = core_lsu_read_valid[j] && rs_;
+                        assign sp_ra[j] = 16'(core_lsu_read_address[j]);
+                        assign sp_wv[j] = core_lsu_write_valid[j] && ws_;
+                        assign sp_wa[j] = 16'(core_lsu_write_address[j]);
+                        assign sp_wd[j] = core_lsu_write_data[j];
+                        assign core_lsu_read_ready[j] = rs_ ? sp_rr[j] : data_mem_read_ready[j];
+                        assign core_lsu_read_data[j] = rs_ ? sp_rd[j] : data_mem_read_data[j];
+                        assign core_lsu_write_ready[j] = ws_ ? sp_wr[j] : data_mem_write_ready[j];
                     end else begin : none
                         assign core_lsu_read_ready[j] = 1'b0;
                         assign core_lsu_read_data[j] = '0;
@@ -426,7 +447,7 @@ module gpu #(
                     .LOGIC(LOGIC), .RCP(RCP), .FMA(FMA), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
                     .TEX_AB(TAB), .TEXC(TEXC && RA),
-                    .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
+                    .DATA_MEM_ADDR_BITS(CAB),
                     .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
                     .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
                     .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS),

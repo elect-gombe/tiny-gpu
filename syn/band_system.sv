@@ -35,6 +35,7 @@ module band_system #(
     parameter ICACHE_LINES = 128,
     parameter ATTR = 1,             // 0: shaders compute z / u / v (constant memory, LDC)
     parameter FMA = 0,              // with ATTR = 0: FMA with a triangle constant
+    parameter SWBIN = 0,            // with ATTR = 0: binning in a kernel on the core
     parameter SD2X = 1,             // 1: SDRAM on clk2 (2 x clk, aligned) through sdram_2x.sv
     parameter TCFW = SD2X ? 2 : 1
 ) (
@@ -190,7 +191,7 @@ module band_system #(
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(ICACHE_LINES), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
-        .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TCFW(TCFW), .FB_W(FB_W), .FB_H(FB_H), .ATTR(ATTR), .FMA(FMA)
+        .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TCFW(TCFW), .FB_W(FB_W), .FB_H(FB_H), .ATTR(ATTR), .FMA(FMA), .SWBIN(SWBIN)
     ) gpu_instance (
         .clk(clk), .reset(btn_reset), .start(1'b0), .done(),
         .device_control_write_enable(1'b0), .device_control_data(8'd0),
