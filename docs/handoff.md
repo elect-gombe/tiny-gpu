@@ -108,7 +108,7 @@ flags, so loops test equality): for each id it loads the y table entry, works ou
 0xFFFF at the end of each list.
 
 Where it stops: yosys elaborates the gpu netlist; iverilog stops because
-`sim/raster/tb_raster.v` (lines ~96-97, a debug monitor `bdbg`) names `band_ctl` signals
+`sim/raster/tb_raster.v` (lines ~96-97, a debug monitor `bdbg`, and lines ~153-154, the `BAND loads / carries` line) names `band_ctl` signals
 under `bandc.ctl.*` that the SWBIN build doesn't have.
 
 Next steps, in order:
