@@ -97,9 +97,46 @@ matters much, since the shorter fills hide the overfetch.
 
 ## Board build
 
-`syn/fpga_band_hdmi.sv` + `syn/band_system.sv` (4 warps, 2 FP lanes, raster with
-texture cache and band rendering, HDMI scan-out from SDRAM): LUT4 about 94% of the
-20K after packing. Timing results are added below when place and route finishes.
+`syn/fpga_band_hdmi.sv` + `syn/band_system.sv` (4 warps, 2 FP lanes, raster with texture cache
+and band rendering, HDMI scan-out from SDRAM). The command list now sits in the boot ROM (BSRAM)
+with the texture, and `sim/raster/tb_band_sys.v` (`SYS=1` in `run_raster.py`) runs this whole
+board system against the SDRAM model: 320x240 scene, 0 mismatches.
+
+It does not place on the 20K yet. nextpnr's LUT4 count includes LUT RAM: one `RAM16SDP4`
+takes about 9 LUT4 positions (the count is reproduced from yosys within 40 as
+LUT + ALU + 9 x RAM16SDP4). With 436 LUT RAM cells (256 of them the register files) the full
+build is at 88% LUT4 and placement fails; it also failed at 80% with one FP lane. 2 warps with 1
+FP lane (66%, 308 LUT RAM cells) placed and routed: GPU clock 68 MHz, SDRAM clock 174 MHz,
+pixel clock 108 MHz, with hold-time errors left on the 60 MHz clock (boot ROM address).
+
+### What each feature costs
+
+Each line removes one feature from the full build (flat synthesis, `syn/feature_cost.sh`) and
+gives the LUT4 drop, as nextpnr counts LUT4 (LUT RAM included). Full build: 18,616 LUT4
+(estimate; nextpnr packing reported 18,347), 436 LUT RAM, 44 BSRAM, 16 MULT18. Device: 20,736.
+Lines overlap where noted, so they do not add up.
+
+| removed | LUT4 | share of build | share of device | other |
+|---|---|---|---|---|
+| raster unit in total (scanner, launcher, ROP, band buffers, texture cache, band control) | -6,342 | 34.1% | 30.6% | LUT RAM -156, BSRAM -37 |
+| FP, both lanes (includes FRCP) | -4,855 | 26.1% | 23.4% | MULT18 -6 |
+| warps 4 -> 2 | -2,999 | 16.1% | 14.5% | LUT RAM -128 |
+| register files (256 LUT RAM, from the count) | ~2,300 | ~12% | ~11% | |
+| FP 2 -> 1 lane | -1,996 | 10.7% | 9.6% | MULT18 -3 |
+| band control (part of raster) | -1,592 | 8.6% | 7.7% | LUT RAM -36, BSRAM -1 |
+| texture cache (part of raster) | -1,282 | 6.9% | 6.2% | LUT RAM -34, BSRAM -4 |
+| SDRAM 120 MHz path -> one clock (FIFOs, two-word fills) | -876 | 4.7% | 4.2% | LUT RAM -24 |
+| FRCP (part of FP) | -844 | 4.5% | 4.1% | MULT18 -4 |
+| SDRAM controller and its FIFOs | -701 | 3.8% | 3.4% | LUT RAM -24 |
+| AND / OR / SHL / SHR / CSCALE / MULHU | -652 | 3.5% | 3.1% | MULT18 -6 |
+| boot ROM texture | -496 | 2.7% | 2.4% | BSRAM -4 |
+| HDMI and scan-out | -421 | 2.3% | 2.0% | BSRAM -1 |
+| MULHU only (part of the line above) | -352 | 1.9% | 1.7% | |
+| icache 128 -> 32 lines | -344 | 1.8% | 1.7% | goes to LUT RAM (+18), BSRAM -1 |
+| data channels 4 -> 1 | -213 | 1.1% | 1.0% | |
+| bands 16 -> 8 lines | -185 | 1.0% | 0.9% | BSRAM -16 |
+| band ping-pong off | -165 | 0.9% | 0.8% | BSRAM -16 |
+| CSCALE only (fog) | -78 | 0.4% | 0.4% | MULT18 -6 |
 
 ## Next ideas
 
