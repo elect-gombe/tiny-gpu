@@ -37,15 +37,16 @@ FONT = {  # 3 x 5 pixel letters
 }
 
 
-def tile_order(tex, lw, lh):
-    """texture -> SDRAM words in the cache's order: 4 x 4 tiles, row by row; in a tile
-    word k holds row k // 2, texels (k & 1) * 2 (low half) and + 1 (high half)"""
+def tile_order(tex, lw, lh, ts=2):
+    """texture -> SDRAM words in the cache's order: 2^ts square tiles, row by row; in a tile
+    word k holds row k // 2^(ts-1), texels (k mod 2^(ts-1)) * 2 (low half) and + 1 (high half)"""
     w, h = 1 << lw, 1 << lh
+    n = 1 << ts; half = n // 2
     words = []
-    for tv in range(h // 4):
-        for tu in range(w // 4):
-            for k in range(8):
-                y = tv * 4 + k // 2; x = tu * 4 + (k & 1) * 2
+    for tv in range(h // n):
+        for tu in range(w // n):
+            for k in range(n * half):
+                y = tv * n + k // half; x = tu * n + (k % half) * 2
                 words.append(tex[y * w + x] | (tex[y * w + x + 1] << 16))
     return words
 
@@ -457,7 +458,7 @@ def main():
     if texc:                                          # texture to SDRAM in tile order
         base = 0x180000
         cmds += [f"1a {base:x}", f"1b {(TEXLH << 4) | TEXLW:x}", f"15 {base:x}"]
-        cmds += [f"16 {w:x}" for w in tile_order(tex, TEXLW, TEXLH)]
+        cmds += [f"16 {w:x}" for w in tile_order(tex, TEXLW, TEXLH, int(env.get("TCTS", "2")))]
     else:
         cmds += ["15 0"] + [f"16 {t:x}" for t in tex]     # texture upload
     cmds += [f"18 {entry:x}"]                         # ENTRY: where later quads start
@@ -493,6 +494,31 @@ def main():
         f.write("\n".join(fw) + "\n")
     with open(os.path.join(out, "tex.hex"), "w") as f:
         f.write("".join(f"{t:04x}\n" for t in tex))
+    if texc:
+        # syn/band_system.sv: the same command list; the texture words come from its ROM
+        bw, k = [], 0
+        while k < len(cmds):
+            c = cmds[k]
+            if c.startswith("16 "):
+                n = 0
+                while k < len(cmds) and cmds[k].startswith("16 "):
+                    n += 1; k += 1
+                bw.append("%010x" % ((1 << 37) | n))
+                continue
+            if c == "w":
+                bw.append("%010x" % (1 << 38))
+            elif c == "i":
+                bw.append("%010x" % (2 << 38))
+            elif not c.startswith("c "):
+                a_, d_ = c.split()
+                bw.append("%010x" % ((int(a_, 16) << 32) | int(d_, 16)))
+            k += 1
+        bw.append("%010x" % (3 << 38))
+        with open(os.path.join(out, "bcmd.hex"), "w") as f:
+            f.write("\n".join(bw) + "\n")
+        with open(os.path.join(out, "texw.hex"), "w") as f:
+            f.write("".join(f"{w:08x}\n" for w in tile_order(tex, TEXLW, TEXLH, int(env.get("TCTS", "2")))))
+        print(f"BCMD words={len(bw)}")
     if env.get("NOSIM"):
         return 0
 
@@ -500,7 +526,8 @@ def main():
     srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
     G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
          f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
-         f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H}")
+         f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} "
+         f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')}")
     subprocess.run(["yowasp-yosys", "-q", "-p",
                     f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)

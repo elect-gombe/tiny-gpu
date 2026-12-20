@@ -46,6 +46,23 @@ module tb;
         sdram_model #(.MEMW(21), .TCK(10), .TAC(2.0)) mem (.clk(~clk), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
             .addr(sa), .ba(sba), .dqm(dqm), .dq(dq));
         always @(posedge clk) if (ctrl.st != 4'd5) sd_busy = sd_busy + 1;
+        // per kind of traffic (by address): requests, words, controller cycles from ACTIVE to idle
+        // 0 frame write-out, 1 records, 2 bins, 3 active lists, 4 texture fills, 5 texture upload
+        integer k_req [0:5]; integer k_wd [0:5]; integer k_cyc [0:5];
+        integer cat, kk;
+        initial for (kk = 0; kk < 6; kk = kk + 1) begin k_req[kk] = 0; k_wd[kk] = 0; k_cyc[kk] = 0; end
+        always @(posedge clk) begin
+            if (g_req && g_ack) begin
+                cat = (g_addr >= 21'h180000) ? (g_we ? 5 : 4) : (g_addr >= 21'h0E0000) ? 3 : (g_addr >= 21'h0C0000) ? 2 : (g_addr >= 21'h040000) ? 1 : 0;
+                k_req[cat] = k_req[cat] + 1; k_wd[cat] = k_wd[cat] + g_nb * 8;
+            end
+            if (ctrl.st != 4'd5 && ctrl.st != 4'd6 && ctrl.st != 4'd0 && ctrl.st > 4'd4) k_cyc[cat] = k_cyc[cat] + 1;
+        end
+        task report;
+            for (kk = 0; kk < 6; kk = kk + 1)
+                $display("SDRAM kind=%0d reqs=%0d words=%0d cycles=%0d eff=%0.2f", kk, k_req[kk], k_wd[kk], k_cyc[kk],
+                         k_cyc[kk] ? k_wd[kk] * 1.0 / k_cyc[kk] : 0.0);
+        endtask
     end else begin : nosd
         assign g_ack = 1'b0; assign g_wr_next = 1'b0; assign g_rv = 1'b0; assign g_done = 1'b0; assign g_rdata = 32'd0;
     end endgenerate
@@ -116,6 +133,7 @@ module tb;
         $display("RESULT cycles=%0d quads=%0d emits=%0d issued=%0d", cycles, quads, emits, issued);
         if (BAND) $display("BAND loads=%0d carries=%0d", dut.\cores[0].rast.raster_instance.bandc.ctl.n_tri_bands ,
                            dut.\cores[0].rast.raster_instance.bandc.ctl.n_carry );
+        if (TEXC || BAND) sd.report;
         if (TEXC) $display("TEXC looks=%0d fills=%0d sdram_busy=%0d model_errors=%0d", dut.\cores[0].rast.raster_instance.tcache.n_look ,
                            dut.\cores[0].rast.raster_instance.tcache.n_fill , sd_busy, sd.mem.errors);
         $finish;

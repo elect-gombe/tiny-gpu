@@ -18,7 +18,10 @@ module video_dvi #(
     output wire [9:0] tmds0,
     output wire [9:0] tmds1,
     output wire [9:0] tmds2,
-    output wire frame_start             // one pulse at the first visible pixel of a frame
+    output wire frame_start,            // one pulse at the first visible pixel of a frame
+    output wire [9:0] fb_x,             // the same position as column and row (fb_raddr = y * FB_W + x)
+    output wire [9:0] fb_y,
+    output wire row_start               // one pulse at the start of the first video line of each row
 );
     localparam HV = 640, HFP = 16, HS = 96, HBP = 48, HT = 800;
     localparam VV = 480, VFP = 10, VS = 2, VBP = 33, VT = 525;
@@ -28,6 +31,9 @@ module video_dvi #(
     reg [2:0] sx, sy;                   // position inside the 5 x 5 block
     reg [XB-1:0] fx;                    // colour buffer column
     reg [$clog2(FB_W*FB_H)-1:0] row;    // address of the first pixel of the current row
+    reg [9:0] fy;
+    assign fb_x = fx;
+    assign fb_y = fy;
 
     wire h_vis = hc < HV;
     wire v_vis = vc < VV;
@@ -37,17 +43,17 @@ module video_dvi #(
 
     always @(posedge clk) begin
         if (reset) begin
-            hc <= 0; vc <= 0; sx <= 0; sy <= 0; fx <= 0; row <= 0;
+            hc <= 0; vc <= 0; sx <= 0; sy <= 0; fx <= 0; row <= 0; fy <= 0;
         end else begin
             if (hc == HT - 1) begin
                 hc <= 0;
                 sx <= 0; fx <= 0;
                 if (vc == VT - 1) begin
-                    vc <= 0; sy <= 0; row <= 0;
+                    vc <= 0; sy <= 0; row <= 0; fy <= 0;
                 end else begin
                     vc <= vc + 1'b1;
                     if (v_vis) begin
-                        if (sy == SCALE - 1) begin sy <= 0; row <= row + FB_W; end
+                        if (sy == SCALE - 1) begin sy <= 0; row <= row + FB_W; fy <= fy + 1'b1; end
                         else sy <= sy + 1'b1;
                     end
                 end
@@ -62,6 +68,7 @@ module video_dvi #(
     end
     always @(*) fb_raddr = row + fx;
     assign frame_start = (hc == 0) && (vc == 0);
+    assign row_start = (hc == 0) && v_vis && (sy == 0);
 
     // one cycle for the buffer read
     reg de1, hs1, vs1;

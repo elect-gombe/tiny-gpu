@@ -44,7 +44,9 @@ module raster #(
     parameter TEXC = 0,            // 1: texture in SDRAM behind tex_cache.sv (up to 256 x 256)
     parameter BAND = 0,            // 1: band rendering (band_ctl.sv): frame in SDRAM, FB_W x FB_H up to 1023
     parameter BHB = 3,             // with BAND: log2 band height
-    parameter PP = 1               // with BAND: two band buffers (draw one while the other is written out)
+    parameter PP = 1,              // with BAND: two band buffers (draw one while the other is written out)
+    parameter TCTS = 2,            // with TEXC: log2 texture tile side (2: 4 x 4, 3: 8 x 8)
+    parameter TCWAYS = 1           // with TEXC: cache ways
 ) (
     input wire clk,
     input wire reset,
@@ -251,18 +253,18 @@ module raster #(
         always @(posedge clk) if (tex_we) ubuf[u_wp] <= reg_wdata;
         assign reg_ready = (u_full != 2'd2);
         // ---- the cache
-        wire c_req, c_busy; wire [20:0] c_addr;
+        wire c_req, c_busy; wire [20:0] c_addr; wire [5:0] c_nb;
         (* keep *) wire [31:0] n_look, n_fill;
         reg u_busy;                    // a chunk is going out
-        tex_cache #(.WB(WB), .T(T), .D(D)) cache (
+        tex_cache #(.WB(WB), .T(T), .D(D), .TS(TCTS), .WAYS(TCWAYS)) cache (
             .clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval),
             .busy(c_busy), .q_valid(tq_valid), .q_w(tq_w), .q_rd(tq_rd), .q_a(tq_a), .q_pop(tq_pop),
             .r_valid(tr_valid), .r_w(tr_w), .r_rd(tr_rd), .r_d(tr_d),
-            .m_req(c_req), .m_addr(c_addr), .m_ack(a_ack[0]), .m_rd_valid(a_rd_valid[0]), .m_rdata(m_rdata),
+            .m_req(c_req), .m_addr(c_addr), .m_nb(c_nb), .m_ack(a_ack[0]), .m_rd_valid(a_rd_valid[0]), .m_rdata(m_rdata),
             .m_done(a_done[0]), .n_look(n_look), .n_fill(n_fill));
         reg [31:0] u_wd;
         always @(*) begin
-            a_req[0] = c_req; a_we[0] = 1'b0; a_addr[0] = c_addr; a_nb[0] = 6'd1; a_wdata[0] = 32'd0;
+            a_req[0] = c_req; a_we[0] = 1'b0; a_addr[0] = c_addr; a_nb[0] = c_nb; a_wdata[0] = 32'd0;
             a_req[2] = (u_full != 2'd0) && !u_busy; a_we[2] = 1'b1; a_addr[2] = up_addr; a_nb[2] = 6'd1; a_wdata[2] = u_wd;
         end
         wire u_chunk = tex_we && u_wp[2:0] == 3'd7;          // this write fills a chunk
