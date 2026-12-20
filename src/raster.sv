@@ -137,9 +137,6 @@ module raster #(
     reg [31:0] h_adx [0:2];
     reg [31:0] h_ady [0:2];
     reg [CB-1:0] bx0, bx1, by1;        // the scanner's copy
-    reg [CB-1:0] by1_full;             // BAND: the triangle's own last line (by1 stops at the band)
-    reg s_carry;                       // BAND: the triangle goes on below this band
-    reg [15:0] s_id;
     reg signed [EW-1:0] edx [0:2];
     reg signed [EW-1:0] edy [0:2];
     reg [31:0] adx [0:2];
@@ -348,31 +345,17 @@ module raster #(
     wire last_x = ({1'b0, qx} + 2 > {1'b0, bx1});
     wire last_x2 = ({1'b0, qx} + 4 > {1'b0, bx1});
     wire last_y = ({1'b0, qy} + 2 > {1'b0, by1});
-    // BAND: the last quad of a triangle that goes on below the band waits for room in the
-    // carry queue
-    wire cf_full;
-    wire row_end_c;
-    wire scan_hold = BAND && s_carry && last_y && row_end_c && cf_full;
-    wire quad_valid = scanning && (|covq) && !scan_hold;
+    wire quad_valid = scanning && (|covq);
     wire quad_take;                    // launcher takes the quad this cycle
-    wire advance = scanning && !scan_hold && (!(|covq) || quad_take);
+    wire advance = scanning && (!(|covq) || quad_take);
     // this quad empty and the next one too: step over both (or end the row)
     wire skip2 = (QSKIP != 0) && !(|covq) && !last_x && !(|covn);
     wire row_end = last_x || dead_c || (skip2 && (dead_n || last_x2));
-    assign row_end_c = row_end;
     wire scan_last = advance && row_end && last_y;
     wire tri_load = tri_pend && (!scanning || scan_last);
     wire tri_go;                       // BAND: band_ctl loaded a triangle
     wire [15:0] cur_id;
     wire [CB-1:0] band_y0;
-    wire [CB:0] band_last = {1'b0, band_y0} + (1 << BHB) - 1;
-    // carry entry: the triangle from the line after this band on (to band_ctl)
-    reg cq_v [0:1];
-    reg [31:0] cq_w [0:1][0:7];
-    reg cq_rp, cq_wp;
-    wire cf_pop;
-    assign cf_full = cq_v[cq_wp];
-    wire cf_push = BAND && scan_last && s_carry;
 
     always @(posedge clk) begin
         if (reset) begin
@@ -384,11 +367,7 @@ module raster #(
                 tri_pend <= 1'b0;
                 scanning <= 1'b1;
                 bx0 <= h_bx0; bx1 <= h_bx1;
-                // BAND: stop at the band's last line, carry on in the next band
-                by1 <= (BAND && {1'b0, h_by1} > band_last) ? band_last[CB-1:0] : h_by1;
-                s_carry <= BAND && ({1'b0, h_by1} > band_last);
-                by1_full <= h_by1;
-                s_id <= cur_id;
+                by1 <= h_by1;              // band_ctl has already clipped it to the band
                 qx <= h_bx0; qy <= h_by0;
                 for (int i = 0; i < 3; i = i + 1) begin
                     edx[i] <= h_edx[i]; edy[i] <= h_edy[i];
@@ -416,28 +395,6 @@ module raster #(
                     scanning <= 1'b0;
                 end
             end
-        end
-    end
-    wire signed [EW-1:0] er_n [0:2];
-    for (gi = 0; gi < 3; gi = gi + 1) begin : ern
-        assign er_n[gi] = er[gi] + (edy[gi] <<< 1);
-    end
-    // carry queue (2 entries)
-    always @(posedge clk) begin
-        if (reset) begin
-            cq_v[0] <= 1'b0; cq_v[1] <= 1'b0; cq_rp <= 1'b0; cq_wp <= 1'b0;
-        end else begin
-            if (cf_push) begin
-                cq_v[cq_wp] <= 1'b1;
-                cq_wp <= !cq_wp;
-                cq_w[cq_wp][0] <= {16'd0, s_id};
-                cq_w[cq_wp][1] <= {{(16 - CB){1'b0}}, by1_full, {(16 - CB){1'b0}}, band_last[CB-1:0] + 1'b1};
-                for (int i = 0; i < 3; i = i + 1) begin
-                    cq_w[cq_wp][2 + i] <= {{(32 - EW){er_n[i][EW-1]}}, er_n[i]};
-                    cq_w[cq_wp][5 + i] <= ar[i] + (ady[i] << 1);
-                end
-            end
-            if (cf_pop) begin cq_v[cq_rp] <= 1'b0; cq_rp <= !cq_rp; end
         end
     end
     wire bin_busy;
@@ -673,22 +630,24 @@ module raster #(
     wire pipe_idle = !tri_pend && !scanning && !pl_busy && !(|running) && !emit_valid && !(|w_mask);
     wire render_busy;
     generate if (BAND) begin : bandc
-        wire [31:0] h_word [0:23];
-        assign h_word[0] = 32'd0;
-        assign h_word[1] = {{(16 - CB){1'b0}}, h_by1, {(16 - CB){1'b0}}, h_by0};
-        assign h_word[8] = {{(16 - CB){1'b0}}, h_bx1, {(16 - CB){1'b0}}, h_bx0};
-        for (genvar i = 0; i < 3; i = i + 1) begin : hw
-            assign h_word[2 + i] = {{(32 - EW){h_e0[i][EW-1]}}, h_e0[i]};
-            assign h_word[5 + i] = h_a0[i];
-            assign h_word[9 + i] = {{(32 - EW){h_edx[i][EW-1]}}, h_edx[i]};
-            assign h_word[12 + i] = {{(32 - EW){h_edy[i][EW-1]}}, h_edy[i]};
-            assign h_word[16 + i] = h_adx[i];
-            assign h_word[19 + i] = h_ady[i];
-        end
-        assign h_word[15] = 32'd0; assign h_word[22] = 32'd0; assign h_word[23] = 32'd0;
-        wire [31:0] cf_word [0:7];
-        for (genvar i = 0; i < 8; i = i + 1) begin : cw
-            assign cf_word[i] = cq_w[cq_rp][i];
+        // Record-order copy of the shadow registers, written by the host alongside they
+        // write h_*: band_ctl serialises rec_mem[rk] instead of a 24:1 mux over h_*.
+        // Words 0, 15, 22, 23 are never read (band_ctl supplies id / zero).
+        (* ram_style = "distributed" *) reg [31:0] rec_mem [0:31];
+        wire [4:0] rec_addr;
+        wire [31:0] rec_word = rec_mem[rec_addr];
+        always @(posedge clk) if (reg_we) begin
+            case (reg_addr)
+                5'd2: rec_mem[8] <= {{(16-CB){1'b0}}, reg_wdata[16+CB-1:16], {(16-CB){1'b0}}, reg_wdata[CB-1:0]};
+                5'd25: rec_mem[1] <= {{(16-CB){1'b0}}, reg_wdata[16+CB-1:16], {(16-CB){1'b0}}, reg_wdata[CB-1:0]};
+                5'd3, 5'd4, 5'd5: rec_mem[5'd2 + (reg_addr - 5'd3)] <= {{(32-EW){reg_wdata[EW-1]}}, reg_wdata[EW-1:0]};
+                5'd6, 5'd7, 5'd8: rec_mem[5'd9 + (reg_addr - 5'd6)] <= {{(32-EW){reg_wdata[EW-1]}}, reg_wdata[EW-1:0]};
+                5'd9, 5'd10, 5'd11: rec_mem[5'd12 + (reg_addr - 5'd9)] <= {{(32-EW){reg_wdata[EW-1]}}, reg_wdata[EW-1:0]};
+                5'd12, 5'd13, 5'd14: rec_mem[5'd5 + (reg_addr - 5'd12)] <= reg_wdata;
+                5'd15, 5'd16, 5'd17: rec_mem[5'd16 + (reg_addr - 5'd15)] <= reg_wdata;
+                5'd18, 5'd19, 5'd20: rec_mem[5'd19 + (reg_addr - 5'd18)] <= reg_wdata;
+                default: ;
+            endcase
         end
         wire cmd = reg_we && reg_addr == 5'd1;
         (* keep *) wire [31:0] n_tri_bands, n_carry;
@@ -697,10 +656,10 @@ module raster #(
             .clk(clk), .reset(reset), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
             .bin_busy(bin_busy), .render_busy(render_busy),
-            .h_word(h_word), .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
+            .rec_word(rec_word), .rec_addr(rec_addr),
+            .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
             .cur_id(cur_id), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
-            .cf_valid(cq_v[cq_rp]), .cf_word(cf_word), .cf_pop(cf_pop),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing),
             .m_req(b_req), .m_we(b_we), .m_addr(b_addr), .m_nb(b_nb), .m_ack(a_ack[1]),
@@ -711,7 +670,6 @@ module raster #(
         assign bin_busy = 1'b0; assign render_busy = 1'b0;
         assign hw_we = 1'b0; assign hw_addr = 5'd0; assign hw_data = 32'd0;
         assign cur_id = 16'd0; assign tri_go = 1'b0; assign band_y0 = '0; assign band_set = 1'b0;
-        assign cf_pop = 1'b0;
         assign fl_set = 1'b0; assign fl_line = '0; assign fl_k = 8'd0;
         assign clr_go = 1'b0; assign clr_set = 1'b0;
         always @(*) begin a_req[1] = 1'b0; a_we[1] = 1'b0; a_addr[1] = 21'd0; a_nb[1] = 6'd1; a_wdata[1] = 32'd0; end
