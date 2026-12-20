@@ -437,7 +437,11 @@ module raster #(
                 cq_w[cq_wp][1] <= {{(16 - CB){1'b0}}, by1_full, {(16 - CB){1'b0}}, band_last[CB-1:0] + 1'b1};
                 for (int i = 0; i < 3; i = i + 1) begin
                     cq_w[cq_wp][2 + i] <= {{(32 - EW){er_n[i][EW-1]}}, er_n[i]};
+`ifdef MEAS_NO_ATTR
+                    cq_w[cq_wp][5 + i] <= '0;
+`else
                     cq_w[cq_wp][5 + i] <= ar[i] + (ady[i] << 1);
+`endif
                 end
             end
             if (cf_pop) begin cq_v[cq_rp] <= 1'b0; cq_rp <= !cq_rp; end
@@ -516,9 +520,13 @@ module raster #(
         if (accept) begin
             b_x <= qx; b_y <= qy; b_mask <= covq;
             for (int l = 0; l < T; l = l + 1) begin
+`ifdef MEAS_NO_ATTR
+                b_z[l] <= '0; b_u[l] <= '0; b_v[l] <= '0;      // measurement only: no z / u / v
+`else
                 b_z[l] <= al[l][0][31:16];
                 b_u[l] <= al[l][1][23:8];
                 b_v[l] <= al[l][2][23:8];
+`endif
             end
         end
         if (reset || !mode) begin

@@ -138,6 +138,31 @@ Lines overlap where noted, so they do not add up.
 | band ping-pong off | -165 | 0.9% | 0.8% | BSRAM -16 |
 | CSCALE only (fog) | -78 | 0.4% | 0.4% | MULT18 -6 |
 
+## Shading in general instructions
+
+To see what moving the fixed-function parts into the shader would cost, the `g_*` shaders in
+`sim/raster/run_raster.py` compute z, u, v (and more) from the quad's x, y and plane equations
+in FP32-18 (`A = a0 + dx x + dy y`: 2 FMUL + 2 FADD, then FCVT), with no help from the scanner
+and no FRCP. Coefficients are made-up constants, so only the cycle counts mean something
+(128x96 scene, 3,809 quads, 4 warps, 2 FP lanes). fps: one full 320x240 coverage (19,200 quads)
+at 60 MHz.
+
+| shader | FP instr | cycles / 2x2 | fps |
+|---|---|---|---|
+| texture with scanner z/u/v (today) | 0 | 3.4 | (not shader-bound) |
+| texture, planes in the shader | 17 | 38.8 | ~80 |
+| perspective, Newton reciprocal (FRCP version 18.3) | 25 | 57.4 | ~54 |
+| per-pixel Lambert (normal planes, normalize, N.L) | 50 | 109.4 | ~29 |
+| shadow-map test | 32 | 76.0 | ~41 |
+| outline (edge distance planes) | 32 | 81.8 | ~38 |
+| texture, coefficients loaded per quad (LDR + ADD) | 17 | 105.8 | ~30 |
+
+Time is about 2.2 cycles per FP instruction (4 threads on 2 FP lanes); the rest hides behind it.
+Loading per-triangle coefficients with LDR costs about 67 cycles for 9 of them, so the shader
+needs them in registers (a constant / uniform register file). Removing the scanner's z/u/v
+stepping saves about 690 LUT4 and FRCP about 840. A multiply-add would take a plane from 4 FP
+instructions to 2.
+
 ## Next ideas
 
 - Mipmaps (removes overfetch on minified textures).

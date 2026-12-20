@@ -706,7 +706,11 @@ module core_pipe_wide #(
             wire ld_hit = mem_complete[gw] && mem_rd_en[gw] && (mem_rd[gw] < 5'd29);
             wire fp_hit = HAS_FP && fp_done && (fp_done_w == gw) && (fp_done_op != OP_FCMP) && (fp_done_rd < 5'd29);
             wire tx_hit = RASTER && tex_done && (tex_w == gw) && (tex_rd < 5'd29);
+`ifdef MEAS_NO_PRELOAD
+            wire pl_hit = 1'b0;                    // measurement only: no preload write leg
+`else
             wire pl_hit = RASTER && preload_we[gw];
+`endif
             for (gl = 0; gl < T; gl = gl + 1) begin : lane
                 localparam L = gw * T + gl;
                 wire we = ((wb_hit || ld_hit || fp_hit || tx_hit) && (gl < thread_count[gw])) || pl_hit;

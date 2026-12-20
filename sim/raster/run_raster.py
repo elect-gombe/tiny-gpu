@@ -280,6 +280,89 @@ SHADERS["persp_q_timing"] = """
         EMITR R6, R17
 """
 
+# Timing stand-ins for shading in general instructions (attributes from plane equations,
+# no z / u / v from the scanner; NPRE=5 gives the quad's x, y in R4, R5). The coefficients are
+# made-up constants, so only the cycle counts mean something.
+#   attribute A = a0 + dx * x + dy * y in FP32-18: 2 FMUL + 2 FADD, then FCVT to int16
+def _plane(dst, a0, dx, dy, t1="R2", t2="R4"):
+    return (f"        FMUL.32 {t1}, {dx}, R6\n        FMUL.32 {t2}, {dy}, R8\n"
+            f"        FADD.32 {t1}, {t1}, {t2}\n        FADD.32 {t1}, {t1}, {a0}\n")
+def _ld(pairs):
+    # load FP32 pairs from the constant buffer at R16 (R17 = 1): LDR + ADD per word
+    out = ""
+    for p in pairs:
+        n = int(p[1:])
+        out += f"        LDR R{n}, R16\n        ADD R16, R16, R17\n        LDR R{n + 1}, R16\n        ADD R16, R16, R17\n"
+    return out
+_xy = "        FCVT.32 R6, R4, 0\n        FCVT.32 R8, R5, 0\n"
+# coefficients held in registers (loaded once per warp): z (R10 R12 R14), u (R16 R18 R20), v (R22 R24 R26)
+SHADERS["g_tex_reg"] = ("".join(f"        CONST R{r}, {0x3f00 + r}\n" for r in range(10, 28)) + "    main:\n" + _xy +
+    _plane("z", "R10", "R12", "R14") + "        FCVT.32 R1, R2, 1\n" +
+    _plane("u", "R16", "R18", "R20") + "        FCVT.32 R28, R2, 1\n" +
+    _plane("v", "R22", "R24", "R26") + "        FCVT.32 R3, R2, 1\n" +
+    "        TEX R6, R28, R3\n        EMITR R6, R1\n")
+# the same with the 9 coefficients loaded per quad from a per-triangle constant buffer
+def _attr_ld(dst):
+    return _ld(["R10", "R12", "R14"]) + _plane(dst, "R10", "R12", "R14") + f"        FCVT.32 {dst}, R2, 1\n"
+SHADERS["g_tex_ld"] = ("        CONST R17, 1\n    main:\n        CONST R16, 0\n" + _xy +
+    _attr_ld("R1") + _attr_ld("R28") + _attr_ld("R3") + "        TEX R6, R28, R3\n        EMITR R6, R1\n")
+# perspective without FRCP: q, s, t planes, 1/q from an integer guess on the high half and
+# 2 Newton steps (y = y (2 - q y)), u = s w, v = t w
+SHADERS["g_persp_ld"] = ("        CONST R17, 1\n        CONST R26, 0\n        CONST R27, 0x4000\n        CONST R28, 0x7ef0\n"
+    "    main:\n        CONST R16, 0\n" + _xy +
+    _ld(["R10", "R12", "R14"]) + _plane("q", "R10", "R12", "R14", "R2", "R4") + "        FCVT.32 R1, R2, 1\n" +
+    _ld(["R10", "R12", "R14"]) + _plane("s", "R10", "R12", "R14", "R18", "R4") +
+    _ld(["R10", "R12", "R14"]) + _plane("t", "R10", "R12", "R14", "R20", "R4") +
+    "        SUB R23, R28, R3\n        CONST R22, 0\n" +
+    "".join("        FMUL.32 R24, R2, R22\n        FSUB.32 R24, R26, R24\n        FMUL.32 R22, R22, R24\n" for _ in range(2)) +
+    "        FMUL.32 R18, R18, R22\n        FMUL.32 R20, R20, R22\n"
+    "        FCVT.32 R4, R18, 1\n        FCVT.32 R5, R20, 1\n        TEX R6, R4, R5\n        EMITR R6, R1\n")
+# per-pixel Lambert: z, u, v and an interpolated normal (3 planes), normalized with a
+# Newton rsqrt (2 steps), N.L, intensity 0..32 scales the texel (CSCALE). Light and 0.5,
+# 1.5 in registers (R24..R28 as single halves: timing only)
+_attr = lambda dst, t1="R2": _ld(["R10", "R12", "R14"]) + _plane(dst, "R10", "R12", "R14", t1, "R4")
+SHADERS["g_lambert_ld"] = ("        CONST R17, 1\n" + "".join(f"        CONST R{r}, {0x3f00 + r}\n" for r in range(24, 29)) +
+    "    main:\n        CONST R16, 0\n" + _xy +
+    _attr("z") + "        FCVT.32 R1, R2, 1\n" +
+    _attr("u") + "        FCVT.32 R0, R2, 1\n" +
+    _attr("v") + "        FCVT.32 R5, R2, 1\n        TEX R0, R0, R5\n" +
+    _attr("nx", "R18") + _attr("ny", "R20") + _attr("nz", "R22") +
+    "        FMUL.32 R2, R18, R18\n        FMUL.32 R4, R20, R20\n        FADD.32 R2, R2, R4\n"
+    "        FMUL.32 R4, R22, R22\n        FADD.32 R2, R2, R4\n"            # d = |n|^2
+    "        FMUL.32 R2, R2, R24\n        SUB R11, R28, R3\n        CONST R10, 0\n" +   # d/2, guess
+    "".join("        FMUL.32 R4, R10, R10\n        FMUL.32 R4, R2, R4\n        FSUB.32 R4, R26, R4\n        FMUL.32 R10, R10, R4\n" for _ in range(2)) +
+    "        FMUL.32 R2, R18, R24\n        FMUL.32 R4, R20, R26\n        FADD.32 R2, R2, R4\n"
+    "        FMUL.32 R4, R22, R24\n        FADD.32 R2, R2, R4\n        FMUL.32 R2, R2, R10\n"   # N.L / |n|
+    "        FCVT.32 R3, R2, 1\n        CSCALE R0, R0, R3\n        EMITR R0, R1\n")
+# shadow map test: z, u, v plus the light-space position (3 planes); the second TEX reads the
+# stored depth, a compare picks full or half brightness
+SHADERS["g_shadow_ld"] = ("        CONST R17, 1\n        CONST R24, 32\n        CONST R25, 15\n        CONST R26, 4\n"
+    "    main:\n        CONST R16, 0\n" + _xy +
+    _attr("z") + "        FCVT.32 R1, R2, 1\n" +
+    _attr("u") + "        FCVT.32 R0, R2, 1\n" +
+    _attr("v") + "        FCVT.32 R5, R2, 1\n        TEX R0, R0, R5\n" +
+    _attr("lx") + "        FCVT.32 R18, R2, 1\n" + _attr("ly") + "        FCVT.32 R19, R2, 1\n" +
+    _attr("lz") + "        FCVT.32 R20, R2, 1\n        TEX R21, R18, R19\n"
+    "        SUB R22, R21, R20\n        SHR R22, R22, R25\n        SHL R22, R22, R26\n"   # 16 when in shadow
+    "        SUB R22, R24, R22\n        CSCALE R0, R0, R22\n        EMITR R0, R1\n")
+# outline at triangle edges: z, u, v plus the 3 edge distances (planes); a pixel closer than a
+# threshold to any edge is drawn black
+SHADERS["g_outline_ld"] = ("        CONST R17, 1\n        CONST R24, 2\n        CONST R25, 15\n        CONST R26, 32\n        CONST R27, 5\n"
+    "    main:\n        CONST R16, 0\n" + _xy +
+    _attr("z") + "        FCVT.32 R1, R2, 1\n" +
+    _attr("u") + "        FCVT.32 R0, R2, 1\n" +
+    _attr("v") + "        FCVT.32 R5, R2, 1\n        TEX R0, R0, R5\n" +
+    "".join(_attr(f"e{k}") + f"        FCVT.32 R{18 + k}, R2, 1\n        SUB R{18 + k}, R{18 + k}, R24\n        SHR R{18 + k}, R{18 + k}, R25\n" for k in range(3)) +
+    "        OR R18, R18, R19\n        OR R18, R18, R20\n        SHL R18, R18, R27\n"
+    "        SUB R18, R26, R18\n        CSCALE R0, R0, R18\n        EMITR R0, R1\n")
+# the same shaders with the coefficients already in registers (a uniform / constant register
+# file would give that): only the arithmetic is counted
+def _uniform(src):
+    keep = [l for l in src.splitlines() if not (l.strip().startswith("LDR R1") or l.strip() == "ADD R16, R16, R17")]
+    i = keep.index("    main:")
+    return "\n".join(keep[:i] + [f"        CONST R{r}, {0x3f80 + r}" for r in range(10, 16)] + keep[i:]) + "\n"
+for _n in ("g_tex", "g_persp", "g_lambert", "g_shadow", "g_outline"):
+    SHADERS[_n + "_u"] = _uniform(SHADERS[_n + "_ld"])
 # for textures up to 256 texels: s = u q (not 4 u q), so the shift is 5 (u = (s w_fix) >> 16 << 5)
 SHADERS["persp8"] = SHADERS["persp"].replace("CONST R15, 3", "CONST R15, 5")
 
@@ -576,7 +659,7 @@ def main():
         print("\n".join(lines))
 
     got = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]
-    ref = model([s[1] for s in sets], tex, "tex" if shader == "persp_q_timing" else shader, clear)
+    ref = model([s[1] for s in sets], tex, "tex" if shader == "persp_q_timing" or shader.startswith("g_") else shader, clear)
     bad = sum(1 for a, b in zip(got, ref) if a != b)
     drawn = sum(1 for a in got if a != clear)
     boxq = sum(((t[1]['box'][1] - t[1]['box'][0]) // 2 + 1) * ((t[1]['box'][3] - t[1]['box'][2]) // 2 + 1) for t in sets)
