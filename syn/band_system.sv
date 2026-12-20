@@ -1,7 +1,8 @@
 `default_nettype none
 // The band-rendering build without its board pins: gpu (BAND = 1, texture cache), the SDRAM
-// controller and the scan-out sharing it, a shader ROM, a texture ROM (tile order, copied to
-// SDRAM at start), and the command player replaying the host's register writes.
+// controller and the scan-out sharing it, a shader ROM, a boot ROM (texture in tile order, copied
+// to SDRAM at start, and the command list), and the command player replaying the host's
+// register writes.
 //   command word {op[1:0], up, addr[4:0], data[31:0]}: op 0 write (up = 1: instead send
 //   data words of the texture ROM to TEXDATA), 1 wait until the shadow registers are free,
 //   2 wait idle, 3 stop.
@@ -23,12 +24,12 @@ module band_system #(
     parameter FB_W = 320,
     parameter FB_H = 240,
     parameter PROG_HEX = "prog.hex",
-    parameter CMD_HEX = "cmd.hex",
-    parameter TEX_HEX = "tex.hex",
+    parameter BOOT_HEX = "boot.hex",
     parameter TEX_WORDS = 2048,
+    parameter BOOT_WORDS = 2304,
     parameter PROG_WORDS = 32,
-    parameter CMD_WORDS = 256,
     parameter SD_INIT = 13000,
+    parameter ICACHE_LINES = 128,
     parameter SD2X = 1,             // 1: SDRAM on clk2 (2 x clk, aligned) through sdram_2x.sv
     parameter TCFW = SD2X ? 2 : 1
 ) (
@@ -63,54 +64,55 @@ module band_system #(
         p_data <= prog[p_addr[0][$clog2(PROG_WORDS)-1:0]];
     end
 
-    // texture ROM (BSRAM): two texels a word, in the cache's tile order
-    reg [31:0] texrom [0:TEX_WORDS-1];
-    initial $readmemh(TEX_HEX, texrom);
-    reg [$clog2(TEX_WORDS):0] tx_i;
-    reg [31:0] tx_q;
+    // boot ROM (BSRAM, one read port): the texture (two texels a word, in the cache's tile
+    // order) at 0, then the command list at TEX_WORDS, two words a command ({op, up, addr}, data)
+    localparam BW = $clog2(BOOT_WORDS);
+    reg [31:0] boot [0:BOOT_WORDS-1];
+    initial $readmemh(BOOT_HEX, boot);
+    reg [BW-1:0] b_a;
+    reg [31:0] b_q;
+    always @(posedge clk) b_q <= boot[b_a];
 
-    // command player
-    (* ram_style = "logic" *) reg [39:0] cmd [0:CMD_WORDS-1];
-    initial $readmemh(CMD_HEX, cmd);
+    // command player: 1, 2 fetch a command (3 cycles), 3 run it, 4, 5 upload texture words
+    reg [2:0] st;
     reg [8:0] pc;
+    reg [7:0] ch;
     reg [39:0] cw;
-    reg running, fetched, uploading, tx_v;
+    reg [BW-1:0] tx_i;
+    reg running;
     reg reg_we; reg [4:0] reg_addr; reg [31:0] reg_wdata;
     wire scan_busy, busy, reg_ready;
-    always @(posedge clk) tx_q <= texrom[tx_i[$clog2(TEX_WORDS)-1:0]];
+    wire [BW-1:0] next_cmd = BW'(TEX_WORDS) + {pc, 1'b0} + BW'(2);
     always @(posedge clk) begin
         reg_we <= 1'b0;
         if (btn_reset) begin
-            running <= 1'b0; pc <= 9'd0; fetched <= 1'b0; uploading <= 1'b0; tx_v <= 1'b0;
-        end else if (!running) begin
-            if (btn_start) begin running <= 1'b1; pc <= 9'd0; fetched <= 1'b0; end
-        end else if (!fetched) begin
-            fetched <= 1'b1; cw <= cmd[pc[$clog2(CMD_WORDS)-1:0]]; pc <= pc + 9'd1;
-        end else if (uploading) begin
-            // one texture word a cycle while the raster unit takes them; tx_q is the ROM word
-            // at tx_i - 1 (tx_v: valid)
-            tx_v <= 1'b1;
-            if (tx_v && reg_ready && !reg_we) begin
-                reg_we <= 1'b1; reg_addr <= 5'd22; reg_wdata <= tx_q;
-                tx_i <= tx_i + 1'b1; tx_v <= 1'b0;
-                if (tx_i == cw[$clog2(TEX_WORDS):0] - 1) begin
-                    uploading <= 1'b0; cw <= cmd[pc[$clog2(CMD_WORDS)-1:0]]; pc <= pc + 9'd1;
-                end
-            end
-        end else begin
-            case (cw[39:38])
+            running <= 1'b0; st <= 3'd0; pc <= 9'd0;
+        end else case (st)
+            3'd0: if (btn_start) begin running <= 1'b1; pc <= 9'd0; b_a <= BW'(TEX_WORDS); st <= 3'd1; end
+            3'd1: begin b_a <= b_a + 1'b1; st <= 3'd2; end                 // b_q: high word next cycle
+            3'd2: begin ch <= b_q[7:0]; st <= 3'd6; end
+            3'd6: begin cw <= {ch, b_q}; st <= 3'd3; end
+            3'd3: case (cw[39:38])
                 2'd0: if (reg_ready) begin
-                    if (cw[37]) begin uploading <= 1'b1; tx_i <= 0; tx_v <= 1'b0; end
+                    if (cw[37]) begin tx_i <= '0; b_a <= '0; st <= 3'd4; end
                     else begin
                         reg_we <= 1'b1; reg_addr <= cw[36:32]; reg_wdata <= cw[31:0];
-                        cw <= cmd[pc[$clog2(CMD_WORDS)-1:0]]; pc <= pc + 9'd1;
+                        pc <= pc + 9'd1; b_a <= next_cmd; st <= 3'd1;
                     end
                 end
-                2'd1: if (!scan_busy && !reg_we) begin cw <= cmd[pc[$clog2(CMD_WORDS)-1:0]]; pc <= pc + 9'd1; end
-                2'd2: if (!busy && !reg_we) begin cw <= cmd[pc[$clog2(CMD_WORDS)-1:0]]; pc <= pc + 9'd1; end
-                default: running <= 1'b0;
+                2'd1: if (!scan_busy) begin pc <= pc + 9'd1; b_a <= next_cmd; st <= 3'd1; end
+                2'd2: if (!busy) begin pc <= pc + 9'd1; b_a <= next_cmd; st <= 3'd1; end
+                default: begin running <= 1'b0; st <= 3'd7; end
             endcase
-        end
+            3'd4: st <= 3'd5;                                                 // b_q: texture word next cycle
+            3'd5: if (reg_ready) begin
+                reg_we <= 1'b1; reg_addr <= 5'd22; reg_wdata <= b_q;
+                tx_i <= tx_i + 1'b1;
+                if (tx_i == BW'(cw[31:0] - 1)) begin pc <= pc + 9'd1; b_a <= next_cmd; st <= 3'd1; end
+                else begin b_a <= tx_i + 1'b1; st <= 3'd4; end
+            end
+            default: ;
+        endcase
     end
     assign led_done = !running;
 
@@ -166,7 +168,7 @@ module band_system #(
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .RASTER(1), .LOGIC(LOGIC),
-        .ICACHE_LINES(128), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
+        .ICACHE_LINES(ICACHE_LINES), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TCFW(TCFW), .FB_W(FB_W), .FB_H(FB_H)
     ) gpu_instance (

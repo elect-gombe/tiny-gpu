@@ -12,9 +12,9 @@ if [ "${BAND:-0}" = 1 ]; then
   BH=${BHB:-3}; P=${PP:-1}; TS=${TCTS:-3}; TWY=${TCWAYS:-1}
   OUT=$ROOT/syn/build/band_b${BH}_pp${P}_t${TS}w${TWY}_${SC}_${SHADER:-tex}_s${SEED:-1}; mkdir -p "$OUT"
   NOSIM=1 BAND=1 BHB=$BH PP=$P TCTS=$TS TCWAYS=$TWY OUT=$OUT python3 "$ROOT/sim/raster/run_raster.py"
-  NTW=$(wc -l < $OUT/texw.hex)
+  NTW=$(wc -l < $OUT/texw.hex); NBW=$(wc -l < $OUT/boot.hex)
   TOP=fpga_band_hdmi
-  G="-G WARPS_PER_CORE=$NW -G FP_LANES=$FPL -G LOGIC=$LG -G HAS_DIV=$DIV -G RCP=$RC -G DCH=$DC -G BHB=$BH -G PP=$P -G TCTS=$TS -G TCWAYS=$TWY -G TEX_WORDS=$NTW -G PROG_HEX=\"$OUT/prog.hex\" -G CMD_HEX=\"$OUT/bcmd.hex\" -G TEX_HEX=\"$OUT/texw.hex\""
+  G="-G WARPS_PER_CORE=$NW -G FP_LANES=$FPL -G LOGIC=$LG -G HAS_DIV=$DIV -G RCP=$RC -G DCH=$DC -G BHB=$BH -G PP=$P -G TCTS=$TS -G TCWAYS=$TWY -G TEX_WORDS=$NTW -G BOOT_WORDS=$NBW -G PROG_HEX=\"$OUT/prog.hex\" -G BOOT_HEX=\"$OUT/boot.hex\""
   EXTRA="$ROOT/syn/band_system.sv $ROOT/syn/fpga_band_hdmi.sv"
 else
 NOSIM=1 OUT=$OUT python3 "$ROOT/sim/raster/run_raster.py"

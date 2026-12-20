@@ -112,7 +112,7 @@ module band_ctl #(
     // bins
     // ------------------------------------------------------------------
     reg [15:0] next_id;
-    reg [12:0] bcount [0:NB-1];                  // ids in each bin
+    reg [12:0] bcount [0:NB-1];                  // ids in each bin (LUT RAM: one write port)
     (* no_rw_check *) reg [15:0] binbuf [0:(1 << (NBB + 4)) - 1];   // the open chunk of each bin
     reg [NBB+3:0] bb_wa, bb_ra;
     reg [15:0] bb_wd, bb_rd;
@@ -134,6 +134,10 @@ module band_ctl #(
 
     wire [NBB-1:0] band_of_y0 = ((h_by0 >> BHB) > NB - 1) ? NB - 1 : (h_by0 >> BHB);
     assign bin_busy = (bs != B_IDLE);
+    wire bc_we = !reset && ((bs == B_IDLE && !cmd_frame && cmd_bin) || bs == B_ZERO);
+    wire [NBB-1:0] bc_wa = (bs == B_ZERO) ? bb : band_of_y0;
+    wire [12:0] bc_wd = (bs == B_ZERO) ? 13'd0 : bcount[band_of_y0] + 1'b1;
+    always @(posedge clk) if (bc_we) bcount[bc_wa] <= bc_wd;
 
     // ------------------------------------------------------------------
     // render state
@@ -249,7 +253,6 @@ module band_ctl #(
                     else if (cmd_bin) begin
                         bb <= band_of_y0;
                         bcnt <= bcount[band_of_y0];
-                        bcount[band_of_y0] <= bcount[band_of_y0] + 1'b1;
                         bb_we <= 1'b1; bb_wa <= {band_of_y0, bcount[band_of_y0][3:0]}; bb_wd <= next_id;
                         c3_req <= 1'b1; rk <= 5'd0;
                         bs <= B_REC;
@@ -285,7 +288,6 @@ module band_ctl #(
                     end
                 end
                 B_ZERO: begin
-                    bcount[bb] <= 13'd0;
                     bb <= bb + 1'b1;
                     if (bb == NB - 1) bs <= B_IDLE;
                 end

@@ -518,28 +518,50 @@ def main():
             f.write("\n".join(bw) + "\n")
         with open(os.path.join(out, "texw.hex"), "w") as f:
             f.write("".join(f"{w:08x}\n" for w in tile_order(tex, TEXLW, TEXLH, int(env.get("TCTS", "2")))))
-        print(f"BCMD words={len(bw)}")
+        tw = tile_order(tex, TEXLW, TEXLH, int(env.get("TCTS", "2")))
+        with open(os.path.join(out, "boot.hex"), "w") as f:     # band_system's boot ROM
+            f.write("".join(f"{w:08x}\n" for w in tw))
+            for c in bw:
+                v = int(c, 16)
+                f.write(f"{v >> 32:08x}\n{v & 0xffffffff:08x}\n")
+        print(f"BCMD words={len(bw)} BOOT words={len(tw) + 2 * len(bw)} TEX words={len(tw)}")
     if env.get("NOSIM"):
         return 0
 
-    net = os.path.join(out, "gpu.v")
-    srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
-    G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
-         f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
-         f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} "
-         f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')} -G TCFW={2 if env.get('SD2X', '0') == '1' else 1}")
-    subprocess.run(["yowasp-yosys", "-q", "-p",
-                    f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
-                    f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
-    simbin = os.path.join(out, "sim")
-    extra = [os.path.join(ROOT, "src", x) for x in ("sdram_ctrl.sv", "sdram_2x.sv")] + \
-        [os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if (texc or BAND) else []
-    subprocess.run(["iverilog", "-g2012", "-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
-                    "-P", f"tb.BAND={BAND}", "-P", f"tb.SD2X={env.get('SD2X', '0')}", "-P", f"tb.FBW={W}", "-P", f"tb.NPIX={W * H}", "-o", simbin,
-                    os.path.join(HERE, "tb_raster.v"), net] + extra, check=True)
-    r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
-    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM", "BAND"))]
-    print("\n".join(lines))
+    if env.get("SYS") == "1":     # syn/band_system.sv as the board builds it
+        net = os.path.join(out, "sys.v")
+        srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
+        nboot = sum(1 for _ in open(os.path.join(out, "boot.hex")))
+        G = (f"-G WARPS_PER_CORE={warps} -G FP_LANES={fpl} -G LOGIC={logic} -G BHB={bhb} -G PP={pp} "
+             f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')} -G TEX_WORDS={len(tw)} -G BOOT_WORDS={nboot} "
+             f'-G SD_INIT=20 -G PROG_HEX="{out}/prog.hex" -G BOOT_HEX="{out}/boot.hex"')
+        subprocess.run(["yowasp-yosys", "-q", "-p",
+                        f"read_slang -j 1 --top band_system {G} {srcs} {os.path.join(ROOT, 'syn', 'band_system.sv')}; hierarchy -top band_system; proc; flatten; "
+                        f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
+        simbin = os.path.join(out, "sim")
+        subprocess.run(["iverilog", "-g2012", "-P", f"tb.FBW={W}", "-P", f"tb.NPIX={W * H}", "-o", simbin,
+                        os.path.join(HERE, "tb_band_sys.v"), net, os.path.join(ROOT, "sim", "sdram", "sdram_model.v")], check=True)
+        r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
+        print("\n".join(l for l in r.stdout.splitlines() if l.startswith(("RESULT", "TIMEOUT", "SDRAM", "PROGRESS"))))
+    else:
+        net = os.path.join(out, "gpu.v")
+        srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
+        G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
+             f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
+             f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} "
+             f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')} -G TCFW={2 if env.get('SD2X', '0') == '1' else 1}")
+        subprocess.run(["yowasp-yosys", "-q", "-p",
+                        f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
+                        f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
+        simbin = os.path.join(out, "sim")
+        extra = [os.path.join(ROOT, "src", x) for x in ("sdram_ctrl.sv", "sdram_2x.sv")] + \
+            [os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if (texc or BAND) else []
+        subprocess.run(["iverilog", "-g2012", "-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
+                        "-P", f"tb.BAND={BAND}", "-P", f"tb.SD2X={env.get('SD2X', '0')}", "-P", f"tb.FBW={W}", "-P", f"tb.NPIX={W * H}", "-o", simbin,
+                        os.path.join(HERE, "tb_raster.v"), net] + extra, check=True)
+        r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
+        lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM", "BAND"))]
+        print("\n".join(lines))
 
     got = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]
     ref = model([s[1] for s in sets], tex, "tex" if shader == "persp_q_timing" else shader, clear)
