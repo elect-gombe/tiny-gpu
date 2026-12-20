@@ -25,7 +25,8 @@ module tex_cache #(
     parameter D = 16,
     parameter NS = 3,                  // request slots (the core's TEX credits)
     parameter TS = 2,                  // log2 tile side
-    parameter WAYS = 1
+    parameter WAYS = 1,
+    parameter FW = 1                   // fill words a cycle (2: wide reads from sdram_2x.sv)
 ) (
     input wire clk,
     input wire reset,
@@ -50,9 +51,11 @@ module tex_cache #(
     output reg m_req,
     output wire [20:0] m_addr,
     output wire [5:0] m_nb,
+    output wire m_wide,
     input wire m_ack,
     input wire m_rd_valid,
     input wire [31:0] m_rdata,
+    input wire [31:0] m_rdata2,
     input wire m_done,
 
     (* keep *) output reg [31:0] n_look,   // statistics: look-ups, fills
@@ -106,33 +109,44 @@ module tex_cache #(
     function automatic [2*TS-1:0] off_of(input [15:0] a);     // {row, col} in the tile
         off_of = {a[8+TS-1:8], a[TS-1:0]};
     endfunction
-    function automatic [11:0] dad(input [15:0] a, input way);
-        if (WAYS > 1) dad = {way, set_of(a), off_of(a)};
-        else dad = {set_of(a), off_of(a)};
+    // texels are kept in pairs along u (32-bit entries), as they come from SDRAM
+    function automatic [10:0] dad(input [15:0] a, input way);
+        reg [2*TS-1:0] o;
+        begin
+            o = off_of(a);
+            if (WAYS > 1) dad = {way, set_of(a), o[2*TS-1:1]};
+            else dad = {set_of(a), o[2*TS-1:1]};
+        end
     endfunction
 
     // ------------------------------------------------------------------
     // memories
     // ------------------------------------------------------------------
-    (* no_rw_check *) reg [D-1:0] dmem [0:4095];
+    (* no_rw_check *) reg [31:0] dmem [0:2047];
     (* no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
     (* no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
-    reg [11:0] da_a, da_b;
-    reg [D-1:0] dq_a, dq_b;
-    reg [D-1:0] dw_a, dw_b;
-    reg dwe;
+    reg [10:0] da_a, da_b;
+    reg [31:0] dq2_a, dq2_b;
+    reg [31:0] dw_a, dw_b;
+    reg dwe_a, dwe_b;
+    reg sl_a, sl_b;                    // half of the entry each port reads (u bit 0)
+    reg sq_a, sq_b;
+    wire [D-1:0] dq_a = sq_a ? dq2_a[31:16] : dq2_a[15:0];
+    wire [D-1:0] dq_b = sq_b ? dq2_b[31:16] : dq2_b[15:0];
     reg [SB-1:0] ta [0:3];
     reg [TWB-1:0] tq [0:3];
     reg [TWB-1:0] tw_d;
     reg [SB-1:0] tw_a;
     reg twe;
     always @(posedge clk) begin
-        if (dwe) dmem[da_a] <= dw_a;
-        dq_a <= dmem[da_a];
+        if (dwe_a) dmem[da_a] <= dw_a;
+        dq2_a <= dmem[da_a];
+        sq_a <= sl_a;
     end
     always @(posedge clk) begin
-        if (dwe) dmem[da_b] <= dw_b;
-        dq_b <= dmem[da_b];
+        if (dwe_b) dmem[da_b] <= dw_b;
+        dq2_b <= dmem[da_b];
+        sq_b <= sl_b;
     end
     wire [SB-1:0] t0a = twe ? tw_a : ta[0];
     wire [SB-1:0] t1a = twe ? tw_a : ta[2];
@@ -227,20 +241,27 @@ module tex_cache #(
 
     // data and tag port addresses
     always @(*) begin
-        dwe = filling && m_rd_valid;
-        if (filling) begin
-            da_a = (WAYS > 1) ? {f_way, f_set, f_k, 1'b0} : {f_set, f_k, 1'b0};
-            da_b = (WAYS > 1) ? {f_way, f_set, f_k, 1'b1} : {f_set, f_k, 1'b1};
-        end else if (LATE) begin
+        dwe_a = filling && m_rd_valid;
+        dwe_b = filling && m_rd_valid && (FW > 1);
+        if (LATE) begin
             // A reads lanes 0, 1 of its request, B lanes 2, 3 of its request
+            sl_a = b_valid_l ? w_a[b_s][2][0] : w_a[a_s][0][0];
+            sl_b = b_valid_l ? w_a[b_s][3][0] : w_a[a_s][1][0];
             da_a = b_valid_l ? dad(w_a[b_s][2], hway_r[2]) : dad(w_a[a_s][0], hway[0]);
             da_b = b_valid_l ? dad(w_a[b_s][3], hway_r[3]) : dad(w_a[a_s][1], hway[1]);
         end else begin
+            sl_a = a_valid ? w_a[a_s][2][0] : st_a[0][0];
+            sl_b = a_valid ? w_a[a_s][3][0] : st_a[1][0];
             da_a = a_valid ? dad(w_a[a_s][2], 1'b0) : dad(st_a[0], 1'b0);
             da_b = a_valid ? dad(w_a[a_s][3], 1'b0) : dad(st_a[1], 1'b0);
         end
-        dw_a = m_rdata[15:0];
-        dw_b = m_rdata[31:16];
+        if (filling) begin
+            // word k of the tile is entry k of its line (FW = 2: words k, k + 1 at once)
+            da_a = (WAYS > 1) ? {f_way, f_set, f_k} : {f_set, f_k};
+            da_b = (WAYS > 1) ? {f_way, f_set, f_k | 1'b1} : {f_set, f_k | 1'b1};
+        end
+        dw_a = m_rdata;
+        dw_b = m_rdata2;
         for (int l = 0; l < T; l = l + 1) ta[l] = set_of(st_a[l]);
         twe = clearing || (filling && m_done);
         tw_a = clearing ? clr_i : f_set;
@@ -271,6 +292,7 @@ module tex_cache #(
     // SDRAM address of the tile being filled
     assign m_addr = tbase + ({9'd0, f_tile} << LWB);
     assign m_nb = (TS == 2) ? 6'd1 : 6'd4;
+    assign m_wide = (FW > 1);
 
     always @(posedge clk) begin
         if (reset) begin
@@ -336,7 +358,7 @@ module tex_cache #(
             end
             if (ans) s_valid[ans_s] <= 1'b0;
             if (m_ack) m_req <= 1'b0;
-            if (filling && m_rd_valid) f_k <= f_k + 1'b1;
+            if (filling && m_rd_valid) f_k <= f_k + ((FW > 1) ? 2'd2 : 2'd1);
             if (filling && m_done) filling <= 1'b0;
             if (inval) begin clearing <= 1'b1; clr_i <= '0; end
             else if (clearing) begin

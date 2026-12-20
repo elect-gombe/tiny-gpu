@@ -28,9 +28,12 @@ module band_system #(
     parameter TEX_WORDS = 2048,
     parameter PROG_WORDS = 32,
     parameter CMD_WORDS = 256,
-    parameter SD_INIT = 13000
+    parameter SD_INIT = 13000,
+    parameter SD2X = 1,             // 1: SDRAM on clk2 (2 x clk, aligned) through sdram_2x.sv
+    parameter TCFW = SD2X ? 2 : 1
 ) (
     input wire clk,
+    input wire clk2,
     input wire btn_reset,
     input wire btn_start,
     output wire led_done,
@@ -134,14 +137,23 @@ module band_system #(
     wire [31:0] s_wdata [1:0];
     wire m_req, m_we, m_ack, m_wr_next, m_rd_valid, m_done;
     wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata, m_rdata;
-    sd_arb #(.N(2)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
+    wire g_wide, m_wide; wire [31:0] m_rdata2;
+    sd_arb #(.N(2)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_wide({g_wide, 1'b0}), .m_wide(m_wide), .c_addr(s_addr), .c_nb(s_nb),
         .c_wdata(s_wdata), .c_ack(s_ack), .c_wr_next(s_wr_next), .c_rd_valid(s_rd_valid), .c_done(s_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
-    sdram_ctrl #(.INIT_CYC(SD_INIT)) sdc (.clk(clk), .reset(btn_reset), .req(m_req), .we(m_we), .addr(m_addr), .nb(m_nb),
-        .ack(m_ack), .wr_next(m_wr_next), .wdata(m_wdata), .rd_valid(m_rd_valid), .rdata(m_rdata), .done(m_done), .ready(),
-        .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
-        .sd_addr(sd_addr), .sd_ba(sd_ba), .sd_dqm(sd_dqm), .sd_dq_out(sd_dq_out), .sd_dq_oe(sd_dq_oe), .sd_dq_in(sd_dq_in));
+    if (SD2X) begin : x2
+        sdram_2x #(.INIT_CYC(2 * SD_INIT)) sdc (.clk(clk), .clk2(clk2), .reset(btn_reset), .req(m_req), .we(m_we), .wide(m_wide), .addr(m_addr), .nb(m_nb),
+            .ack(m_ack), .wr_next(m_wr_next), .wdata(m_wdata), .rd_valid(m_rd_valid), .rdata(m_rdata), .rdata2(m_rdata2), .done(m_done), .ready(),
+            .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
+            .sd_addr(sd_addr), .sd_ba(sd_ba), .sd_dqm(sd_dqm), .sd_dq_out(sd_dq_out), .sd_dq_oe(sd_dq_oe), .sd_dq_in(sd_dq_in));
+    end else begin : x1
+        sdram_ctrl #(.INIT_CYC(SD_INIT)) sdc (.clk(clk), .reset(btn_reset), .req(m_req), .we(m_we), .addr(m_addr), .nb(m_nb),
+            .ack(m_ack), .wr_next(m_wr_next), .wdata(m_wdata), .rd_valid(m_rd_valid), .rdata(m_rdata), .done(m_done), .ready(), .go_burst(1'b1), .wr_take(),
+            .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
+            .sd_addr(sd_addr), .sd_ba(sd_ba), .sd_dqm(sd_dqm), .sd_dq_out(sd_dq_out), .sd_dq_oe(sd_dq_oe), .sd_dq_in(sd_dq_in));
+        assign m_rdata2 = 32'd0;
+    end
     wire sc_req;
     assign s_req[0] = sc_req;
     assign s_wdata[0] = 32'd0;
@@ -156,7 +168,7 @@ module band_system #(
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(128), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
-        .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
+        .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TCFW(TCFW), .FB_W(FB_W), .FB_H(FB_H)
     ) gpu_instance (
         .clk(clk), .reset(btn_reset), .start(1'b0), .done(),
         .device_control_write_enable(1'b0), .device_control_data(8'd0),
@@ -169,7 +181,7 @@ module band_system #(
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
         .fb_clk(clk), .fb_raddr('0), .fb_rdata(), .reg_ready(reg_ready),
-        .gfx_req(s_req[1]), .gfx_we(s_we[1]), .gfx_addr(s_addr[1]), .gfx_nb(s_nb[1]), .gfx_ack(s_ack[1]),
+        .gfx_req(s_req[1]), .gfx_we(s_we[1]), .gfx_wide(g_wide), .gfx_rdata2(m_rdata2), .gfx_addr(s_addr[1]), .gfx_nb(s_nb[1]), .gfx_ack(s_ack[1]),
         .gfx_wr_next(s_wr_next[1]), .gfx_wdata(s_wdata[1]), .gfx_rd_valid(s_rd_valid[1]), .gfx_rdata(m_rdata),
         .gfx_done(s_done[1])
     );

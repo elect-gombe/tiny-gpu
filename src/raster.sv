@@ -46,7 +46,8 @@ module raster #(
     parameter BHB = 3,             // with BAND: log2 band height
     parameter PP = 1,              // with BAND: two band buffers (draw one while the other is written out)
     parameter TCTS = 2,            // with TEXC: log2 texture tile side (2: 4 x 4, 3: 8 x 8)
-    parameter TCWAYS = 1           // with TEXC: cache ways
+    parameter TCWAYS = 1,          // with TEXC: cache ways
+    parameter TCFW = 1             // with TEXC: fill words a cycle (2: SDRAM through sdram_2x.sv)
 ) (
     input wire clk,
     input wire reset,
@@ -89,6 +90,7 @@ module raster #(
     // SDRAM client port (TEXC = 1): see sdram_ctrl.sv
     output wire m_req,
     output wire m_we,
+    output wire m_wide,
     output wire [20:0] m_addr,
     output wire [5:0] m_nb,
     input wire m_ack,
@@ -96,6 +98,7 @@ module raster #(
     output wire [31:0] m_wdata,
     input wire m_rd_valid,
     input wire [31:0] m_rdata,
+    input wire [31:0] m_rdata2,
     input wire m_done,
     output wire reg_ready,          // the host may write a register this cycle
 
@@ -213,7 +216,7 @@ module raster #(
     reg [5:0] a_nb [2:0];
     reg [31:0] a_wdata [2:0];
     wire [2:0] a_ack, a_wr_next, a_rd_valid, a_done;
-    sd_arb #(.N(3)) sarb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
+    sd_arb #(.N(3)) sarb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_wide({2'b00, TCFW > 1}), .m_wide(m_wide), .c_addr(a_addr), .c_nb(a_nb),
         .c_wdata(a_wdata), .c_ack(a_ack), .c_wr_next(a_wr_next), .c_rd_valid(a_rd_valid), .c_done(a_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
@@ -256,11 +259,11 @@ module raster #(
         wire c_req, c_busy; wire [20:0] c_addr; wire [5:0] c_nb;
         (* keep *) wire [31:0] n_look, n_fill;
         reg u_busy;                    // a chunk is going out
-        tex_cache #(.WB(WB), .T(T), .D(D), .TS(TCTS), .WAYS(TCWAYS)) cache (
+        tex_cache #(.WB(WB), .T(T), .D(D), .TS(TCTS), .WAYS(TCWAYS), .FW(TCFW)) cache (
             .clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval),
             .busy(c_busy), .q_valid(tq_valid), .q_w(tq_w), .q_rd(tq_rd), .q_a(tq_a), .q_pop(tq_pop),
             .r_valid(tr_valid), .r_w(tr_w), .r_rd(tr_rd), .r_d(tr_d),
-            .m_req(c_req), .m_addr(c_addr), .m_nb(c_nb), .m_ack(a_ack[0]), .m_rd_valid(a_rd_valid[0]), .m_rdata(m_rdata),
+            .m_req(c_req), .m_addr(c_addr), .m_nb(c_nb), .m_wide(), .m_ack(a_ack[0]), .m_rdata2(m_rdata2), .m_rd_valid(a_rd_valid[0]), .m_rdata(m_rdata),
             .m_done(a_done[0]), .n_look(n_look), .n_fill(n_fill));
         reg [31:0] u_wd;
         always @(*) begin

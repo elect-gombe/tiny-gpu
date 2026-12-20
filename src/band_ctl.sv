@@ -103,7 +103,7 @@ module band_ctl #(
     reg [5:0] c_nb [3:0];
     reg [31:0] c_wdata [3:0];
     wire [3:0] c_ack, c_wr_next, c_rd_valid, c_done;
-    sd_arb #(.N(4)) arb (.clk(clk), .reset(reset), .c_req(c_req), .c_we(c_we), .c_addr(c_addr), .c_nb(c_nb),
+    sd_arb #(.N(4)) arb (.clk(clk), .reset(reset), .c_req(c_req), .c_we(c_we), .c_wide(4'b0000), .m_wide(), .c_addr(c_addr), .c_nb(c_nb),
         .c_wdata(c_wdata), .c_ack(c_ack), .c_wr_next(c_wr_next), .c_rd_valid(c_rd_valid), .c_done(c_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));

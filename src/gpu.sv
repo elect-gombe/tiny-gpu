@@ -37,7 +37,8 @@ module gpu #(
     parameter BHB = 3,                       // with BAND: log2 band height
     parameter PP = 1,                        // with BAND: two band buffers
     parameter TCTS = 2,                      // with TEXC: log2 texture tile side
-    parameter TCWAYS = 1                     // with TEXC: texture cache ways
+    parameter TCWAYS = 1,                    // with TEXC: texture cache ways
+    parameter TCFW = 1                       // with TEXC: 2 = texture fills take two SDRAM words a cycle
 ) (
     input wire clk,
     input wire reset,
@@ -79,6 +80,7 @@ module gpu #(
     // SDRAM client port of the raster unit (TEXC = 1), see sdram_ctrl.sv
     output wire gfx_req,
     output wire gfx_we,
+    output wire gfx_wide,                    // read two words a cycle (gfx_rdata, gfx_rdata2)
     output wire [20:0] gfx_addr,
     output wire [5:0] gfx_nb,
     input wire gfx_ack,
@@ -86,6 +88,7 @@ module gpu #(
     output wire [31:0] gfx_wdata,
     input wire gfx_rd_valid,
     input wire [31:0] gfx_rdata,
+    input wire [31:0] gfx_rdata2,
     input wire gfx_done
 );
     // Control
@@ -303,7 +306,7 @@ module gpu #(
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
-                         .PAIR((FP_LANES > 0) && FP32), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
+                         .PAIR((FP_LANES > 0) && FP32), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TCFW(TCFW),
                          .EW(BAND ? 28 : 26)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
@@ -315,7 +318,7 @@ module gpu #(
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
                     .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_pop(r_tq_pop),
                     .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d),
-                    .m_req(gfx_req), .m_we(gfx_we), .m_addr(gfx_addr), .m_nb(gfx_nb), .m_ack(gfx_ack),
+                    .m_req(gfx_req), .m_we(gfx_we), .m_wide(gfx_wide), .m_rdata2(gfx_rdata2), .m_addr(gfx_addr), .m_nb(gfx_nb), .m_ack(gfx_ack),
                     .m_wr_next(gfx_wr_next), .m_wdata(gfx_wdata), .m_rd_valid(gfx_rd_valid),
                     .m_rdata(gfx_rdata), .m_done(gfx_done), .reg_ready(reg_ready),
                     .emit_pre(r_emit_pre), .emit_pre_w(r_emit_pre_w),
@@ -351,6 +354,7 @@ module gpu #(
                     assign reg_ready = 1'b1;
                     assign gfx_req = 1'b0;
                     assign gfx_we = 1'b0;
+                    assign gfx_wide = 1'b0;
                     assign gfx_addr = 21'd0;
                     assign gfx_nb = 6'd1;
                     assign gfx_wdata = 32'd0;

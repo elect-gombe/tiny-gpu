@@ -11,7 +11,7 @@ module tb;
     wire [31:0] dq_o; wire dq_oe; wire [31:0] dq;
     assign dq = dq_oe ? dq_o : 32'hzzzzzzzz;
     sdram_ctrl #(.INIT_CYC(20)) ctrl (.clk(clk), .reset(reset), .req(req), .we(we), .addr(addr), .nb(nb),
-        .ack(ack), .wr_next(wr_next), .wdata(wdata), .rd_valid(rd_valid), .rdata(rdata), .done(done), .ready(ready),
+        .ack(ack), .wr_next(wr_next), .wdata(wdata), .rd_valid(rd_valid), .rdata(rdata), .done(done), .ready(ready), .go_burst(1'b1), .wr_take(),
         .sd_cke(cke), .sd_cs_n(cs_n), .sd_ras_n(ras_n), .sd_cas_n(cas_n), .sd_we_n(we_n),
         .sd_addr(sa), .sd_ba(sba), .sd_dqm(dqm), .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(dq));
     sdram_model #(.MEMW(14)) sd (.clk(~clk), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),

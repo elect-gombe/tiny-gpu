@@ -1,4 +1,4 @@
-`timescale 1ns/1ns
+`timescale 1ns/1ps
 // tiny-gpu with the raster unit: loads prog.hex (fragment shader) into program memory,
 // replays cmds.txt (host register writes and waits), then reads the colour buffer
 // back into fb.hex. Command lines: "<addr> <data>" hex register write,
@@ -8,10 +8,12 @@ module tb;
     parameter integer NPIX = 128 * 96;
     parameter integer WR1 = 1;          // 1: one register write a cycle, 0: one every 2 cycles
     parameter integer TEXC = 0;         // 1: SDRAM (controller + model) on the gfx port
+    parameter integer SD2X = 0;         // 1: the SDRAM at twice the GPU clock
     parameter integer BAND = 0;         // 1: the frame is in SDRAM: read it from there at the end
     parameter integer FBW = 128;
     parameter integer FBB = 0;          // BAND: SDRAM word address of the frame (256 words a line)
     reg clk = 0, reset = 1;
+    reg clk2 = 1;                       // SD2X: its rising edges fall on clk's
     wire done;
     wire p_valid; wire [7:0] p_addr; reg [31:0] p_data;
     wire [3:0] d_rvalid; wire [31:0] d_raddr; wire [3:0] d_wvalid; wire [31:0] d_waddr; wire [63:0] d_wdata;
@@ -29,23 +31,34 @@ module tb;
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
         .fb_clk(clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata), .reg_ready(reg_ready),
-        .gfx_req(g_req), .gfx_we(g_we), .gfx_addr(g_addr), .gfx_nb(g_nb), .gfx_ack(g_ack),
+        .gfx_req(g_req), .gfx_we(g_we), .gfx_wide(g_wide), .gfx_rdata2(g_rdata2), .gfx_addr(g_addr), .gfx_nb(g_nb), .gfx_ack(g_ack),
         .gfx_wr_next(g_wr_next), .gfx_wdata(g_wdata), .gfx_rd_valid(g_rv), .gfx_rdata(g_rdata), .gfx_done(g_done));
     wire reg_ready;
     wire g_req, g_we; wire [20:0] g_addr; wire [5:0] g_nb; wire [31:0] g_wdata;
-    wire g_ack, g_wr_next, g_rv, g_done; wire [31:0] g_rdata;
+    wire g_ack, g_wr_next, g_rv, g_done; wire [31:0] g_rdata, g_rdata2; wire g_wide;
     integer sd_busy = 0;
     generate if (TEXC || BAND) begin : sd
         wire cke, cs_n, ras_n, cas_n, we_n; wire [10:0] sa; wire [1:0] sba; wire [3:0] dqm;
         wire [31:0] dq_o; wire dq_oe; wire [31:0] dq;
         assign dq = dq_oe ? dq_o : 32'hzzzzzzzz;
-        sdram_ctrl #(.INIT_CYC(20)) ctrl (.clk(clk), .reset(reset), .req(g_req), .we(g_we), .addr(g_addr), .nb(g_nb),
-            .ack(g_ack), .wr_next(g_wr_next), .wdata(g_wdata), .rd_valid(g_rv), .rdata(g_rdata), .done(g_done), .ready(),
-            .sd_cke(cke), .sd_cs_n(cs_n), .sd_ras_n(ras_n), .sd_cas_n(cas_n), .sd_we_n(we_n),
-            .sd_addr(sa), .sd_ba(sba), .sd_dqm(dqm), .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(dq));
-        sdram_model #(.MEMW(21), .TCK(10), .TAC(2.0)) mem (.clk(~clk), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
-            .addr(sa), .ba(sba), .dqm(dqm), .dq(dq));
-        always @(posedge clk) if (ctrl.st != 4'd5) sd_busy = sd_busy + 1;
+        wire [3:0] cst;
+        if (SD2X) begin : x2
+            sdram_2x #(.INIT_CYC(40)) ctrl (.clk(clk), .clk2(clk2), .reset(reset), .req(g_req), .we(g_we), .wide(g_wide), .addr(g_addr), .nb(g_nb),
+                .ack(g_ack), .wr_next(g_wr_next), .wdata(g_wdata), .rd_valid(g_rv), .rdata(g_rdata), .rdata2(g_rdata2), .done(g_done), .ready(),
+                .sd_cke(cke), .sd_cs_n(cs_n), .sd_ras_n(ras_n), .sd_cas_n(cas_n), .sd_we_n(we_n),
+                .sd_addr(sa), .sd_ba(sba), .sd_dqm(dqm), .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(dq));
+            assign cst = ctrl.ctrl.st;
+        end else begin : x1
+            sdram_ctrl #(.INIT_CYC(20)) ctrl (.clk(clk), .reset(reset), .req(g_req), .we(g_we), .addr(g_addr), .nb(g_nb),
+                .ack(g_ack), .wr_next(g_wr_next), .wdata(g_wdata), .rd_valid(g_rv), .rdata(g_rdata), .done(g_done), .ready(), .go_burst(1'b1), .wr_take(),
+                .sd_cke(cke), .sd_cs_n(cs_n), .sd_ras_n(ras_n), .sd_cas_n(cas_n), .sd_we_n(we_n),
+                .sd_addr(sa), .sd_ba(sba), .sd_dqm(dqm), .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(dq));
+            assign cst = ctrl.st;
+            assign g_rdata2 = 32'd0;
+        end
+        sdram_model #(.MEMW(21), .TCK(SD2X ? 8.332 : 10.0), .TAC(SD2X ? 5.4 : 2.0)) mem (.clk(SD2X ? clk2 : ~clk),
+            .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n), .addr(sa), .ba(sba), .dqm(dqm), .dq(dq));
+        always @(posedge clk) if (cst != 4'd5) sd_busy = sd_busy + 1;
         // per kind of traffic (by address): requests, words, controller cycles from ACTIVE to idle
         // 0 frame write-out, 1 records, 2 bins, 3 active lists, 4 texture fills, 5 texture upload
         integer k_req [0:5]; integer k_wd [0:5]; integer k_cyc [0:5];
@@ -56,7 +69,7 @@ module tb;
                 cat = (g_addr >= 21'h180000) ? (g_we ? 5 : 4) : (g_addr >= 21'h0E0000) ? 3 : (g_addr >= 21'h0C0000) ? 2 : (g_addr >= 21'h040000) ? 1 : 0;
                 k_req[cat] = k_req[cat] + 1; k_wd[cat] = k_wd[cat] + g_nb * 8;
             end
-            if (ctrl.st != 4'd5 && ctrl.st != 4'd6 && ctrl.st != 4'd0 && ctrl.st > 4'd4) k_cyc[cat] = k_cyc[cat] + 1;
+            if (cst > 4'd6) k_cyc[cat] = k_cyc[cat] + 1;
         end
         task report;
             for (kk = 0; kk < 6; kk = kk + 1)
@@ -64,10 +77,16 @@ module tb;
                          k_cyc[kk] ? k_wd[kk] * 1.0 / k_cyc[kk] : 0.0);
         endtask
     end else begin : nosd
-        assign g_ack = 1'b0; assign g_wr_next = 1'b0; assign g_rv = 1'b0; assign g_done = 1'b0; assign g_rdata = 32'd0;
+        assign g_ack = 1'b0; assign g_wr_next = 1'b0; assign g_rv = 1'b0; assign g_done = 1'b0; assign g_rdata = 32'd0; assign g_rdata2 = 32'd0;
     end endgenerate
     reg [31:0] pmem [0:255];
-    always #5 clk = ~clk;
+    // SD2X: GPU at 60 MHz, SDRAM at 120 MHz (sdram_2x.sv), rising edges lined up
+    generate if (SD2X) begin : c2
+        always #8.332 clk = ~clk;
+        always #4.166 clk2 = ~clk2;
+    end else begin : c1
+        always #5 clk = ~clk;
+    end endgenerate
     always @* p_data = pmem[p_addr];
     integer f, r, i, cycles, quads, emits, issued, texs;
     reg [8*8-1:0] tok; reg [31:0] a, d;

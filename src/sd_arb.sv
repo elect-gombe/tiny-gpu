@@ -13,6 +13,7 @@ module sd_arb #(
     input wire reset,
     input wire [N-1:0] c_req,
     input wire [N-1:0] c_we,
+    input wire [N-1:0] c_wide,           // read two words a cycle (sdram_2x.sv)
     input wire [20:0] c_addr [N-1:0],
     input wire [5:0] c_nb [N-1:0],
     input wire [31:0] c_wdata [N-1:0],
@@ -23,6 +24,7 @@ module sd_arb #(
 
     output reg m_req,
     output reg m_we,
+    output reg m_wide,
     output reg [20:0] m_addr,
     output reg [5:0] m_nb,
     output reg [31:0] m_wdata,
@@ -43,6 +45,7 @@ module sd_arb #(
     always @(*) begin
         m_req = reqing;
         m_we = c_we[own];
+        m_wide = c_wide[own];
         m_addr = c_addr[own];
         m_nb = c_nb[own];
         m_wdata = c_wdata[own];

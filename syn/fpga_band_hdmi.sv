@@ -25,7 +25,8 @@ module fpga_band_hdmi #(
     parameter BHB = 3,
     parameter PP = 1,
     parameter TCTS = 3,
-    parameter TCWAYS = 1
+    parameter TCWAYS = 1,
+    parameter SD2X = 1              // 1: GPU 60 MHz, SDRAM 120 MHz from a second PLL (27 * 40 / 9)
 ) (
     input wire clk,               // 27 MHz
     input wire btn_reset,         // S1, high when pressed
@@ -54,6 +55,21 @@ module fpga_band_hdmi #(
     );
     CLKDIV #(.DIV_MODE("5"), .GSREN("false")) div (
         .HCLKIN(clk_ser), .RESETN(lock), .CALIB(1'b1), .CLKOUT(clk_pix));
+    // SD2X: SDRAM 120 MHz (CLKOUT) and GPU 60 MHz (CLKOUTD / 2), rising edges lined up;
+    // PFD 3 MHz, VCO 960 MHz
+    wire clk_sd, lock2, clk_g60;
+    rPLL #(
+        .FCLKIN("27"), .IDIV_SEL(8), .FBDIV_SEL(39), .ODIV_SEL(8),
+        .DYN_IDIV_SEL("false"), .DYN_FBDIV_SEL("false"), .DYN_ODIV_SEL("false"),
+        .DYN_SDIV_SEL(2), .CLKFB_SEL("internal"), .CLKOUT_BYPASS("false"),
+        .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"), .DYN_DA_EN("false"),
+        .CLKOUTD_SRC("CLKOUT"), .CLKOUTD3_SRC("CLKOUT"), .DEVICE("GW2AR-18C")
+    ) pll2 (
+        .CLKIN(clk), .CLKOUT(clk_sd), .LOCK(lock2), .CLKOUTP(), .CLKOUTD(clk_g60), .CLKOUTD3(),
+        .RESET(1'b0), .RESET_P(1'b0), .CLKFB(1'b0), .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
+        .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
+    );
+    wire clk_g = SD2X ? clk_g60 : clk_gpu;
 
     // reset and start: synchronised into each clock domain
     reg [2:0] rs = 3'b111;             // pixel clock
@@ -64,13 +80,14 @@ module fpga_band_hdmi #(
         if (!lock) rs <= 3'b111;
         else rs <= {rs[1:0], btn_reset};
     end
-    always @(posedge clk_gpu or negedge lock) begin
-        if (!lock) rg <= 3'b111;
+    wire locks = lock && (!SD2X || lock2);
+    always @(posedge clk_g or negedge locks) begin
+        if (!locks) rg <= 3'b111;
         else rg <= {rg[1:0], btn_reset};
     end
     wire reset_pix = rs[2];
     wire reset = rg[2];
-    always @(posedge clk_gpu) begin
+    always @(posedge clk_g) begin
         st <= {st[0], btn_start};
         if (reset) boot <= 8'd0;
         else if (boot != 8'hFF) boot <= boot + 8'd1;
@@ -84,12 +101,12 @@ module fpga_band_hdmi #(
     wire [15:0] fb_d;
     wire [31:0] dq_o; wire dq_oe;
     assign IO_sdram_dq = dq_oe ? dq_o : 32'hzzzzzzzz;
-    assign O_sdram_clk = ~clk_gpu;
+    assign O_sdram_clk = SD2X ? clk_sd : ~clk_gpu;     // SD2X: same phase (sdram_ctrl SAMEPH)
     band_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
-        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TEX_WORDS(TEX_WORDS),
+        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TEX_WORDS(TEX_WORDS), .SD2X(SD2X),
         .PROG_HEX(PROG_HEX), .CMD_HEX(CMD_HEX), .TEX_HEX(TEX_HEX)) sys (
-        .clk(clk_gpu), .btn_reset(reset), .btn_start(start), .led_done(done), .led_x(unused_x),
+        .clk(clk_g), .clk2(clk_sd), .btn_reset(reset), .btn_start(start), .led_done(done), .led_x(unused_x),
         .pclk(clk_pix), .preset(reset_pix), .fb_x(fx), .fb_y(fy), .row_start(row_start),
         .frame_start(frame_start), .fb_d(fb_d),
         .sd_cke(O_sdram_cke), .sd_cs_n(O_sdram_cs_n), .sd_ras_n(O_sdram_ras_n), .sd_cas_n(O_sdram_cas_n),
