@@ -279,7 +279,7 @@ module tex_cache #(
             filling <= 1'b0;
             clearing <= 1'b1; clr_i <= '0;
             m_req <= 1'b0;
-            n_look <= 0; n_fill <= 0;
+            n_look <= 0; n_fill <= 0;          // statistics: counted only with TINYGPU_STATS (simulation)
         end else begin
             if (q_valid) begin
                 s_valid[wr_s] <= 1'b1;
@@ -293,7 +293,9 @@ module tex_cache #(
             if (start) begin
                 a_s <= st_s;
                 s_busy[st_s] <= 1'b1;
+`ifdef TINYGPU_STATS
                 n_look <= n_look + 1;
+`endif
             end
             b_s <= a_s;
             hway_r <= hway;
@@ -332,7 +334,9 @@ module tex_cache #(
                 f_tw <= tq[a_ml];
                 f_way <= (WAYS > 1) ? tq[a_ml][TWB-1] : 1'b0;
                 f_tile <= ({4'd0, m_a[15:8] >> TS} << (tw - TS)) | {4'd0, m_a[7:0] >> TS};
+`ifdef TINYGPU_STATS
                 n_fill <= n_fill + 1;
+`endif
             end
             if (ans) s_valid[ans_s] <= 1'b0;
             if (m_ack) m_req <= 1'b0;

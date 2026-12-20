@@ -137,8 +137,18 @@ module alu32f #(
     wire is_fmul_b = (op_b == OP_FMUL);
     wire is_fadd_b = (op_b == OP_FADD) || (op_b == OP_FSUB);
     wire is_cvtf_b = (op_b == OP_FCVT) && (sub_b != 2'd1);
-    wire [2*AW-1:0] tt = {u_sig(yy_b, f32_b), 3'b000, {AW{1'b0}}} >> dc_b;
-    wire [AW-1:0] my_al = zy_b ? '0 : {tt[2*AW-1:AW+1], tt[AW] | (|tt[AW-1:0])};
+    // Alignment: sig >> dc with sticky, as a multiply by 2^(SW-1-dc) (a DSP, not a barrel
+    // shifter): q_al = sig << (SW-1-dc) keeps the bits above SW-1 and the ones shifted out
+    // below. A shift past SW-1 (dc = SW .. AW) multiplies by 1 and shifts the top 3 bits of
+    // the product the rest of the way.
+    wire al_far = dc_b >= 5'(SW);
+    wire [SW-1:0] al_oh = al_far ? SW'(1) : (SW'(1) << (5'(SW - 1) - dc_b));
+    wire [2*SW-1:0] q_al = u_sig(yy_b, f32_b) * al_oh;
+    wire [2:0] al_top = q_al[SW-1:SW-3];
+    wire [2:0] al_far_sh = dc_b - 5'(SW - 1);             // 1 .. 4 (AW = SW + 3)
+    wire [2:0] al_top_r = al_far ? (al_top >> al_far_sh) : al_top;
+    wire al_top_st = al_far && ((al_far_sh >= 3'd3) ? (|al_top) : (al_far_sh == 3'd2) ? (|al_top[1:0]) : al_top[0]);
+    wire [AW-1:0] my_al = zy_b ? '0 : {q_al[2*SW-2:SW], al_top_r, (|q_al[SW-4:0]) | al_top_st};
     wire [AW-1:0] mx_al = zx_b ? '0 : {u_sig(xx_b, f32_b), 3'b000};
 
     // ---- conversions into the adder's second stage
@@ -146,6 +156,12 @@ module alu32f #(
     reg [9:0] c_e;
     reg [AW-1:0] c_n;
     reg [15:0] f2i;
+    // the two conversion shifts as multiplies by a power of two (DSPs)
+    wire [15:0] i2f_a = rs_b[15] ? -rs_b[15:0] : rs_b[15:0];
+    wire [4:0] i2f_lz = lzc16(i2f_a);
+    wire [31:0] i2f_p = i2f_a * (16'd1 << i2f_lz[3:0]);         // lz = 16 only for a = 0
+    wire signed [10:0] f2i_e = $signed({1'b0, u_e(rs_b, f32_b)}) - $signed(11'(BIAS));
+    wire [SW+15:0] f2i_p = u_sig(rs_b, f32_b) * (16'd1 << f2i_e[3:0]);
     always @(*) begin
         reg [15:0] a;
         reg [4:0] lz;
@@ -156,7 +172,7 @@ module alu32f #(
         if (sub_b == 2'd0) begin                       // int16 -> float
             a = rs_b[15] ? -rs_b[15:0] : rs_b[15:0];
             lz = lzc16(a);
-            tmp = {a << lz, 16'd0};
+            tmp = {i2f_p[15:0], 16'd0};                 // a << lz
             c_s = rs_b[15];
             c_zero = (a == 0);
             c_e = 10'(BIAS + 15) - {5'd0, lz};
@@ -171,7 +187,7 @@ module alu32f #(
         end
         // float -> int16, toward zero, saturating, NaN -> 0
         e = $signed({1'b0, u_e(rs_b, f32_b)}) - $signed(11'(BIAS));
-        v = {16'd0, u_sig(rs_b, f32_b)} << ((e > 0) ? e[3:0] : 4'd0);
+        v = f2i_p;                                   // sig << e[3:0] (e = 0 .. 14 used)
         if (u_nan(rs_b, f32_b) || u_zero(rs_b, f32_b) || e < 0) f2i = 16'd0;
         else if (e >= 15) f2i = u_s(rs_b, f32_b) ? 16'h8000 : 16'h7FFF;
         else begin
@@ -271,40 +287,58 @@ module alu32f #(
         end
     endfunction
 
+    // Normalization shift as a multiply (a DSP). A leading zero count lz >= 2 only comes from
+    // a cancelling subtraction with exponent difference <= 1, where sum[1:0] = 0: then
+    // n = {sum[AW-3:2] << (lz - 2), 4'b0}, and the power of two is the leading-one position
+    // of sum, reversed. lz = 0, 1 shift by hand.
+    wire [AW:0] a_sum = q_sub ? ({1'b0, q_mx} - {1'b0, q_my}) : ({1'b0, q_mx} + {1'b0, q_my});
+    reg [AW-4:0] nm_oh;
+    always @(*) begin
+        reg seen;
+        seen = a_sum[AW-1] | a_sum[AW-2];
+        for (int j = 0; j < AW - 3; j = j + 1) begin      // bit AW-3-j of the sum
+            nm_oh[j] = a_sum[AW-3-j] && !seen;
+            seen = seen | a_sum[AW-3-j];
+        end
+    end
+    wire [2*(AW-3)-1:0] nm_p = a_sum[AW-3:2] * nm_oh;
+
+    // one round-and-pack for both the multiplier and the adder
     reg [31:0] fres;
     always @(*) begin
         reg [AW:0] sum;
         reg [AW-1:0] n;
         reg [4:0] lz;
         reg [9:0] e;
-        reg hi;
+        reg hi, s, r_nan, r_inf, r_zero, zs;
         reg [2*SW-1:0] pp;
+        sum = a_sum;
         if (q_fmul) begin
             pp = q_prod[2*SW-1:0];
             hi = pp[2*SW-1];
             if (!hi) pp = pp << 1;
             n = {pp[2*SW-1:2*SW-AW+1], |pp[2*SW-AW:0]};
             e = q_me + {9'd0, hi};
-            if (q_mnan) fres = q_fmt ? 32'h7FC00000 : 32'h00007E00;
-            else if (q_minf) fres = q_fmt ? {q_ms, 31'h7F800000} : {16'd0, q_ms, 15'h7C00};
-            else if (q_mzin || e[9]) fres = q_fmt ? {q_ms, 31'd0} : {16'd0, q_ms, 15'd0};   // e[9]: deep underflow
-            else fres = pack(q_fmt, q_ms, e, n);
+            s = q_ms; r_nan = q_mnan; r_inf = q_minf;
+            r_zero = q_mzin || e[9];                     // e[9]: deep underflow
+            zs = q_ms;
         end else begin
-            sum = q_sub ? ({1'b0, q_mx} - {1'b0, q_my}) : ({1'b0, q_mx} + {1'b0, q_my});
             if (sum[AW]) begin
                 n = {sum[AW:2], sum[1] | sum[0]};
                 e = q_e + 10'd1;
             end else begin
                 lz = lzcA(sum[AW-1:0]);
-                n = sum[AW-1:0] << lz;
+                n = sum[AW-1] ? sum[AW-1:0] : sum[AW-2] ? {sum[AW-2:0], 1'b0} : {nm_p[AW-5:0], 4'b0};   // sum[AW-1:0] << lz
                 e = q_e - {5'd0, lz};
             end
-            if (q_nan) fres = q_fmt ? 32'h7FC00000 : 32'h00007E00;
-            else if (q_inf) fres = q_fmt ? {q_s, 31'h7F800000} : {16'd0, q_s, 15'h7C00};
-            else if (sum == 0) fres = q_fmt ? {q_zs, 31'd0} : {16'd0, q_zs, 15'd0};
-            else if (e[9]) fres = q_fmt ? {q_s, 31'd0} : {16'd0, q_s, 15'd0};
-            else fres = pack(q_fmt, q_s, e, n);
+            s = q_s; r_nan = q_nan; r_inf = q_inf;
+            r_zero = (sum == 0) || e[9];
+            zs = (sum == 0) ? q_zs : q_s;
         end
+        if (r_nan) fres = q_fmt ? 32'h7FC00000 : 32'h00007E00;
+        else if (r_inf) fres = q_fmt ? {s, 31'h7F800000} : {16'd0, s, 15'h7C00};
+        else if (r_zero) fres = q_fmt ? {zs, 31'd0} : {16'd0, zs, 15'd0};
+        else fres = pack(q_fmt, s, e, n);
     end
 
     always @(posedge clk) begin

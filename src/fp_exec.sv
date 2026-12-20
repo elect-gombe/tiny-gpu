@@ -66,8 +66,9 @@ module fp_exec #(
     endgenerate
 
     // ---- operand buffer for passes 1..P-1
-    reg [31:0] buf_rs [T-1:0];
-    reg [31:0] buf_rt [T-1:0];
+    // lanes 0..NFP-1 enter at start, so only the threads of passes 1..P-1 are kept
+    reg [31:0] buf_rs [T-1:NFP];
+    reg [31:0] buf_rt [T-1:NFP];
     reg [3:0] cur_op; reg cur_fmt; reg [1:0] cur_sub;
     reg [$clog2(P+1)-1:0] pass;      // pass being fed this cycle (0 = idle or start)
     always @(posedge clk) begin
@@ -76,7 +77,7 @@ module fp_exec #(
         else if (pass != 0) pass <= (pass == P - 1) ? 0 : pass + 1;
         if (start) begin
             cur_op <= op; cur_fmt <= fmt; cur_sub <= sub;
-            for (int l = 0; l < T; l = l + 1) begin buf_rs[l] <= rs[l]; buf_rt[l] <= rt[l]; end
+            for (int l = NFP; l < T; l = l + 1) begin buf_rs[l] <= rs[l]; buf_rt[l] <= rt[l]; end
         end
     end
     assign busy = IREG ? (start || (pass != 0 && pass != P - 1)) : (pass != 0);   // a start_p now would collide
@@ -90,8 +91,11 @@ module fp_exec #(
     genvar g;
     generate
         for (g = 0; g < NFP; g = g + 1) begin : lane
-            wire [31:0] a = start ? rs[g] : buf_rs[pass * NFP + g];
-            wire [31:0] b = start ? rt[g] : buf_rt[pass * NFP + g];
+            // pass 0 only comes with start: outside a start the buffered pass (>= 1) is fed
+            // (with pass = 0 nobody uses the lane's result, so its input does not matter)
+            wire [$clog2(P+1)-1:0] bp = (P > 2) ? ((pass == 0) ? 1 : pass) : 1;
+            wire [31:0] a = start ? rs[g] : buf_rs[bp * NFP + g];
+            wire [31:0] b = start ? rt[g] : buf_rt[bp * NFP + g];
             wire [31:0] a_out;
             alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0)) u (
                 .clk(clk), .en(1'b1), .op(f_op), .fmt(f_fmt), .sub(f_sub),

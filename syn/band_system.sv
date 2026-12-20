@@ -67,7 +67,8 @@ module band_system #(
     reg [31:0] tx_q;
 
     // command player
-    (* ram_style = "logic" *) reg [39:0] cmd [0:CMD_WORDS-1];
+    // BSRAM (sync read into cw): 2 blocks instead of ~220 LUTs of ROM logic
+    reg [39:0] cmd [0:CMD_WORDS-1];
     initial $readmemh(CMD_HEX, cmd);
     reg [8:0] pc;
     reg [39:0] cw;

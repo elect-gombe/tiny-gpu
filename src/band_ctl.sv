@@ -186,12 +186,12 @@ module band_ctl #(
     reg [4:0] fk;                              // record word (fetch)
     reg [2:0] wk;                              // word 1..7 (corrected fields to write back)
 
-    // fields captured from the current record
+    // fields captured from the current record. The start values (words 2..7: E0..E2, Z U V
+    // at the box start) and their y steps (words 12..14, 19..21) go into two 6-word shift
+    // registers in the order R_WR writes them back, so one multiply-add serves all six words.
     reg [CB-1:0] t_by0, t_by1;
-    reg signed [EW-1:0] t_e0 [0:2];
-    reg signed [EW-1:0] t_edy [0:2];
-    reg [31:0] t_a0 [0:2];
-    reg [31:0] t_ady [0:2];
+    reg [31:0] t_base [0:5];
+    reg [31:0] t_step [0:5];
 
     wire [CB:0] band_last = {1'b0, band_y0} + (1 << BHB) - 1;
     wire rec_hit = ({1'b0, t_by0} <= band_last) && ({1'b0, t_by1} >= band_y0);
@@ -199,31 +199,24 @@ module band_ctl #(
     wire [CB-1:0] new_by0 = (band_y0 > t_by0) ? band_y0 : t_by0;
     wire [CB-1:0] new_by1 = ({1'b0, t_by1} > band_last) ? band_last[CB-1:0] : t_by1;
 
-    wire signed [EW-1:0] new_e0 [0:2];
-    wire [31:0] new_a0 [0:2];
-    genvar gi;
-    generate
-        for (gi = 0; gi < 3; gi = gi + 1) begin : adj
-            // the low EW bits of the edge and the low 32 bits of an attribute are what the
-            // scanner uses; low bits of a product are unaffected by the product's high bits
-            assign new_e0[gi] = t_e0[gi] + t_edy[gi] * $signed({1'b0, shift});
-            assign new_a0[gi] = t_a0[gi] + t_ady[gi] * shift;
+    // corrected words 1..7 which are written back over the streamed record. Words 2..7: the
+    // head of the shift registers plus step * shift; the low EW bits of an edge and the 32
+    // bits of an attribute are what the scanner uses, and the low bits of a product and a sum
+    // do not depend on the operands' high bits (the shadow edge registers keep only EW bits).
+    wire [31:0] adj_v = t_base[0] + t_step[0] * {{(32-CB){1'b0}}, shift};
+    wire [31:0] adj_w = (wk == 3'd1) ? {{(16-CB){1'b0}}, new_by1, {(16-CB){1'b0}}, new_by0} : adj_v;
+    wire cap_base = (rs == R_FETCH) && c_rd_valid[1] && (fk >= 5'd2) && (fk <= 5'd7);
+    wire cap_step = (rs == R_FETCH) && c_rd_valid[1] && ((fk >= 5'd12 && fk <= 5'd14) || (fk >= 5'd19 && fk <= 5'd21));
+    wire wr_shift = (rs == R_WR) && (wk != 3'd1);
+    always @(posedge clk) begin
+        if (cap_base || wr_shift) begin
+            for (int k = 0; k < 5; k = k + 1) t_base[k] <= t_base[k + 1];
+            t_base[5] <= m_rdata;
         end
-    endgenerate
-
-    // corrected words 1..7 which are written back over the streamed record
-    reg [31:0] adj_w;
-    always @(*) begin
-        case (wk)
-            3'd1: adj_w = {{(16-CB){1'b0}}, new_by1, {(16-CB){1'b0}}, new_by0};
-            3'd2: adj_w = {{(32-EW){new_e0[0][EW-1]}}, new_e0[0]};
-            3'd3: adj_w = {{(32-EW){new_e0[1][EW-1]}}, new_e0[1]};
-            3'd4: adj_w = {{(32-EW){new_e0[2][EW-1]}}, new_e0[2]};
-            3'd5: adj_w = new_a0[0];
-            3'd6: adj_w = new_a0[1];
-            3'd7: adj_w = new_a0[2];
-            default: adj_w = 32'd0;
-        endcase
+        if (cap_step || wr_shift) begin
+            for (int k = 0; k < 5; k = k + 1) t_step[k] <= t_step[k + 1];
+            t_step[5] <= m_rdata;
+        end
     end
 
     assign render_busy = (rs != R_IDLE) || go_render;
@@ -236,7 +229,7 @@ module band_ctl #(
             bs <= B_IDLE; rs <= R_IDLE; next_id <= 16'd0; go_render <= 1'b0;
             c3_req <= 1'b0; c2_req <= 1'b0; fl_req <= 1'b0; fl_busy <= 1'b0; fl_clr <= 1'b0;
             band_set <= 1'b0; band <= 0; band_y0 <= 0;
-            n_tri_bands <= 0; n_carry <= 0;
+            n_tri_bands <= 0; n_carry <= 0;    // statistics: counted only with TINYGPU_STATS (simulation)
             rk <= 5'd0; fk <= 5'd0; wk <= 3'd0; cur_tri <= 16'd0;
         end else begin
             // ---------------- submit phase: one record per cmd_bin ----------------
@@ -281,22 +274,7 @@ module band_ctl #(
                 if (wreg(fk) != 5'd0) begin
                     hw_we <= 1'b1; hw_addr <= wreg(fk); hw_data <= m_rdata;
                 end
-                case (fk)
-                    5'd1: begin t_by0 <= m_rdata[CB-1:0]; t_by1 <= m_rdata[16+CB-1:16]; end
-                    5'd2: t_e0[0] <= m_rdata[EW-1:0];
-                    5'd3: t_e0[1] <= m_rdata[EW-1:0];
-                    5'd4: t_e0[2] <= m_rdata[EW-1:0];
-                    5'd5: t_a0[0] <= m_rdata;
-                    5'd6: t_a0[1] <= m_rdata;
-                    5'd7: t_a0[2] <= m_rdata;
-                    5'd12: t_edy[0] <= m_rdata[EW-1:0];
-                    5'd13: t_edy[1] <= m_rdata[EW-1:0];
-                    5'd14: t_edy[2] <= m_rdata[EW-1:0];
-                    5'd19: t_ady[0] <= m_rdata;
-                    5'd20: t_ady[1] <= m_rdata;
-                    5'd21: t_ady[2] <= m_rdata;
-                    default: ;
-                endcase
+                if (fk == 5'd1) begin t_by0 <= m_rdata[CB-1:0]; t_by1 <= m_rdata[16+CB-1:16]; end
             end
             if (rs == R_FETCH && c_done[1]) rs <= R_CHK;
 
@@ -338,7 +316,9 @@ module band_ctl #(
                     if (wk == 3'd7) begin
                         tri_go <= 1'b1;
                         cur_id <= cur_tri;
+`ifdef TINYGPU_STATS
                         n_tri_bands <= n_tri_bands + 1;
+`endif
                         cur_tri <= cur_tri + 16'd1;
                         rs <= R_BAND;
                     end else wk <= wk + 3'd1;

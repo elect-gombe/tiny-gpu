@@ -3,6 +3,16 @@
 Goal: LUT4 <= 70% (<= 14515 of 20736) after packing, keeping WARPS=3, T=4 threads and,
 if at all possible, FP_LANES=2.
 
+## Done criteria
+
+1. WARPS=3, T=4, FP_LANES=2 band board build: PnR `LUT4` <= 14515 / 20736 (70%),
+   placement legal, routed, clk_gpu >= 63 MHz, bitstream packed.
+2. The changes are in src/ (and syn/) on branch lut-reduce, committed.
+3. src/ passes the band sims bit-exact: scene/tex, floor/persp, scene/fog_ops (and fog).
+4. This file records what was changed, the measured numbers, and how to reproduce them.
+
+Next (not part of the 70% goal): SPI slave + host bus replacing the demo ROMs.
+
 ## Starting point (branch lut-reduce, 2026-12-21)
 
 Place & route results (nextpnr-himbaechel, `Device utilisation` LUT4 line):
@@ -31,6 +41,21 @@ they are not used. Constraint (user, 2026-12-21): keep a minimal general-purpose
 integer add/sub/mul, AND, OR, SHL, SHR, compares/branches, all FP ops and FRCP.
 Cheaper implementations are fine (e.g. one frcp shared by the two lanes); only
 specialised ops (e.g. CSCALE) may become optional behind a parameter.
+
+Direction (user, 2026-12-21, later): commands will come from an external host (the end
+goal is driving a larger MMD model; skinning/physics on the host, e.g. ESP32-S3 or PC).
+Demo-only logic goes: command ROM + player, texture ROM + copy at start, fixed shader ROM.
+In their place a link-agnostic host bus: register writes, status polling, SDRAM word
+read/write, writable program memory. Shader memory access (LDR/STR) stays. Fewer warps or
+FP lanes only as a last resort. Host link: SPI, ESP32-S3 master / FPGA slave (mode 0,
+SCLK oversampled in clk_gpu, no extra clock domain).
+
+Policy (user, 2026-12-21): hardware is tight, so whatever can be done by software
+(shader programs or host commands) should be, instead of fixed-function logic. Warps and
+FP lanes are wanted but may go in the worst case. If possible the GPU should process
+vertices too: a compute kernel (vertex transform / skinning via LDR/STR on SDRAM) started
+from the host bus, followed by the triangle commands. Candidates for later: fixed-function
+triangle/attribute setup in raster/band_ctl that a kernel could do instead.
 
 DSPs are almost unused, so the main lever is moving LUT/ALU arithmetic onto them
 (free at w3 fp1: MULT18X18 35/48, MULT9X9 92/96, ALU54D, MULTALU18X18,
@@ -69,4 +94,77 @@ bitstream syn/build/tiny_gpu_flat_w3_fp1.fs.
 
 ## Experiments
 
-(filled in below as they are measured)
+Caution: the flat yosys LUTSUM is chaotic by +-300..500 for small unrelated edits
+(deterministic for a given input). Single small deltas are not reliable; compare
+combinations, judge final candidates by the packed LUT4 count after PnR, and use a
+hierarchical synthesis (read_slang --keep-hierarchy, synth_gowin -noflatten) to see
+per-module effects.
+
+Core side (agent C, copies in syn/build/expC/):
+
+| tag  | change | flat LUTSUM | check |
+|------|--------|-------------|-------|
+| e1   | fp_exec operand buffer only holds lanes NFP..T-1; lane input 2:1 instead of 3:1 | 10192 (-174) | |
+| e2   | e1 + alu32f align / f2i / i2f / normalise shifts as multiplies by 2^k on MULT18X18 (+5 per lane), one shared round+pack | 9611 (-755) | SAT-proven equal to the original alu32f (syn/build/expC/eq/run_alu.sh); persp, fog_ops, tex, check_exec 4000 2 all 0 mismatches |
+
+e2 detail: the normalise relies on "leading-zero count >= 2 only when sum[1:0] = 0", so it
+is a 17x17 multiply by the reversed leading-one position. Timing risk low-medium (stage-2
+path is now leading-one -> DSP -> mux -> pack).
+
+Core-side candidates not yet applied (numbers from a standalone core synthesis,
+syn/build/expC/core_unit.sh, because flat numbers are too noisy):
+
+| change | standalone delta | status |
+|--------|------------------|--------|
+| inc1: frcp 128x10 table in block ROM (TABREG, one more stage, fp_exec drops r_late so latency is unchanged) | -232 LUT, +2 SPX9 | SAT-proven equal; persp, tex, check_exec pass |
+| inc1: CMP as {rs!=rt, rs==rt, 0} (the old rs-rt vs 0 was a 32-bit unsigned compare: same values) | -74 LUT, -60 ALU | needs fog_ops sim |
+| CSCALE behind a parameter (specialised op) | about -194 LUT, -4 MULT18X18, -4 MULT9X9 | not implemented |
+| icache valid bits in the tag BSRAM (needs a clear sweep after reset) | up to -383 LUT | not done: changes cycles after reset |
+| write-back data mux (5 sources x 3 warps) | up to -741 LUT | needed while 5 sources can hit different warps in one cycle |
+
+diff: syn/build/expC/changes_inc1.diff, tree syn/build/expC/inc1_src/.
+
+Raster side (agent B, copies in syn/build/expB/):
+
+| tag  | change | flat LUTSUM | check |
+|------|--------|-------------|-------|
+| E1   | statistics counters (n_tri_bands, n_look, n_fill) only with `TINYGPU_STATS` | 10089 (-277) | identical fb + cycles |
+| E2   | E1 + band_ctl band-start correction via two 6-word shift registers, one multiply-add | 9863 (-503) | tex, persp identical fb + cycles |
+| E3   | E1-E2 + command ROM (band_system) in BSRAM instead of LUTs (+2 BSRAM) | 9644 (-722) | attribute only (band_system is not in the sim); check hold warnings in PnR |
+
+E1-E3 (keep_src) pass tex and persp with identical frames and cycle counts (tex 120967,
+persp 187138). Not applied: E4+E6 (11 ALU54D adders in raster/band_ctl behind a new gpu
+parameter RASTER_DSP, ALU -410) and E5 (sd_arb WD_OR): the sims rely on a hand-written
+ALU54D model (syn/build/expB/sim_models/gowin_dsp_model.v) that is unchecked on hardware;
+diff syn/build/expB/changes_incr_E4E5E6.diff.
+
+## Combined: combo1 = C e1+e2 + B E1-E3 (now in src/ and syn/band_system.sv)
+
+flat yosys LUTSUM 9387 (LUT1 816, LUT2 1273, LUT3 2793, LUT4 4505), ALU 2657,
+PnR LUT4 14491 / 20736 (69.9%) — syn/build/lutexp_combo1/pnr.log.
+
+Result (WARPS=3, FP_LANES=2, seed 1) — **meets the goal**:
+
+| resource   | before (pnr_flat_w3) | combo1            |
+|------------|----------------------|-------------------|
+| LUT4       | 15810 (76%)          | 14491 (69.9%)     |
+| ALU        |                      | 3064 (19%)        |
+| DFF        |                      | 7523 (48%)        |
+| BSRAM      | 26                   | 28                |
+| MULT18X18  | 13 (w3 fp1)          | 26                |
+| clk_gpu    |                      | 81.24 MHz after routing (PASS at 63; 59.33 before routing) |
+| clk_pix    |                      | 97.84 MHz         |
+
+No hold warnings (the BSRAM command ROM of E3 was a known risk). Bitstream packed:
+syn/build/lutexp_combo1/tiny_gpu.fs (not yet tried on the board).
+
+src/ after integration passes the band sims with the same cycle counts as before:
+tex 120967, persp 187138, fog_ops 620698, all mismatches=0 (syn/build/int/).
+
+Margin is small (24 LUT4 under 70%). Ready-made extra savings, in order of safety:
+C inc1 (frcp table in block ROM, CMP rewrite; needs a fog_ops sim), CSCALE parameter,
+B E4-E6 (ALU54D adders; needs a check of the ALU54D model on hardware).
+
+Reproduce:
+
+    SRCDIR=$PWD/src syn/exp_synth.sh now && syn/exp_pnr.sh now      # or BAND=1 WARPS=3 syn/run_hdmi.sh
