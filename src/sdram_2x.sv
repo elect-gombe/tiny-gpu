@@ -57,8 +57,9 @@ module sdram_2x #(
     wire c_ack, c_wr_next, c_rv, c_done, c_take, c_rburst;
     wire [31:0] c_rdata;
     reg go;
-    reg [31:0] wf [0:31];
-    reg [4:0] wf_rp, wf_wp;
+    localparam FD = 16;                // FIFO depth (LUT RAM)
+    reg [31:0] wf [0:FD-1];
+    reg [3:0] wf_rp, wf_wp;
     reg [5:0] wf_n;                    // words in the write FIFO
     sdram_ctrl #(.INIT_CYC(INIT_CYC), .REF_CYC(REF_CYC), .T_RP(T_RP), .T_RCD(T_RCD), .T_RFC(T_RFC),
                  .T_WR(T_WR), .CL(CL), .SAMEPH(SAMEPH)) ctrl (
@@ -70,8 +71,8 @@ module sdram_2x #(
         .sd_dq_in(sd_dq_in));
 
     // read FIFO
-    reg [31:0] rf [0:31];
-    reg [4:0] rf_rp, rf_wp;
+    reg [31:0] rf [0:FD-1];
+    reg [3:0] rf_rp, rf_wp;
     reg [5:0] rf_n;                    // words in it
     reg [5:0] rf_used;                 // words in it plus words of started bursts still to come
     always @(posedge clk2) if (c_rv) rf[rf_wp] <= c_rdata;
@@ -88,14 +89,14 @@ module sdram_2x #(
     reg r_wide;
     wire rd_valid_next = busy && !r_we && (rf_n >= (r_wide ? 6'd2 : 6'd1));
     wire [5:0] npop = (ph && rd_valid_next) ? (r_wide ? 6'd2 : 6'd1) : 6'd0;
-    wire wr_ask = busy && r_we && acked && (left != 0) && (wf_n + {5'd0, wsh[0]} + {5'd0, wsh[1]} < 6'd31);
+    wire wr_ask = busy && r_we && acked && (left != 0) && (wf_n + {5'd0, wsh[0]} + {5'd0, wsh[1]} < 6'(FD - 1));
     wire wr_cap = ph && wsh[1];        // the client's word for an earlier wr_next is on wdata now
     always @(posedge clk2) if (wr_cap) wf[wf_wp] <= wdata;
 
     always @(*) begin
         // burst pacing
         if (r_we) go = (wf_n >= 6'd8);
-        else go = (rf_used <= 6'd24);
+        else go = (rf_used <= 6'(FD - 8));
     end
 
     always @(posedge clk2) begin
@@ -127,7 +128,7 @@ module sdram_2x #(
                 rd_valid <= rd_valid_next;
                 if (rd_valid_next) begin
                     rdata <= rf[rf_rp]; rdata2 <= rf[rf_rp + 1'b1];
-                    rf_rp <= rf_rp + (r_wide ? 5'd2 : 5'd1);
+                    rf_rp <= rf_rp + (r_wide ? 4'd2 : 4'd1);
                 end
                 wr_next <= wr_ask;
                 wsh <= {wsh[0], wr_ask};
