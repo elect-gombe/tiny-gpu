@@ -33,7 +33,13 @@ Synthesis only (yosys `stat`, LUT1+LUT2+LUT3+LUT4), WARPS=3, measured with `syn/
 | RCP=0 (no frcp)          | 816  | 1107 | 2791 | 5199 | 9913  | -453  |
 | LOGIC=0 (no AND/OR/shift)| 594  | 1189 | 3120 | 5019 | 9922  | -444  |
 
-Rule of thumb from FP_LANES 2 -> 1: one yosys LUT is about 1.3 packed LUT4 slots
+**Exact formula (found by agent B): packed LUT4 in nextpnr = yosys LUTSUM + ALU + 8 x RAM16SDP4.**
+Check: w3 fp1 8814 + 2930 + 2040 = 13784; combo3 9260 + 2972 + 2040 = 14272. So ALU
+(carry) cells cost a LUT4 slot each, and the 255 distributed-RAM cells (register files,
+RAM16SDP4) cost 2040 slots, about 10% of the device. PnR is only needed for timing,
+hold and legality. Placement failed at 73% and 75%, so ~70% is also the practical limit.
+
+Older rule of thumb from FP_LANES 2 -> 1: one yosys LUT is about 1.3 packed LUT4 slots
 (-1552 yosys -> -2026 packed). So 76% -> 70% needs about -1300 packed, about -1000 yosys.
 
 RCP=0 and LOGIC=0 drop features (FRCP is used for perspective-correct texturing), so
@@ -181,6 +187,52 @@ PnR seed 1: **LUT4 14272 / 20736 (68.8%)**, ALU 2972, BSRAM 28, MULT18X18 26,
 clk_gpu 80.63 MHz, clk_pix 114.18 MHz, no hold violations, nextpnr exit 0, bitstream
 syn/build/lutexp_combo3/tiny_gpu.fs. flat yosys LUTSUM 9260. src/ equals combo2/src
 (sims above).
+
+## SPI host bus (agent B, syn/build/expB/host/, not merged)
+
+Removes the command ROM + player, the texture ROM + boot copy and btn_start.
+`spi_host.sv`: SPI slave, mode 0, oversampled in clk_gpu, SCLK <= clk/8 (~7.8 MHz).
+The host is a third sd_arb client with 8-word BSRAM write/read buffers; program memory is
+a host-written 256x32 BSRAM; gpu reset/start/done and the device control register go
+through it. Pins in tangnano20k_hdmi_spi.cst: 25 SCLK, 26 MOSI, 27 MISO, 28 CS_n
+(**check against the board schematic**).
+
+Frame: CS_n low = one frame; byte 0 command, bytes 1-3 a 24-bit argument A (big endian),
+32-bit data words (big endian) from byte 4.
+
+| cmd | name   | meaning |
+|-----|--------|---------|
+| 01  | REG    | A[4:0] register; each word written once reg_ready (old op 0) |
+| 02  | STATUS | MISO bytes 1..: {2'b0, done, mem_busy, reg_pend, reg_ready, busy, scan_busy} (old op 1 / op 2 waits) |
+| 03  | MEMWR  | A = SDRAM word address (multiple of 8), exactly 8 words, one burst write |
+| 04  | MEMRD  | A = address; one 8-word burst read into the read buffer |
+| 05  | RDBUF  | MISO bytes 4-35 = the 8 buffered words |
+| 06  | PROG   | A[7:0] first word; following words to consecutive addresses |
+| 07  | CTRL   | A[0]=0: bit0 gpu reset (hold), bit1 compute start (level); A[0]=1: word[7:0] -> device control |
+
+Test: host/run_host_sim.sh (tb_host.v replays the scene over SPI at clk/8: 117 register
+writes, 256 texture bursts, the shader via PROG): SDRAM frame bit-exact, MEMRD/RDBUF
+read-back matches.
+
+Cost (flat, on B's tree without the core changes), P = LUTSUM + ALU:
+old player 12022, host bus with compute tied off 12099 (same within noise, 3 BSRAM
+fewer), host bus + compute path 12712 (+610: the dispatcher / compute path, pruned today
+because start = 0). PnR of host + compute on B's tree: 15164 (73%) placement failed;
+without the ALU54D adders 15590 (75%) also failed.
+
+Estimate on the current src/ (14272): host bus without compute ~14350 (69%); with
+compute ~14960 (72%), over the limit.
+
+## Next candidates (to make room for the compute path / vertex processing)
+
+1. Register files from distributed RAM to BSRAM: RAM16SDP4 x 255 = 2040 slots; BSRAM
+   28/46 used (18 free). 3 warps x 32 registers is only 96 entries deep, so the cost is
+   width and read ports (rs + rt pair reads), and BSRAM reads are synchronous (pipeline
+   change). Biggest single lever.
+2. B E4-E6: 11 ALU54D adders for raster attributes and band_ctl (-426 packed, measured in
+   PnR); needs the ALU54D behaviour checked on the board.
+3. CSCALE behind a parameter: about -194 LUT, -8 DSP (fog shader only).
+4. icache valid bits into the tag BSRAM: up to -383 LUT (changes cycles after reset).
 
 Reproduce:
 
