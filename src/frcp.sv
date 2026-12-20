@@ -11,11 +11,13 @@
 //   sim/fpu/frcp_model.py.
 // > 1/0 = inf, 1/inf = 0, NaN in -> quiet NaN; subnormal inputs count as 0, results that
 //   would be subnormal are flushed to 0.
-module frcp (
+module frcp #(
+    parameter TABREG = 0           // 1: the table is a block ROM read in an extra first stage
+) (                                //    (y three cycles after x instead of two, no table LUTs)
     input  wire clk,
     input  wire fmt,               // 0 FP16, 1 FP32-18
     input  wire [31:0] x,
-    output reg  [31:0] y           // two cycles after x
+    output reg  [31:0] y           // two cycles after x (TABREG = 1: three)
 );
     function automatic [9:0] rcp_tab(input [6:0] i);
         case (i)
@@ -151,15 +153,159 @@ module frcp (
         endcase
     endfunction
 
-    // ---- stage 1
-    wire s = fmt ? x[31] : x[15];
-    wire [7:0] e = fmt ? x[30:23] : {3'b0, x[14:10]};
-    wire [16:0] fr = fmt ? x[22:6] : {x[9:0], 7'b0};
+    // ---- stage 1 (TABREG = 1: stage 0 unpacks and reads the table, stage 1 multiplies)
+    wire s0 = fmt ? x[31] : x[15];
+    wire [7:0] e0 = fmt ? x[30:23] : {3'b0, x[14:10]};
+    wire [16:0] fr0 = fmt ? x[22:6] : {x[9:0], 7'b0};
+    wire f_zero0 = fmt ? (x[22:6] == 17'd0) : (x[9:0] == 10'd0);
+    reg fmt_t, s, f_zero; reg [7:0] e; reg [16:0] fr; reg [9:0] r0;
+    generate
+        if (TABREG) begin : treg
+            (* rom_style = "block" *) reg [9:0] tab [0:127];
+            initial begin
+            tab[0] = 10'd1020;
+            tab[1] = 10'd1012;
+            tab[2] = 10'd1004;
+            tab[3] = 10'd997;
+            tab[4] = 10'd989;
+            tab[5] = 10'd982;
+            tab[6] = 10'd975;
+            tab[7] = 10'd967;
+            tab[8] = 10'd960;
+            tab[9] = 10'd953;
+            tab[10] = 10'd946;
+            tab[11] = 10'd940;
+            tab[12] = 10'd933;
+            tab[13] = 10'd926;
+            tab[14] = 10'd920;
+            tab[15] = 10'd913;
+            tab[16] = 10'd907;
+            tab[17] = 10'd901;
+            tab[18] = 10'd895;
+            tab[19] = 10'd889;
+            tab[20] = 10'd883;
+            tab[21] = 10'd877;
+            tab[22] = 10'd871;
+            tab[23] = 10'd865;
+            tab[24] = 10'd859;
+            tab[25] = 10'd854;
+            tab[26] = 10'd848;
+            tab[27] = 10'd843;
+            tab[28] = 10'd838;
+            tab[29] = 10'd832;
+            tab[30] = 10'd827;
+            tab[31] = 10'd822;
+            tab[32] = 10'd817;
+            tab[33] = 10'd812;
+            tab[34] = 10'd807;
+            tab[35] = 10'd802;
+            tab[36] = 10'd797;
+            tab[37] = 10'd792;
+            tab[38] = 10'd787;
+            tab[39] = 10'd783;
+            tab[40] = 10'd778;
+            tab[41] = 10'd773;
+            tab[42] = 10'd769;
+            tab[43] = 10'd764;
+            tab[44] = 10'd760;
+            tab[45] = 10'd755;
+            tab[46] = 10'd751;
+            tab[47] = 10'd747;
+            tab[48] = 10'd743;
+            tab[49] = 10'd738;
+            tab[50] = 10'd734;
+            tab[51] = 10'd730;
+            tab[52] = 10'd726;
+            tab[53] = 10'd722;
+            tab[54] = 10'd718;
+            tab[55] = 10'd714;
+            tab[56] = 10'd710;
+            tab[57] = 10'd707;
+            tab[58] = 10'd703;
+            tab[59] = 10'd699;
+            tab[60] = 10'd695;
+            tab[61] = 10'd692;
+            tab[62] = 10'd688;
+            tab[63] = 10'd684;
+            tab[64] = 10'd681;
+            tab[65] = 10'd677;
+            tab[66] = 10'd674;
+            tab[67] = 10'd670;
+            tab[68] = 10'd667;
+            tab[69] = 10'd664;
+            tab[70] = 10'd660;
+            tab[71] = 10'd657;
+            tab[72] = 10'd654;
+            tab[73] = 10'd650;
+            tab[74] = 10'd647;
+            tab[75] = 10'd644;
+            tab[76] = 10'd641;
+            tab[77] = 10'd638;
+            tab[78] = 10'd635;
+            tab[79] = 10'd632;
+            tab[80] = 10'd629;
+            tab[81] = 10'd626;
+            tab[82] = 10'd623;
+            tab[83] = 10'd620;
+            tab[84] = 10'd617;
+            tab[85] = 10'd614;
+            tab[86] = 10'd611;
+            tab[87] = 10'd608;
+            tab[88] = 10'd605;
+            tab[89] = 10'd603;
+            tab[90] = 10'd600;
+            tab[91] = 10'd597;
+            tab[92] = 10'd594;
+            tab[93] = 10'd592;
+            tab[94] = 10'd589;
+            tab[95] = 10'd586;
+            tab[96] = 10'd584;
+            tab[97] = 10'd581;
+            tab[98] = 10'd579;
+            tab[99] = 10'd576;
+            tab[100] = 10'd574;
+            tab[101] = 10'd571;
+            tab[102] = 10'd569;
+            tab[103] = 10'd566;
+            tab[104] = 10'd564;
+            tab[105] = 10'd561;
+            tab[106] = 10'd559;
+            tab[107] = 10'd557;
+            tab[108] = 10'd554;
+            tab[109] = 10'd552;
+            tab[110] = 10'd550;
+            tab[111] = 10'd547;
+            tab[112] = 10'd545;
+            tab[113] = 10'd543;
+            tab[114] = 10'd541;
+            tab[115] = 10'd538;
+            tab[116] = 10'd536;
+            tab[117] = 10'd534;
+            tab[118] = 10'd532;
+            tab[119] = 10'd530;
+            tab[120] = 10'd527;
+            tab[121] = 10'd525;
+            tab[122] = 10'd523;
+            tab[123] = 10'd521;
+            tab[124] = 10'd519;
+            tab[125] = 10'd517;
+            tab[126] = 10'd515;
+            tab[127] = 10'd513;
+            end
+            always @(posedge clk) begin
+                fmt_t <= fmt; s <= s0; e <= e0; fr <= fr0; f_zero <= f_zero0;
+                r0 <= tab[fr0[16:10]];
+            end
+        end else begin : tcomb
+            always @(*) begin
+                fmt_t = fmt; s = s0; e = e0; fr = fr0; f_zero = f_zero0;
+                r0 = rcp_tab(fr0[16:10]);
+            end
+        end
+    endgenerate
     wire e_zero = (e == 8'd0);
-    wire e_max = fmt ? (e == 8'hFF) : (e == 8'd31);
-    wire f_zero = fmt ? (x[22:6] == 17'd0) : (x[9:0] == 10'd0);
+    wire e_max = fmt_t ? (e == 8'hFF) : (e == 8'd31);
     wire [17:0] m = {1'b1, fr};
-    wire [9:0] r0 = rcp_tab(fr[16:10]);
     wire [27:0] p = m * r0;                                  // 2^-27
 
     reg q_fmt, q_s, q_nan, q_inf, q_zero;
@@ -167,7 +313,7 @@ module frcp (
     reg [9:0] q_r0;
     reg [27:0] q_p;
     always @(posedge clk) begin
-        q_fmt <= fmt; q_s <= s; q_e <= e; q_r0 <= r0; q_p <= p;
+        q_fmt <= fmt_t; q_s <= s; q_e <= e; q_r0 <= r0; q_p <= p;
         q_nan <= e_max && !f_zero;
         q_inf <= e_max && f_zero;                             // 1 / inf = 0
         q_zero <= e_zero;                                     // 1 / 0 = inf

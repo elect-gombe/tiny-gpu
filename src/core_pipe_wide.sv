@@ -387,7 +387,9 @@ module core_pipe_wide #(
     always @(*) begin
         for (int l = 0; l < T; l = l + 1) begin
             case (s2_op)
-                OP_CMP:   alu[l] = {{(D-3){1'b0}}, (s2_rs[l] - s2_rt[l] > 0), (s2_rs[l] - s2_rt[l] == 0), (s2_rs[l] - s2_rt[l] < 0)};
+                // (s2_rs - s2_rt > 0), (== 0), (< 0) evaluated as 32-bit unsigned (the 0 is an
+                // int): > 0 is "not equal" and < 0 never holds
+                OP_CMP:   alu[l] = {{(D-3){1'b0}}, (s2_rs[l] != s2_rt[l]), (s2_rs[l] == s2_rt[l]), 1'b0};
                 OP_ADD:   alu[l] = s2_rs[l] + s2_rt[l];
                 OP_SUB:   alu[l] = s2_rs[l] - s2_rt[l];
                 OP_MUL:   alu[l] = prod[l][D-1:0];

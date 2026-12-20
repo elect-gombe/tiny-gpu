@@ -165,6 +165,23 @@ Margin is small (24 LUT4 under 70%). Ready-made extra savings, in order of safet
 C inc1 (frcp table in block ROM, CMP rewrite; needs a fog_ops sim), CSCALE parameter,
 B E4-E6 (ALU54D adders; needs a check of the ALU54D model on hardware).
 
+### combo2 = combo1 + C inc1 (core_pipe_wide CMP, fp_exec, frcp table in block ROM)
+
+Sims on syn/build/combo2/src: fog_ops 620698, persp 187138, tex 120967, fog 219034 cycles,
+all mismatches=0 (unchanged cycles). PnR seed 1: LUT4 13919 (67.1%), ALU 2966, BSRAM 30,
+clk_gpu 74.76 MHz — but **hold violations** (-0.12 ns) on the command ROM BSRAM
+(sys.cmd, from E3). combo1 had none, so it is placement dependent; the command ROM
+goes away with the SPI host bus. Seed 2: same (11 hold violations, all from the command
+player's pc into the BSRAM address pins), nextpnr exits 1 for both seeds. So E3 is
+reverted.
+
+### combo3 = combo2 without E3 (command ROM back in LUTs) — current src/ and syn/
+
+PnR seed 1: **LUT4 14272 / 20736 (68.8%)**, ALU 2972, BSRAM 28, MULT18X18 26,
+clk_gpu 80.63 MHz, clk_pix 114.18 MHz, no hold violations, nextpnr exit 0, bitstream
+syn/build/lutexp_combo3/tiny_gpu.fs. flat yosys LUTSUM 9260. src/ equals combo2/src
+(sims above).
+
 Reproduce:
 
     SRCDIR=$PWD/src syn/exp_synth.sh now && syn/exp_pnr.sh now      # or BAND=1 WARPS=3 syn/run_hdmi.sh

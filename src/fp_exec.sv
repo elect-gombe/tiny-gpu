@@ -102,15 +102,14 @@ module fp_exec #(
                 .rs(a), .rt(b), .out(a_out), .nzp(f_nzp[g]));
             if (RCP) begin : rcp
                 wire [31:0] r_out;
-                // frcp takes 2 cycles; with FPIPE = 2 its result waits one more
+                // frcp takes 2 cycles; with FPIPE = 2 it reads its table from a block ROM in
+                // an extra first stage (3 cycles, like the lane)
                 reg [FPIPE:0] is_rcp;
-                reg [31:0] r_late;
                 always @(posedge clk) begin
                     is_rcp <= {is_rcp[FPIPE-1:0], (f_op == 4'hE) && (f_sub == 2'd3)};
-                    r_late <= r_out;
                 end
-                frcp u_rcp (.clk(clk), .fmt(f_fmt && (HAS32 != 0)), .x(a), .y(r_out));
-                assign f_out[g] = is_rcp[FPIPE] ? ((FPIPE >= 2) ? r_late : r_out) : a_out;
+                frcp #(.TABREG(FPIPE >= 2)) u_rcp (.clk(clk), .fmt(f_fmt && (HAS32 != 0)), .x(a), .y(r_out));
+                assign f_out[g] = is_rcp[FPIPE] ? r_out : a_out;
             end else begin : norcp
                 assign f_out[g] = a_out;
             end
