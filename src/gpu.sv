@@ -38,7 +38,9 @@ module gpu #(
     parameter PP = 1,                        // with BAND: two band buffers
     parameter TCTS = 2,                      // with TEXC: log2 texture tile side
     parameter TCWAYS = 1,                    // with TEXC: texture cache ways
-    parameter TCFW = 1                       // with TEXC: 2 = texture fills take two SDRAM words a cycle
+    parameter TCFW = 1,                      // with TEXC: 2 = texture fills take two SDRAM words a cycle
+    parameter ATTR = 1                       // with RASTER: 1 the scanner interpolates z / u / v; 0 the shader
+                                             // computes them (x, y and a constant memory, LDC)
 ) (
     input wire clk,
     input wire reset,
@@ -303,11 +305,12 @@ module gpu #(
             wire [WBI-1:0] r_emit_w;
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
+            wire [6:0] r_c_raddr; wire [31:0] r_c_q;
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .TCFW(TCFW),
-                         .EW(BAND ? 28 : 26)) raster_instance (
+                         .EW(BAND ? 28 : 26), .ATTR(ATTR)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
@@ -324,8 +327,10 @@ module gpu #(
                     .emit_pre(r_emit_pre), .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
-                    .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata));
+                    .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata),
+                    .c_raddr(r_c_raddr), .c_q(r_c_q));
             end else begin : norast
+                assign r_c_q = 32'd0;
                 assign r_mode = 1'b0;
                 assign r_reset = {W{1'b1}};
                 assign r_start = {W{1'b0}};
@@ -467,7 +472,8 @@ module gpu #(
                     .emit_w(r_emit_w),
                     .emit_color(r_emit_color),
                     .emit_z(r_emit_z),
-                    .emit_ok(r_emit_ok)
+                    .emit_ok(r_emit_ok),
+                    .c_raddr(r_c_raddr), .c_q(r_c_q)
                 );
             end else if (PIPELINE) begin : pipe
                 core_pipe #(

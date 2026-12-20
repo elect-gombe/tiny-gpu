@@ -47,7 +47,9 @@ module raster #(
     parameter PP = 1,              // with BAND: two band buffers (draw one while the other is written out)
     parameter TCTS = 2,            // with TEXC: log2 texture tile side (2: 4 x 4, 3: 8 x 8)
     parameter TCWAYS = 1,          // with TEXC: cache ways
-    parameter TCFW = 1             // with TEXC: fill words a cycle (2: SDRAM through sdram_2x.sv)
+    parameter TCFW = 1,            // with TEXC: fill words a cycle (2: SDRAM through sdram_2x.sv)
+    parameter ATTR = 1             // 1: z / u / v interpolated here and preloaded; 0: the shader computes
+                                   // them: preload R1 the triangle's constant base (LDC), R2 x, R3 y
 ) (
     input wire clk,
     input wire reset,
@@ -114,7 +116,14 @@ module raster #(
     // colour buffer read-back, on its own clock (the video clock on the board)
     input wire fb_clk,
     input wire [$clog2(FB_W*FB_H)-1:0] fb_raddr,
-    output wire [15:0] fb_rdata
+    output wire [15:0] fb_rdata,
+
+    // constant memory (ATTR = 0): 8 slots of 16 32-bit words, one slot per triangle in flight.
+    // The host (or band_ctl) writes the next triangle's words to CDATA (12) in order; CMD draw
+    // closes the slot. The core reads with LDC (address a cycle before the data).
+    // Preload with ATTR = 0: R1 the slot's word base, R2 x, R3 y.
+    input wire [6:0] c_raddr,
+    output reg [31:0] c_q
 );
     localparam WB = (WARPS > 1) ? $clog2(WARPS) : 1;
     localparam CB = BAND ? 10 : 8;     // coordinate bits
@@ -206,6 +215,33 @@ module raster #(
             endcase
         end
     end
+
+    wire tri_go;                       // BAND: band_ctl loaded a triangle
+    // ---- constant memory (ATTR = 0)
+    reg [2:0] pslot;                   // slot the next triangle's constants go to
+    reg [3:0] ck;                      // its next word
+    reg [2:0] pend_slot, s_slot, b_slot;
+    wire cd_we = !ATTR && rw_we && rw_addr == 5'd12;
+    wire draw_cmd = (!BAND && reg_we && reg_addr == 5'd1 && reg_wdata[0]) || (BAND && tri_go);
+    wire bin_cmd = BAND && reg_we && reg_addr == 5'd1 && reg_wdata[0];
+    always @(posedge clk) begin
+        if (reset) begin
+            pslot <= 3'd0; ck <= 4'd0;
+        end else begin
+            if (cd_we) ck <= ck + 4'd1;
+            if (draw_cmd) begin pend_slot <= pslot; pslot <= pslot + 3'd1; ck <= 4'd0; end
+            if (bin_cmd) ck <= 4'd0;
+        end
+    end
+    generate if (!ATTR) begin : cmemg
+        (* ram_style = "block" *) reg [31:0] cmem [0:127];
+        always @(posedge clk) begin
+            if (cd_we) cmem[{pslot, ck}] <= rw_wdata;
+            c_q <= cmem[c_raddr];
+        end
+    end else begin : nocmem
+        always @(posedge clk) c_q <= 32'd0;
+    end endgenerate
 
     wire tex_we = reg_we && reg_addr == 5'd22;
     wire tc_busy;
@@ -365,7 +401,6 @@ module raster #(
     assign row_end_c = row_end;
     wire scan_last = advance && row_end && last_y;
     wire tri_load = tri_pend && (!scanning || scan_last);
-    wire tri_go;                       // BAND: band_ctl loaded a triangle
     wire [15:0] cur_id;
     wire [CB-1:0] band_y0;
     wire [CB:0] band_last = {1'b0, band_y0} + (1 << BHB) - 1;
@@ -392,6 +427,7 @@ module raster #(
                 s_carry <= BAND && ({1'b0, h_by1} > band_last);
                 by1_full <= h_by1;
                 s_id <= cur_id;
+                s_slot <= pend_slot;
                 qx <= h_bx0; qy <= h_by0;
                 for (int i = 0; i < 3; i = i + 1) begin
                     edx[i] <= h_edx[i]; edy[i] <= h_edy[i];
@@ -440,7 +476,7 @@ module raster #(
 `ifdef MEAS_NO_ATTR
                     cq_w[cq_wp][5 + i] <= '0;
 `else
-                    cq_w[cq_wp][5 + i] <= ar[i] + (ady[i] << 1);
+                    cq_w[cq_wp][5 + i] <= ATTR ? ar[i] + (ady[i] << 1) : 32'd0;
 `endif
                 end
             end
@@ -474,7 +510,8 @@ module raster #(
     reg [XB-1:0] wt_x [WARPS-1:0];     // per warp: quad origin and coverage, for the ROP
     reg [YB-1:0] wt_y [WARPS-1:0];
     reg [T-1:0] wt_mask [WARPS-1:0];
-    wire [2:0] pl_last = PAIR ? ((npre <= 3'd1) ? 3'd0 : (npre <= 3'd3) ? 3'd1 : 3'd2) : npre - 3'd1;
+    wire [2:0] pl_last = !ATTR ? (PAIR ? 3'd1 : 3'd2) :
+                         PAIR ? ((npre <= 3'd1) ? 3'd0 : (npre <= 3'd3) ? 3'd1 : 3'd2) : npre - 3'd1;
     wire pl_end = pl_busy && (pl_k == pl_last);
 
     reg free_any;
@@ -494,11 +531,20 @@ module raster #(
     always @(*) begin
         preload_we = {WARPS{1'b0}};
         if (pl_busy) preload_we[pl_w] = 1'b1;
-        preload_wide = PAIR && (pl_k != 3'd0);
-        preload_ra = PAIR ? ((pl_k == 3'd0) ? 5'd1 : (pl_k == 3'd1) ? 5'd2 : 5'd4) : {2'b00, pl_k} + 5'd1;
+        preload_wide = PAIR && (ATTR ? (pl_k != 3'd0) : (pl_k == 3'd1));
+        preload_ra = (!ATTR && PAIR) ? ((pl_k == 3'd0) ? 5'd1 : 5'd2) :
+                     PAIR ? ((pl_k == 3'd0) ? 5'd1 : (pl_k == 3'd1) ? 5'd2 : 5'd4) : {2'b00, pl_k} + 5'd1;
         for (int l = 0; l < T; l = l + 1) begin
             preload_d_hi[l] = (pl_k == 3'd1) ? b_v[l] : b_y + (l >> 1);
-            if (PAIR) begin
+            if (!ATTR) begin
+                // R1 constant base (slot * 16 words), R2 x, R3 y ({R3, R2} as a pair)
+                preload_d_hi[l] = b_y + (l >> 1);
+                case (pl_k)
+                    3'd0: preload_d[l] = D'({b_slot, 4'b0000});
+                    3'd1: preload_d[l] = b_x + (l & 1);
+                    default: preload_d[l] = b_y + (l >> 1);
+                endcase
+            end else if (PAIR) begin
                 case (pl_k)
                     3'd0: preload_d[l] = b_z[l];
                     3'd1: preload_d[l] = b_u[l];
@@ -518,7 +564,7 @@ module raster #(
 
     always @(posedge clk) begin
         if (accept) begin
-            b_x <= qx; b_y <= qy; b_mask <= covq;
+            b_x <= qx; b_y <= qy; b_mask <= covq; b_slot <= s_slot;
             for (int l = 0; l < T; l = l + 1) begin
 `ifdef MEAS_NO_ATTR
                 b_z[l] <= '0; b_u[l] <= '0; b_v[l] <= '0;      // measurement only: no z / u / v
@@ -700,14 +746,16 @@ module raster #(
             endcase
         endfunction
         reg [31:0] rec [0:31];
-        always @(posedge clk) if (rw_we) rec[recw(rw_addr)] <= rw_wdata;
+        // ATTR = 0: CDATA words go to record words 16..31
+        wire [4:0] rec_wa = (!ATTR && rw_addr == 5'd12) ? 5'd16 + {1'b0, ck} : recw(rw_addr);
+        always @(posedge clk) if (rw_we) rec[rec_wa] <= rw_wdata;
         wire [4:0] h_k; wire [2:0] cf_k;
         wire [31:0] h_rword = rec[h_k];
         wire [31:0] cf_rword = cq_w[cq_rp][cf_k];
         wire cmd = reg_we && reg_addr == 5'd1;
         (* keep *) wire [31:0] n_tri_bands, n_carry;
         wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
-        band_ctl #(.CB(CB), .BHB(BHB), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .EW(EW)) ctl (
+        band_ctl #(.CB(CB), .BHB(BHB), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .EW(EW), .ATTR(ATTR)) ctl (
             .clk(clk), .reset(reset), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
             .bin_busy(bin_busy), .render_busy(render_busy),

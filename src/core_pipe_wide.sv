@@ -122,7 +122,12 @@ module core_pipe_wide #(
     output reg [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_w,
     output reg [DATA_MEM_DATA_BITS-1:0] emit_color [THREADS_PER_BLOCK-1:0],
     output reg [DATA_MEM_DATA_BITS-1:0] emit_z [THREADS_PER_BLOCK-1:0],
-    input wire emit_ok                                     // the ROP takes EMITs (not clearing)
+    input wire emit_ok,                                    // the ROP takes EMITs (not clearing)
+    // constant memory of the raster unit (RASTER = 1): LDC rd, rs, #k reads 16-bit word k
+    // after the 32-bit word address in lane 0's rs, the same value to every lane; LDC.32
+    // reads a pair {rd + 1, rd}. Address in READ, data in EXEC.
+    output wire [6:0] c_raddr,
+    input wire [31:0] c_q
 );
     localparam T = THREADS_PER_BLOCK;
     localparam NL = WARPS * T;
@@ -141,7 +146,7 @@ module core_pipe_wide #(
         is_fp = HAS_FP && (ins[31:28] >= OP_FADD) && (ins[31:28] <= OP_FCVT);
     endfunction
     localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6,
-               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8;
+               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8, SUB_LDC = 4'd9;
     // the warp is finished once this issues: RET, or EMIT with ins[12] set (EMIT.R)
     function automatic is_last(input [IW-1:0] ins);
         is_last = (ins[31:28] == OP_RET) || (RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT) && ins[12]);
@@ -151,6 +156,9 @@ module core_pipe_wide #(
     endfunction
     function automatic is_emit(input [IW-1:0] ins);
         is_emit = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT);
+    endfunction
+    function automatic is_ldc(input [IW-1:0] ins);
+        is_ldc = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_LDC);
     endfunction
     function automatic is_logic(input [IW-1:0] ins);
         is_logic = LOGIC && (ins[31:28] == OP_NOP) && (ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_MULHU);
@@ -226,6 +234,8 @@ module core_pipe_wide #(
     reg [D-1:0] s2_rt_hi [T-1:0];
     reg s3_valid; reg [WB-1:0] s3_w; reg [4:0] s3_rd; reg s3_we; reg s3_nzp_we; reg s3_ret;
     reg [D-1:0] s3_val [T-1:0];
+    reg s3_wide;                       // LDC.32: also write s3_val_hi to rd + 1
+    reg [D-1:0] s3_val_hi;
     reg [7:0] s3_next_pc;
 
     // Memory-op state per warp (LSU side)
@@ -383,6 +393,8 @@ module core_pipe_wide #(
             prod[l] = s2_rs[l] * mb[l];
         end
     end
+    // LDC: constant word address from lane 0's rs (register file read in READ)
+    assign c_raddr = RASTER ? (rf_rs[s1_w * T][6:0] + {3'b000, s1_ins[17:14]}) : 7'd0;
     reg [D-1:0] alu [T-1:0];
     always @(*) begin
         for (int l = 0; l < T; l = l + 1) begin
@@ -404,6 +416,7 @@ module core_pipe_wide #(
 `ifndef MEAS_NO_MULHU
                               SUB_MULHU: alu[l] = LOGIC ? prod[l][2*D-1:D] : {D{1'b0}};
 `endif
+                              SUB_LDC: alu[l] = (s2_ins[13] && !s2_ins[12]) ? c_q[31:16] : c_q[15:0];
                               default: alu[l] = {D{1'b0}};
                           endcase
                 default:  alu[l] = {D{1'b0}};
@@ -456,7 +469,9 @@ module core_pipe_wide #(
             s3_w <= s2_w;
             s3_rd <= s2_ins[27:23];
             s3_we <= (s2_op == OP_ADD) || (s2_op == OP_SUB) || (s2_op == OP_MUL) ||
-                     (s2_op == OP_DIV) || (s2_op == OP_CONST) || is_logic(s2_ins);
+                     (s2_op == OP_DIV) || (s2_op == OP_CONST) || is_logic(s2_ins) || is_ldc(s2_ins);
+            s3_wide <= HAS_FP && FP32 && is_ldc(s2_ins) && s2_ins[12];
+            s3_val_hi <= c_q[31:16];
             s3_nzp_we <= (s2_op == OP_CMP);
             s3_ret <= (s2_op == OP_RET);
             s3_next_pc <= s2_taken ? s2_ins[7:0] : s2_pc + 8'd1;
@@ -718,8 +733,10 @@ module core_pipe_wide #(
                 wire [D-1:0] wd = pl_hit ? preload_d[gl] : tx_hit ? tex_res[gl] : fp_hit ? fp_res[gl][D-1:0] : (ld_hit ? lsu_out[L] : s3_val[gl]);
                 if (HAS_FP && FP32) begin : pair
                     regfile_pair #(.WIDTH(D), .DEPTH(32)) rf_instance (
-                        .clk(clk), .we(we), .wide(pl_hit ? preload_wide : (fp_hit && fp_done_wide)), .wa(wa), .wd(wd),
-                        .wd_hi(pl_hit ? preload_d_hi[gl] : fp_res[gl][31:16]),
+                        .clk(clk), .we(we),
+                        .wide(pl_hit ? preload_wide : tx_hit ? 1'b0 : fp_hit ? fp_done_wide : (!ld_hit && wb_hit && s3_wide)),
+                        .wa(wa), .wd(wd),
+                        .wd_hi(pl_hit ? preload_d_hi[gl] : fp_hit ? fp_res[gl][31:16] : s3_val_hi),
                         .ra1(s1_ins[22:18]), .rd1(rf_rs[L]), .rd1_hi(rf_rs_hi[L]),
                         .ra2(s1_ins[17:13]), .rd2(rf_rt[L]), .rd2_hi(rf_rt_hi[L])
                     );

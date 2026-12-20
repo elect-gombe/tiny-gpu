@@ -31,7 +31,9 @@ module band_ctl #(
     parameter FB_W = 320,
     parameter FB_H = 240,
     parameter PP = 1,
-    parameter EW = 28
+    parameter EW = 28,
+    parameter ATTR = 1              // 0: no attribute words; record words 16..31 are the triangle's
+                                    // constants (CDATA, register 12), 4 bursts a record
 ) (
     input wire clk,
     input wire reset,
@@ -194,6 +196,16 @@ module band_ctl #(
 
     // record word -> shadow register (address 0: none)
     function automatic [4:0] wreg(input [4:0] k);
+        if (!ATTR) begin
+            case (k)
+                5'd1: wreg = 5'd25;
+                5'd2: wreg = 5'd3;  5'd3: wreg = 5'd4;  5'd4: wreg = 5'd5;
+                5'd8: wreg = 5'd2;
+                5'd9: wreg = 5'd6;  5'd10: wreg = 5'd7; 5'd11: wreg = 5'd8;
+                5'd12: wreg = 5'd9; 5'd13: wreg = 5'd10; 5'd14: wreg = 5'd11;
+                default: wreg = (k >= 5'd16) ? 5'd12 : 5'd0;
+            endcase
+        end else
         case (k)
             5'd1: wreg = 5'd25;
             5'd2: wreg = 5'd3;  5'd3: wreg = 5'd4;  5'd4: wreg = 5'd5;
@@ -228,7 +240,7 @@ module band_ctl #(
         // 3: bin phase: record (B_REC) or chunk (B_CWR)
         c_we[3] = 1'b1;
         c_addr[3] = (bs == B_REC) ? (r_base + {next_id, 5'd0}) : (b_base + {bb, 11'd0} + {bcnt[12:4], 3'b000});
-        c_nb[3] = (bs == B_REC) ? 6'd3 : 6'd1;
+        c_nb[3] = (bs == B_REC) ? (ATTR ? 6'd3 : 6'd4) : 6'd1;
         c_wdata[3] = c3_wd;
     end
     always @(posedge clk)
@@ -372,7 +384,7 @@ module band_ctl #(
                     copying <= 1'b0;
                     // then words 8..23 of its record
                     ft <= F_REC; fk <= 5'd0; f_fromA <= 1'b1;
-                    c2_req <= 1'b1; c2_addr <= r_base + {f_id, 5'd8}; c2_nb <= 6'd2;
+                    c2_req <= 1'b1; c2_addr <= r_base + {f_id, 5'd8}; c2_nb <= ATTR ? 6'd2 : 6'd3;
                 end
             end
 
@@ -409,7 +421,7 @@ module band_ctl #(
                                 f_id <= n_id;
                                 stg_p <= stg_p + 4'd1; stg_n <= stg_n - 5'd1; nI <= nI + 13'd1;
                                 ft <= F_REC; fk <= 5'd0; f_fromA <= 1'b0;
-                                c2_req <= 1'b1; c2_addr <= r_base + {n_id, 5'd0}; c2_nb <= 6'd3;
+                                c2_req <= 1'b1; c2_addr <= r_base + {n_id, 5'd0}; c2_nb <= ATTR ? 6'd3 : 6'd4;
                             end
                         end else if (!ahd_v && a_more) begin
                             ft <= F_AENT; fk <= 5'd0;

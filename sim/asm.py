@@ -4,7 +4,9 @@ Encoding: op[31:28] rd[27:23] rs[22:18] rt[17:13]; CONST imm16[15:0];
 BRnzp nzp[27:25] (n=bit 27, z=bit 26, p=bit 25) target[7:0].
 R29 = %blockIdx, R30 = %blockDim, R31 = %threadIdx.
 Opcode 0 group (sub-op ins[11:8]): TEX rd, rs, rt (1), EMIT rs, rt (2),
-AND / OR / SHL / SHR rd, rs, rt (3..6), CSCALE rd, rs, rt (7), MULHU rd, rs, rt (8);
+AND / OR / SHL / SHR rd, rs, rt (3..6), CSCALE rd, rs, rt (7), MULHU rd, rs, rt (8),
+LDC rd, rs, #k (9): 16-bit word k (0..31) of the constant block at 32-bit word rs (lane 0),
+LDC.32 rd, rs, #k: the pair {rd + 1, rd} from words k + 1, k (k even);
 FP: FADD / FSUB / FMUL rd, rs, rt, FCMP rs, rt, FCVT rd, rs, kind (0 int16 -> float,
 1 float -> int16, 2 -> the other format), FRCP rd, rs; add .32 for FP32-18 (register pairs).
 EMITR rs, rt = EMIT that also ends the warp.
@@ -14,7 +16,7 @@ import re, sys
 
 OPS = {"NOP": 0, "BR": 1, "CMP": 2, "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6,
        "LDR": 7, "STR": 8, "CONST": 9, "RET": 15}
-GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8}
+GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8, "LDC": 9}
 FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FRCP": 0xE}
 SPECIAL = {"%blockidx": 29, "%blockdim": 30, "%threadidx": 31}
 
@@ -72,7 +74,10 @@ def assemble(src, want_labels=False):
         elif m == "CONST":
             word = (OPS[m] << 28) | (reg(args[0]) << 23) | (int(args[1].lstrip("#"), 0) & 0xFFFF)
         elif m in GROUP0:
-            if m in ("EMIT", "EMITR"):
+            if m == "LDC":
+                k = int(args[2].lstrip("#"), 0)
+                word = (reg(args[0]) << 23) | (reg(args[1]) << 18) | ((k & 31) << 13) | (GROUP0[m] << 8) | (f32 << 12)
+            elif m in ("EMIT", "EMITR"):
                 word = (reg(args[0]) << 18) | (reg(args[1]) << 13) | (GROUP0[m] << 8) | ((m == "EMITR") << 12)
             else:
                 word = (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (GROUP0[m] << 8)

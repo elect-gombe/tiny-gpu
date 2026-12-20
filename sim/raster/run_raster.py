@@ -112,6 +112,20 @@ def make_texture():
 # ----------------------------------------------------------------------------------------
 # Triangle setup (host side)
 # ----------------------------------------------------------------------------------------
+GEN = 0      # 1: the shader computes z / u / v (raster ATTR = 0), see setup()
+
+
+def _fpu():
+    sys.path.insert(0, os.path.join(ROOT, 'sim', 'fpu'))
+    import check
+    return check
+
+
+def fp32(v):
+    """Fraction -> FP32-18 bits (round to nearest even, as alu32f)"""
+    return _fpu().encode(Fr(v), 1, 1, 0)
+
+
 def snap(p):
     return int(round(p * SUB))
 
@@ -180,6 +194,24 @@ def setup(tri):
     writes += [(6 + i, m(edges[i][1])) for i in range(3)]
     writes += [(9 + i, m(edges[i][2])) for i in range(3)]
     planes = [zp, up, vp]
+    if GEN:
+        # the shader evaluates A(x, y) = a0 + dx x + dy y at the pixel index (x, y) in FP32-18:
+        # z as z * 65535 - 32768 (int16 after FCVT, the shader adds 0x8000), u, v in 8.8.
+        # Constant words (CDATA, register 12): a0, dx, dy for z, then u, then v.
+        gp = []
+        for (k, scale, off) in ((2, 65535, -32768), (3, 256, 0), (4, 256, 0)):
+            a0_, a1_, a2_ = [Fr(P[i][k]) * scale for i in range(3)]
+            X0, Y0 = Fr(P[0][0], SUB), Fr(P[0][1], SUB)
+            X1, Y1 = Fr(P[1][0], SUB), Fr(P[1][1], SUB)
+            X2, Y2 = Fr(P[2][0], SUB), Fr(P[2][1], SUB)
+            det = (X1 - X0) * (Y2 - Y0) - (X2 - X0) * (Y1 - Y0)
+            dadx = ((a1_ - a0_) * (Y2 - Y0) - (a2_ - a0_) * (Y1 - Y0)) / det
+            dady = ((a2_ - a0_) * (X1 - X0) - (a1_ - a0_) * (X2 - X0)) / det
+            org = a0_ + dadx * (Fr(1, 2) - X0) + dady * (Fr(1, 2) - Y0) + off   # pixel (0, 0) centre
+            gp.append(tuple(fp32(v) for v in (org, dadx, dady)))
+        writes += [(12, w) for pl in gp for w in pl]
+        writes += [(1, 1)]
+        return writes, dict(box=(bx0, bx1, by0, by1), edges=edges, planes=planes, gplanes=gp)
     writes += [(12 + i, planes[i][0]) for i in range(3)]
     writes += [(15 + i, planes[i][1]) for i in range(3)]
     writes += [(18 + i, planes[i][2]) for i in range(3)]
@@ -279,6 +311,19 @@ SHADERS["persp_q_timing"] = """
         SUB R17, R18, R1
         EMITR R6, R17
 """
+
+# General shading (raster ATTR = 0, GEN=1): the launcher preloads R1 the triangle's constant
+# block, R2 x, R3 y (lane's pixel); the shader evaluates z, u, v from the planes there.
+def _gplane(dst, w):
+    """attribute plane at constant words w (a0), w + 1 (dx), w + 2 (dy) -> int16 in dst"""
+    return (f"        LDC.32 R8, R1, #{2 * w + 2}\n        LDC.32 R10, R1, #{2 * w + 4}\n        LDC.32 R12, R1, #{2 * w}\n"
+            "        FMUL.32 R8, R8, R4\n        FMUL.32 R10, R10, R6\n        FADD.32 R8, R8, R10\n        FADD.32 R8, R8, R12\n"
+            f"        FCVT.32 {dst}, R8, 1\n")
+_gxyz = ("        CONST R15, 0x8000\n    main:\n        FCVT.32 R4, R2, 0\n        FCVT.32 R6, R3, 0\n" +
+         _gplane("R14", 0) + "        ADD R14, R14, R15\n" + _gplane("R16", 3) + _gplane("R17", 6))
+SHADERS["gtex"] = _gxyz + "        TEX R18, R16, R17\n        EMITR R18, R14\n"
+SHADERS["gfog"] = ("        CONST R19, 12\n        CONST R20, 32\n" + _gxyz +
+    "        TEX R18, R16, R17\n        SHR R21, R14, R19\n        SUB R21, R20, R21\n        CSCALE R18, R18, R21\n        EMITR R18, R14\n")
 
 # Timing stand-ins for shading in general instructions (attributes from plane equations,
 # no z / u / v from the scanner; NPRE=5 gives the quad's x, y in R4, R5). The coefficients are
@@ -385,9 +430,9 @@ def persp_model(q16, s, t, sh=3):
 
 
 def shade_model(name, texel, z):
-    if name == "tex":
+    if name in ("tex", "gtex"):
         return texel
-    if name in ("fog", "fog_ops"):
+    if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
         r = (((texel >> 11) * f) >> 5) << 11
         g = (((((texel >> 5) & 63) * f) >> 5) << 5) & 0xFFFF
@@ -408,6 +453,27 @@ TEXLW = TEXLH = 6
 BAND = 0
 
 
+_cvt_cache = {}
+
+
+def gen_attrs(gp, px, py):
+    """the gtex / gfog shaders' arithmetic, bit-exact: z (unsigned 16), u, v (8.8)"""
+    C = _fpu()
+    def cvt(i):
+        if i not in _cvt_cache:
+            _cvt_cache[i] = C.ref(0xE, 1, 0, i, 0, 1, 0)[1]
+        return _cvt_cache[i]
+    xf, yf = cvt(px), cvt(py)
+    out = []
+    for (a0, dx, dy) in gp:
+        t1 = C.ref(0xC, 1, 0, dx, xf, 1, 0)[1]
+        t2 = C.ref(0xC, 1, 0, dy, yf, 1, 0)[1]
+        t = C.ref(0xA, 1, 0, t1, t2, 1, 0)[1]
+        t = C.ref(0xA, 1, 0, t, a0, 1, 0)[1]
+        out.append(C.ref(0xE, 1, 1, t, 0, 1, 0)[1] & 0xFFFF)
+    return (out[0] + 0x8000) & 0xFFFF, out[1], out[2]
+
+
 def model(tris, tex, shader, clear=0x0000):
     zb = [0xFFFF] * (W * H)
     cb = [clear] * (W * H)
@@ -419,10 +485,13 @@ def model(tris, tex, shader, clear=0x0000):
                 inside = all(s32(e + a * dx + b * dy, EW) >= 0 for (e, a, b) in t['edges'])
                 if not inside:
                     continue
-                vals = [(o + a * dx + b * dy) & M32 for (o, a, b) in t['planes']]
-                z = vals[0] >> 16
-                u = (vals[1] >> 8) & 0xFFFF
-                v = (vals[2] >> 8) & 0xFFFF
+                if GEN:
+                    z, u, v = gen_attrs(t['gplanes'], px, py)
+                else:
+                    vals = [(o + a * dx + b * dy) & M32 for (o, a, b) in t['planes']]
+                    z = vals[0] >> 16
+                    u = (vals[1] >> 8) & 0xFFFF
+                    v = (vals[2] >> 8) & 0xFFFF
                 if shader in ("persp", "persp8"):
                     u, v, z = persp_model(z, u, v, 5 if shader == "persp8" else 3)
                 texel = tex[(((v >> 8) & ((1 << TEXLH) - 1)) << TEXLW) | ((u >> 8) & ((1 << TEXLW) - 1))]
@@ -506,10 +575,11 @@ W_SCENES.add("bigfloor")
 
 
 def main():
-    global TEXLW, TEXLH, BAND, W, H, EW
+    global TEXLW, TEXLH, BAND, W, H, EW, GEN
     env = os.environ
     texc = int(env.get("TEXC", "0"))
     BAND = int(env.get("BAND", "0"))
+    GEN = int(env.get("GEN", "0"))
     bhb = int(env.get("BHB", "3")); pp = int(env.get("PP", "1"))
     if BAND:
         texc = 1
@@ -643,7 +713,7 @@ def main():
         srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
         G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
              f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
-             f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} "
+             f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} -G ATTR={0 if GEN else 1} "
              f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')} -G TCFW={2 if env.get('SD2X', '0') == '1' else 1}")
         subprocess.run(["yowasp-yosys", "-q", "-p",
                         f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
