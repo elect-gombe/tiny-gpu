@@ -703,3 +703,34 @@ dmem_sd: j is 13 bits now (8191 slots a kernel), and the DMA addresses use adder
 0 mismatches (vertices; 400 tris and MMD setup unchanged: 86,592 / 804,768, records and pixels 0).
 quick vtxf / setupf PASS. nw2 (FMA = 1, -nowidelut): 13,113 packed LUT4, 2,763 ALU, 43 BSRAM.
 nw2 placed at 63 MHz: clk_gpu 78.55 MHz, clk_pix 151.65 MHz.
+
+## 16. Vertex memory-path experiments, wide stores, a trace (sim only, 2026-12-22)
+
+The vertex kernel was neither SDRAM- nor FP-bound: with one memory op in flight at a time
+(SHLSU, mem_claim) each op held the port about 7.9 cycles. Steps, all 0 mismatches:
+
+| change | vertex N=500 | 400 tris setup | MMD setup |
+|---|---|---|---|
+| §15 | 54,528 | 86,592 | 804,768 |
+| LDR.F both words in one access (WRD) | 45,024 | | |
+| EXEC asks the data memory directly (MEMQ) | 40,704 | | |
+| dmem rr / wr combinational | 37,680 | | |
+| (early issue on mem_free: removed, MMD record mismatches) | 39,120 | 78,960 | 735,504 |
+| kernel loads matrix column c + 1 during column c (VLA = 1) | 36,240 | | |
+| dmem ERD: read the BSRAM with the address being picked, loads answer in S_LOOK | 32,640 | 73,776 | 678,624 |
+| STR.F both words in one access (wide stores) | 32,640 | **69,456** | **641,040** |
+
+Vertex total: 54,528 -> 32,640 (-40%). WARPS = 4 gave only -2.8% more (rejected).
+
+Bug found with the trace: kernels address slot j as (j % 128) * 32, so a load of j + 128 could
+read slot j's old record before the DMA refilled it (MMD tri 3232, 64 words). The slot address
+is now (j % 256) * 32 and dmem_sd compares 8 bits (A[12] = j bit 7) against out_p.
+
+nw3 (all above except wide stores, -nowidelut) packs to 13,443 LUT4 (+330 over nw2), 43 BSRAM;
+not placed.
+
+Trace: `XPX="-P tb.TRACE=1"` on run_vtx.py / run_setup.py writes OUT/trace.txt (-P tb.TRC0 / TRC1
+limit the cycles); `tools/trace2perfetto.py trace.txt out.json kernel.s` makes a Perfetto file
+(warp states, each issued instruction with its source line, dmem / DMA FSMs, shared-memory
+accesses, in_p / out_p / mem_claim counters). Vertex N=500 warp-cycles from it: mem_claim 29.5%,
+fetch 21.3%, fp_wait 13.0%, mem_wait 12.3%, issue 10.3%, other warp issued 8.7%.
