@@ -13,6 +13,8 @@ module band_system #(
     parameter FP32 = 1,
     parameter HAS_DIV = 0,
     parameter RCP = 1,
+    parameter RF_BRAM_RS = 1,
+    parameter RF_BRAM_RT = 1,
     parameter LOGIC = 1,
     parameter DCH = 4,
     parameter BANKED = 1,
@@ -153,7 +155,7 @@ module band_system #(
 
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
-        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .RASTER(1), .LOGIC(LOGIC),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(128), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)

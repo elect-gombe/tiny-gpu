@@ -523,16 +523,20 @@ def main():
         return 0
 
     net = os.path.join(out, "gpu.v")
-    srcs = " ".join(sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv")))
+    srcdir = env.get("SRCDIR", os.path.join(ROOT, "src"))   # a copy of src/ to simulate instead
+    srcs = " ".join(sorted(os.path.join(srcdir, x) for x in os.listdir(srcdir) if x.endswith(".sv")))
     G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
          f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
          f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} "
          f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')}")
+    for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT"):   # passed only when set, so the gpu.sv defaults stay otherwise
+        if p in env:
+            G += f" -G {p}={env[p]}"
     subprocess.run(["yowasp-yosys", "-q", "-p",
                     f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")
-    extra = [os.path.join(ROOT, "src", "sdram_ctrl.sv"), os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if (texc or BAND) else []
+    extra = [os.path.join(srcdir, "sdram_ctrl.sv"),os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if (texc or BAND) else []
     subprocess.run(["iverilog", "-g2012", "-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
                     "-P", f"tb.BAND={BAND}", "-P", f"tb.FBW={W}", "-P", f"tb.NPIX={W * H}", "-o", simbin,
                     os.path.join(HERE, "tb_raster.v"), net] + extra, check=True)

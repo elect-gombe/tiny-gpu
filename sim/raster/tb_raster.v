@@ -18,6 +18,9 @@ module tb;
     reg reg_we = 0; reg [4:0] reg_addr = 0; reg [31:0] reg_wdata = 0;
     wire scan_busy, busy;
     reg [16:0] fb_raddr = 0; wire [15:0] fb_rdata;
+    wire reg_ready;
+    wire g_req, g_we; wire [20:0] g_addr; wire [5:0] g_nb; wire [31:0] g_wdata;
+    wire g_ack, g_wr_next, g_rv, g_done; wire [31:0] g_rdata;
     gpu dut (.clk(clk), .reset(reset), .start(1'b0), .done(done),
         .device_control_write_enable(1'b0), .device_control_data(8'd0),
         .program_mem_read_valid(p_valid), .program_mem_read_address(p_addr),
@@ -31,9 +34,6 @@ module tb;
         .fb_clk(clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata), .reg_ready(reg_ready),
         .gfx_req(g_req), .gfx_we(g_we), .gfx_addr(g_addr), .gfx_nb(g_nb), .gfx_ack(g_ack),
         .gfx_wr_next(g_wr_next), .gfx_wdata(g_wdata), .gfx_rd_valid(g_rv), .gfx_rdata(g_rdata), .gfx_done(g_done));
-    wire reg_ready;
-    wire g_req, g_we; wire [20:0] g_addr; wire [5:0] g_nb; wire [31:0] g_wdata;
-    wire g_ack, g_wr_next, g_rv, g_done; wire [31:0] g_rdata;
     integer sd_busy = 0;
     generate if (TEXC || BAND) begin : sd
         wire cke, cs_n, ras_n, cas_n, we_n; wire [10:0] sa; wire [1:0] sba; wire [3:0] dqm;
@@ -71,12 +71,6 @@ module tb;
     always @* p_data = pmem[p_addr];
     integer f, r, i, cycles, quads, emits, issued, texs;
     reg [8*8-1:0] tok; reg [31:0] a, d;
-    generate if (BAND) begin : bdbg
-        always @(posedge clk) if (!reset && $test$plusargs("bdbg") && (cycles % 1000 == 0))
-            $display("BDBG c=%0d rs=%0d bs=%0d band=%0d nN=%0d nI=%0d nA=%0d aI=%0d ft=%0d ld=%0d cp=%0d ahd_v=%0d stg_n=%0d fl_busy=%0d fl_clr=%0d clr=%0d tri_pend=%0d idle=%0d",
-                cycles, dut.\cores[0].rast.raster_instance.bandc.ctl.rs , dut.\cores[0].rast.raster_instance.bandc.ctl.bs , dut.\cores[0].rast.raster_instance.bandc.ctl.band , dut.\cores[0].rast.raster_instance.bandc.ctl.nN , dut.\cores[0].rast.raster_instance.bandc.ctl.nI , dut.\cores[0].rast.raster_instance.bandc.ctl.nA , dut.\cores[0].rast.raster_instance.bandc.ctl.aI , dut.\cores[0].rast.raster_instance.bandc.ctl.ft , dut.\cores[0].rast.raster_instance.bandc.ctl.loading , dut.\cores[0].rast.raster_instance.bandc.ctl.copying ,
-                dut.\cores[0].rast.raster_instance.bandc.ctl.ahd_v , dut.\cores[0].rast.raster_instance.bandc.ctl.stg_n , dut.\cores[0].rast.raster_instance.bandc.ctl.fl_busy , dut.\cores[0].rast.raster_instance.bandc.ctl.fl_clr , dut.\cores[0].rast.raster_instance.bandc.ctl.clr_busy , dut.\cores[0].rast.raster_instance.bandc.ctl.tri_pend , dut.\cores[0].rast.raster_instance.bandc.ctl.pipe_idle );
-    end endgenerate
     always @(posedge clk) if (!reset) begin
         cycles = cycles + 1;
         quads = quads + dut.\cores[0].rast.raster_instance.quad_take ;

@@ -37,7 +37,10 @@ module gpu #(
     parameter BHB = 3,                       // with BAND: log2 band height
     parameter PP = 1,                        // with BAND: two band buffers
     parameter TCTS = 2,                      // with TEXC: log2 texture tile side
-    parameter TCWAYS = 1                     // with TEXC: texture cache ways
+    parameter TCWAYS = 1,                    // with TEXC: texture cache ways
+    parameter CSCALE = 1,                    // with LOGIC: 0 drops CSCALE
+    parameter RF_BRAM_RS = 0,                // with WIDE + FP32: rs register read port in BSRAM
+    parameter RF_BRAM_RT = 0                 // with WIDE + FP32: rt read port in BSRAM for this many warps
 ) (
     input wire clk,
     input wire reset,
@@ -413,9 +416,9 @@ module gpu #(
                     .FP32(FP32),
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
-                    .LOGIC(LOGIC), .RCP(RCP), .SHLSU(SHL),
+                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
-                    .TEX_AB(TAB), .TEXC(TEXC && RA),
+                    .TEX_AB(TAB), .TEXC(TEXC && RA), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
                     .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
                     .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),

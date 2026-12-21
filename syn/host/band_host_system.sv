@@ -1,0 +1,163 @@
+`default_nettype none
+// The band-rendering build driven by an external host over SPI (spi_host.sv): gpu (BAND = 1,
+// texture cache), the SDRAM controller shared by scan-out, the GPU and the host port, a
+// host-writable program memory (BSRAM, 256 words) and the compute data memory in SDRAM (dmem_sd.sv). The host
+// writes the raster registers, polls the status byte instead of the old op 1 / op 2 waits,
+// writes textures / reads frames straight in SDRAM (8-word bursts) and loads the shader.
+module band_host_system #(
+    parameter WARPS_PER_CORE = 4,
+    parameter FP_LANES = 2,
+    parameter FP32 = 1,
+    parameter HAS_DIV = 0,
+    parameter RCP = 1,
+    parameter RF_BRAM_RS = 1,
+    parameter RF_BRAM_RT = 1,
+    parameter LOGIC = 1,
+    parameter DCH = 4,
+    parameter BANKED = 1,
+    parameter BHB = 3,
+    parameter PP = 1,
+    parameter TCTS = 3,
+    parameter TCWAYS = 1,
+    parameter FB_W = 320,
+    parameter FB_H = 240,
+    parameter SD_INIT = 13000
+) (
+    input wire clk,
+    input wire btn_reset,
+    output wire led_done,
+    output wire led_x,
+    // host SPI (mode 0, SCLK <= clk / 8)
+    input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,
+    // video side
+    input wire pclk,
+    input wire preset,
+    input wire [9:0] fb_x,
+    input wire [9:0] fb_y,
+    input wire row_start,
+    input wire frame_start,
+    output wire [15:0] fb_d,
+    // SDRAM pins
+    output wire sd_cke, output wire sd_cs_n, output wire sd_ras_n, output wire sd_cas_n, output wire sd_we_n,
+    output wire [10:0] sd_addr, output wire [1:0] sd_ba, output wire [3:0] sd_dqm,
+    output wire [31:0] sd_dq_out, output wire sd_dq_oe, input wire [31:0] sd_dq_in
+);
+    // host port
+    wire reg_we, reg_ready, reg_pend; wire [4:0] reg_addr; wire [31:0] reg_wdata;
+    wire scan_busy, busy;
+    wire pw_we; wire [7:0] pw_a; wire [31:0] pw_d;
+    wire wb_we; wire [2:0] wb_a, rb_a; wire [31:0] wb_d; reg [31:0] rb_q;
+    wire hm_go, hm_we; wire [20:0] hm_addr;
+    wire ctl_reset, ctl_start, dcr_we, g_done; wire [7:0] dcr_d; wire [20:0] dbase, dbase1;
+    reg hm_busy;
+    // the cache is dropped when a kernel starts and written back when it is done: the host sees
+    // done (status bit 5) only after that
+    reg start_d, done_d; wire dm_busy;
+    always @(posedge clk) begin start_d <= ctl_start; done_d <= g_done; end
+    wire h_done = done_d && !dm_busy;
+    spi_host host (.clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
+        .status({2'b00, h_done, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
+        .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
+        .pw_we(pw_we), .pw_a(pw_a), .pw_d(pw_d), .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
+        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .dbase(dbase), .dbase1(dbase1));
+    wire g_reset = btn_reset || ctl_reset;
+    assign led_done = !busy;
+
+    // program memory (BSRAM), written by the host, answers one cycle after the request
+    (* ram_style = "block" *) reg [31:0] prog [0:255];
+    wire p_valid; wire [7:0] p_addr [0:0];
+    reg p_ready; reg [31:0] p_data;
+    wire [31:0] p_data_a [0:0];
+    assign p_data_a[0] = p_data;
+    always @(posedge clk) begin
+        if (pw_we) prog[pw_a] <= pw_d;
+        p_data <= prog[p_addr[0]];
+    end
+    always @(posedge clk) p_ready <= p_valid && !p_ready;
+
+    // compute data memory: SDRAM words dbase + A / 2 through a small cache (dmem_sd.sv)
+    wire [DCH-1:0] d_rvalid, d_wvalid, d_rready, d_wready;
+    wire [15:0] d_raddr [DCH-1:0];
+    wire [15:0] d_waddr [DCH-1:0];
+    wire [15:0] d_wdata [DCH-1:0];
+    wire [15:0] d_rdata [DCH-1:0];
+
+    // SDRAM: scan-out first, then the GPU, the host port, the compute data memory
+    wire [3:0] s_req, s_we, s_ack, s_wr_next, s_rd_valid, s_done;
+    wire [20:0] s_addr [3:0];
+    wire [5:0] s_nb [3:0];
+    wire [31:0] s_wdata [3:0];
+    wire m_req, m_we, m_ack, m_wr_next, m_rd_valid, m_done;
+    wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata, m_rdata;
+    sd_arb #(.N(4)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
+        .c_wdata(s_wdata), .c_ack(s_ack), .c_wr_next(s_wr_next), .c_rd_valid(s_rd_valid), .c_done(s_done),
+        .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
+        .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
+    dmem_sd #(.CH(DCH)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
+        .flush(g_done && !done_d), .busy(dm_busy), .base(dbase), .base1(dbase1),
+        .rv(d_rvalid), .ra(d_raddr), .rr(d_rready), .rd(d_rdata),
+        .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready),
+        .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
+        .m_wdata(s_wdata[3]), .m_rd_valid(s_rd_valid[3]), .m_rdata(m_rdata), .m_done(s_done[3]));
+    assign s_nb[3] = 6'd1;
+    assign led_x = 1'b0;
+    // host buffers (BSRAM): write buffer -> SDRAM, SDRAM -> read buffer, one 8-word burst each
+    (* ram_style = "block" *) reg [31:0] wbuf [0:7];
+    (* ram_style = "block" *) reg [31:0] rbuf [0:7];
+    reg [2:0] hw_k, hr_k;
+    reg h_req;
+    reg [31:0] h_wd;
+    always @(posedge clk) begin
+        if (wb_we) wbuf[wb_a] <= wb_d;
+        h_wd <= s_wr_next[2] ? wbuf[hw_k] : 32'd0;     // 0 except the cycle after wr_next
+        if (s_rd_valid[2]) rbuf[hr_k] <= m_rdata;
+        rb_q <= rbuf[rb_a];
+        if (btn_reset) begin h_req <= 1'b0; hm_busy <= 1'b0; end
+        else begin
+            if (hm_go) begin h_req <= 1'b1; hm_busy <= 1'b1; hw_k <= 3'd0; hr_k <= 3'd0; end
+            if (s_ack[2]) h_req <= 1'b0;
+            if (s_done[2]) hm_busy <= 1'b0;
+            if (s_wr_next[2]) hw_k <= hw_k + 3'd1;
+            if (s_rd_valid[2]) hr_k <= hr_k + 3'd1;
+        end
+    end
+    reg hm_we_r; reg [20:0] hm_addr_r;
+    always @(posedge clk) if (hm_go) begin hm_we_r <= hm_we; hm_addr_r <= hm_addr; end
+    assign s_req[2] = h_req; assign s_we[2] = hm_we_r; assign s_addr[2] = {hm_addr_r[20:3], 3'b000};
+    assign s_nb[2] = 6'd1; assign s_wdata[2] = h_wd;
+    sdram_ctrl #(.INIT_CYC(SD_INIT)) sdc (.clk(clk), .reset(btn_reset), .req(m_req), .we(m_we), .addr(m_addr), .nb(m_nb),
+        .ack(m_ack), .wr_next(m_wr_next), .wdata(m_wdata), .rd_valid(m_rd_valid), .rdata(m_rdata), .done(m_done), .ready(),
+        .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
+        .sd_addr(sd_addr), .sd_ba(sd_ba), .sd_dqm(sd_dqm), .sd_dq_out(sd_dq_out), .sd_dq_oe(sd_dq_oe), .sd_dq_in(sd_dq_in));
+    wire sc_req;
+    assign s_req[0] = sc_req;
+    assign s_wdata[0] = 32'd0;
+    fb_scan #(.FB_W(FB_W), .FB_H(FB_H)) scan (.clk(clk), .reset(btn_reset), .base(21'd0),
+        .m_req(sc_req), .m_we(s_we[0]), .m_addr(s_addr[0]), .m_nb(s_nb[0]), .m_ack(s_ack[0]),
+        .m_rd_valid(s_rd_valid[0]), .m_rdata(m_rdata), .m_done(s_done[0]),
+        .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),
+        .frame_start(frame_start), .fb_rdata(fb_d));
+
+    gpu #(
+        .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+        .ICACHE_LINES(256), .DATA_MEM_ADDR_BITS(16), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
+        .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
+        .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
+    ) gpu_instance (
+        .clk(clk), .reset(g_reset), .start(ctl_start), .done(g_done),
+        .device_control_write_enable(dcr_we), .device_control_data(dcr_d),
+        .program_mem_read_valid(p_valid), .program_mem_read_address(p_addr),
+        .program_mem_read_ready(p_ready), .program_mem_read_data(p_data_a),
+        .data_mem_read_valid(d_rvalid), .data_mem_read_address(d_raddr),
+        .data_mem_read_ready(d_rready), .data_mem_read_data(d_rdata),
+        .data_mem_write_valid(d_wvalid), .data_mem_write_address(d_waddr),
+        .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wready),
+        .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
+        .raster_scan_busy(scan_busy), .raster_busy(busy),
+        .fb_clk(clk), .fb_raddr('0), .fb_rdata(), .reg_ready(reg_ready),
+        .gfx_req(s_req[1]), .gfx_we(s_we[1]), .gfx_addr(s_addr[1]), .gfx_nb(s_nb[1]), .gfx_ack(s_ack[1]),
+        .gfx_wr_next(s_wr_next[1]), .gfx_wdata(s_wdata[1]), .gfx_rd_valid(s_rd_valid[1]), .gfx_rdata(m_rdata),
+        .gfx_done(s_done[1])
+    );
+endmodule
