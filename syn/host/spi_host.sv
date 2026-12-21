@@ -18,6 +18,7 @@
 //             A[1:0] = 2: data word bits 20:0 = compute data base: data word D of the kernels is
 //             SDRAM word base + D[14:0] / 2 for D[15] = 0 (base a multiple of 8; after reset 0x1C0000)
 //             A[1:0] = 3: the same for D[15] = 1 (base1, after reset 0x1D0000)
+//             A[2:0] = 4, 5: base2, base3 (regions 2 and 3 of the 18-bit data address, dmem_sd.sv)
 module spi_host (
     input wire clk,
     input wire reset,
@@ -35,7 +36,9 @@ module spi_host (
     output reg ctl_start,
     output reg dcr_we, output reg [7:0] dcr_d,
     output reg [20:0] dbase,
-    output reg [20:0] dbase1
+    output reg [20:0] dbase1,
+    output reg [20:0] dbase2,
+    output reg [20:0] dbase3
 );
     reg [2:0] s_ck; reg [1:0] s_cs, s_mo;
     always @(posedge clk) begin s_ck <= {s_ck[1:0], sclk}; s_cs <= {s_cs[0], cs_n}; s_mo <= {s_mo[0], mosi}; end
@@ -56,7 +59,7 @@ module spi_host (
     always @(posedge clk) begin
         reg_we <= 1'b0; dcr_we <= 1'b0; pw_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
-            bc <= 3'd0; n <= 6'd0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000;
+            bc <= 3'd0; n <= 6'd0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000;
         end else begin
             if (s_cs[1]) begin bc <= 3'd0; n <= 6'd0; end
             if (rise) begin
@@ -77,11 +80,13 @@ module spi_host (
                     3'd1: begin reg_wdata <= sr; reg_pend <= 1'b1; end
                     3'd3: begin wb_we <= 1'b1; if (n == 6'd36) begin m_go <= 1'b1; m_we <= 1'b1; end end
                     3'd6: pw_we <= 1'b1;
-                    3'd7: case (reg_addr[1:0])
-                              2'd0: begin ctl_reset <= sr[0]; ctl_start <= sr[1]; end
-                              2'd1: begin dcr_we <= 1'b1; dcr_d <= sr[7:0]; end
-                              2'd2: dbase <= {sr[20:3], 3'b000};
-                              default: dbase1 <= {sr[20:3], 3'b000};
+                    3'd7: case (reg_addr[2:0])
+                              3'd0: begin ctl_reset <= sr[0]; ctl_start <= sr[1]; end
+                              3'd1: begin dcr_we <= 1'b1; dcr_d <= sr[7:0]; end
+                              3'd2: dbase <= {sr[20:3], 3'b000};
+                              3'd3: dbase1 <= {sr[20:3], 3'b000};
+                              3'd4: dbase2 <= {sr[20:3], 3'b000};
+                              default: dbase3 <= {sr[20:3], 3'b000};
                           endcase
                     default: ;
                 endcase

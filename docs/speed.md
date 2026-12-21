@@ -100,11 +100,52 @@ ATTR=0 syn/host/sim.sh OUT REFDIR
 ATTR=0 FMA=0 syn/host/synth.sh ...
 ```
 
-## Next: triangle setup on the GPU (removes ~1.3 s of SPI per frame)
+## 4. Triangle setup on the GPU (syn/host/run_setup.py)
 
-The SPI setup per triangle is now the whole frame time. Plan: a GPU kernel reads the
-transformed vertices (sx, sy 12.4, depth) written by the vertex kernel, the index buffer
-and UVs from the dmem_sd window, and writes the ATTR=0 records and y-table words straight
-to SDRAM. Needs a "set triangle count" register in band_ctl, probably a kernel-settable
-dmem_sd base or more regions (windows are 32K words), a Python model of the kernel
-arithmetic, and a tb_host test. Target: ~50 ms per frame for model1052.
+Measured over SPI (PR #9 host build, ATTR=0, 400 triangles): sending the setup as 21 register
+writes + status polls per triangle took **~14,000 cycles a triangle** (5.69M cycles for 400;
+the frame came out identical). A GPU kernel now does the setup and writes the records and
+the y table straight to SDRAM; the host only sets the count (CMD bit 4) and renders.
+
+Hardware changes (all in the ATTR=0 build):
+
+- **Vertex-form edges** (band_ctl.sv): a record holds {ya, xa} and {B, A} per edge; band_ctl
+  computes the start value e = A (cx - xa) + B (cy - ya) - !topleft at the band start (one
+  16x17 multiplier, 3 cycles an edge) and the steps A*16, B*16. So the kernel needs no 32-bit
+  integer math. Same pixels as the host setup (checked: 0 edge/box differences on 400 tris).
+- **x box in band_ctl** from the three vertices (min/max, floor, clip; an empty box is skipped).
+- **16-word records** (RBASE + id*16): words 0..8 the z/u/v plane constants, 9..11 vertices,
+  12..14 {B, A}, 15 {by1, by0} (host submit only). Render fetches 2 bursts instead of 4.
+- **CMD bit 4**: next_id = data[31:16] (records written by a program; no y-burst flush).
+- **LDR / STR rs, #k, @r**: 6-bit address offset (ins[10:5]) and 2-bit data region
+  (ins[12:11]), 18-bit data addresses. dmem_sd has 4 regions (0 = the old split, 1..3 full 64K-word
+  windows at base1..base3; CTRL A=4, 5 set base2, base3).
+- **dmem_sd answers without the ACK cycle** (the next pick skips the channel being answered):
+  vertex kernel 80,448 -> 78,432 cycles (0 mismatches).
+
+The kernel (227 instructions, one thread per triangle, branchless): load the 3 vertices and
+corner u/v, FP32 signed area (zero -> culled), swap two vertices for counter-clockwise edges,
+y range with the host's rounding (culled -> {0, 0x3FF}, never in a band), planes from
+FRCP(area) in subpixel units: per attribute dadx = da1*p1 - da2*p2, dady = da2*p3 - da1*p4,
+a0 at pixel (0, 0) centre. A Python model mirrors every FP op (check.py / frcp_model.py).
+
+| test (400 tris, THREADS=128) | result |
+|------------------------------|--------|
+| records + y table vs model | 0 word mismatches |
+| frame vs model (gtex) | 0 pixel mismatches |
+| kernel, 32-word records | 215,376 cycles (dmem: 23,604 accesses, 3,574 misses) |
+| kernel, 16-word records, no ACK cycle | **182,352 cycles** (25,004 accesses for 512 padded tris, 2,549 misses) = ~356 cycles a triangle |
+| render after it | 256,992 cycles |
+
+So per triangle: SPI ~14,000 cycles -> GPU ~360 cycles (~40x). LUT est 13,605 (synthesis,
+before the 16-word change).
+
+Limits now: u, v are 8.8 in an int16 plane, so a texture coordinate must stay under 128
+texels; vertex coordinates must stay within about +-1,000 px (16-bit differences).
+
+## Next
+
+- Data memory is the setup bottleneck (~56% busy). Options in order: 32-bit STR (half the
+  stores), skip the fill for record lines (needs per-word masks), DMA into a shared BSRAM
+  (BSRAM is 45/46 used; the SPI host's two 8-word buffers could move to LUT RAM).
+- One full MMD frame (model1052, 4,784 faces, 5 launches of 1024) through setup + render.

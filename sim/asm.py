@@ -3,6 +3,7 @@
 Encoding: op[31:28] rd[27:23] rs[22:18] rt[17:13]; CONST imm16[15:0];
 BRnzp nzp[27:25] (n=bit 27, z=bit 26, p=bit 25) target[7:0].
 R29 = %blockIdx, R30 = %blockDim, R31 = %threadIdx.
+LDR / STR: optional #k (address offset 0..63, ins[10:5]) and @r (data region, ins[12:11]).
 Opcode 0 group (sub-op ins[11:8]): TEX rd, rs, rt (1), EMIT rs, rt (2),
 AND / OR / SHL / SHR rd, rs, rt (3..6), CSCALE rd, rs, rt (7), MULHU rd, rs, rt (8);
 FP: FADD / FSUB / FMUL rd, rs, rt, FCMP rs, rt, FCVT rd, rs, kind (0 int16 -> float,
@@ -67,10 +68,22 @@ def assemble(src, want_labels=False):
             word = (OPS[m] << 28) | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13)
         elif m == "CMP":
             word = (OPS[m] << 28) | (reg(args[0]) << 18) | (reg(args[1]) << 13)
-        elif m == "LDR":
-            word = (OPS[m] << 28) | (reg(args[0]) << 23) | (reg(args[1]) << 18)
-        elif m == "STR":
-            word = (OPS[m] << 28) | (reg(args[0]) << 18) | (reg(args[1]) << 13)
+        elif m in ("LDR", "STR"):
+            # LDR rd, rs[, #k][, @r] / STR rs, rt[, #k][, @r]: address rs + k (k 0..63) in data
+            # region r (0..3), for the 18-bit data address of band_host_system (dmem_sd.sv)
+            k = r_ = 0
+            for x in args[2:]:
+                if x.startswith("#"):
+                    k = int(x[1:], 0); assert 0 <= k < 64, line
+                elif x.startswith("@"):
+                    r_ = int(x[1:], 0); assert 0 <= r_ < 4, line
+                else:
+                    raise ValueError(f"bad operand {x} in {line}")
+            if m == "LDR":
+                word = (OPS[m] << 28) | (reg(args[0]) << 23) | (reg(args[1]) << 18)
+            else:
+                word = (OPS[m] << 28) | (reg(args[0]) << 18) | (reg(args[1]) << 13)
+            word |= (r_ << 11) | (k << 5)
         elif m == "CONST":
             word = (OPS[m] << 28) | (reg(args[0]) << 23) | (int(args[1].lstrip("#"), 0) & 0xFFFF)
         elif m in GROUP0:

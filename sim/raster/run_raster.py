@@ -180,10 +180,23 @@ def setup(tri):
         writes = [(2, bx0 | (bx1 << 16)), (25, by0 | (by1 << 16))]
     else:
         writes = [(2, bx0 | (bx1 << 8) | (by0 << 16) | (by1 << 24))]
-    writes += [(3 + i, m(edges[i][0])) for i in range(3)]
-    writes += [(6 + i, m(edges[i][1])) for i in range(3)]
-    writes += [(9 + i, m(edges[i][2])) for i in range(3)]
     planes = [zp, up, vp]
+    if GEN and BAND:
+        # vertex-form edges (raster ATTR = 0, band_ctl.sv): {ya, xa} and {B, A} per edge; the
+        # band control computes e and the steps
+        h = lambda v: v & 0xFFFF
+        for i in range(3):
+            xa, ya = P[i][0], P[i][1]
+            xb, yb = P[(i + 1) % 3][0], P[(i + 1) % 3][1]
+            writes += [(3 + i, h(xa) | (h(ya) << 16))]
+        for i in range(3):
+            xa, ya = P[i][0], P[i][1]
+            xb, yb = P[(i + 1) % 3][0], P[(i + 1) % 3][1]
+            writes += [(6 + i, h(ya - yb) | (h(xb - xa) << 16))]
+    else:
+        writes += [(3 + i, m(edges[i][0])) for i in range(3)]
+        writes += [(6 + i, m(edges[i][1])) for i in range(3)]
+        writes += [(9 + i, m(edges[i][2])) for i in range(3)]
     if GEN:
         # the shader evaluates A(x, y) = a0 + dx x + dy y at the pixel index (x, y) in FP32-18:
         # z as z * 65535 - 32768 (int16 after FCVT, the shader adds 0x8000), u, v in 8.8.

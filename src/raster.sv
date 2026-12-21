@@ -682,13 +682,14 @@ module raster #(
         wire [31:0] rec_word = rec_mem[rec_addr];
         always @(posedge clk) if (reg_we) begin
             case (reg_addr)
-                5'd2: rec_mem[8] <= {{(16-CB){1'b0}}, reg_wdata[16+CB-1:16], {(16-CB){1'b0}}, reg_wdata[CB-1:0]};
-                5'd25: rec_mem[1] <= {{(16-CB){1'b0}}, reg_wdata[16+CB-1:16], {(16-CB){1'b0}}, reg_wdata[CB-1:0]};
-                5'd3, 5'd4, 5'd5: rec_mem[5'd2 + (reg_addr - 5'd3)] <= {{(32-EW){reg_wdata[EW-1]}}, reg_wdata[EW-1:0]};
-                5'd6, 5'd7, 5'd8: rec_mem[5'd9 + (reg_addr - 5'd6)] <= {{(32-EW){reg_wdata[EW-1]}}, reg_wdata[EW-1:0]};
-                5'd9, 5'd10, 5'd11: rec_mem[5'd12 + (reg_addr - 5'd9)] <= {{(32-EW){reg_wdata[EW-1]}}, reg_wdata[EW-1:0]};
-                // ATTR = 0: CDATA words go to record words 16..31
-                5'd12, 5'd13, 5'd14: if (!ATTR) begin if (reg_addr == 5'd12) rec_mem[5'd16 + {1'b0, ck}] <= reg_wdata; end
+                5'd2: if (ATTR) rec_mem[8] <= {{(16-CB){1'b0}}, reg_wdata[16+CB-1:16], {(16-CB){1'b0}}, reg_wdata[CB-1:0]};
+                5'd25: rec_mem[ATTR ? 5'd1 : 5'd15] <= {{(16-CB){1'b0}}, reg_wdata[16+CB-1:16], {(16-CB){1'b0}}, reg_wdata[CB-1:0]};
+                // ATTR = 0: {ya, xa} and {B, A} (vertex-form edges, band_ctl.sv), kept whole, at 9..14
+                5'd3, 5'd4, 5'd5: rec_mem[(ATTR ? 5'd2 : 5'd9) + (reg_addr - 5'd3)] <= ATTR ? {{(32-EW){reg_wdata[EW-1]}}, reg_wdata[EW-1:0]} : reg_wdata;
+                5'd6, 5'd7, 5'd8: rec_mem[(ATTR ? 5'd9 : 5'd12) + (reg_addr - 5'd6)] <= ATTR ? {{(32-EW){reg_wdata[EW-1]}}, reg_wdata[EW-1:0]} : reg_wdata;
+                5'd9, 5'd10, 5'd11: if (ATTR) rec_mem[5'd12 + (reg_addr - 5'd9)] <= {{(32-EW){reg_wdata[EW-1]}}, reg_wdata[EW-1:0]};
+                // ATTR = 0: CDATA words go to record words 0..8
+                5'd12, 5'd13, 5'd14: if (!ATTR) begin if (reg_addr == 5'd12) rec_mem[{1'b0, ck}] <= reg_wdata; end
                                      else rec_mem[5'd5 + (reg_addr - 5'd12)] <= reg_wdata;
                 5'd15, 5'd16, 5'd17: if (ATTR) rec_mem[5'd16 + (reg_addr - 5'd15)] <= reg_wdata;
                 5'd18, 5'd19, 5'd20: if (ATTR) rec_mem[5'd19 + (reg_addr - 5'd18)] <= reg_wdata;
@@ -701,6 +702,7 @@ module raster #(
         band_ctl #(.CB(CB), .BHB(BHB), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .EW(EW), .ATTR(ATTR)) ctl (
             .clk(clk), .reset(reset), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
+            .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
             .bin_busy(bin_busy), .render_busy(render_busy),
             .rec_word(rec_word), .rec_addr(rec_addr),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),

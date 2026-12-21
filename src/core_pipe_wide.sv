@@ -293,7 +293,9 @@ module core_pipe_wide #(
                         mu_en[l] <= l < thread_count[s2_w];
                         mu_rv[l] <= (l < thread_count[s2_w]) && (s2_ins[31:28] == OP_LDR);
                         mu_wv[l] <= (l < thread_count[s2_w]) && (s2_ins[31:28] == OP_STR);
-                        mu_addr[l] <= s2_rs[l][DATA_MEM_ADDR_BITS-1:0];
+                        // 18-bit data addresses: region ins[12:11], offset ins[10:5] (LDR / STR rs, #k, @r)
+                        if (DATA_MEM_ADDR_BITS > D) mu_addr[l] <= {s2_ins[12:11], s2_rs[l] + {{(D-6){1'b0}}, s2_ins[10:5]}};
+                        else mu_addr[l] <= s2_rs[l][DATA_MEM_ADDR_BITS-1:0];
                         mu_wd[l] <= s2_rt[l];
                     end
                 end else begin

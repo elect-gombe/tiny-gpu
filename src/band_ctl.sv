@@ -14,6 +14,14 @@
 // and its y bounds clipped to the band.  This trades the bin/active-list/carry bookkeeping
 // for one bbox-y test per (triangle, band).
 //
+// ATTR = 0 (vertex-form edges, 16-word records at RBASE + id * 16): words 0..8 are the
+// triangle's constants (to the constant memory), words 9..11 hold {ya, xa} (12.4) of edge i's
+// first vertex, words 12..14 {B, A}, word 15 {by1, by0} (host submit only; the render takes the
+// y range from the y table) (A = ya - yb, B = xb - xa in 1/16 px); the edge's start value at
+// the band is computed here, e = A (cx - xa) + B (cy - ya) - (top-left ? 0 : 1) at the pixel
+// centre (bx0, first row), and its steps A * 16, B * 16. A GPU program can then write records
+// and the y table straight to SDRAM (no 32-bit integer math) and set the count (CMD bit 4:
+// next_id = data[31:16]; the render then skips the y-burst flush).
 // Submit (CMD bit 0 after writing a triangle's setup): the setup goes to SDRAM as a 24-word
 // record at RBASE + id * 32 (same layout as before: word 0 id, 1 bbox y, 2..4 E at (x0,y0),
 // 5..7 Z U V there, 8 bbox x, 9..11 E per x, 12..14 E per y, 16..18 Z U V per x,
@@ -42,6 +50,8 @@ module band_ctl #(
     input wire cmd_bin,
     input wire cmd_frame,
     input wire cmd_render,
+    input wire cmd_count,           // next_id <= count (records and y table written by a program)
+    input wire [15:0] count,
     output wire bin_busy,           // the shadow registers are being written to SDRAM
     output wire render_busy,
 
@@ -131,6 +141,7 @@ module band_ctl #(
     reg ywr;                                     // client 3 is writing the y table burst
     reg [2:0] yk;
     reg y_flush;                                 // render waits for the last (partial) y burst
+    reg kset;                                    // next_id came from cmd_count: no y flush
     assign bin_busy = (bs != B_IDLE) || ywr;
 
     // write-out (client 2)
@@ -149,8 +160,8 @@ module band_ctl #(
         // 3: submit phase: record
         c_req[3] = c3_req;
         c_we[3] = 1'b1;
-        c_addr[3] = ywr ? (a_base + {next_id[15:3], 3'b000}) : (r_base + {next_id, 5'd0});
-        c_nb[3] = ywr ? 6'd1 : (ATTR ? 6'd3 : 6'd4);
+        c_addr[3] = ywr ? (a_base + {next_id[15:3], 3'b000}) : (r_base + (ATTR ? {next_id, 5'd0} : {1'b0, next_id, 4'd0}));
+        c_nb[3] = ywr ? 6'd1 : (ATTR ? 6'd3 : 6'd2);
         c_wdata[3] = c3_wd;
     end
 
@@ -166,12 +177,7 @@ module band_ctl #(
     function automatic [4:0] wreg(input [4:0] k);
         if (!ATTR) begin
             case (k)
-                5'd1: wreg = 5'd25;
-                5'd2: wreg = 5'd3;  5'd3: wreg = 5'd4;  5'd4: wreg = 5'd5;
-                5'd8: wreg = 5'd2;
-                5'd9: wreg = 5'd6;  5'd10: wreg = 5'd7; 5'd11: wreg = 5'd8;
-                5'd12: wreg = 5'd9; 5'd13: wreg = 5'd10; 5'd14: wreg = 5'd11;
-                default: wreg = (k >= 5'd16) ? 5'd12 : 5'd0;
+                default: wreg = (k <= 5'd8) ? 5'd12 : 5'd0;    // 9..14 and the x box: R_WR
             endcase
         end else
         case (k)
@@ -192,13 +198,13 @@ module band_ctl #(
     // ------------------------------------------------------------------
     localparam R_IDLE = 4'd0, R_CLR = 4'd1, R_BAND = 4'd2, R_FETCH = 4'd3,
                R_CHK = 4'd4, R_WR = 4'd5, R_END = 4'd6, R_NEXT = 4'd7, R_DONE = 4'd8,
-               R_WAITNOPP = 4'd9, R_YF = 4'd10;
+               R_WAITNOPP = 4'd9, R_YF = 4'd10, R_BX = 4'd11;
     reg [3:0] rs;
     reg [NBB-1:0] band;
     reg go_render;
     reg [15:0] cur_tri;                         // record id being examined this band
     reg [4:0] fk;                              // record word (fetch)
-    reg [2:0] wk;                              // word 1..7 (corrected fields to write back)
+    reg [3:0] wk;                              // word 1..7 (corrected fields to write back); !ATTR: 1, then 3 per edge
 
     // fields captured from the current record. The start values (words 2..7: E0..E2, Z U V
     // at the box start) and their y steps (words 12..14, 19..21) go into two 6-word shift
@@ -227,10 +233,41 @@ module band_ctl #(
     // bits of an attribute are what the scanner uses, and the low bits of a product and a sum
     // do not depend on the operands' high bits (the shadow edge registers keep only EW bits).
     wire [31:0] adj_v = t_base[0] + t_step[0] * {{(32-CB){1'b0}}, shift};
-    wire [31:0] adj_w = (wk == 3'd1) ? {{(16-CB){1'b0}}, new_by1, {(16-CB){1'b0}}, new_by0} : adj_v;
-    wire cap_base = (rs == R_FETCH) && c_rd_valid[1] && (fk >= 5'd2) && (fk <= (ATTR ? 5'd7 : 5'd4));
-    wire cap_step = (rs == R_FETCH) && c_rd_valid[1] && ((fk >= 5'd12 && fk <= 5'd14) || (ATTR && fk >= 5'd19 && fk <= 5'd21));
-    wire wr_shift = (rs == R_WR) && (wk != 3'd1);
+    wire [31:0] ybw = {{(16-CB){1'b0}}, new_by1, {(16-CB){1'b0}}, new_by0};
+    wire [31:0] adj_w = (wk == 4'd1) ? ybw : adj_v;
+    // !ATTR: t_base = {ya, xa} per edge, t_step = {B, A}; edge k is written in wk = 2 + 3k + ph
+    reg [CB-1:0] bx0_c;
+    reg [1:0] ph, ek;
+    reg signed [31:0] eacc;
+    wire signed [15:0] e_xa = t_base[0][15:0], e_ya = t_base[0][31:16];
+    wire signed [15:0] e_A = t_step[0][15:0], e_B = t_step[0][31:16];
+    wire signed [16:0] e_dx = $signed({3'b000, bx0_c, 4'b1000}) - e_xa;
+    wire signed [16:0] e_dy = $signed({3'b000, new_by0, 4'b1000}) - e_ya;
+    wire signed [32:0] e_prod = (ph == 2'd0 ? e_A : e_B) * (ph == 2'd0 ? e_dx : e_dy);
+    wire e_tl = (e_A > 0) || (e_A == 0 && e_B > 0);
+    wire [31:0] e_val = eacc + e_prod[31:0] - {31'd0, !e_tl};
+    wire cap_base = (rs == R_FETCH) && c_rd_valid[1] && (ATTR ? (fk >= 5'd2 && fk <= 5'd7) : (fk >= 5'd9 && fk <= 5'd11));
+    wire cap_step = (rs == R_FETCH) && c_rd_valid[1] && (ATTR ? ((fk >= 5'd12 && fk <= 5'd14) || (fk >= 5'd19 && fk <= 5'd21)) : (fk >= 5'd12 && fk <= 5'd14));
+    wire wr_shift = (rs == R_WR) && (wk != 4'd1) && (ATTR || ph == 2'd2);
+    // !ATTR: the x box from the three vertices (t_base x halves): R_CHK registers min / max,
+    // R_BX the clipped box (skipped if empty), like the host's bx0 = max(0, (min - 8) // 16) & ~1,
+    // bx1 = min(W - 1, (max - 8) // 16 + 1)
+    reg [CB-1:0] bx1_c;
+    reg signed [15:0] xmn, xmx;
+    wire signed [15:0] vx0 = t_base[0][15:0], vx1 = t_base[1][15:0], vx2 = t_base[NW-1][15:0];
+    wire signed [15:0] mn01 = (vx0 < vx1) ? vx0 : vx1, mx01 = (vx0 < vx1) ? vx1 : vx0;
+    wire signed [16:0] fx0 = ($signed({xmn[15], xmn}) - 17'sd8) >>> 4;
+    wire signed [16:0] fx1 = (($signed({xmx[15], xmx}) - 17'sd8) >>> 4) + 17'sd1;
+    wire signed [16:0] bx0_n = fx0[16] ? 17'sd0 : {fx0[16:1], 1'b0};
+    wire signed [16:0] bx1_n = (fx1 > FB_W - 1) ? FB_W - 1 : fx1;
+    wire x_empty = bx0_n > bx1_n;
+    always @(posedge clk) if (!ATTR) begin
+        if (rs == R_CHK) begin
+            xmn <= (mn01 < vx2) ? mn01 : vx2;
+            xmx <= (mx01 > vx2) ? mx01 : vx2;
+        end
+        if (rs == R_BX) begin bx0_c <= bx0_n[CB-1:0]; bx1_c <= bx1_n[CB-1:0]; end
+    end
     always @(posedge clk) begin
         if (cap_base || wr_shift) begin
             for (int k = 0; k < NW - 1; k = k + 1) t_base[k] <= t_base[k + 1];
@@ -244,10 +281,10 @@ module band_ctl #(
 
     always @(posedge clk) begin
         if (c_wr_next[3]) c3_wd <= ywr ? {{(16-CB){1'b0}}, ye[2*CB-1:CB], {(16-CB){1'b0}}, ye[CB-1:0]} :
-                                  (rk == 5'd0) ? {16'd0, next_id} :
-                                  ((ATTR ? (rk == 5'd15 || rk == 5'd22 || rk == 5'd23) : (rk >= 5'd5 && rk <= 5'd7) || rk == 5'd15) ? 32'd0 : rec_word);
+                                  !ATTR ? rec_word : (rk == 5'd0) ? {16'd0, next_id} :
+                                  ((rk == 5'd15 || rk == 5'd22 || rk == 5'd23) ? 32'd0 : rec_word);
     end
-    wire yb_we = (rs == R_YF && c_rd_valid[1]) || (!ywr && bs == B_REC && c_wr_next[3] && rk == 5'd1);
+    wire yb_we = (rs == R_YF && c_rd_valid[1]) || (!ywr && bs == B_REC && c_wr_next[3] && rk == (ATTR ? 5'd1 : 5'd15));
     wire [2:0] yb_wa = (rs == R_YF) ? fk[2:0] : next_id[2:0];
     wire [31:0] yb_wd = (rs == R_YF) ? m_rdata : rec_word;
     always @(posedge clk) if (yb_we) ybr[yb_wa] <= {yb_wd[16+CB-1:16], yb_wd[CB-1:0]};
@@ -263,18 +300,20 @@ module band_ctl #(
             c3_req <= 1'b0; c2_req <= 1'b0; fl_req <= 1'b0; fl_busy <= 1'b0; fl_clr <= 1'b0;
             band_set <= 1'b0; band <= 0; band_y0 <= 0;
             n_tri_bands <= 0; n_carry <= 0;    // statistics: counted only with TINYGPU_STATS (simulation)
-            rk <= 5'd0; fk <= 5'd0; wk <= 3'd0; cur_tri <= 16'd0;
-            ywr <= 1'b0; y_flush <= 1'b0; yv <= 1'b0;
+            rk <= 5'd0; fk <= 5'd0; wk <= 4'd0; cur_tri <= 16'd0; ph <= 2'd0;
+            ywr <= 1'b0; y_flush <= 1'b0; yv <= 1'b0; kset <= 1'b0;
         end else begin
             // ---------------- submit phase: one record per cmd_bin ----------------
             case (bs)
                 B_IDLE: if (!ywr) begin
-                    if (cmd_frame) next_id <= 16'd0;
+                    if (cmd_frame) begin next_id <= 16'd0; kset <= 1'b0; end
+                    else if (cmd_count) begin next_id <= count; kset <= 1'b1; end
                     else if (cmd_bin) begin
+                        kset <= 1'b0;
                         c3_req <= 1'b1; rk <= 5'd0; bs <= B_REC;
                     end else if (cmd_render) begin
                         // the last y burst (if not full) first
-                        if (next_id[2:0] != 3'd0) begin ywr <= 1'b1; c3_req <= 1'b1; yk <= 3'd0; y_flush <= 1'b1; end
+                        if (next_id[2:0] != 3'd0 && !kset) begin ywr <= 1'b1; c3_req <= 1'b1; yk <= 3'd0; y_flush <= 1'b1; end
                         else go_render <= 1'b1;
                     end
                 end
@@ -363,21 +402,25 @@ module band_ctl #(
                     end else if (!c2_req && !tri_pend && !tri_go) begin
                         fk <= 5'd0;
                         c2_req <= 1'b1;
-                        c2_addr <= r_base + {cur_tri, 5'd0};
-                        c2_nb <= ATTR ? 6'd3 : 6'd4;
+                        c2_addr <= r_base + (ATTR ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0});
+                        c2_nb <= ATTR ? 6'd3 : 6'd2;
                         rs <= R_FETCH;
                     end
                 end
                 R_FETCH: ;                       // streamed above
                 R_YF: ;
                 R_CHK: begin
-                    wk <= 3'd1; rs <= R_WR;          // a hit (the y table said so)
+                    wk <= 4'd1; ph <= 2'd0; rs <= ATTR ? R_WR : R_BX;   // a hit (the y table said so)
                 end
-                R_WR: begin
+                R_BX: begin
+                    if (x_empty) begin cur_tri <= cur_tri + 16'd1; rs <= R_BAND; end
+                    else rs <= R_WR;
+                end
+                R_WR: if (ATTR) begin
                     hw_we <= 1'b1;
-                    hw_addr <= wreg({2'b00, wk});
+                    hw_addr <= wreg({1'b0, wk});
                     hw_data <= adj_w;
-                    if (wk == (ATTR ? 3'd7 : 3'd4)) begin
+                    if (wk == 4'd7) begin
                         tri_go <= 1'b1;
                         cur_id <= cur_tri;
 `ifdef TINYGPU_STATS
@@ -385,7 +428,32 @@ module band_ctl #(
 `endif
                         cur_tri <= cur_tri + 16'd1;
                         rs <= R_BAND;
-                    end else wk <= wk + 3'd1;
+                    end else wk <= wk + 4'd1;
+                end else begin
+                    // vertex-form edges: by, then per edge A * 16 (and A (cx - xa)), e, B * 16
+                    hw_we <= 1'b1;
+                    if (wk == 4'd1) begin
+                        hw_addr <= 5'd25; hw_data <= ybw; wk <= 4'd0; ek <= 2'd0;
+                    end else if (wk == 4'd0) begin
+                        hw_addr <= 5'd2; hw_data <= {{(16-CB){1'b0}}, bx1_c, {(16-CB){1'b0}}, bx0_c}; wk <= 4'd2;
+                    end else begin
+                        case (ph)
+                            2'd0: begin hw_addr <= 5'd6 + {3'd0, ek}; hw_data <= {{12{e_A[15]}}, e_A, 4'b0000}; eacc <= e_prod[31:0]; end
+                            2'd1: begin hw_addr <= 5'd3 + {3'd0, ek}; hw_data <= e_val; end
+                            default: begin hw_addr <= 5'd9 + {3'd0, ek}; hw_data <= {{12{e_B[15]}}, e_B, 4'b0000}; end
+                        endcase
+                        ph <= (ph == 2'd2) ? 2'd0 : ph + 2'd1;
+                        if (ph == 2'd2) ek <= ek + 2'd1;
+                        if (ph == 2'd2 && ek == 2'd2) begin
+                            tri_go <= 1'b1;
+                            cur_id <= cur_tri;
+`ifdef TINYGPU_STATS
+                            n_tri_bands <= n_tri_bands + 1;
+`endif
+                            cur_tri <= cur_tri + 16'd1;
+                            rs <= R_BAND;
+                        end
+                    end
                 end
                 R_END: if (!fl_busy) begin
                     fl_busy <= 1'b1; fl_req <= 1'b1; fl_set <= band_set; fl_y0 <= band_y0; fl_line <= 0; fl_k <= 0;

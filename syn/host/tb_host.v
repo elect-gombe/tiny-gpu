@@ -11,6 +11,11 @@ module tb;
     parameter integer TEST = 0;        // 1: compute kernel (kmatmul.hex) on data in SDRAM, see ktest below
                                        // 2: prog.hex on din.hex (run_vtx.py), see vtest below
     parameter integer KTHR = 16, KOUT = 0, KOUTN = 0;   // TEST 2: threads, output data word range
+                                       // 3: kprog.hex (run_setup.py triangle setup) on din.hex / din1.hex,
+                                       //    records -> drec.txt, then the normal replay of cmds.txt
+    parameter integer KREC = 0, KRECN = 0, KY = 0;    // TEST 3: record base, count, y table base
+    parameter integer KONLY = 0;       // TEST 3: stop after the kernel
+    parameter integer KL = 1, KBLK = 0, KCH = 1024;   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
     localparam [20:0] DBASE1 = 21'h0B0000;  // region 1 (data words 0x8000..), CTRL A = 3
     reg clk = 0; reg rst = 1;
@@ -148,6 +153,45 @@ module tb;
         end
     endtask
 
+    // ---- TEST = 3: the triangle setup kernel writes records and the y table (regions 2, 3)
+    reg [31:0] kprog [0:255];
+    task stest;
+        integer j, q;
+        reg [31:0] w;
+        begin
+            for (j = 0; j < 256; j = j + 1) kprog[j] = 32'hxxxxxxxx;
+            $readmemh("kprog.hex", kprog);
+            frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+            frame_begin(8'h06, 24'd0);
+            for (np = 0; np < 256 && kprog[np] !== 32'hxxxxxxxx; np = np + 1) word(kprog[np]);
+            frame_end;
+            $readmemh("din.hex", mem.mem, DBASE);
+            $readmemh("din1.hex", mem.mem, DBASE1);
+            t0 = cycles;
+            for (q = 0; q < KL; q = q + 1) begin
+                frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+                frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
+                frame_begin(8'h07, 24'd1); word(KTHR); frame_end;
+                frame_begin(8'h07, 24'd2); word({11'd0, DBASE}); frame_end;
+                frame_begin(8'h07, 24'd3); word(DBASE1 + q * KBLK); frame_end;
+                frame_begin(8'h07, 24'd4); word(KREC + q * KCH * 16); frame_end;
+                frame_begin(8'h07, 24'd5); word(KY + q * KCH); frame_end;
+                frame_begin(8'h07, 24'd0); word(32'd2); frame_end;
+                status; while (!st[5]) status;
+            end
+            $display("KERNEL done cycles=%0d (incl. SPI polls) prog=%0d launches=%0d", cycles - t0, np, KL);
+            $display("KERNEL dmem accesses=%0d misses=%0d writebacks=%0d busy=%0d", sys.\dmem.n_acc , sys.\dmem.n_miss ,
+                sys.\dmem.n_wb , sys.\dmem.n_busy );
+            vf = $fopen("drec.txt", "w");
+            for (j = 0; j < KRECN; j = j + 1) begin
+                for (q = 0; q < 15; q = q + 1)
+                    $fwrite(vf, "%0d:%h ", q, mem.mem[KREC + 16 * j + q]);
+                $fdisplay(vf, "y:%h", mem.mem[KY + j]);
+            end
+            $fclose(vf);
+        end
+    endtask
+
     initial begin
         for (i = 0; i < 256; i = i + 1) prog[i] = 32'hxxxxxxxx;
         $readmemh("prog.hex", prog);
@@ -155,6 +199,7 @@ module tb;
         repeat (200) @(posedge clk);
         if (TEST == 1) begin ktest; $finish; end
         if (TEST == 2) begin vtest; $finish; end
+        if (TEST == 3) begin stest; if (KONLY) $finish; end
         // shader: hold the GPU in reset, write the program, release
         frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
         frame_begin(8'h06, 24'd0);
@@ -199,5 +244,23 @@ module tb;
         $fclose(f);
         $finish;
     end
+`ifdef DBG
+    always @(posedge clk) if (cycles % 50000 == 0)
+        $display("DBG c=%0d rs=%0d bs=%0d tri=%0d n=%0d band=%0d ywr=%0d go=%0d kset=%0d st=%h", cycles,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.rs ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.bs ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.cur_tri ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.next_id ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.band ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.ywr ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.go_render ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.kset , st);
+    always @(posedge clk) if (cycles % 50000 == 1 && cycles > 900000)
+        $display("DBG2 arb=%b/%0d/%b/%b barb=%b/%0d/%b sarb=%b/%0d/%b dmem st=%0d mreq=%b sdc req=%b nb=%0d", sys.\arb.busy , sys.\arb.own , sys.\arb.reqing , sys.\arb.c_req ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.own ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.c_req ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.sarb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.own ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.sarb.c_req , sys.\dmem.st , sys.\dmem.m_req , sys.\sdc.req , sys.\sdc.nb );
+`endif
     initial begin #400000000; $display("TIMEOUT"); $finish; end
 endmodule
