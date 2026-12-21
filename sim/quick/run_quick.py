@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.join(ROOT, "sim", "raster"))
 import check as C
 import asm
 
-PARAMS = ("SB", "FP_IREG", "FP_FPIPE", "FMA", "RF_BRAM_RS", "RF_BRAM_RT", "FP16", "FPRF")
+PARAMS = ("SB", "FP_IREG", "FP_FPIPE", "FMA", "RF_BRAM_RS", "RF_BRAM_RT", "FP16", "FPRF", "ICFILL")
 REF = {"SB": "0", "FP_IREG": "1", "FP_FPIPE": "2", "FMA": "0"}
 BUILD = os.path.join(HERE, "build")
 
@@ -51,9 +51,15 @@ def netlist(params, name):
     return out
 
 
+def gen_env(**kw):
+    """the old-ISA program for the reference: the build parameters (FPRF, SB, ...) are not passed on"""
+    e = {k: v for k, v in os.environ.items() if k not in PARAMS}
+    return dict(e, **kw)
+
+
 def gen_vtx(d):
     sh([sys.executable, os.path.join(ROOT, "syn", "host", "run_vtx.py")],
-       env=dict(os.environ, N="96", THREADS="24", NOSIM="1", OUT=d))
+       env=gen_env(N="96", THREADS="24", NOSIM="1", OUT=d))
     return {"MODE": 1, "NBLK": 6}
 
 
@@ -67,7 +73,7 @@ def gen_vtx_f(d):
 
 def gen_setup(d):
     sh([sys.executable, os.path.join(ROOT, "syn", "host", "run_setup.py")],
-       env=dict(os.environ, SCENE="many", NTRI="48", SIZE="6", THREADS="24", NOSIM="1", OUT=d))
+       env=gen_env(SCENE="many", NTRI="48", SIZE="6", THREADS="24", NOSIM="1", OUT=d))
     os.replace(os.path.join(d, "kprog.hex"), os.path.join(d, "prog.hex"))
     return {"MODE": 1, "NBLK": 6, "B2": 0x40000, "B3": 0xE0000}
 
@@ -146,7 +152,7 @@ def main():
                 open(os.path.join(wd, x), "w").write(open(os.path.join(d, x)).read())
         if side == "new" and os.path.exists(os.path.join(d, "prog_new.hex")):
             open(os.path.join(wd, "prog.hex"), "w").write(open(os.path.join(d, "prog_new.hex")).read())
-        P = dict(tp, JIT=jit)
+        P = dict(tp, JIT=jit, ICF=(dict(REF, **cfg) if side == "new" else ref).get("ICFILL", "0"))
         simb = os.path.join(wd, "sim")
         sh(["iverilog", "-g2012"] + [a for k, v in P.items() for a in ("-P", f"tb.{k}={v}")] +
            ["-o", simb, os.path.join(HERE, "tb_quick.v"), os.path.join(bd, "core.v")])

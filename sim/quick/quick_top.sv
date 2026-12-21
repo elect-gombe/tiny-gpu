@@ -5,12 +5,12 @@
 // shared LSUs, 18-bit data addresses), with packed ports for sim/quick/tb_quick.v
 module quick_top #(
     parameter SB = 0, parameter FP_IREG = 1, parameter FP_FPIPE = 2, parameter FMA = 0,
-    parameter RF_BRAM_RS = 1, parameter RF_BRAM_RT = 1, parameter FP16 = 1, parameter FPRF = 0
+    parameter RF_BRAM_RS = 1, parameter RF_BRAM_RT = 1, parameter FP16 = 1, parameter FPRF = 0, parameter ICFILL = 0
 ) (
     input wire clk, input wire reset,
     input wire [2:0] warp_reset, input wire [2:0] start, output wire [2:0] done,
     input wire [23:0] block_id,                 // 8 bits per warp
-    output wire p_valid, output wire [7:0] p_addr, input wire p_ready, input wire [31:0] p_data,
+    output wire p_valid, output wire [9:0] p_addr, input wire p_ready, input wire [31:0] p_data,
     output wire [3:0] d_rv, output wire [71:0] d_ra, input wire [3:0] d_rr, input wire [63:0] d_rd,
     output wire [3:0] d_wv, output wire [71:0] d_wa, output wire [63:0] d_wd, input wire [3:0] d_wr,
     input wire [2:0] pl_we, input wire [4:0] pl_ra, input wire [63:0] pl_d,
@@ -20,10 +20,10 @@ module quick_top #(
     output wire [6:0] c_raddr, input wire [31:0] c_q
 );
     localparam W = 3, T = 4, NL = 12;
-    wire [7:0] rpc [W-1:0];
+    wire [9:0] rpc [W-1:0];
     wire [7:0] bid [W-1:0];
     wire [2:0] tcnt [W-1:0];
-    wire [W-1:0] pv; wire [7:0] pa [W-1:0]; wire [W-1:0] pr; wire [31:0] pd [W-1:0];
+    wire [W-1:0] pv; wire [9:0] pa [W-1:0]; wire [W-1:0] pr; wire [31:0] pd [W-1:0];
     wire [NL-1:0] rv, rr, wv, wr;
     wire [17:0] ra [NL-1:0]; wire [17:0] wa [NL-1:0];
     wire [15:0] rd [NL-1:0]; wire [15:0] wd [NL-1:0];
@@ -32,7 +32,7 @@ module quick_top #(
     wire [15:0] ec [T-1:0]; wire [15:0] ez [T-1:0];
     genvar i;
     for (i = 0; i < W; i = i + 1) begin : wv_
-        assign rpc[i] = 8'd0; assign bid[i] = block_id[8*i +: 8]; assign tcnt[i] = 3'd4;
+        assign rpc[i] = 10'd0; assign bid[i] = block_id[8*i +: 8]; assign tcnt[i] = 3'd4;
         assign pr[i] = (i == 0) ? p_ready : 1'b0; assign pd[i] = p_data;
     end
     assign p_valid = pv[0]; assign p_addr = pa[0];
@@ -52,10 +52,10 @@ module quick_top #(
     wire [11:0] txa, txb;
     wire unused_pre; wire [1:0] unused_prew;
     core_pipe_wide #(
-        .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_ADDR_BITS(8), .PROGRAM_MEM_DATA_BITS(32),
+        .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_ADDR_BITS(10), .PROGRAM_MEM_DATA_BITS(32),
         .THREADS_PER_BLOCK(T), .WARPS(W), .ICACHE(1), .ICACHE_LINES(256), .HAS_DIV(0), .FP_LANES(2), .FP32(1),
         .RASTER(1), .LOGIC(1), .RCP(1), .SHLSU(1), .MSHIFT(1), .TEX_AB(12), .TEXC(1), .CSCALE(0), .FMA(FMA),
-        .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .SB(SB), .FP16(FP16), .FPRF(FPRF)
+        .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .SB(SB), .FP16(FP16), .FPRF(FPRF), .ICFILL(ICFILL)
     ) core (
         .clk(clk), .reset(reset), .warp_reset(warp_reset), .reset_pc(rpc), .start(start), .done(done),
         .block_id(bid), .thread_count(tcnt),

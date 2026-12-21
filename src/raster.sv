@@ -64,7 +64,7 @@ module raster #(
     // warp control (raster mode)
     output reg [WARPS-1:0] warp_reset,
     output reg [WARPS-1:0] warp_start,
-    output wire [7:0] warp_pc [WARPS-1:0],
+    output wire [9:0] warp_pc [WARPS-1:0],
     input wire [WARPS-1:0] warp_done,
     output reg [WARPS-1:0] preload_we,
     output reg [4:0] preload_ra,
@@ -159,7 +159,7 @@ module raster #(
     reg [3:0] tex_lw, tex_lh;
     reg tex_inval;
     reg [15:0] clear_color;
-    reg [7:0] entry;
+    reg [9:0] entry;
     assign raster_mode = mode;
 
     // BAND: while rendering, band_ctl loads triangles into the shadow registers through the
@@ -180,7 +180,7 @@ module raster #(
             npre <= 3'd5;
             tex_waddr <= 0;
             clear_color <= 16'h0000;
-            entry <= 8'd0;
+            entry <= 10'd0;
         end else if (rw_we) begin
             case (rw_addr)
                 5'd0: begin
@@ -206,7 +206,7 @@ module raster #(
                 5'd27: begin tex_lw <= reg_wdata[3:0]; tex_lh <= reg_wdata[7:4]; tex_inval <= 1'b1; end
                 5'd22: tex_waddr <= tex_waddr + 1'b1;
                 5'd23: clear_color <= reg_wdata[15:0];
-                5'd24: entry <= reg_wdata[7:0];
+                5'd24: entry <= reg_wdata[9:0];
                 default: ;
             endcase
         end
@@ -448,7 +448,7 @@ module raster #(
     reg [WARPS-1:0] warm;              // has run a quad since raster mode was set
     genvar gwp;
     for (gwp = 0; gwp < WARPS; gwp = gwp + 1) begin : wpc
-        assign warp_pc[gwp] = warm[gwp] ? entry : 8'd0;
+        assign warp_pc[gwp] = warm[gwp] ? entry : 10'd0;
     end
     reg pl_busy;
     reg [2:0] pl_k;                    // preload step

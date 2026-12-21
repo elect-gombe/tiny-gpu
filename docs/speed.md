@@ -495,3 +495,52 @@ Whole systems: `FPRF=1 SB=2 FP16=0 FP_IREG=0` with run_setup.py (SHADER=gtexf), 
    wait on data memory most of the time; 32-bit STR halves the setup stores.
 7. **FMA** (-32% shader cycles, +758 LUT) once LUT is freed.
 8. Render: the per-band y-table reread (~9% of the MMD render).
+
+## 10. 63 MHz, program in SDRAM, 10-bit PC (2026-12-21, second session)
+
+Board build: `ATTR=0 FMA=0 SUBMIT=1 FP_IREG=0 FP_FPIPE=2 SB=2 FP16=0 FPRF=1` (syn/host/synth.sh), placed at 63 MHz
+with syn/host/tangnano20k_hdmi_spi.cst. One placement per build.
+
+| Build | Change | packed LUT4 | BSRAM | clk_gpu (routed) |
+|---|---|---|---|---|
+| brd9 | section 9 as it was | 13,419 | 45 | 53.78 MHz **FAIL** |
+| brd10 | SB=2 issue path cut (below) | 13,734 | 45 | 68.26 MHz |
+| brd11 | program in SDRAM (ICFILL) | 13,249 | 44 | 69.05 MHz |
+| brd12 | 10-bit PC | 13,419 | 44 | **69.14 MHz** |
+
+### SB=2 timing (brd10)
+
+brd9's critical path (18.6 ns): the READ / EXEC instructions' decode (w_int / wb_f / CMP of s1_ins, s2_ins) ->
+hazard compare -> sb_ok -> issue arbitration -> next_target (pc + 1) -> icache deliver compare -> ibuf CE.
+- s1_hw / s1_hf / s1_cmp (and s2_*) are decoded at issue from ibuf (per warp, then muxed) and carried along.
+- `tgt_eq` (icache deliver) compares against s3_next_pc, pc + 1 and pc first; the late issue decision only
+  picks one of the compares.
+Same logic, same cycles.
+
+### Program in SDRAM (ICFILL=1, brd11)
+
+- The 256 x 32 program BSRAM and SPI PROG (06) are gone. The host writes the program with MEMWR bursts and
+  sets CTRL A = 6 (pbase, 1024-word aligned, after reset 0x1BFC00) while the GPU is held in reset.
+- core_pipe_wide ICFILL: a miss asks for the aligned line {pc[9:3], 000}; ready pulses 8 times in order, each
+  word goes into its icache line, the missed word is delivered on its beat, the refill ends on the 8th.
+- band_host_system: sd_arb N = 5, client 4 = refills (one 8-word burst at {pbase, line, 000}), rd_valid is the
+  core's ready, m_rdata its data.
+- Quick test: ICFILL=1 (tb_quick ICF: 8-word bursts after PLAT = 10 cycles). Cold misses cost +0.2..1.9%.
+
+### 10-bit PC (brd12)
+
+- PC width = PROGRAM_MEM_ADDR_BITS (board build 10). BR stays absolute: target {ins[13:12], ins[7:0]}
+  (bits 24:12 of BR were free; the SB=2 wait field is 11:8). 8-bit-PC programs are unchanged.
+- raster ENTRY and the warps' reset PC are 10 bits; the icache tag grows (256 lines: 2 tag bits).
+- sim/asm.py encodes target bits 9:8 in [13:12]; run_setup.py allows 1024 instructions; tb_host / tb_quick
+  hold 1024-word programs. Quick test builds with a 10-bit PC.
+
+### Checks (current code)
+
+| Test | Result |
+|---|---|
+| quick gtexf / vtxf / setupf (ICFILL=1, 10-bit PC) | 4,896 / 26,936 / 16,652 cycles: -38.7% / -18.0% / -5.8% vs the reference, outputs identical |
+| board system, vertex N=500 THREADS=252 | 61,296 cycles (78,432 before section 9), 0 mismatches |
+
+sim/quick/run_quick.py fix: the reference build's programs were generated with the build variables still set,
+so with FPRF=1 the reference got the F kernels (vtxf timed out, setupf mismatched). gen_env() drops them.

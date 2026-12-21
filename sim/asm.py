@@ -1,7 +1,7 @@
 """Tiny assembler for the wide tiny-gpu ISA (32-bit instructions, 32 registers).
 
 Encoding: op[31:28] rd[27:23] rs[22:18] rt[17:13]; CONST imm16[15:0];
-BRnzp nzp[27:25] (n=bit 27, z=bit 26, p=bit 25) target[7:0].
+BRnzp nzp[27:25] (n=bit 27, z=bit 26, p=bit 25) target: bits 7:0 in [7:0], bits 9:8 in [13:12] (10-bit PC).
 R29 = %blockIdx, R30 = %blockDim, R31 = %threadIdx.
 LDR / STR: optional #k (address offset 0..63, ins[10:5]) and @r (data region, ins[12:11]).
 Opcode 0 group (sub-op ins[11:8]): TEX rd, rs, rt (1), EMIT rs, rt (2),
@@ -65,7 +65,7 @@ def assemble(src, want_labels=False):
         if m.startswith("BR"):
             flags = m[2:] or "NZP"
             nzp = (4 if "N" in flags else 0) | (2 if "Z" in flags else 0) | (1 if "P" in flags else 0)
-            word = (OPS["BR"] << 28) | (nzp << 25) | (labels[args[0]] & 0xFF)
+            word = (OPS["BR"] << 28) | (nzp << 25) | (labels[args[0]] & 0xFF) | ((labels[args[0]] >> 8 & 3) << 12)
         elif m in ("ADD", "SUB", "MUL", "DIV"):
             word = (OPS[m] << 28) | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13)
         elif m == "CMP":

@@ -18,6 +18,7 @@ module tb;
     parameter integer B0 = 32'h0A0008, B1 = 32'h0B0000, B2 = 32'h040000, B3 = 32'h0E0000;
     parameter integer LAT = 4, JIT = 0, TLAT = 6, SEED = 1;
     parameter integer MAXCYC = 2000000;
+    parameter integer ICF = 0, PLAT = 10;   // ICF = 1: 8-word program refills (core ICFILL) after PLAT cycles
     localparam integer SDN = 2097152;
 
     reg clk = 0, reset = 1;
@@ -25,7 +26,7 @@ module tb;
     reg [2:0] warp_reset = 0, start = 0;
     wire [2:0] done;
     reg [23:0] block_id = 0;
-    wire p_valid; wire [7:0] p_addr; reg p_ready = 0; reg [31:0] p_data = 0;
+    wire p_valid; wire [9:0] p_addr; reg p_ready = 0; reg [31:0] p_data = 0;
     wire [3:0] d_rv, d_wv; wire [71:0] d_ra, d_wa; reg [3:0] d_rr = 0, d_wr = 0; reg [63:0] d_rd = 0; wire [63:0] d_wd;
     reg [2:0] pl_we = 0; reg [4:0] pl_ra = 0; reg [63:0] pl_d = 0;
     wire tq_valid; wire [1:0] tq_w; wire [4:0] tq_rd; wire [63:0] tq_a; wire tr_ready, pl_ok;
@@ -42,7 +43,7 @@ module tb;
         .emit_valid(emit_valid), .emit_w(emit_w), .emit_color(emit_color), .emit_z(emit_z),
         .c_raddr(c_raddr), .c_q(c_q));
 
-    reg [31:0] pmem [0:255];
+    reg [31:0] pmem [0:1023];
     reg [31:0] cmem [0:127];
     reg [31:0] sd [0:SDN-1];
     reg touched [0:SDN-1];
@@ -50,11 +51,22 @@ module tb;
     integer i, cycles, rnd, f;
     integer seed_m = SEED, seed_t = SEED + 7;
 
-    // ---- program memory: one cycle
+    // ---- program memory: one cycle, or (ICF) an 8-word burst of the aligned line after PLAT cycles
+    reg pb = 0; integer pk = 0;
     always @(posedge clk) begin
-        p_ready <= p_valid && !p_ready;
-        p_data <= pmem[p_addr];
         c_q <= cmem[c_raddr];
+        if (!ICF) begin
+            p_ready <= p_valid && !p_ready;
+            p_data <= pmem[p_addr];
+        end else begin
+            p_ready <= 1'b0;
+            if (!pb) begin if (p_valid) begin pb <= 1'b1; pk <= -PLAT; end end
+            else begin
+                pk <= pk + 1;
+                if (pk >= 0 && pk < 8) begin p_ready <= 1'b1; p_data <= pmem[{p_addr[9:3], pk[2:0]}]; end
+                if (pk == 9) pb <= 1'b0;
+            end
+        end
     end
 
     // ---- data memory
@@ -190,7 +202,7 @@ module tb;
                 $fdisplay(f, "%0d %0d %h %h", qid_e[emit_w], k, emit_color[16 * k +: 16], emit_z[16 * k +: 16]);
 
     initial begin
-        for (i = 0; i < 256; i = i + 1) pmem[i] = 0;
+        for (i = 0; i < 1024; i = i + 1) pmem[i] = 0;
         for (i = 0; i < 128; i = i + 1) cmem[i] = 0;
         $readmemh("prog.hex", pmem);
         if (MODE == 1) begin

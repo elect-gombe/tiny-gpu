@@ -10,7 +10,7 @@
 //             burst write is started (status mem_busy until done)
 //   04 MEMRD  A[20:0]: one 8-word SDRAM burst read into the read buffer (mem_busy until done)
 //   05 RDBUF  MISO bytes 4..35: the 8 words of the read buffer (bytes 1..3 are don't care)
-//   06 PROG   A[7:0] first program-memory word; each data word goes to the next address
+//   (06 PROG is gone: the program is in SDRAM at pbase, written with MEMWR, see CTRL A = 6)
 //   07 CTRL   A[0] = 0: data word bit 0 holds the GPU in reset, bit 1 is the compute start
 //             (level, gpu.start; done is status bit 5; reset the GPU to run the next kernel)
 //             A[1:0] = 1: data word bits 7:0 go to the device control register (thread count;
@@ -19,6 +19,9 @@
 //             SDRAM word base + D[14:0] / 2 for D[15] = 0 (base a multiple of 8; after reset 0x1C0000)
 //             A[1:0] = 3: the same for D[15] = 1 (base1, after reset 0x1D0000)
 //             A[2:0] = 4, 5: base2, base3 (regions 2 and 3 of the 18-bit data address, dmem_sd.sv)
+//             A[2:0] = 6: data word bits 20:10 = program base: instruction k is SDRAM word pbase + k
+//             (up to 1024 words, a multiple of 1024; after reset 0x1BFC00). The instruction cache is
+//             cleared by the GPU reset, so write the program while the GPU is held in reset.
 module spi_host (
     input wire clk,
     input wire reset,
@@ -28,7 +31,6 @@ module spi_host (
     output reg reg_we, output reg [4:0] reg_addr, output reg [31:0] reg_wdata,
     input wire reg_ready,
     output reg reg_pend,
-    output reg pw_we, output reg [7:0] pw_a, output wire [31:0] pw_d,
     output reg wb_we, output wire [2:0] wb_a, output wire [31:0] wb_d,
     output wire [2:0] rb_a, input wire [31:0] rb_q,
     output reg m_go, output reg m_we, output reg [20:0] m_addr,
@@ -38,7 +40,8 @@ module spi_host (
     output reg [20:0] dbase,
     output reg [20:0] dbase1,
     output reg [20:0] dbase2,
-    output reg [20:0] dbase3
+    output reg [20:0] dbase3,
+    output reg [12:0] pbase            // program base bits 20:8
 );
     reg [2:0] s_ck; reg [1:0] s_cs, s_mo;
     always @(posedge clk) begin s_ck <= {s_ck[1:0], sclk}; s_cs <= {s_cs[0], cs_n}; s_mo <= {s_mo[0], mosi}; end
@@ -51,15 +54,15 @@ module spi_host (
     reg [7:0] ob;
     reg wdone;                         // a data word is complete in sr
     wire [31:0] sr_n = {sr[30:0], s_mo[1]};
-    assign pw_d = sr; assign wb_d = sr;
+    assign wb_d = sr;
     assign wb_a = n[4:2] - 3'd2;       // word just finished (used a cycle after n advanced)
     assign rb_a = n[4:2] - 3'd1;       // word of the byte being sent
     wire [7:0] rb_byte = (n[1:0] == 2'd0) ? rb_q[31:24] : (n[1:0] == 2'd1) ? rb_q[23:16] :
                          (n[1:0] == 2'd2) ? rb_q[15:8] : rb_q[7:0];
     always @(posedge clk) begin
-        reg_we <= 1'b0; dcr_we <= 1'b0; pw_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
+        reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
-            bc <= 3'd0; n <= 6'd0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000;
+            bc <= 3'd0; n <= 6'd0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC;
         end else begin
             if (s_cs[1]) begin bc <= 3'd0; n <= 6'd0; end
             if (rise) begin
@@ -69,7 +72,7 @@ module spi_host (
                     n <= (n == 6'd63) ? 6'd60 : n + 6'd1;
                     if (n == 6'd0) cmd <= sr_n[2:0];
                     if (n == 6'd3) begin
-                        reg_addr <= sr_n[4:0]; m_addr <= sr_n[20:0]; pw_a <= sr_n[7:0];
+                        reg_addr <= sr_n[4:0]; m_addr <= sr_n[20:0];
                         if (cmd == 3'd4) begin m_go <= 1'b1; m_we <= 1'b0; end
                     end
                     if (n[1:0] == 2'd3 && n != 6'd3) wdone <= 1'b1;
@@ -79,19 +82,19 @@ module spi_host (
                 case (cmd)
                     3'd1: begin reg_wdata <= sr; reg_pend <= 1'b1; end
                     3'd3: begin wb_we <= 1'b1; if (n == 6'd36) begin m_go <= 1'b1; m_we <= 1'b1; end end
-                    3'd6: pw_we <= 1'b1;
                     3'd7: case (reg_addr[2:0])
                               3'd0: begin ctl_reset <= sr[0]; ctl_start <= sr[1]; end
                               3'd1: begin dcr_we <= 1'b1; dcr_d <= sr[7:0]; end
                               3'd2: dbase <= {sr[20:3], 3'b000};
                               3'd3: dbase1 <= {sr[20:3], 3'b000};
                               3'd4: dbase2 <= {sr[20:3], 3'b000};
-                              default: dbase3 <= {sr[20:3], 3'b000};
+                              3'd5: dbase3 <= {sr[20:3], 3'b000};
+                              3'd6: pbase <= {sr[20:10], 2'b00};
+                              default: ;
                           endcase
                     default: ;
                 endcase
             end
-            if (pw_we) pw_a <= pw_a + 8'd1;
             if (reg_pend && reg_ready && !reg_we) begin reg_we <= 1'b1; reg_pend <= 1'b0; end
             // MISO: a new byte at the falling edge after a byte's last bit
             if (fall) begin

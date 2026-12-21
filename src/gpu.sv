@@ -27,6 +27,7 @@ module gpu #(
     parameter LOGIC = 0,                     // with WIDE: AND / OR / SHL / SHR
     parameter RCP = 1,                       // with FP_LANES: FRCP
     parameter ICACHE_LINES = 64,             // instruction cache lines (one instruction each)
+    parameter ICFILL = 0,                    // core_pipe_wide: 8-word instruction refills (program memory in SDRAM)
     parameter FB_W = 128,                    // with RASTER: colour / Z buffer size
     parameter FB_H = 96,
     parameter TEX_INIT = "",                 // with RASTER: optional texture init file
@@ -295,8 +296,8 @@ module gpu #(
             localparam TAB = 12;
             wire r_mode;
             wire [W-1:0] r_reset, r_start, r_pl_we;
-            wire [7:0] r_pc [W-1:0];
-            wire [7:0] warp_reset_pc [W-1:0];
+            wire [9:0] r_pc [W-1:0];
+            wire [9:0] warp_reset_pc [W-1:0];
             wire [4:0] r_pl_ra;
             wire [DATA_MEM_DATA_BITS-1:0] r_pl_d [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_pl_d_hi [THREADS_PER_BLOCK-1:0];
@@ -353,7 +354,7 @@ module gpu #(
                 assign r_tr_w = '0;
                 assign r_tr_rd = 5'd0;
                 for (genvar q = 0; q < W; q = q + 1) begin : zp
-                    assign r_pc[q] = 8'd0;
+                    assign r_pc[q] = 10'd0;
                 end
                 for (genvar q = 0; q < THREADS_PER_BLOCK; q = q + 1) begin : z
                     assign r_pl_d[q] = '0;
@@ -377,7 +378,7 @@ module gpu #(
             for (k = 0; k < W; k = k + 1) begin : slots
                 localparam s = i * W + k;
                 assign warp_reset[k] = r_mode ? r_reset[k] : core_reset[s];
-                assign warp_reset_pc[k] = r_mode ? r_pc[k] : 8'd0;
+                assign warp_reset_pc[k] = r_mode ? r_pc[k] : 10'd0;
                 assign warp_start[k] = r_mode ? r_start[k] : core_start[s];
                 assign core_done[s] = warp_done[k];
                 assign warp_block_id[k] = r_mode ? 8'd0 : core_block_id[s];
@@ -429,7 +430,7 @@ module gpu #(
                     .FP32(FP32),
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
-                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .FP16(FP16), .FPRF(FPRF), .SHLSU(SHL),
+                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
                     .TEX_AB(TAB), .TEXC(TEXC && RA), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),

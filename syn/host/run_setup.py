@@ -443,7 +443,7 @@ def main():
     import sbann
     words = sbann.for_env(asm.assemble(src), env)
     print(f"SETUP tris={n} drawn={len(draws)} threads={thr} launches={nl} iters={iters_all} KERNEL {len(words)} instructions")
-    assert len(words) <= 256
+    assert len(words) <= 1024
     with open(os.path.join(out, "kprog.hex"), "w") as fh:
         fh.write("".join(f"{w:08x}\n" for w in words))
     for name, mm in (("din.hex", mem), ("din1.hex", mem1)):

@@ -1,9 +1,9 @@
 `default_nettype none
 // The band-rendering build driven by an external host over SPI (spi_host.sv): gpu (BAND = 1,
 // texture cache), the SDRAM controller shared by scan-out, the GPU and the host port, a
-// host-writable program memory (BSRAM, 256 words) and the compute data memory in SDRAM (dmem_sd.sv). The host
-// writes the raster registers, polls the status byte instead of the old op 1 / op 2 waits,
-// writes textures / reads frames straight in SDRAM (8-word bursts) and loads the shader.
+// the program in SDRAM (pbase, read by instruction cache refills of 8 words) and the compute data
+// memory in SDRAM (dmem_sd.sv). The host writes the raster registers, polls the status byte instead
+// of the old op 1 / op 2 waits, writes textures / programs and reads frames straight in SDRAM (8-word bursts).
 module band_host_system #(
     parameter WARPS_PER_CORE = 4,
     parameter FP_LANES = 2,
@@ -54,7 +54,7 @@ module band_host_system #(
     // host port
     wire reg_we, reg_ready, reg_pend; wire [4:0] reg_addr; wire [31:0] reg_wdata;
     wire scan_busy, busy;
-    wire pw_we; wire [7:0] pw_a; wire [31:0] pw_d;
+    wire [12:0] pbase;
     wire wb_we; wire [2:0] wb_a, rb_a; wire [31:0] wb_d; reg [31:0] rb_q;
     wire hm_go, hm_we; wire [20:0] hm_addr;
     wire ctl_reset, ctl_start, dcr_we, g_done; wire [7:0] dcr_d; wire [20:0] dbase, dbase1, dbase2, dbase3;
@@ -67,22 +67,17 @@ module band_host_system #(
     spi_host host (.clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, h_done, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
-        .pw_we(pw_we), .pw_a(pw_a), .pw_d(pw_d), .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
-        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3));
+        .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
+        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase));
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
 
-    // program memory (BSRAM), written by the host, answers one cycle after the request
-    (* ram_style = "block" *) reg [31:0] prog [0:255];
-    wire p_valid; wire [7:0] p_addr [0:0];
-    reg p_ready; reg [31:0] p_data;
+    // program memory in SDRAM (pbase, written by the host with MEMWR): an instruction cache miss
+    // reads its aligned 8 words as one burst (core ICFILL = 1), the words go straight to the core
+    wire p_valid; wire [9:0] p_addr [0:0];
     wire [31:0] p_data_a [0:0];
-    assign p_data_a[0] = p_data;
-    always @(posedge clk) begin
-        if (pw_we) prog[pw_a] <= pw_d;
-        p_data <= prog[p_addr[0]];
-    end
-    always @(posedge clk) p_ready <= p_valid && !p_ready;
+    reg pf_req, pf_busy;
+    reg [6:0] pf_line;
 
     // compute data memory: SDRAM words dbase + A / 2 through a small cache (dmem_sd.sv)
     wire [DCH-1:0] d_rvalid, d_wvalid, d_rready, d_wready;
@@ -91,14 +86,14 @@ module band_host_system #(
     wire [15:0] d_wdata [DCH-1:0];
     wire [15:0] d_rdata [DCH-1:0];
 
-    // SDRAM: scan-out first, then the GPU, the host port, the compute data memory
-    wire [3:0] s_req, s_we, s_ack, s_wr_next, s_rd_valid, s_done;
-    wire [20:0] s_addr [3:0];
-    wire [5:0] s_nb [3:0];
-    wire [31:0] s_wdata [3:0];
+    // SDRAM: scan-out first, then the GPU, the host port, the compute data memory, instruction refills
+    wire [4:0] s_req, s_we, s_ack, s_wr_next, s_rd_valid, s_done;
+    wire [20:0] s_addr [4:0];
+    wire [5:0] s_nb [4:0];
+    wire [31:0] s_wdata [4:0];
     wire m_req, m_we, m_ack, m_wr_next, m_rd_valid, m_done;
     wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata, m_rdata;
-    sd_arb #(.N(4)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
+    sd_arb #(.N(5)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
         .c_wdata(s_wdata), .c_ack(s_ack), .c_wr_next(s_wr_next), .c_rd_valid(s_rd_valid), .c_done(s_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
@@ -109,6 +104,18 @@ module band_host_system #(
         .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
         .m_wdata(s_wdata[3]), .m_rd_valid(s_rd_valid[3]), .m_rdata(m_rdata), .m_done(s_done[3]));
     assign s_nb[3] = 6'd1;
+    always @(posedge clk) begin
+        if (btn_reset) begin pf_req <= 1'b0; pf_busy <= 1'b0; end
+        else begin
+            if (p_valid && !pf_busy) begin pf_req <= 1'b1; pf_busy <= 1'b1; pf_line <= p_addr[0][9:3]; end
+            if (s_ack[4]) pf_req <= 1'b0;
+            if (s_done[4]) pf_busy <= 1'b0;
+        end
+    end
+    assign s_req[4] = pf_req; assign s_we[4] = 1'b0; assign s_addr[4] = {pbase[12:2], pf_line, 3'b000};
+    assign s_nb[4] = 6'd1; assign s_wdata[4] = 32'd0;
+    wire p_ready = s_rd_valid[4];
+    assign p_data_a[0] = m_rdata;
     assign led_x = 1'b0;
     // host buffers (BSRAM): write buffer -> SDRAM, SDRAM -> read buffer, one 8-word burst each
     (* ram_style = "block" *) reg [31:0] wbuf [0:7];
@@ -150,7 +157,7 @@ module band_host_system #(
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .FP16(FP16), .FPRF(FPRF), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
-        .ICACHE_LINES(256), .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
+        .ICACHE_LINES(256), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
     ) gpu_instance (

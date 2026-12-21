@@ -18,6 +18,7 @@ module tb;
     parameter integer KL = 1, KBLK = 0, KCH = 1024;   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
     localparam [20:0] DBASE1 = 21'h0B0000;  // region 1 (data words 0x8000..), CTRL A = 3
+    localparam [20:0] PBASE = 21'h0BF000;   // program (up to 1024 words, 1024-aligned), CTRL A = 6
     reg clk = 0; reg rst = 1;
     always #5 clk = ~clk;
     reg sclk = 0, mosi = 0, cs_n = 1; wire miso;
@@ -70,7 +71,28 @@ module tb;
 
     integer f, r, i, k, t0, nreg, nmem;
     reg [8*8-1:0] tok; reg [31:0] a, d;
-    reg [31:0] prog [0:255]; integer np;
+    reg [31:0] prog [0:1023]; integer np;
+    reg [31:0] kprog [0:1023];
+    // the program goes to SDRAM at PBASE with MEMWR bursts (8 words each), then CTRL A = 6 (GPU held in reset)
+    task loadprog(input integer which);
+        integer b, j;
+        reg [31:0] w;
+        begin
+            np = 0;
+            while (np < 1024 && (which ? kprog[np] : prog[np]) !== 32'hxxxxxxxx) np = np + 1;
+            for (b = 0; b < (np + 7) / 8; b = b + 1) begin
+                status; while (st[4]) status;
+                frame_begin(8'h03, {3'd0, 21'(PBASE + b * 8)});
+                for (j = 0; j < 8; j = j + 1) begin
+                    w = which ? kprog[b * 8 + j] : prog[b * 8 + j];
+                    word((b * 8 + j < np) ? w : 32'd0);
+                end
+                frame_end;
+            end
+            status; while (st[4]) status;
+            frame_begin(8'h07, 24'd6); word({11'd0, PBASE}); frame_end;
+        end
+    endtask
     integer cycles = 0;
     always @(posedge clk) cycles = cycles + 1;
     // ---- TEST = 1: compute kernel through the data memory in SDRAM
@@ -81,9 +103,7 @@ module tb;
         begin
             for (j = 0; j < 16; j = j + 1) begin ka[j] = j + 1; kb[j] = ((j * 3) & 7) + 1; end
             frame_begin(8'h07, 24'd0); word(32'd1); frame_end;          // hold in reset
-            frame_begin(8'h06, 24'd0);
-            for (np = 0; np < 256 && prog[np] !== 32'hxxxxxxxx; np = np + 1) word(prog[np]);
-            frame_end;
+            loadprog(0);
             // data words 0..31 = SDRAM words DBASE .. DBASE + 15, two bursts
             for (b = 0; b < 2; b = b + 1) begin
                 status; while (st[4]) status;
@@ -131,9 +151,7 @@ module tb;
         reg [31:0] w;
         begin
             frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
-            frame_begin(8'h06, 24'd0);
-            for (np = 0; np < 256 && prog[np] !== 32'hxxxxxxxx; np = np + 1) word(prog[np]);
-            frame_end;
+            loadprog(0);
             $readmemh("din.hex", mem.mem, DBASE);
             $readmemh("din1.hex", mem.mem, DBASE1);
             frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
@@ -154,17 +172,14 @@ module tb;
     endtask
 
     // ---- TEST = 3: the triangle setup kernel writes records and the y table (regions 2, 3)
-    reg [31:0] kprog [0:255];
     task stest;
         integer j, q;
         reg [31:0] w;
         begin
-            for (j = 0; j < 256; j = j + 1) kprog[j] = 32'hxxxxxxxx;
+            for (j = 0; j < 1024; j = j + 1) kprog[j] = 32'hxxxxxxxx;
             $readmemh("kprog.hex", kprog);
             frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
-            frame_begin(8'h06, 24'd0);
-            for (np = 0; np < 256 && kprog[np] !== 32'hxxxxxxxx; np = np + 1) word(kprog[np]);
-            frame_end;
+            loadprog(1);
             $readmemh("din.hex", mem.mem, DBASE);
             $readmemh("din1.hex", mem.mem, DBASE1);
             t0 = cycles;
@@ -195,7 +210,7 @@ module tb;
     endtask
 
     initial begin
-        for (i = 0; i < 256; i = i + 1) prog[i] = 32'hxxxxxxxx;
+        for (i = 0; i < 1024; i = i + 1) prog[i] = 32'hxxxxxxxx;
         $readmemh("prog.hex", prog);
         repeat (20) @(posedge clk); #1 rst = 0;
         repeat (200) @(posedge clk);
@@ -204,9 +219,7 @@ module tb;
         if (TEST == 3) begin stest; if (KONLY) $finish; end
         // shader: hold the GPU in reset, write the program, release
         frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
-        frame_begin(8'h06, 24'd0);
-        for (np = 0; np < 256 && prog[np] !== 32'hxxxxxxxx; np = np + 1) word(prog[np]);
-        frame_end;
+        loadprog(0);
         frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
         $display("PROG words=%0d", np);
         tn = 0; taddr = 0; nreg = 0; nmem = 0;
