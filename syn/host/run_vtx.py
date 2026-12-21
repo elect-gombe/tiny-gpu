@@ -249,6 +249,8 @@ def main():
     if env.get("NOSIM"):
         return 0
     xp = f"-P tb.KTHR={THR} -P tb.KOUT={vout} -P tb.KOUTN={3 * NP}"
+    if os.path.exists(os.path.join(out, "dout.hex")):
+        os.remove(os.path.join(out, "dout.hex"))       # no stale result after a failed build
     r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="2", XP=xp),
                        capture_output=True, text=True)
     print(r.stdout.strip()); print(r.stderr.strip()[-2000:])

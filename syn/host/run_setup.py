@@ -635,6 +635,9 @@ def main():
     konly = int(env.get("KONLY", "0"))
     xp = (f"-P tb.KTHR={thr} -P tb.KREC={RBASE} -P tb.KRECN={n} -P tb.KY={ABASE} -P tb.KONLY={konly} "
           f"-P tb.KL={nl} -P tb.KBLK={LBLK} -P tb.KCH={CHUNK}")
+    for x in ("drec.txt", "fb.hex"):     # no stale result after a failed build
+        if os.path.exists(os.path.join(out, x)):
+            os.remove(os.path.join(out, x))
     r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="3", ATTR="0", XP=xp),
                        capture_output=True, text=True)
     print(r.stdout.strip()); print(r.stderr.strip()[-2000:])

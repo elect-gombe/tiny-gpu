@@ -48,6 +48,7 @@ module gpu #(
     parameter SBX = 0,
     parameter FP16 = 1,
     parameter FPRF = 0,
+    parameter WRD = 0,                       // data_mem_read_data_hi: the odd word of an even address (core_pipe_wide)
     parameter FMA = 0,                       // with FP_LANES, RASTER, ATTR = 0: FMA with a triangle constant
     parameter SUBMIT = 1,                    // BAND: 0 no host triangle submit (records from a GPU program)
     parameter ATTR = 1                       // with RASTER: 1 the scanner interpolates z / u / v; 0 the shader
@@ -75,6 +76,7 @@ module gpu #(
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address [DATA_MEM_NUM_CHANNELS-1:0],
     input wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_read_ready,
     input wire [DATA_MEM_DATA_BITS-1:0] data_mem_read_data [DATA_MEM_NUM_CHANNELS-1:0],
+    input wire [DATA_MEM_DATA_BITS-1:0] data_mem_read_data_hi [DATA_MEM_NUM_CHANNELS-1:0],
     output wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_valid,
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_write_address [DATA_MEM_NUM_CHANNELS-1:0],
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [DATA_MEM_NUM_CHANNELS-1:0],
@@ -279,6 +281,10 @@ module gpu #(
             reg [DATA_MEM_ADDR_BITS-1:0] core_lsu_write_address [CL-1:0];
             reg [DATA_MEM_DATA_BITS-1:0] core_lsu_write_data [CL-1:0];
             reg [CL-1:0] core_lsu_write_ready;
+            wire [DATA_MEM_DATA_BITS-1:0] core_rd_hi [THREADS_PER_BLOCK-1:0];
+            for (genvar j = 0; j < THREADS_PER_BLOCK; j = j + 1) begin : rdhi
+                assign core_rd_hi[j] = (WRD && j < DATA_MEM_NUM_CHANNELS) ? data_mem_read_data_hi[j % DATA_MEM_NUM_CHANNELS] : '0;
+            end
 
             wire [W-1:0] warp_reset;
             wire [W-1:0] warp_start;
@@ -430,7 +436,7 @@ module gpu #(
                     .FP32(FP32),
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
-                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .SHLSU(SHL),
+                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
                     .TEX_AB(TAB), .TEXC(TEXC && RA), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
@@ -458,6 +464,7 @@ module gpu #(
                     .data_mem_read_address(core_lsu_read_address),
                     .data_mem_read_ready(core_lsu_read_ready),
                     .data_mem_read_data(core_lsu_read_data),
+                    .data_mem_read_data_hi(core_rd_hi),
                     .data_mem_write_valid(core_lsu_write_valid),
                     .data_mem_write_address(core_lsu_write_address),
                     .data_mem_write_data(core_lsu_write_data),

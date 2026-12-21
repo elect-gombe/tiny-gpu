@@ -46,12 +46,13 @@ module dmem_sd #(
     input wire [20:0] base3,                // region 3
     input wire [CH-1:0] rv,
     input wire [17:0] ra [CH-1:0],
-    output reg [CH-1:0] rr,
+    output wire [CH-1:0] rr,               // in S_RD itself (with rd, rd_hi)
     output wire [15:0] rd [CH-1:0],
+    output wire [15:0] rd_hi [CH-1:0],      // the odd word of an even address (both halves read anyway)
     input wire [CH-1:0] wv,
     input wire [17:0] wa [CH-1:0],
     input wire [15:0] wd [CH-1:0],
-    output reg [CH-1:0] wr,
+    output wire [CH-1:0] wr,               // in the store's S_LOOK cycle itself
     // sd_arb client (nb = 1)
     output reg m_req,
     output reg m_we,
@@ -83,7 +84,7 @@ module dmem_sd #(
     reg evict;                         // S_WB writes back the old line of a miss (then fill A_save)
     reg [6:0] fi;                      // flush scan
     reg [2:0] k;
-    reg [15:0] rdat;
+    wire [15:0] rdat, rdat_hi;
 
     wire [5:0] idx = A[9:4];
     reg [63:0] valid, dirty;
@@ -117,6 +118,7 @@ module dmem_sd #(
     genvar g;
     generate for (g = 0; g < CH; g = g + 1) begin : rdo
         assign rd[g] = rdat;
+        assign rd_hi[g] = rdat_hi;
     end endgenerate
 
     // FAST = 1: the cycle that answers a request (a store hit in S_LOOK, a read in S_RD that no other channel shares) also picks the next
@@ -128,6 +130,8 @@ module dmem_sd #(
         ans = '0;
         ans[cur] = 1'b1;
     end
+    assign rr = (st == S_RD) ? (same_a | ans) : '0;
+    assign wr = st_hit_w ? ans : '0;
     reg pick; reg [CB-1:0] pc;
     always @(*) begin
         pick = 1'b0; pc = last;
@@ -146,6 +150,8 @@ module dmem_sd #(
     (* ram_style = "block", no_rw_check *) reg [15:0] sm_lo [0:2047];
     (* ram_style = "block", no_rw_check *) reg [15:0] sm_hi [0:2047];
     reg [15:0] sq_lo, sq_hi, sb_lo, sb_hi;
+    assign rdat = sm_sel ? (A[0] ? sq_hi : sq_lo) : (A[0] ? q[31:16] : q[15:0]);
+    assign rdat_hi = sm_sel ? sq_hi : q[31:16];
     wire sa_we = (st == S_LOOK) && sm_sel && op_w;
     reg [10:0] sb_i; reg sb_we_lo, sb_we_hi; reg [31:0] sb_d;
     always @(posedge clk) begin
@@ -241,10 +247,9 @@ module dmem_sd #(
 `endif
     always @(posedge clk) begin
         if (reset) begin
-            st <= S_IDLE; last <= '0; rr <= '0; wr <= '0; m_req <= 1'b0; m_we <= 1'b0; valid <= '0;
+            st <= S_IDLE; last <= '0; m_req <= 1'b0; m_we <= 1'b0; valid <= '0;
             dirty <= '0; fbusy <= 1'b0; evict <= 1'b0;
         end else begin
-            rr <= '0; wr <= '0;
             if (inv) begin valid <= '0; dirty <= '0; end
             if (flush) fbusy <= 1'b1;
             case (st)
@@ -261,25 +266,21 @@ module dmem_sd #(
                     k <= 3'd0;
                     if (sm_sel) begin
                         // shared memory: a store is done now, a load once its slot is filled
-                        if (op_w) begin wr[cur] <= 1'b1; st <= S_IDLE; end
+                        if (op_w) st <= S_IDLE;
                         else if (sm_ready) st <= S_RD;
                     end else if (!hit && valid[idx] && dirty[idx]) begin
                         // write the old line back first
                         A_save <= A; A <= {tag[idx], idx, 4'd0}; evict <= 1'b1;
                         m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
                     end else if (!hit) begin m_req <= 1'b1; m_we <= 1'b0; st <= S_FILL; end
-                    else if (op_w) begin dirty[idx] <= 1'b1; wr[cur] <= 1'b1; st <= S_IDLE; end
+                    else if (op_w) begin dirty[idx] <= 1'b1; st <= S_IDLE; end
                     else st <= S_RD;
                     if (fast_go) begin          // next request now (after the store hit above)
                         cur <= pc; last <= pc; op_w <= !rv[pc]; A <= rv[pc] ? ra[pc] : wa[pc]; D <= wd[pc]; st <= S_LOOK;
                     end
                 end
                 S_RD: begin
-                    rdat <= sm_sel ? (A[0] ? sq_hi : sq_lo) : (A[0] ? q[31:16] : q[15:0]);
-                    rr[cur] <= 1'b1;
-                    for (int c = 0; c < CH; c = c + 1)
-                        if (same_a[c] && !rr[c]) rr[c] <= 1'b1;
-                    st <= S_IDLE;
+                    st <= S_IDLE;           // rr, rd: below (every channel reading A)
                     if (fast_go) begin
                         cur <= pc; last <= pc; op_w <= !rv[pc]; A <= rv[pc] ? ra[pc] : wa[pc]; D <= wd[pc]; st <= S_LOOK;
                     end
