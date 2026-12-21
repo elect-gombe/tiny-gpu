@@ -681,3 +681,24 @@ LUT waste and the slow paths. synth.sh now uses -nowidelut by default (`SYNOPT=`
 Board build now: ATTR=0 FMA=1 SUBMIT=1 FP_IREG=0 FP_FPIPE=2 SB=2 FP16=0 FPRF=1, SM + DMA, -nowidelut.
 MMD frame at 63 MHz: vertices ~0.58M + setup 0.80M + render 1.56M = **~2.95M cycles, ~47 ms**
 (section 11: ~3.78M, ~60 ms).
+
+## 15. The vertex kernel on the shared memory too (2026-12-22)
+
+run_vtx kernel_f now reads each vertex record (x, y, z, matrix address: 7 words) from its
+shared-memory slot (j % 128) * 32, filled by the same DMA from region 1 word 16 + 16 j, and gives the
+slot back right after the loads with word 31 = 2 (dmem_sd: release without writing out). Block b
+takes vertices 4 (b iters + it) + threadIdx (header word 11 = 4 iters, word 12 = 12: output step).
+The matrices moved to region 0 after the outputs (mat0); kernel() (sim/quick's reference) still
+reads the records at vin and writes the same word-31 stores (vertex in R28: R22, R23 hold FP32).
+dmem_sd: j is 13 bits now (8191 slots a kernel), and the DMA addresses use adders again
+(base1 + 8 + 8 j, base2 + 16 j), so the bases need no alignment.
+
+| vertex N=500 | before | shared memory |
+|---|---|---|
+| FMA = 0 | 57,840 | 54,096 (-6.5%) |
+| FMA = 1 | 59,280 | **54,528 (-8.0%)** |
+| load misses | 396 | 70 (matrices, header) |
+| fill + write-back cycles | 8,400 + 2,038 | 2,995 + 1,945 |
+
+0 mismatches (vertices; 400 tris and MMD setup unchanged: 86,592 / 804,768, records and pixels 0).
+quick vtxf / setupf PASS. nw2 (FMA = 1, -nowidelut): 13,113 packed LUT4, 2,763 ALU, 43 BSRAM.

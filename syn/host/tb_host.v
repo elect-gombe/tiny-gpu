@@ -164,6 +164,11 @@ module tb;
             frame_begin(8'h07, 24'd0); word(32'd2); frame_end;
             status; while (!st[5]) status;
             $display("KERNEL done cycles=%0d (incl. SPI polls) prog=%0d", cycles - t0, np);
+            $display("KERNEL dmem accesses=%0d misses=%0d writebacks=%0d busy=%0d", sys.\dmem.n_acc , sys.\dmem.n_miss ,
+                sys.\dmem.n_wb , sys.\dmem.n_busy );
+            $display("KERNEL dmem load misses r0..3=%0d %0d %0d %0d store misses=%0d %0d %0d %0d fill_cycles=%0d wb_cycles=%0d",
+                sys.\dmem.n_ml0 , sys.\dmem.n_ml1 , sys.\dmem.n_ml2 , sys.\dmem.n_ml3 , sys.\dmem.n_ms0 , sys.\dmem.n_ms1 ,
+                sys.\dmem.n_ms2 , sys.\dmem.n_ms3 , sys.\dmem.n_cfill , sys.\dmem.n_cwb );
             vf = $fopen("dout.hex", "w");
             for (j = KOUT; j < KOUT + KOUTN; j = j + 1) begin
                 w = mem.mem[DBASE + j / 2];

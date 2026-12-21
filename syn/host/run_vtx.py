@@ -34,7 +34,6 @@ MODEL_H = os.path.join(ROOT, "..", "mmd-idf", "main", "model1052.h")
 DBASE = 0x0A0008
 W, H = 320, 240
 NMAT = 8
-MAT0 = 0x8000
 
 
 def f18(v):
@@ -58,7 +57,7 @@ def kernel():
     L = ["CONST R25, #1", "CONST R24, #0",
          "LDR R1, R24", "ADD R24, R24, R25", "LDR R2, R24", "ADD R24, R24, R25", "LDR R4, R24",
          "ADD R24, R24, R25", "LDR R0, R24", "ADD R24, R24, R25", "LDR R3, R24",
-         "MUL R5, %blockIdx, %blockDim", "ADD R5, R5, %threadIdx",
+         "MUL R5, %blockIdx, %blockDim", "ADD R5, R5, %threadIdx", "OR R28, R5, R5",
          "CONST R26, #7", "MUL R27, R5, R26", "ADD R0, R0, R27",
          "CONST R26, #3", "MUL R27, R5, R26", "ADD R3, R3, R27",
          "LOOP:",
@@ -66,6 +65,9 @@ def kernel():
     for r in (7, 8, 9, 10, 11):
         L += [f"LDR R{r}, R24", "ADD R24, R24, R25"]
     L += ["LDR R5, R24"]                       # matrix address
+    # the same stores as kernel_f: word 31 = 2 of vertex R28's shared-memory slot (R22, R23 hold FP32)
+    L += ["CONST R26, #127", "AND R26, R28, R26", "CONST R27, #5", "SHL R26, R26, R27",
+          "CONST R27, #2", "STR R26, R27, #31, @2"]
     acc = {0: 12, 1: 14, 2: 16, 3: 18}
     p = {0: 6, 1: 8, 2: 10}
     n = 0
@@ -91,7 +93,8 @@ def kernel():
             L += ["STR R3, R26", "ADD R27, R3, R25"]
         else:
             L += ["STR R27, R26"] + (["ADD R27, R27, R25"] if k == 1 else [])
-    L += ["ADD R0, R0, R2", "ADD R3, R3, R4", "SUB R1, R1, R25", "CONST R26, #0",
+    L += ["CONST R26, #0", "LDR R26, R26, #13", "ADD R28, R28, R26",
+          "ADD R0, R0, R2", "ADD R3, R3, R4", "SUB R1, R1, R25", "CONST R26, #0",
           "CMP R1, R26", "BRn LOOP", "RET"]
     return "\n".join(L) + "\n"
 
@@ -99,15 +102,20 @@ def kernel():
 def kernel_f():
     """the vertex kernel for FPRF (F0..F31, LDR.F): the same FP ops in the same order (bit-exact).
     Positions F0..F2, accumulators F3..F6, offsets F7..F9 (loaded once), the 16 matrix words
-    F10..F25, products F26..F31 in turn."""
+    F10..F25, products F26..F31 in turn. The vertex record comes from dmem_sd's shared memory
+    (region 2): block b takes vertices 4 (b iters + it) + threadIdx (header word 11: 4 iters),
+    vertex j's record is in slot (j % 128) * 32 (filled by the DMA), and word 31 = 2 gives the
+    slot back once it is read."""
     L = ["CONST R25, #1", "CONST R24, #0",
-         "LDR R1, R24", "LDR R2, R24, #1", "LDR R4, R24, #2", "LDR R0, R24, #3", "LDR R3, R24, #4",
+         "LDR R1, R24", "LDR R2, R24, #11", "LDR R4, R24, #12", "LDR R3, R24, #4",
          "LDR.F F7, R24, #5", "LDR.F F8, R24, #7", "LDR.F F9, R24, #9",
-         "MUL R5, %blockIdx, %blockDim", "ADD R5, R5, %threadIdx",
-         "CONST R26, #7", "MUL R27, R5, R26", "ADD R0, R0, R27",
-         "CONST R26, #3", "MUL R27, R5, R26", "ADD R3, R3, R27",
+         "MUL R6, %blockIdx, R2", "ADD R6, R6, %threadIdx",
+         "CONST R26, #3", "MUL R27, R6, R26", "ADD R3, R3, R27",
+         "CONST R2, #4", "CONST R7, #2",
          "LOOP:",
-         "LDR.F F0, R0", "LDR.F F1, R0, #2", "LDR.F F2, R0, #4", "LDR R5, R0, #6"]
+         "CONST R0, #127", "AND R0, R6, R0", "CONST R26, #5", "SHL R0, R0, R26",
+         "LDR.F F0, R0, #0, @2", "LDR.F F1, R0, #2, @2", "LDR.F F2, R0, #4, @2", "LDR R5, R0, #6, @2",
+         "STR R0, R7, #31, @2"]
     for i in range(16):
         L += [f"LDR.F F{10 + i}, R5, #{2 * i}"]
     acc = {0: 3, 1: 4, 2: 5, 3: 6}
@@ -127,7 +135,7 @@ def kernel_f():
         a = acc[k]
         L += [f"FMUL.32 F{a}, F{a}, F6", f"FADD.32 F{a}, F{a}, F{7 + k}", f"FCVT.32 R{26 + k}, F{a}, 1",
               f"STR R3, R{26 + k}, #{k}"]
-    L += ["ADD R0, R0, R2", "ADD R3, R3, R4", "SUB R1, R1, R25", "CMP R1, R24", "BRn LOOP", "RET"]
+    L += ["ADD R6, R6, R2", "ADD R3, R3, R4", "SUB R1, R1, R25", "CMP R1, R24", "BRn LOOP", "RET"]
     return "\n".join(L) + "\n"
 
 
@@ -185,15 +193,19 @@ def main():
         mats.append([f18(M[r][c]) for c in range(4) for r in range(4)])   # column-major
     offs = [f18(8 * W), f18(8 * H), f18(16384)]
     vin = 16
-    vout = vin + 7 * NP
-    mem = [0] * (vout + 3 * NP + 16)
-    mem1 = [0] * (32 * NMAT)
+    vout = vin + 7 * NP                 # kernel(): records at vin (7 words); kernel_f: slots (mem1)
+    mat0 = (vout + 3 * NP + 31) // 32 * 32
+    assert mat0 + 32 * NMAT <= 0x8000, "region 0 lower half"
+    mem = [0] * (mat0 + 32 * NMAT)
+    mem1 = [0] * (16 + 16 * NP)         # region 1: the DMA reads record j at word 16 + 16 j
+    mem2 = [0] * (32 * 128)             # the shared memory as the DMA fills it (sim/quick only)
     mem[0:5] = [iters, 7 * THR, 3 * THR, vin, vout]
+    mem[11:14] = [4 * iters, 12, THR]
     for k, o in enumerate(offs):
         mem[5 + 2 * k], mem[6 + 2 * k] = o & 0xFFFF, o >> 16
     for b, m in enumerate(mats):
         for k, x in enumerate(m):
-            mem1[32 * b + 2 * k], mem1[32 * b + 2 * k + 1] = x & 0xFFFF, x >> 16
+            mem[mat0 + 32 * b + 2 * k], mem[mat0 + 32 * b + 2 * k + 1] = x & 0xFFFF, x >> 16
     verts = []
     for v in range(NP):
         px, py, pz = pts[v] if v < N else pts[0]
@@ -203,7 +215,10 @@ def main():
         base = vin + 7 * v
         for k in range(3):
             mem[base + 2 * k], mem[base + 2 * k + 1] = q[k] & 0xFFFF, q[k] >> 16
-        mem[base + 6] = MAT0 + 32 * bone
+        mem[base + 6] = mat0 + 32 * bone
+        mem1[16 + 16 * v: 16 + 16 * v + 7] = mem[base: base + 7]
+        if v < 128:
+            mem2[32 * v: 32 * v + 7] = mem[base: base + 7]
     # expected outputs
     want, errs = [], []
     for v, (q, bone) in enumerate(verts):
@@ -226,7 +241,7 @@ def main():
     print(f"KERNEL {len(words)} instructions")
     with open(os.path.join(out, "prog.hex"), "w") as fh:
         fh.write("".join(f"{w:08x}\n" for w in words))
-    for name, mm in (("din.hex", mem), ("din1.hex", mem1)):
+    for name, mm in (("din.hex", mem), ("din1.hex", mem1), ("din2.hex", mem2)):
         if len(mm) % 2:
             mm.append(0)
         with open(os.path.join(out, name), "w") as fh:

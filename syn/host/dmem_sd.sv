@@ -25,8 +25,9 @@
 //   SDRAM base2 + 16 j, in order of j, and clears word 31. A load from a slot the DMA has not
 //   filled yet waits. j counts from 0 at inv; the DMA fills at most 128 slots ahead of the oldest
 //   record not written out, so the kernel must work on triangles about in order (within 128).
-//   busy stays high while a finished record waits to be written out. base1 and base2 must be
-//   multiples of 2^14 (the DMA's addresses are {base[20:14], j, ...}); up to 1024 records a kernel.
+//   busy stays high while a finished record waits to be written out. Word 31 = 2 instead
+//   releases the slot without writing it out (the vertex kernel: it only reads its slot).
+//   Up to 8191 slots a kernel (j: 13 bits).
 // > A read also answers every other channel waiting for the same address (all lanes loading
 //   one matrix element or header word cost one access).
 module dmem_sd #(
@@ -165,12 +166,12 @@ module dmem_sd #(
     end
     assign n_wdata = {sb_hi, sb_lo};
     // in_p: slots filled (triangle-list entries read), out_p: records written out (both = j)
-    reg [10:0] in_p, out_p;
+    reg [12:0] in_p, out_p;
     reg [7:0] mk;                       // finished records not written out yet
     reg run;                            // a kernel runs (inv .. flush): the DMA may fill slots
-    wire [10:0] fill_n = in_p - out_p;  // 0..128
+    wire [12:0] fill_n = in_p - out_p;  // 0..128
     wire [6:0] a_rel = A[11:5] - out_p[6:0];
-    wire sm_ready = {4'd0, a_rel} < fill_n;
+    wire sm_ready = {6'd0, a_rel} < fill_n;
     localparam D_POLL = 3'd0, D_W = 3'd1, D_CHK = 3'd2, D_OUT = 3'd3, D_CLR = 3'd4, D_IN = 3'd5, D_INE = 3'd6;
     reg [2:0] ds;
     reg [3:0] dk;
@@ -178,7 +179,7 @@ module dmem_sd #(
     always @(posedge clk) begin
         sb_we_lo <= 1'b0; sb_we_hi <= 1'b0;
         if (reset || inv) begin
-            in_p <= 11'd0; out_p <= 11'd0; mk <= 8'd0; ds <= D_POLL; n_req <= 1'b0; n_we <= 1'b0;
+            in_p <= 13'd0; out_p <= 13'd0; mk <= 8'd0; ds <= D_POLL; n_req <= 1'b0; n_we <= 1'b0;
             run <= !reset;
         end else if (SM) begin
             if (flush) run <= 1'b0;
@@ -187,10 +188,12 @@ module dmem_sd #(
                 D_POLL: begin sb_i <= {out_p[6:0], 4'd15}; ds <= D_W; end   // word 31 of the oldest slot
                 D_W: ds <= D_CHK;
                 D_CHK: if (out_p != in_p && sb_hi == 16'd1) begin
-                    n_req <= 1'b1; n_we <= 1'b1; n_addr <= {base2[20:14], out_p[9:0], 4'd0}; n_nb <= 6'd2;
+                    n_req <= 1'b1; n_we <= 1'b1; n_addr <= base2 + {4'd0, out_p, 4'd0}; n_nb <= 6'd2;
                     dk <= 4'd0; sb_i <= {out_p[6:0], 4'd0}; ds <= D_OUT;
+                end else if (out_p != in_p && sb_hi == 16'd2) begin
+                    sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;      // released, nothing to write out
                 end else if (run && !fill_n[7]) begin
-                    n_req <= 1'b1; n_we <= 1'b0; n_addr <= {base1[20:14], in_p + 11'd1, 3'd0}; n_nb <= 6'd1;
+                    n_req <= 1'b1; n_we <= 1'b0; n_addr <= base1 + 21'd8 + {5'd0, in_p, 3'd0}; n_nb <= 6'd1;
                     dk <= 4'd0; ds <= D_IN;
                 end else ds <= D_POLL;
                 D_OUT: begin                     // like the cache's write-back: word dk the cycle after wr_next
@@ -200,7 +203,7 @@ module dmem_sd #(
                         sb_i <= {out_p[6:0], 4'd15}; sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;
                     end
                 end
-                D_CLR: begin out_p <= out_p + 11'd1; ds <= D_POLL; end
+                D_CLR: begin out_p <= out_p + 13'd1; ds <= D_POLL; end
                 D_IN: begin
                     if (n_ack) n_req <= 1'b0;
                     if (n_rd_valid) begin
@@ -208,7 +211,7 @@ module dmem_sd #(
                     end
                     if (n_done) ds <= D_INE;     // the last word is written this cycle
                 end
-                D_INE: begin in_p <= in_p + 11'd1; ds <= D_POLL; end
+                D_INE: begin in_p <= in_p + 13'd1; ds <= D_POLL; end
                 default: ds <= D_POLL;
             endcase
         end

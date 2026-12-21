@@ -59,7 +59,7 @@ def gen_env(**kw):
 def gen_vtx(d):
     sh([sys.executable, os.path.join(ROOT, "syn", "host", "run_vtx.py")],
        env=gen_env(N="96", THREADS="24", NOSIM="1", OUT=d))
-    return {"MODE": 1, "NBLK": 6}
+    return {"MODE": 1, "NBLK": 6, "DIN2": 1}
 
 
 def gen_vtx_f(d):
