@@ -321,6 +321,37 @@ most ~70k of 215k cycles (~30% of setup, ~41 -> 28 ms for MMD), for +200-300 LUT
 BSRAM. Cheaper first: 16-word records (done: 538 -> 356 cycles a triangle), 32-bit stores,
 no-fill for overwritten lines.
 
+## 7. Instruction encoding today, and the planned FP-file split
+
+### Today (32-bit instructions, sim/asm.py)
+
+| Field | Bits | Notes |
+|---|---|---|
+| op | 31:28 | all 16 opcodes used (0 group, BR, CMP, ADD, SUB, MUL, DIV, LDR, STR, CONST, FADD, FSUB, FMUL, FCMP, FCVT, RET) |
+| rd / rs / rt | 27:23 / 22:18 / 17:13 | 5 bits each, R29..R31 are ids |
+| BR | nzp 27:25, target 7:0 | |
+| CONST | imm16 15:0 | bits 22:16 unused |
+| ADD / SUB / MUL / DIV / CMP | 12:0 unused | |
+| LDR / STR | region 12:11, offset #k 10:5 | bits 4:0 unused |
+| FP ops | .32 (FP32-18 pair) 12, FCVT kind / FRCP 11:10, FMA 11 + constant k 10:7 | FCVT kind 0 int16->float, 1 float->int16, 2 the other format, 3 FRCP |
+| 0 group | sub-op 11:8 (1 TEX, 2 EMIT, 3 AND, 4 OR, 5 SHL, 6 SHR, 7 CSCALE, 8 MULHU, 9 LDC) | EMIT.R 12; LDC word k 17:14, high half 13, bit 12 unused; sub-ops 10..15 free |
+
+New instructions go into the 0 group or into unused bits of existing ones.
+
+### Planned split (FPRF=1; FPRF=0 keeps today's ISA)
+
+- F0..F31: 32-bit registers (FP32-18 as today's pairs hold it), a file of their own. Every `.32` FP op reads and writes only F. FP16 ops stay on the 16-bit file.
+- FCVT.32 crosses files, so a conversion is also the move: kind 0 int16 -> FP32 (rs int, rd F), kind 1 FP32 -> int16 (rs F, rd int), kind 3 FRCP.32 (F -> F). Kind 2 with .32: FP32 -> FP16 (rs F, rd int); without .32: FP16 -> FP32 (rs int, rd F).
+- LDR / STR bit 4 = data register in F, bit 3 = .32 (words k, k+1). The address register is always in the int file.
+- LDC bit 12 = LDC.F: the 32-bit constant word into an F register.
+- CONST bit 22 = CONST.F: F = imm16 << 16 (sign, exponent and the top mantissa bits: enough for 0.5, 1.0, 256 ...).
+- Physical: per lane one BSRAM pair for the int file (rs, rt copies) and one for F, shared by the 3 warps (rows {warp, reg}); 16 blocks as today. Separate files also split the write traffic (FP results to F, int / TEX / LDR to int).
+
+### Fast FP (FP_IREG=0, FP_FPIPE=1: FP32 8 -> 6 cycles)
+
+- many400 gtex render 479,304 -> 423,931 cycles (-11.6%), vertex 78,432 -> 74,832 (-4.6%), 0 mismatches.
+- The +1,087 LUT synth estimate for both together is the FRCP table: with no register in front of it, the 2 SPX9 block ROMs become LUTs. Needs a registered table read before this is worth placing.
+
 ## Next
 
 - Data memory is the setup bottleneck (~56% busy). Options in order: 32-bit STR (half the
