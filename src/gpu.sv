@@ -42,6 +42,7 @@ module gpu #(
     parameter RF_BRAM_RS = 0,                // with WIDE + FP32: rs register read port in BSRAM
     parameter RF_BRAM_RT = 0,                // with WIDE + FP32: rt read port in BSRAM for this many warps
     parameter FMA = 0,                       // with FP_LANES, RASTER, ATTR = 0: FMA with a triangle constant
+    parameter SUBMIT = 1,                    // BAND: 0 no host triangle submit (records from a GPU program)
     parameter ATTR = 1                       // with RASTER: 1 the scanner interpolates z / u / v; 0 the shader
                                              // computes them from triangle constants (LDC)
 ) (
@@ -311,7 +312,7 @@ module gpu #(
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
-                         .EW(BAND ? 28 : 26), .ATTR(ATTR)) raster_instance (
+                         .EW(BAND ? 28 : 26), .ATTR(ATTR), .SUBMIT(SUBMIT)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),

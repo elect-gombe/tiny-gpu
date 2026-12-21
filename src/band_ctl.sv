@@ -37,6 +37,7 @@ module band_ctl #(
     parameter FB_H = 240,
     parameter PP = 1,
     parameter EW = 28,
+    parameter SUBMIT = 1,           // 0: no host submit (records come from a GPU program, CMD bit 4)
     parameter ATTR = 1              // 0: no Z U V words; record words 16..31 are the triangle's
                                     // constants (CDATA, register 12), 4 bursts a record
 ) (
@@ -284,7 +285,7 @@ module band_ctl #(
                                   !ATTR ? rec_word : (rk == 5'd0) ? {16'd0, next_id} :
                                   ((rk == 5'd15 || rk == 5'd22 || rk == 5'd23) ? 32'd0 : rec_word);
     end
-    wire yb_we = (rs == R_YF && c_rd_valid[1]) || (!ywr && bs == B_REC && c_wr_next[3] && rk == (ATTR ? 5'd1 : 5'd15));
+    wire yb_we = (rs == R_YF && c_rd_valid[1]) || (SUBMIT && !ywr && bs == B_REC && c_wr_next[3] && rk == (ATTR ? 5'd1 : 5'd15));
     wire [2:0] yb_wa = (rs == R_YF) ? fk[2:0] : next_id[2:0];
     wire [31:0] yb_wd = (rs == R_YF) ? m_rdata : rec_word;
     always @(posedge clk) if (yb_we) ybr[yb_wa] <= {yb_wd[16+CB-1:16], yb_wd[CB-1:0]};
@@ -308,12 +309,12 @@ module band_ctl #(
                 B_IDLE: if (!ywr) begin
                     if (cmd_frame) begin next_id <= 16'd0; kset <= 1'b0; end
                     else if (cmd_count) begin next_id <= count; kset <= 1'b1; end
-                    else if (cmd_bin) begin
+                    else if (SUBMIT && cmd_bin) begin
                         kset <= 1'b0;
                         c3_req <= 1'b1; rk <= 5'd0; bs <= B_REC;
                     end else if (cmd_render) begin
                         // the last y burst (if not full) first
-                        if (next_id[2:0] != 3'd0 && !kset) begin ywr <= 1'b1; c3_req <= 1'b1; yk <= 3'd0; y_flush <= 1'b1; end
+                        if (SUBMIT && next_id[2:0] != 3'd0 && !kset) begin ywr <= 1'b1; c3_req <= 1'b1; yk <= 3'd0; y_flush <= 1'b1; end
                         else go_render <= 1'b1;
                     end
                 end

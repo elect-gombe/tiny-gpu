@@ -162,6 +162,87 @@ mismatches against the model (26,643 pixels drawn):
 
 ![model1052 frame](images/speed_mmd_frame.png)
 
+## 6. Measurements, 2026-12-21 (all in one place)
+
+### Board build of this branch (ATTR=0, SUBMIT=1, FMA=0, 16-word records)
+
+| | value |
+|-|-------|
+| LUT4 (nextpnr, packed) | **14,012 / 20,736 (67.6%)** |
+| ALU | 2,922 |
+| BSRAM | 45 / 46 |
+| clk_gpu | **84.91 MHz** (PASS at 63) |
+| clk_pix | 104.10 MHz |
+| bitstream | packed |
+
+(PR #9 base: 14,081 placed; y table alone at ATTR=1: 14,287 failed.)
+
+### Setup
+
+| | cycles |
+|-|--------|
+| PR #9 host setup over SPI (21 REG frames + polls a triangle) | ~14,000 a triangle |
+| GPU kernel, 32-word records | 538 a triangle (dmem 23,604 accesses, 3,574 misses / 400 tris) |
+| GPU kernel, 16-word records, no ACK cycle | ~356 a triangle (dmem 25,004 accesses for 512 padded tris, 2,549 misses, busy 102,965 of 182,352) |
+
+### Render of the MMD frame (model1052, gtex, gpu-level sim with stats, `SCENE=mmd STATS=1`)
+
+| item | value |
+|------|-------|
+| render cycles | 2,786,850 |
+| triangles drawn / triangle-band loads | 4,183 / 7,774 |
+| 2x2 quads scanned (box) / shaded | 126,782 / 30,918 |
+| shader instructions issued | 1,174,887 (38 a quad, 17 of them FP32) |
+| texture: lookups / fills | 32,179 / 1,261 (3.9% miss), fills 50,440 SDRAM cycles |
+| SDRAM y-table reads (every band rereads all 598 y bursts) | 16,213 requests, 258,885 cycles |
+| SDRAM record traffic (fetch + host submit) | 11,957 requests, 282,785 cycles |
+| SDRAM band write-out | 40,080 cycles |
+| SDRAM busy, all kinds | 673,212 (24% of render) |
+
+Shader time: 30,918 quads x 38 instructions x ~7 cycles / 3 warps = ~2.74M, about the whole
+render. So the render is bound by **instruction latency in the warps**, not by memory: the
+SDRAM is busy 24% of the time and mostly overlapped. The y-table scan (each band rereads
+the whole table, serially) is the largest memory item, ~9%.
+
+### Why ~7 cycles an instruction per warp
+
+The core issues one instruction of a warp and waits until it is written back before the
+next (no forwarding, no scoreboard; "with WARPS >= 4 the pipeline can issue every cycle").
+With 3 warps:
+
+- integer / LDC: ISSUE -> READ -> EXEC -> WB, ~4-5 cycles before the warp's next instruction
+- FP32: through fp_exec, 4 threads on 2 lanes (2 passes) plus the alu32f pipeline, ~9-10 cycles;
+  an FP instruction also blocks the other warps' FP issue for a cycle (lane contention)
+- TEX: hit a few cycles, a fill ~40 SDRAM cycles (32 words)
+- mix of 21 integer-like + 17 FP32 a quad -> ~7 on average (estimate from the pipeline; the
+  per-stage split is not yet measured separately)
+
+What would help: FMA (-6 FP instructions a quad, ~-30%, +760 LUT), LDC.32 (18 -> 9 LDC),
+4 warps, or letting a warp issue its next independent instruction (a small scoreboard;
+estimate +150-300 LUT, not tried).
+
+Software only: `gtexc` keeps the 6 slope constants in registers while a warp stays on one
+triangle: many400 render 455,275 -> 423,645 cycles (-7%), issued 210,675 -> 182,642; the
+5-triangle scene 0 mismatches.
+
+### SDRAM latency (simulation: SDRAM clocked with the GPU; on the board it runs at 120 MHz
+against 63, so about half these in GPU cycles)
+
+| access | cycles (controller ACTIVE to idle) |
+|--------|------------------------------------|
+| one 8-word burst (y table) | ~16 (eff 0.50 words a cycle) |
+| 16 words (record fetch) | ~24 (0.68) |
+| 32 words (texture tile fill) | ~40 (0.80) |
+| 8-word line write-out bursts of a band | eff 0.96 |
+| dmem_sd hit | 3 (store) / 4 (load) cycles; a miss adds one burst fill (+ one write-back if dirty) |
+
+### Shared BSRAM + DMA (estimate)
+
+BSRAM is 45/46 used. A DMA could remove only the misses: in the 400-triangle setup at
+most ~70k of 215k cycles (~30% of setup, ~41 -> 28 ms for MMD), for +200-300 LUT and 2-4
+BSRAM. Cheaper first: 16-word records (done: 538 -> 356 cycles a triangle), 32-bit stores,
+no-fill for overwritten lines.
+
 ## Next
 
 - Data memory is the setup bottleneck (~56% busy). Options in order: 32-bit STR (half the

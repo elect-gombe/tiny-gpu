@@ -4,7 +4,7 @@
 // back into fb.hex. Command lines: "<addr> <data>" hex register write,
 // "w" wait until the scanner is free, "i" wait until everything is idle.
 module tb;
-    parameter integer MAXCYC = 4000000;
+    parameter integer MAXCYC = 20000000;
     parameter integer NPIX = 128 * 96;
     parameter integer WR1 = 1;          // 1: one register write a cycle, 0: one every 2 cycles
     parameter integer TEXC = 0;         // 1: SDRAM (controller + model) on the gfx port

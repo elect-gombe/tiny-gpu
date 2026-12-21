@@ -351,7 +351,29 @@ def _gplane(dst, w):
 def _gxyz_src():
     return ("        CONST R15, 0x8000\n    main:\n        FCVT.32 R4, R2, 0\n        FCVT.32 R6, R3, 0\n" +
             _gplane("R14", 0) + "        ADD R14, R14, R15\n" + _gplane("R16", 3) + _gplane("R17", 6))
+def _gtexc_src():
+    """gtex keeping the plane slopes in registers while a warp stays on one triangle: R0 holds
+    the constant base they came from; a quad of another triangle reloads them (12 LDC). Same
+    FP ops in the same order as gtex (bit-exact with gen_attrs)."""
+    slope = {0: (16, 18), 1: (20, 22), 2: (24, 26)}       # plane -> (dx pair, dy pair)
+    L = ["CONST R15, 0x8000", "CONST R0, 0xFFFF", "main:", "FCVT.32 R4, R3, 0", "FCVT.32 R2, R2, 0",
+         "CMP R1, R0", "BRZ have", "OR R0, R1, R1"]
+    for k, (rx, ry) in slope.items():
+        for r, wd in ((rx, 3 * k + 1), (ry, 3 * k + 2)):
+            L += [f"LDC R{r}, R1, #{2 * wd}", f"LDC R{r + 1}, R1, #{2 * wd + 1}"]
+    L += ["have:"]
+    def plane(dst, k):
+        rx, ry = slope[k]
+        return [f"LDC R10, R1, #{6 * k}", f"LDC R11, R1, #{6 * k + 1}",
+                f"FMUL.32 R6, R{rx}, R2", f"FMUL.32 R8, R{ry}, R4",
+                "FADD.32 R6, R6, R8", "FADD.32 R6, R6, R10", f"FCVT.32 {dst}, R6, 1"]
+    L += plane("R12", 1) + plane("R13", 2) + ["TEX R12, R12, R13"] + plane("R14", 0)
+    L += ["ADD R14, R14, R15", "EMITR R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
 def gen_shaders():
+    SHADERS["gtexc"] = _gtexc_src()
     g = _gxyz_src()
     SHADERS["gtex"] = g + "        TEX R18, R16, R17\n        EMITR R18, R14\n"
     SHADERS["gfog"] = ("        CONST R19, 12\n        CONST R20, 32\n" + g +
@@ -384,7 +406,7 @@ def gen_attrs(gp, px, py):
 
 
 def shade_model(name, texel, z):
-    if name in ("tex", "gtex"):
+    if name in ("tex", "gtex", "gtexc"):
         return texel
     if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
@@ -529,7 +551,18 @@ def main():
     os.makedirs(out, exist_ok=True)
 
     tex = make_texture() if TEXLW == 6 else make_texture_big(TEXLW)
-    tris_in = SCENES[scene]()
+    if scene == "mmd":
+        # model1052 as syn/host/run_setup.py builds it (vertex kernel model, 128 x 128 texture);
+        # host setup here, for render timing and stats (BAND only)
+        sys.path.insert(0, os.path.join(ROOT, "syn", "host"))
+        import run_setup
+        mv, mtl, tex, TEXLW = run_setup.build_scene(dict(SCENE="mmd"))
+        TEXLH = TEXLW
+        def s16(v): v &= 0xFFFF; return v - 0x10000 if v & 0x8000 else v
+        tris_in = [tuple((s16(mv[i][0]) / 16 / 2.5, s16(mv[i][1]) / 16 / 2.5, (mv[i][2] & 0xFFFF) / 65535,
+                          us[k] / 256, vs[k] / 256) for k, i in enumerate(idx)) for (idx, us, vs) in mtl]
+    else:
+        tris_in = SCENES[scene]()
     if scene in W_SCENES:
         wmin = min(p[2] for t in tris_in for p in t); wmax = max(p[2] for t in tris_in for p in t)
         if shader.startswith("persp"):
@@ -632,7 +665,7 @@ def main():
         if p in env:
             G += f" -G {p}={env[p]}"
     subprocess.run(["yowasp-yosys", "-q", "-p",
-                    f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
+                    f"read_slang -j 1 {'-D TINYGPU_STATS ' if env.get('STATS') else ''}--top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")
     extra = [os.path.join(srcdir, "sdram_ctrl.sv"),os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if (texc or BAND) else []

@@ -23,6 +23,7 @@ module fpga_band_host #(
     parameter PP = 1,
     parameter TCTS = 3,
     parameter TCWAYS = 1,
+    parameter SUBMIT = 1,
     parameter ATTR = 1,
     parameter FMA = 0
 ) (
@@ -78,7 +79,7 @@ module fpga_band_host #(
     assign O_sdram_clk = ~clk_gpu;
     band_host_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
-        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .FMA(FMA)) sys (
+        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .FMA(FMA)) sys (
         .clk(clk_gpu), .btn_reset(reset), .led_done(done), .led_x(unused_x),
         .spi_sclk(spi_sclk), .spi_mosi(spi_mosi), .spi_cs_n(spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(reset_pix), .fb_x(fx), .fb_y(fy), .row_start(row_start),
