@@ -115,6 +115,8 @@ module core_pipe_wide #(
     output wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_write_valid,
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_write_address [WARPS*THREADS_PER_BLOCK-1:0],
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [WARPS*THREADS_PER_BLOCK-1:0],
+    output wire [THREADS_PER_BLOCK-1:0] data_mem_write_wide,                            // WRD: STR.F at an even address
+    output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [THREADS_PER_BLOCK-1:0], // ... its second word
     input wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_write_ready,
 
     // Fragment warps (RASTER = 1)
@@ -489,7 +491,8 @@ module core_pipe_wide #(
                         end
                         if (mu_wv[l] && data_mem_write_ready[l]) begin
                             mu_wv[l] <= 1'b0;
-                            if (second) begin mu_ph[l] <= 1'b1; mu_again[l] <= 1'b1; end else mu_done[l] <= 1'b1;
+                            if (WRD && second && !mu_addr[l][0]) mu_done[l] <= 1'b1;     // both words at once
+                            else if (second) begin mu_ph[l] <= 1'b1; mu_again[l] <= 1'b1; end else mu_done[l] <= 1'b1;
                         end
                         if (mu_again[l]) begin     // the second word, a cycle later
                             mu_again[l] <= 1'b0;
@@ -524,6 +527,8 @@ module core_pipe_wide #(
                 assign data_mem_write_valid[gl] = mu_wv[gl] || (en_d && s2_ins[31:28] == OP_STR);
                 assign data_mem_write_address[gl] = s2_mem ? a_d : mu_addr[gl];
                 assign data_mem_write_data[gl] = s2_mem ? s2_rt[gl] : mu_wd[gl];
+                assign data_mem_write_data_hi[gl] = s2_mem ? s2_rt_hi[gl] : mu_wd_hi[gl];
+                assign data_mem_write_wide[gl] = WRD && (s2_mem ? (FR && s2_ins[4] && !a_d[0]) : (mu_two && !mu_ph[gl] && !mu_addr[gl][0]));
             end else begin : idle
                 assign data_mem_read_valid[gl] = 1'b0;
                 assign data_mem_read_address[gl] = '0;
@@ -535,6 +540,8 @@ module core_pipe_wide #(
     end else begin : perlsu
         for (gl = 0; gl < T; gl = gl + 1) begin : lhi
             assign lsu_out_hi[gl] = '0;
+            assign data_mem_write_wide[gl] = 1'b0;
+            assign data_mem_write_data_hi[gl] = '0;
         end
         // one LSU per thread per warp (lsu.sv; core_state carries REQUEST / UPDATE pulses)
         always @(posedge clk) mem_claim <= 1'b0;
@@ -1279,6 +1286,24 @@ module core_pipe_wide #(
     // still in the pipe, its FP-count wait field, a memory op), other hazards (port, nzp, branch,
     // TEX), ready but not picked (another warp issued, FP / multiply spacing, LSU claim)
     (* keep *) reg [31:0] n_cyc, n_iss, n_fetch, n_op, n_fpw, n_memw, n_oth, n_lost, n_lfp, n_lmul, n_lmem, n_lw, n_mc, n_mops;
+    // trace (the testbench samples these every cycle): per warp 4 bits: 0 not running, 1 issued,
+    // 2 fetch, 3 memory wait, 4 FP wait, 5 operand, 6 other hazard, 7 another warp issued,
+    // 8 FP spacing, 9 multiply spacing, 10 memory op in flight (mem_claim), 11 other; the issued
+    // instruction's opcode and pc; mem_claim
+    (* keep *) reg [4*WARPS-1:0] tc_st;
+    (* keep *) reg [3:0] tc_op;
+    (* keep *) reg [15:0] tc_pc;
+    (* keep *) reg [WB-1:0] tc_w;
+    (* keep *) reg tc_iss, tc_mc;
+    always @(posedge clk) begin
+        tc_iss <= issue_fire; tc_w <= issue_w; tc_op <= ibuf[issue_w][31:28]; tc_pc <= 16'(pc[issue_w]); tc_mc <= mem_claim;
+        for (int w = 0; w < WARPS; w = w + 1)
+            tc_st[4 * w +: 4] <= !running[w] ? 4'd0 : (issue_fire && issue_w == w) ? 4'd1 :
+                !(ibuf_valid[w] && ibuf_pc[w] == pc[w]) ? 4'd2 : st_mem[w] ? 4'd3 : st_fpw[w] ? 4'd4 :
+                st_op[w] ? 4'd5 : !can_issue[w] ? 4'd6 : issue_fire ? 4'd7 :
+                (is_fp(ibuf[w]) && fp_recent) ? 4'd8 : (is_fp(ibuf[w]) && !is_fmul(ibuf[w]) && mul_recent) ? 4'd9 :
+                (SHLSU && is_mem(ibuf[w]) && mem_claim) ? 4'd10 : 4'd11;
+    end
     integer nw_c;
     always @(posedge clk) begin
         if (reset) begin n_rfw <= 0; n_rfcol <= 0; n_cyc <= 0; n_iss = 0; n_fetch = 0; n_op = 0; n_fpw = 0; n_memw = 0; n_oth = 0; n_lost = 0; n_lfp = 0; n_lmul = 0; n_lmem = 0; n_lw = 0; n_mc = 0; n_mops = 0; end

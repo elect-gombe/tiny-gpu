@@ -16,7 +16,8 @@ module tb;
     parameter integer KREC = 0, KRECN = 0, KY = 0;    // TEST 3: record base, count, y table base
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
-    parameter integer SIMT = 400000000;   // ns until TIMEOUT   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
+    parameter integer SIMT = 400000000;   // ns until TIMEOUT
+    parameter integer TRACE = 0, TRC0 = 0, TRC1 = 2000000000;   // trace.txt for cycles TRC0..TRC1 (TRACE = 1)   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
     localparam [20:0] DBASE1 = 21'h100000;  // region 1 (data words 0x8000..), CTRL A = 3; 2^14-aligned for dmem_sd's DMA
     localparam [31:0] UNSET = 32'hDEADBEEF;   // unused program words (Verilator has no x)
@@ -97,6 +98,16 @@ module tb;
     endtask
     integer cycles = 0;
     always @(posedge clk) cycles = cycles + 1;
+    integer tf = 0;
+    always @(posedge clk) if (TRACE && cycles >= TRC0 && cycles < TRC1) begin
+        if (tf == 0) tf = $fopen("trace.txt", "w");
+        // C cycle warp-states issued warp opcode pc mem_claim dmem-state dma-state in_p out_p
+        $fdisplay(tf, "C %0d %h %0d %0d %h %0d %0d %0d %0d %0d %0d", cycles, sys.\gpu_instance.cores[0].wide.core_instance.tc_st , sys.\gpu_instance.cores[0].wide.core_instance.tc_iss , sys.\gpu_instance.cores[0].wide.core_instance.tc_w ,
+            sys.\gpu_instance.cores[0].wide.core_instance.tc_op , sys.\gpu_instance.cores[0].wide.core_instance.tc_pc , sys.\gpu_instance.cores[0].wide.core_instance.tc_mc , sys.\dmem.tr_st , sys.\dmem.tr_ds , sys.\dmem.tr_in , sys.\dmem.tr_out );
+        if (sys.\dmem.tr_aw ) $fdisplay(tf, "AW %0d %h %h", cycles, sys.\dmem.tr_aa , sys.\dmem.tr_ad );
+        if (sys.\dmem.tr_ar ) $fdisplay(tf, "AR %0d %h %h", cycles, sys.\dmem.tr_aa , sys.\dmem.tr_ad );
+        if (sys.\dmem.tr_bw ) $fdisplay(tf, "BW %0d %h %h %0d", cycles, sys.\dmem.tr_bi , sys.\dmem.tr_bd , sys.\dmem.tr_bwe );
+    end
     // ---- TEST = 1: compute kernel through the data memory in SDRAM
     integer ka [0:15]; integer kb [0:15]; integer kc, kerr, kr, kcol, kk;
     reg [31:0] kw [0:7];
@@ -217,6 +228,16 @@ module tb;
             $display("KERNEL dmem load misses r0..3=%0d %0d %0d %0d store misses=%0d %0d %0d %0d fill_cycles=%0d wb_cycles=%0d",
                 sys.\dmem.n_ml0 , sys.\dmem.n_ml1 , sys.\dmem.n_ml2 , sys.\dmem.n_ml3 , sys.\dmem.n_ms0 , sys.\dmem.n_ms1 ,
                 sys.\dmem.n_ms2 , sys.\dmem.n_ms3 , sys.\dmem.n_cfill , sys.\dmem.n_cwb );
+            $display("KERNEL warp-cycles run=%0d issued=%0d fetch=%0d mem_wait=%0d fp_wait=%0d operand=%0d other=%0d not_picked=%0d",
+                sys.\gpu_instance.cores[0].wide.core_instance.n_cyc , sys.\gpu_instance.cores[0].wide.core_instance.n_iss ,
+                sys.\gpu_instance.cores[0].wide.core_instance.n_fetch , sys.\gpu_instance.cores[0].wide.core_instance.n_memw ,
+                sys.\gpu_instance.cores[0].wide.core_instance.n_fpw , sys.\gpu_instance.cores[0].wide.core_instance.n_op ,
+                sys.\gpu_instance.cores[0].wide.core_instance.n_oth , sys.\gpu_instance.cores[0].wide.core_instance.n_lost );
+            $display("KERNEL memory ops=%0d cycles with one in flight=%0d", sys.\gpu_instance.cores[0].wide.core_instance.n_mops ,
+                sys.\gpu_instance.cores[0].wide.core_instance.n_mc );
+            $display("KERNEL not_picked: other_warp=%0d fp_spacing=%0d mul_spacing=%0d mem_claim=%0d",
+                sys.\gpu_instance.cores[0].wide.core_instance.n_lw , sys.\gpu_instance.cores[0].wide.core_instance.n_lfp ,
+                sys.\gpu_instance.cores[0].wide.core_instance.n_lmul , sys.\gpu_instance.cores[0].wide.core_instance.n_lmem );
             $display("KERNEL rf writes=%0d collision_cycles=%0d", sys.\gpu_instance.cores[0].wide.core_instance.n_rfw ,
                 sys.\gpu_instance.cores[0].wide.core_instance.n_rfcol );
             vf = $fopen("drec.txt", "w");

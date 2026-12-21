@@ -250,7 +250,7 @@ def kernel_f():
     """The FPRF setup kernel, by hand (bit-exact with kernel()), for dmem_sd's shared memory
     (region 2, SM = 1): block b takes triangles 4 (b iters + it) + threadIdx (header words 2, 3:
     4 iters, 4), so the blocks in flight work on nearby triangles; triangle j's slot is
-    (j % 128) * 32: words 0..8 hold its triangle-list entry (filled by the DMA), the record goes into
+    (j % 256) * 32 (bit 12: j bit 7, see dmem_sd): words 0..8 hold its triangle-list entry (filled by the DMA), the record goes into
     words 0..29 and word 31 = 1 marks it done (the DMA writes it out). Every load first (slot,
     vertices: x, y, depth), every record store last; the planes stay in F registers."""
     hi = lambda v: v >> 16
@@ -262,7 +262,7 @@ def kernel_f():
         MUL R27, %blockIdx, R1
         ADD R27, R27, %threadIdx
     LOOP:
-        CONST R0, #127
+        CONST R0, #255
         AND R26, R27, R0
         CONST R0, #5
         SHL R26, R26, R0
@@ -401,7 +401,7 @@ def kernel_f():
         FADD.32 F{a}, F{a}, F6
 """
     L += plane((10, 11, 12, 0), 26, 27, 28) + plane((13, 15, 17, 1), 29, 30, 31) + plane((14, 16, 18, 1), 4, 22, 24)
-    L += """        CONST R0, #127
+    L += """        CONST R0, #255
         AND R26, R27, R0
         CONST R0, #5
         SHL R26, R26, R0
@@ -635,6 +635,7 @@ def main():
     konly = int(env.get("KONLY", "0"))
     xp = (f"-P tb.KTHR={thr} -P tb.KREC={RBASE} -P tb.KRECN={n} -P tb.KY={ABASE} -P tb.KONLY={konly} "
           f"-P tb.KL={nl} -P tb.KBLK={LBLK} -P tb.KCH={CHUNK}")
+    xp += " " + env.get("XPX", "")          # e.g. "-P tb.TRACE=1"
     for x in ("drec.txt", "fb.hex"):     # no stale result after a failed build
         if os.path.exists(os.path.join(out, x)):
             os.remove(os.path.join(out, x))

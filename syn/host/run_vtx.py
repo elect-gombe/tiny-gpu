@@ -66,7 +66,7 @@ def kernel():
         L += [f"LDR R{r}, R24", "ADD R24, R24, R25"]
     L += ["LDR R5, R24"]                       # matrix address
     # the same stores as kernel_f: word 31 = 2 of vertex R28's shared-memory slot (R22, R23 hold FP32)
-    L += ["CONST R26, #127", "AND R26, R28, R26", "CONST R27, #5", "SHL R26, R26, R27",
+    L += ["CONST R26, #255", "AND R26, R28, R26", "CONST R27, #5", "SHL R26, R26, R27",
           "CONST R27, #2", "STR R26, R27, #31, @2"]
     acc = {0: 12, 1: 14, 2: 16, 3: 18}
     p = {0: 6, 1: 8, 2: 10}
@@ -104,7 +104,7 @@ def kernel_f():
     Positions F0..F2, accumulators F3..F6, offsets F7..F9 (loaded once), the 16 matrix words
     F10..F25, products F26..F31 in turn. The vertex record comes from dmem_sd's shared memory
     (region 2): block b takes vertices 4 (b iters + it) + threadIdx (header word 11: 4 iters),
-    vertex j's record is in slot (j % 128) * 32 (filled by the DMA), and word 31 = 2 gives the
+    vertex j's record is in slot (j % 256) * 32 (bit 12: j bit 7; filled by the DMA), and word 31 = 2 gives the
     slot back once it is read."""
     L = ["CONST R25, #1", "CONST R24, #0",
          "LDR R1, R24", "LDR R2, R24, #11", "LDR R4, R24, #12", "LDR R3, R24, #4",
@@ -113,7 +113,7 @@ def kernel_f():
          "CONST R26, #3", "MUL R27, R6, R26", "ADD R3, R3, R27",
          "CONST R2, #4", "CONST R7, #2",
          "LOOP:",
-         "CONST R0, #127", "AND R0, R6, R0", "CONST R26, #5", "SHL R0, R0, R26",
+         "CONST R0, #255", "AND R0, R6, R0", "CONST R26, #5", "SHL R0, R0, R26",
          "LDR.F F0, R0, #0, @2", "LDR.F F1, R0, #2, @2", "LDR.F F2, R0, #4, @2", "LDR R5, R0, #6, @2",
          "STR R0, R7, #31, @2"]
     acc = {0: 3, 1: 4, 2: 5, 3: 6}
@@ -259,6 +259,7 @@ def main():
     if env.get("NOSIM"):
         return 0
     xp = f"-P tb.KTHR={THR} -P tb.KOUT={vout} -P tb.KOUTN={3 * NP}"
+    xp += " " + os.environ.get("XPX", "")      # e.g. "-P tb.TRACE=1"
     if os.path.exists(os.path.join(out, "dout.hex")):
         os.remove(os.path.join(out, "dout.hex"))       # no stale result after a failed build
     r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="2", XP=xp),

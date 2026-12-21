@@ -80,6 +80,8 @@ module gpu #(
     output wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_valid,
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_write_address [DATA_MEM_NUM_CHANNELS-1:0],
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [DATA_MEM_NUM_CHANNELS-1:0],
+    output wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_wide,                            // WRD
+    output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [DATA_MEM_NUM_CHANNELS-1:0],
     input wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_ready,
 
     // Raster unit (RASTER = 1): host registers, status, colour buffer read-back
@@ -282,6 +284,14 @@ module gpu #(
             reg [DATA_MEM_DATA_BITS-1:0] core_lsu_write_data [CL-1:0];
             reg [CL-1:0] core_lsu_write_ready;
             wire [DATA_MEM_DATA_BITS-1:0] core_rd_hi [THREADS_PER_BLOCK-1:0];
+            wire [THREADS_PER_BLOCK-1:0] core_ww;
+            wire [DATA_MEM_DATA_BITS-1:0] core_wd_hi [THREADS_PER_BLOCK-1:0];
+            for (genvar j = 0; j < DATA_MEM_NUM_CHANNELS; j = j + 1) begin : wwo
+                if (i == 0) begin : c0
+                    assign data_mem_write_wide[j] = (WRD && j < THREADS_PER_BLOCK) ? core_ww[j % THREADS_PER_BLOCK] : 1'b0;
+                    assign data_mem_write_data_hi[j] = (WRD && j < THREADS_PER_BLOCK) ? core_wd_hi[j % THREADS_PER_BLOCK] : '0;
+                end
+            end
             for (genvar j = 0; j < THREADS_PER_BLOCK; j = j + 1) begin : rdhi
                 assign core_rd_hi[j] = (WRD && j < DATA_MEM_NUM_CHANNELS) ? data_mem_read_data_hi[j % DATA_MEM_NUM_CHANNELS] : '0;
             end
@@ -465,6 +475,7 @@ module gpu #(
                     .data_mem_read_ready(core_lsu_read_ready),
                     .data_mem_read_data(core_lsu_read_data),
                     .data_mem_read_data_hi(core_rd_hi),
+                    .data_mem_write_wide(core_ww), .data_mem_write_data_hi(core_wd_hi),
                     .data_mem_write_valid(core_lsu_write_valid),
                     .data_mem_write_address(core_lsu_write_address),
                     .data_mem_write_data(core_lsu_write_data),
