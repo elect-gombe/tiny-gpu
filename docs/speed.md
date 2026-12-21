@@ -225,6 +225,40 @@ Software only: `gtexc` keeps the 6 slope constants in registers while a warp sta
 triangle: many400 render 455,275 -> 423,645 cycles (-7%), issued 210,675 -> 182,642; the
 5-triangle scene 0 mismatches.
 
+### BSRAM use of the board build (45 / 46, from syn/build/lutexp_k16/top.json)
+
+One block = 18 Kbit (36-bit x 512 SDP, or 9/18-bit DP).
+
+| user | blocks | holds | bits used per block | fill |
+|------|--------|-------|---------------------|------|
+| register files, rs port, all 12 lanes (3 warps x 4) | 12 | 16 pair entries x 32 bit a lane | 512 | **2.8%** |
+| register files, rt port, warp 0 only (4 lanes) | 4 | same | 512 | **2.8%** |
+| band colour buffer (4 banks x 2 x 9-bit) | 8 | 2 sets x 8 lines x 320 px x 16 bit | ~10 K | ~56% (256 columns per bank, 160 used) |
+| band Z buffer | 8 | same | ~10 K | ~56% |
+| texture cache data | 4 | 4096 x 16 bit | 16 K | 100% |
+| FRCP table, one per FP lane | 2 | 128 x 10 bit (the same ROM twice) | 1.3 K | **7%** |
+| SPI host write buffer, read buffer | 2 | 8 x 32 bit each | 256 | **1.4%** |
+| data cache (dmem_sd) | 1 | 512 x 32 | 16 K | 89% |
+| scan-out line buffer | 1 | 512 x 32 | 16 K | 89% |
+| program memory (host-written) | 1 | 256 x 32 | 8 K | 44% |
+| instruction cache | 1 | 256 lines | 8 K+ | ~50% |
+| triangle constant memory | 1 | 128 x 32 | 4 K | 22% |
+
+Waste and what could change:
+
+1. **Register files (16 blocks at 2.8%)**: one block per lane per port. Only one warp is in
+   the READ stage in a cycle, so lane l of all 3 warps could share one block (48 entries):
+   rs 12 -> 4 blocks, and rt of all warps 4 blocks (warps 1-2 rt now in LUT RAM, 64
+   RAM16SDP4 = ~512 LUT). Cost: different warps can write in the same cycle (ALU write-back
+   vs a load / FP / TEX result), so writes need arbitration or a second write port. Frees
+   ~8 BSRAM and ~500 LUT (room for FMA). Not tried.
+2. **SPI buffers (2 blocks at 1.4%)** -> LUT RAM: +~128 LUT slots, -2 BSRAM.
+3. **FRCP table twice (2 blocks at 7%)**: one dual-port ROM for both lanes, -1 BSRAM, ~0 LUT.
+4. **Program memory + instruction cache** hold the same 256 instructions; on this build
+   the program memory is already a 1-cycle BSRAM. (Kept: the icache stays as asked.)
+5. Band buffers: banks are 256 columns deep for 160 used (62.5%); inherent to the bank
+   addressing, not cheap to fix.
+
 ### SDRAM latency (simulation: SDRAM clocked with the GPU; on the board it runs at 120 MHz
 against 63, so about half these in GPU cycles)
 
