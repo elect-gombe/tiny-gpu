@@ -188,6 +188,27 @@ clk_gpu 80.63 MHz, clk_pix 114.18 MHz, no hold violations, nextpnr exit 0, bitst
 syn/build/lutexp_combo3/tiny_gpu.fs. flat yosys LUTSUM 9260. src/ equals combo2/src
 (sims above).
 
+### rfb11 = combo3 + register read ports in BSRAM — current src/ and syn/
+
+`src/regfile_pair_bram.sv`: each BSRAM read port is a 16 x 32 memory, row r =
+{R(2r+1), R(2r)}, written with half-word enables (yosys maps it to one SDPX9B with no LUTs;
+`no_rw_check` is needed, else yosys adds read-first bypass logic). The read address is
+taken one cycle early from `ibuf[issue_w]` (the instruction being issued), so the data
+comes out in READ as before: no pipeline change. Safe because a warp's register writes
+(WB, load, FP, TEX) clear inflight on the same edge and the warp issues at the earliest one
+cycle later; preload ends before the warp is even fetched.
+All ports would need 24 BSRAM (3 warps x 4 lanes x 2 ports), only 18 were free, so:
+`RF_BRAM_RS=1` (rs port of every warp, 12 BSRAM) and `RF_BRAM_RT=1` (rt port of warp 0,
+4 BSRAM); the other rt ports stay in LUT RAM. Both default to 0 in gpu.sv / core_pipe_wide,
+1 in band_system.sv and exp_synth.sh.
+
+Sims (tex, persp, fog, fog_ops): mismatches=0, cycles unchanged.
+PnR seed 1: **LUT4 13175 / 20736 (63.5%)**, ALU 2968, RAM16SDP4 127 (was 255), BSRAM 44/46,
+MULT18X18 26, clk_gpu 92.23 MHz, clk_pix 109.69 MHz, no hold violations, bitstream
+syn/build/lutexp_rfb11/tiny_gpu.fs (not tried on the board). flat LUTSUM 9191.
+BSRAM is now nearly full (2 left): the SPI host bus frees 3 (command / texture ROMs) but
+uses its own buffers and the program BSRAM, so check the count when it goes in.
+
 ## SPI host bus (agent B, syn/build/expB/host/, not merged)
 
 Removes the command ROM + player, the texture ROM + boot copy and btn_start.
@@ -220,15 +241,13 @@ fewer), host bus + compute path 12712 (+610: the dispatcher / compute path, prun
 because start = 0). PnR of host + compute on B's tree: 15164 (73%) placement failed;
 without the ALU54D adders 15590 (75%) also failed.
 
-Estimate on the current src/ (14272): host bus without compute ~14350 (69%); with
-compute ~14960 (72%), over the limit.
+Estimate on combo3 (14272): host bus without compute ~14350 (69%); with compute ~14960
+(72%), over the limit. On rfb11 (13175): ~13250 (64%) and ~13860 (67%): fits.
 
 ## Next candidates (to make room for the compute path / vertex processing)
 
-1. Register files from distributed RAM to BSRAM: RAM16SDP4 x 255 = 2040 slots; BSRAM
-   28/46 used (18 free). 3 warps x 32 registers is only 96 entries deep, so the cost is
-   width and read ports (rs + rt pair reads), and BSRAM reads are synchronous (pipeline
-   change). Biggest single lever.
+1. Done (rfb11, -1097 LUT4). The remaining rt ports of warps 1-2 (8 BSRAM, -512 slots)
+   need BSRAM freed elsewhere.
 2. B E4-E6: 11 ALU54D adders for raster attributes and band_ctl (-426 packed, measured in
    PnR); needs the ALU54D behaviour checked on the board.
 3. CSCALE behind a parameter: about -194 LUT, -8 DSP (fog shader only).

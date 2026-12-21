@@ -70,7 +70,9 @@ module core_pipe_wide #(
     parameter SHLSU = 0,           // 1: T LSUs shared by the warps (one memory op at a time, on ports 0..T-1)
     parameter MSHIFT = 1,          // 1: SHL / SHR go through the lane's multiplier (no barrel shifters)
     parameter TEX_AB = 12,         // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
-    parameter TEXC = 0             // 1: TEX goes to the texture cache (tq / tr ports), which may take longer
+    parameter TEXC = 0,            // 1: TEX goes to the texture cache (tq / tr ports), which may take longer
+    parameter RF_BRAM_RS = 0,      // 1: rs read port of every register file in BSRAM (regfile_pair_bram.sv)
+    parameter RF_BRAM_RT = 0       // rt read port in BSRAM for warps 0 .. RF_BRAM_RT-1
 ) (
     input wire clk,
     input wire reset,
@@ -710,7 +712,16 @@ module core_pipe_wide #(
                 wire we = ((wb_hit || ld_hit || fp_hit || tx_hit) && (gl < thread_count[gw])) || pl_hit;
                 wire [4:0] wa = pl_hit ? preload_ra : tx_hit ? tex_rd : fp_hit ? fp_done_rd : (ld_hit ? mem_rd[gw] : s3_rd);
                 wire [D-1:0] wd = pl_hit ? preload_d[gl] : tx_hit ? tex_res[gl] : fp_hit ? fp_res[gl][D-1:0] : (ld_hit ? lsu_out[L] : s3_val[gl]);
-                if (HAS_FP && FP32) begin : pair
+                if (HAS_FP && FP32 && (RF_BRAM_RS || gw < RF_BRAM_RT)) begin : pairb
+                    regfile_pair_bram #(.WIDTH(D), .DEPTH(32), .RS_BRAM(RF_BRAM_RS), .RT_BRAM(gw < RF_BRAM_RT)) rf_instance (
+                        .clk(clk), .we(we), .wide(pl_hit ? preload_wide : (fp_hit && fp_done_wide)), .wa(wa), .wd(wd),
+                        .wd_hi(pl_hit ? preload_d_hi[gl] : fp_res[gl][31:16]),
+                        .rd_early_en(issue_fire && issue_w == gw),
+                        .ra1_early(ibuf[issue_w][22:18]), .ra2_early(ibuf[issue_w][17:13]),
+                        .ra1(s1_ins[22:18]), .rd1(rf_rs[L]), .rd1_hi(rf_rs_hi[L]),
+                        .ra2(s1_ins[17:13]), .rd2(rf_rt[L]), .rd2_hi(rf_rt_hi[L])
+                    );
+                end else if (HAS_FP && FP32) begin : pair
                     regfile_pair #(.WIDTH(D), .DEPTH(32)) rf_instance (
                         .clk(clk), .we(we), .wide(pl_hit ? preload_wide : (fp_hit && fp_done_wide)), .wa(wa), .wd(wd),
                         .wd_hi(pl_hit ? preload_d_hi[gl] : fp_res[gl][31:16]),
