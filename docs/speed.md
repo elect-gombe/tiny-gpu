@@ -541,6 +541,11 @@ Same logic, same cycles.
 |---|---|
 | quick gtexf / vtxf / setupf (ICFILL=1, 10-bit PC) | 4,896 / 26,936 / 16,652 cycles: -38.7% / -18.0% / -5.8% vs the reference, outputs identical |
 | board system, vertex N=500 THREADS=252 | 61,296 cycles (78,432 before section 9), 0 mismatches |
+| board system, setup + render 400 triangles (SHADER=gtexf) | render 291,120 cycles vs 456,576 for the reference config (SB=0, FPRF=0, gtex) on the same code: **-36.2%**; records and pixels 0 mismatches |
+| board system, MMD frame (model1052, brd9 code: the later changes keep the logic) | setup 1,573,008 (32-word-record build: 2,166,432), render 1,957,344 (2,909,472); records 4,784 / pixels 0 mismatches |
+
+MMD frame at 63 MHz: vertex ~0.62M (estimated from N=500) + setup 1.57M + render 1.96M cycles = ~4.15M, **~66 ms
+(~15 fps)**, was ~93 ms.
 
 sim/quick/run_quick.py fix: the reference build's programs were generated with the build variables still set,
 so with FPRF=1 the reference got the F kernels (vtxf timed out, setupf mismatched). gen_env() drops them.

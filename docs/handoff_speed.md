@@ -74,6 +74,15 @@ FPRF=1 SB=2 FP16=0 FP_IREG=0 BAND=1 BHB=3 PP=1 TCTS=3 TCWAYS=1 WARPS=3 FP_LANES=
 yosys's "packed est" moves by several hundred LUT between near-identical builds; use the nextpnr
 packed LUT4.
 
+## Update (second session, 2026-12-21): see docs/speed.md section 10
+
+- 63 MHz fixed: board build (FPRF=1 SB=2 FP16=0 FP_IREG=0, ICFILL=1, 10-bit PC) 13,419 packed LUT4,
+  BSRAM 44/46, clk_gpu 69.14 MHz routed.
+- The program lives in SDRAM (CTRL A=6 pbase, MEMWR); SPI PROG and the program BSRAM are gone.
+- PC is 10 bits (BR target {ins[13:12], ins[7:0]}); programs up to 1024 instructions.
+- MMD frame rerun with FPRF / SB=2: 0 mismatches, ~66 ms a frame at 63 MHz.
+- The first two "not finished" items below are done.
+
 ## Not finished / known issues
 
 - FPRF=1 + SB=2 placed at 56.1 MHz (target 63 fails; the user said 50-60 MHz is acceptable, but the
