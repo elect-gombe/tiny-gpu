@@ -433,7 +433,7 @@ the DSPs), even with the FRCP table kept in BSRAM (src/frcp_tab.sv, read a cycle
 | FP16=0 | 13,666 |
 | FP16=0 + SB=2 | 14,157 |
 | FPRF=1 | 12,835 |
-| FPRF=1 + SB=2 | 13,519 |
+| FPRF=1 + SB=2 | 13,519 (placed: GPU 56.1 MHz, fails 63; critical path issue select via the SB=2 interlock) |
 
 Quick core test (sim/quick, vs today's core with the old programs; outputs identical):
 
@@ -445,6 +445,9 @@ Quick core test (sim/quick, vs today's core with the old programs; outputs ident
 
 The quick memory model serves one lane at a time, so vertex / setup gains are lower bounds.
 Run: `FPRF=1 FP16=0 SB=2 TESTS="gtexf vtxf setupf" python3 sim/quick/run_quick.py`.
+
+Whole systems (FPRF=1 SB=2 FP16=0 FP_IREG=0, 0 mismatches): vertex N=500 78,432 -> 61,584 (-21.5%),
+setup 400 triangles 182,352 -> 166,512 (-8.7%), render many400 gtex 479,304 -> gtexf 313,381 (-34.6%).
 Whole systems: `FPRF=1 SB=2 FP16=0 FP_IREG=0` with run_setup.py (SHADER=gtexf), run_vtx.py, run_raster.py (SHADER=gtexf).
 
 ## Next (state on 2026-12-21, end of session)
