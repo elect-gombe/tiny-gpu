@@ -9,6 +9,8 @@
 module tb;
     parameter integer FBW = 320, NPIX = 320 * 240;
     parameter integer TEST = 0;        // 1: compute kernel (kmatmul.hex) on data in SDRAM, see ktest below
+                                       // 2: prog.hex on din.hex (run_vtx.py), see vtest below
+    parameter integer KTHR = 16, KOUT = 0, KOUTN = 0;   // TEST 2: threads, output data word range
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
     reg clk = 0; reg rst = 1;
     always #5 clk = ~clk;
@@ -115,12 +117,41 @@ module tb;
         end
     endtask
 
+    // ---- TEST = 2: din.hex goes straight into the SDRAM model at DBASE (the MEMWR path is
+    // covered by TEST 1), the kernel runs over SPI control, dout.hex = data words KOUT ..
+    integer vf;
+    task vtest;
+        integer j;
+        reg [31:0] w;
+        begin
+            frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+            frame_begin(8'h06, 24'd0);
+            for (np = 0; np < 256 && prog[np] !== 32'hxxxxxxxx; np = np + 1) word(prog[np]);
+            frame_end;
+            $readmemh("din.hex", mem.mem, DBASE);
+            frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
+            frame_begin(8'h07, 24'd1); word(KTHR); frame_end;
+            frame_begin(8'h07, 24'd2); word({11'd0, DBASE}); frame_end;
+            t0 = cycles;
+            frame_begin(8'h07, 24'd0); word(32'd2); frame_end;
+            status; while (!st[5]) status;
+            $display("KERNEL done cycles=%0d (incl. SPI polls) prog=%0d", cycles - t0, np);
+            vf = $fopen("dout.hex", "w");
+            for (j = KOUT; j < KOUT + KOUTN; j = j + 1) begin
+                w = mem.mem[DBASE + j / 2];
+                $fdisplay(vf, "%h", (j % 2) ? w[31:16] : w[15:0]);
+            end
+            $fclose(vf);
+        end
+    endtask
+
     initial begin
         for (i = 0; i < 256; i = i + 1) prog[i] = 32'hxxxxxxxx;
         $readmemh("prog.hex", prog);
         repeat (20) @(posedge clk); #1 rst = 0;
         repeat (200) @(posedge clk);
         if (TEST == 1) begin ktest; $finish; end
+        if (TEST == 2) begin vtest; $finish; end
         // shader: hold the GPU in reset, write the program, release
         frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
         frame_begin(8'h06, 24'd0);

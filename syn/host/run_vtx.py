@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""MMD-style vertex transform on the GPU (band_host_system over SPI) against a bit-exact model.
+
+Per vertex, like rc_xform in mmd-idf/main/render_core.hpp: M = the vertex's skin matrix
+(a bone or a pre-blended BDEF2 pair, already times view-projection, built by the host),
+(x, y, z, w) = M (px, py, pz, 1), rw = FRCP(w), out_k = int16(row_k * rw + off_k) for
+k = x, y, z. The host pre-scales rows x / y / z so the outputs are screen x / y in 12.4 fixed
+point and a 16-bit depth (off_x = 8 W, off_y = 8 H for 16 (v W + W / 2)).
+
+Data window (16-bit words, FP32-18 = two words, low half first):
+  0 iters      loop count per thread (vertices are padded to iters * threads)
+  1 step_in    threads * 7          2 step_out  threads * 3
+  3 vin        input base           4 vout      output base
+  5..10        off_x, off_y, off_z (FP32-18)
+  16..         matrices, 32 words each, column-major m[0..15] like Matrix4
+  vin + 7 v:   px, py, pz (FP32-18), then the word address of the vertex's matrix
+  vout + 3 v:  sx, sy, depth (int16)
+Usage: python3 syn/host/run_vtx.py [N=1000] [THREADS=252] [NOSIM=1]
+"""
+import math, os, random, re, subprocess, sys
+from fractions import Fraction
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "sim", "fpu"))
+sys.path.insert(0, os.path.join(ROOT, "sim"))
+import check as C
+import frcp_model as R
+import asm
+
+MODEL_H = os.path.join(ROOT, "..", "mmd-idf", "main", "model1052.h")
+DBASE = 0x0A0008
+W, H = 320, 240
+NMAT = 8
+MAT0 = 16
+
+
+def f18(v):
+    return C.encode(Fraction(v), 1, 1, 0)
+
+
+def val18(b):
+    d = C.decode(b, 1, 0)
+    if d[0] != "num":
+        return float("nan")
+    return float(-d[2] if d[1] else d[2])
+
+
+def fmul(a, b): return C.ref(0xC, 1, 0, a, b, 1, 0)[1]
+def fadd(a, b): return C.ref(0xA, 1, 0, a, b, 1, 0)[1]
+def f2i(a): return C.ref(0xE, 1, 1, a, 0, 1, 0)[1] & 0xFFFF
+
+
+def kernel():
+    """the vertex kernel (unrolled matrix loads)"""
+    L = ["CONST R25, #1", "CONST R24, #0",
+         "LDR R1, R24", "ADD R24, R24, R25", "LDR R2, R24", "ADD R24, R24, R25", "LDR R4, R24",
+         "ADD R24, R24, R25", "LDR R0, R24", "ADD R24, R24, R25", "LDR R3, R24",
+         "MUL R5, %blockIdx, %blockDim", "ADD R5, R5, %threadIdx",
+         "CONST R26, #7", "MUL R27, R5, R26", "ADD R0, R0, R27",
+         "CONST R26, #3", "MUL R27, R5, R26", "ADD R3, R3, R27",
+         "LOOP:",
+         "LDR R6, R0", "ADD R24, R0, R25"]
+    for r in (7, 8, 9, 10, 11):
+        L += [f"LDR R{r}, R24", "ADD R24, R24, R25"]
+    L += ["LDR R5, R24"]                       # matrix address
+    acc = {0: 12, 1: 14, 2: 16, 3: 18}
+    p = {0: 6, 1: 8, 2: 10}
+    n = 0
+    for c in range(4):
+        for r in range(4):
+            L += ["LDR R20, R5", "ADD R5, R5, R25", "LDR R21, R5"]
+            n += 1
+            if n < 16:
+                L += ["ADD R5, R5, R25"]
+            if c == 0:
+                L += [f"FMUL.32 R{acc[r]}, R20, R{p[0]}"]
+            elif c < 3:
+                L += [f"FMUL.32 R22, R20, R{p[c]}", f"FADD.32 R{acc[r]}, R{acc[r]}, R22"]
+            else:
+                L += [f"FADD.32 R{acc[r]}, R{acc[r]}, R20"]
+    L += ["FRCP.32 R18, R18", "CONST R24, #5"]
+    for k in range(3):
+        a = acc[k]
+        L += [f"FMUL.32 R{a}, R{a}, R18",
+              "LDR R20, R24", "ADD R24, R24, R25", "LDR R21, R24", "ADD R24, R24, R25",
+              f"FADD.32 R{a}, R{a}, R20", f"FCVT.32 R26, R{a}, 1"]
+        if k == 0:
+            L += ["STR R3, R26", "ADD R27, R3, R25"]
+        else:
+            L += ["STR R27, R26"] + (["ADD R27, R27, R25"] if k == 1 else [])
+    L += ["ADD R0, R0, R2", "ADD R3, R3, R4", "SUB R1, R1, R25", "CONST R26, #0",
+          "CMP R1, R26", "BRn LOOP", "RET"]
+    return "\n".join(L) + "\n"
+
+
+def model_vertex(px, py, pz, m):
+    """bit-exact model of one kernel iteration; m = 16 FP32-18 words (column-major)"""
+    P = [px, py, pz]
+    acc = [None] * 4
+    for c in range(4):
+        for r in range(4):
+            t = m[4 * c + r]
+            if c == 0:
+                acc[r] = fmul(t, P[0])
+            elif c < 3:
+                acc[r] = fadd(acc[r], fmul(t, P[c]))
+            else:
+                acc[r] = fadd(acc[r], t)
+    rw = R.frcp(acc[3], 1)
+    return acc, rw
+
+
+def load_positions(n):
+    txt = open(MODEL_H).read()
+    i = txt.index("pointvec[] = {")
+    body = txt[i:txt.index("};", i)]
+    pts = [tuple(float(x.rstrip("f")) for x in t) for t in re.findall(r"\{([-0-9.e]+f?),([-0-9.e]+f?),([-0-9.e]+f?)\}", body)]
+    step = max(1, len(pts) // n)
+    return pts[::step][:n], len(pts)
+
+
+def matmul(A, B):
+    return [[sum(A[i][k] * B[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+
+
+def main():
+    env = os.environ
+    N = int(env.get("N", "1000")); THR = int(env.get("THREADS", "252"))
+    rng = random.Random(1)
+    pts, nv_all = load_positions(N)
+    N = len(pts)
+    iters = -(-N // THR); NP = iters * THR
+    # camera: eye (0, 10, -30) looking +z; x_ndc, y_ndc in [-0.5, 0.5] like rc_xform
+    f = 1 / math.tan(math.radians(30) / 2)
+    near, far = 1.0, 100.0
+    Pm = [[f / 2 * H / W, 0, 0, 0], [0, -f / 2, 0, 0],
+          [0, 0, far / (far - near), -near * far / (far - near)], [0, 0, 1, 0]]
+    V = [[1, 0, 0, 0], [0, 1, 0, -10], [0, 0, 1, 30], [0, 0, 0, 1]]
+    S = [[16 * W, 0, 0, 0], [0, 16 * H, 0, 0], [0, 0, 16384, 0], [0, 0, 0, 1]]   # pre-scale rows
+    PV = matmul(S, matmul(Pm, V))
+    mats = []
+    for b in range(NMAT):
+        a = rng.uniform(-0.4, 0.4)
+        B = [[math.cos(a), 0, math.sin(a), rng.uniform(-1, 1)], [0, 1, 0, rng.uniform(-1, 1)],
+             [-math.sin(a), 0, math.cos(a), rng.uniform(-1, 1)], [0, 0, 0, 1]]
+        M = matmul(PV, B)
+        mats.append([f18(M[r][c]) for c in range(4) for r in range(4)])   # column-major
+    offs = [f18(8 * W), f18(8 * H), f18(16384)]
+    vin = MAT0 + 32 * NMAT
+    vout = vin + 7 * NP
+    mem = [0] * (vout + 3 * NP + 16)
+    mem[0:5] = [iters, 7 * THR, 3 * THR, vin, vout]
+    for k, o in enumerate(offs):
+        mem[5 + 2 * k], mem[6 + 2 * k] = o & 0xFFFF, o >> 16
+    for b, m in enumerate(mats):
+        for k, x in enumerate(m):
+            mem[MAT0 + 32 * b + 2 * k], mem[MAT0 + 32 * b + 2 * k + 1] = x & 0xFFFF, x >> 16
+    verts = []
+    for v in range(NP):
+        px, py, pz = pts[v] if v < N else pts[0]
+        q = [f18(px), f18(py), f18(pz)]
+        bone = rng.randrange(NMAT)
+        verts.append((q, bone))
+        base = vin + 7 * v
+        for k in range(3):
+            mem[base + 2 * k], mem[base + 2 * k + 1] = q[k] & 0xFFFF, q[k] >> 16
+        mem[base + 6] = MAT0 + 32 * bone
+    # expected outputs
+    want, errs = [], []
+    for v, (q, bone) in enumerate(verts):
+        acc, rw = model_vertex(q[0], q[1], q[2], mats[bone])
+        o = [f2i(fadd(fmul(acc[k], rw), offs[k])) for k in range(3)]
+        want += o
+        # float reference (same pre-scaled matrix, exact arithmetic)
+        mf = [val18(x) for x in mats[bone]]; pf = [val18(x) for x in q] + [1.0]
+        xyzw = [sum(mf[4 * c + r] * pf[c] for c in range(4)) for r in range(4)]
+        fo = [xyzw[k] / xyzw[3] + val18(offs[k]) for k in range(3)]
+        errs.append(max(abs(C.to_int16(o[k]) - fo[k]) for k in range(2)) / 16)
+    print(f"VTX N={N} (of {nv_all} model vertices) threads={THR} iters={iters} words={len(mem)}"
+          f" max xy error vs float {max(errs):.3f} px")
+    out = env.get("OUT", os.path.join(ROOT, "syn", "build", "host_vtx"))
+    os.makedirs(out, exist_ok=True)
+    src = kernel()
+    open(os.path.join(out, "kvtx.s"), "w").write(src)
+    words = asm.assemble(src)
+    print(f"KERNEL {len(words)} instructions")
+    with open(os.path.join(out, "prog.hex"), "w") as fh:
+        fh.write("".join(f"{w:08x}\n" for w in words))
+    if len(mem) % 2:
+        mem.append(0)
+    with open(os.path.join(out, "din.hex"), "w") as fh:
+        fh.write("".join(f"{mem[2 * i] | (mem[2 * i + 1] << 16):08x}\n" for i in range(len(mem) // 2)))
+    if env.get("NOSIM"):
+        return 0
+    xp = f"-P tb.KTHR={THR} -P tb.KOUT={vout} -P tb.KOUTN={3 * NP}"
+    r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="2", XP=xp),
+                       capture_output=True, text=True)
+    print(r.stdout.strip()); print(r.stderr.strip()[-2000:])
+    got = [int(l, 16) for l in open(os.path.join(out, "dout.hex")).read().split()]
+    bad = [i for i in range(len(want)) if got[i] != want[i]]
+    print(f"CHECK vertices={NP} outputs={len(want)} mismatches={len(bad)}")
+    for i in bad[:8]:
+        print(f"  v{i // 3}.{i % 3}: got {got[i]:04x} want {want[i]:04x}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
