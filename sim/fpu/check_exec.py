@@ -29,9 +29,9 @@ def main():
            'hierarchy -top fp_exec; proc; flatten; opt_clean; write_verilog -noattr %s' % (nfp, rcp, root, root, root, net))
     subprocess.run(['yowasp-yosys', '-q', '-p', cmd], check=True)
     exe = os.path.join(work, 'sim')
-    subprocess.run(['iverilog', '-g2005', '-o', exe, '-P', 'tb.N=%d' % n, '-P', 'tb.GAP=%d' % gap, '-P', 'tb.NFP=%d' % nfp,
+    subprocess.run([os.path.join(C.ROOT, 'sim', 'vcc'), '-g2005', '-o', exe, '-P', 'tb.N=%d' % n, '-P', 'tb.GAP=%d' % gap, '-P', 'tb.NFP=%d' % nfp,
                     os.path.join(C.HERE, 'tb_exec.v'), net], check=True)
-    r = subprocess.run(['vvp', '-n', exe], cwd=work, check=True, capture_output=True, text=True, timeout=int(os.environ.get('SIM_TIMEOUT', '900')))
+    r = subprocess.run([os.path.join(C.ROOT, 'sim', 'vrun'), exe], cwd=work, check=True, capture_output=True, text=True)
     print(r.stdout.strip())
     lines = open(os.path.join(work, 'out.txt')).read().split('\n')
     bad = 0

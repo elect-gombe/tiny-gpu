@@ -723,10 +723,10 @@ def main():
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")
     extra = [os.path.join(srcdir, "sdram_ctrl.sv"),os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if (texc or BAND) else []
-    subprocess.run(["iverilog", "-g2012"] + (["-DRFSTATS"] if env.get("STATS") else []) + ["-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
+    subprocess.run([os.path.join(ROOT, "sim", "vcc"), "-g2012"] + (["-DRFSTATS"] if env.get("STATS") else []) + ["-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
                     "-P", f"tb.BAND={BAND}", "-P", f"tb.FBW={W}", "-P", f"tb.NPIX={W * H}", "-o", simbin,
                     os.path.join(HERE, "tb_raster.v"), net] + extra, check=True)
-    r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True, timeout=int(os.environ.get('SIM_TIMEOUT', '900')))
+    r = subprocess.run([os.path.join(ROOT, "sim", "vrun"), simbin], cwd=out, capture_output=True, text=True)
     lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM", "BAND", "RF ", "RF_BRAM", "SB_"))]
     print("\n".join(lines))
 

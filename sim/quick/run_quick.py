@@ -33,15 +33,8 @@ REF = {"SB": "0", "FP_IREG": "1", "FP_FPIPE": "2", "FMA": "0"}
 BUILD = os.path.join(HERE, "build")
 
 
-SIM_TIMEOUT = int(os.environ.get("SIM_TIMEOUT", "900"))   # vvp limit (s)
-
-
 def sh(cmd, cwd=None, env=None):
-    try:
-        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
-                           timeout=SIM_TIMEOUT if cmd[0] == "vvp" else None)
-    except subprocess.TimeoutExpired:
-        sys.exit(f"TIMEOUT ({SIM_TIMEOUT} s): {' '.join(cmd)}")
+    r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"failed: {' '.join(cmd)}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
     return r.stdout
@@ -54,7 +47,6 @@ def netlist(params, name):
     G = " ".join(f"-G {k}={v}" for k, v in params.items())
     sh(["yowasp-yosys", "-q", "-p", f"read_slang -j 1 --top quick_top {G} {' '.join(srcs)} {os.path.join(HERE, 'quick_top.sv')}; "
         f"hierarchy -top quick_top; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {out}/core.v"])
-    sh(["iverilog", "-g2012", "-o", f"{out}/sim", os.path.join(HERE, "tb_quick.v"), f"{out}/core.v"])
     return out
 
 
@@ -149,6 +141,12 @@ def main():
                         open(ph, "w").write("".join(f"{w:08x}\n" for w in sbann.annotate(ws, frm)))
         nd, rd = fn.result(), fr.result()
 
+    def build(bd):  # one simulator per build: the test settings are plusargs
+        sh([os.path.join(ROOT, "sim", "vcc"), "-g2012", "-o", os.path.join(bd, "sim"),
+            os.path.join(HERE, "tb_quick.v"), os.path.join(bd, "core.v")])
+    with ThreadPoolExecutor(2) as ex:
+        list(ex.map(build, {nd, rd}))
+
     def one(t, side):
         d, tp = dirs[t]
         bd = nd if side == "new" else rd
@@ -160,10 +158,7 @@ def main():
         if side == "new" and os.path.exists(os.path.join(d, "prog_new.hex")):
             open(os.path.join(wd, "prog.hex"), "w").write(open(os.path.join(d, "prog_new.hex")).read())
         P = dict(tp, JIT=jit, ICF=(dict(REF, **cfg) if side == "new" else ref).get("ICFILL", "0"))
-        simb = os.path.join(wd, "sim")
-        sh(["iverilog", "-g2012"] + [a for k, v in P.items() for a in ("-P", f"tb.{k}={v}")] +
-           ["-o", simb, os.path.join(HERE, "tb_quick.v"), os.path.join(bd, "core.v")])
-        o = sh(["vvp", "-n", simb], cwd=wd)
+        o = sh([os.path.join(ROOT, "sim", "vrun"), os.path.join(bd, "sim")] + [f"+{k}={int(v)}" for k, v in P.items()], cwd=wd)
         cyc = None
         for line in o.splitlines():
             if line.startswith("QUICK cycles="):

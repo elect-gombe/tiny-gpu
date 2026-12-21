@@ -12,13 +12,21 @@
 //   as "quad lane color z".
 // Prints "QUICK cycles=N".
 module tb;
-    parameter integer MODE = 1;
-    parameter integer NBLK = 4;
-    parameter integer NQ = 0;
-    parameter integer B0 = 32'h0A0008, B1 = 32'h0B0000, B2 = 32'h040000, B3 = 32'h0E0000;
-    parameter integer LAT = 4, JIT = 0, TLAT = 6, SEED = 1;
-    parameter integer MAXCYC = 2000000;
-    parameter integer ICF = 0, PLAT = 10;   // ICF = 1: 8-word program refills (core ICFILL) after PLAT cycles
+    // test settings: run-time plusargs (+MODE=2 ...), so one build serves every test
+    integer MODE = 1, NBLK = 4, NQ = 0;
+    reg [31:0] seed_m, seed_t;
+    integer B0 = 32'h0A0008, B1 = 32'h0B0000, B2 = 32'h040000, B3 = 32'h0E0000;
+    integer LAT = 4, JIT = 0, TLAT = 6, SEED = 1;
+    integer MAXCYC = 2000000;
+    integer ICF = 0, PLAT = 10;   // ICF = 1: 8-word program refills (core ICFILL) after PLAT cycles
+    initial begin
+        if ($value$plusargs("MODE=%d", MODE)) ; if ($value$plusargs("NBLK=%d", NBLK)) ; if ($value$plusargs("NQ=%d", NQ)) ;
+        if ($value$plusargs("B0=%d", B0)) ; if ($value$plusargs("B1=%d", B1)) ; if ($value$plusargs("B2=%d", B2)) ;
+        if ($value$plusargs("B3=%d", B3)) ; if ($value$plusargs("LAT=%d", LAT)) ; if ($value$plusargs("JIT=%d", JIT)) ;
+        if ($value$plusargs("TLAT=%d", TLAT)) ; if ($value$plusargs("SEED=%d", SEED)) ;
+        if ($value$plusargs("MAXCYC=%d", MAXCYC)) ; if ($value$plusargs("ICF=%d", ICF)) ; if ($value$plusargs("PLAT=%d", PLAT)) ;
+        seed_m = SEED; seed_t = SEED + 7;
+    end
     localparam integer SDN = 2097152;
 
     reg clk = 0, reset = 1;
@@ -49,7 +57,11 @@ module tb;
     reg touched [0:SDN-1];
     reg [47:0] quads [0:4095];
     integer i, cycles, rnd, f;
-    integer seed_m = SEED, seed_t = SEED + 7;
+    // xorshift32 instead of $random: Icarus and Verilator give the same sequence
+    function automatic [31:0] xs(input [31:0] x);
+        reg [31:0] y;
+        begin y = x ^ (x << 13); y = y ^ (y >> 17); xs = y ^ (y << 5); end
+    endfunction
 
     // ---- program memory: one cycle, or (ICF) an 8-word burst of the aligned line after PLAT cycles
     reg pb = 0; integer pk = 0;
@@ -112,7 +124,7 @@ module tb;
                     l = (m_last + k) % 4;
                     if (!m_busy && (d_rv[l] || d_wv[l]) && !d_rr[l] && !d_wr[l]) begin
                         m_busy = 1; m_lane = l; m_last = l;
-                        rnd = $random(seed_m);
+                        seed_m = xs(seed_m); rnd = seed_m;
                         m_left = LAT - 2 + ((JIT > 0) ? ((rnd & 32'h7fffffff) % (JIT + 1)) : 0);
                         if (m_left < 0) m_left = 0;
                     end
@@ -145,7 +157,7 @@ module tb;
                 end
             end else if (q_n > 0) begin
                 t_busy = 1;
-                rnd = $random(seed_t);
+                seed_t = xs(seed_t); rnd = seed_t;
                 t_left = TLAT - 2 + ((JIT > 0) ? ((rnd & 32'h7fffffff) % (JIT + 1)) : 0);
                 if (t_left < 0) t_left = 0;
             end
@@ -220,7 +232,7 @@ module tb;
         #1 reset = 0;
         cycles = 0;
         while (!(next == nlaunch && busy == 0) && cycles < MAXCYC) begin
-            @(posedge clk); cycles = cycles + 1;
+            @(posedge clk); #1 cycles = cycles + 1;      // #1: after this edge's updates (no race with busy)
         end
         repeat (20) @(posedge clk);                       // the last EMIT reaches the ROP after its warp is done
         if (cycles >= MAXCYC) $display("QUICK TIMEOUT launched=%0d busy=%b done=%b", next, busy, done);

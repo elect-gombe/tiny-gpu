@@ -45,7 +45,7 @@ module tb;
             .sd_addr(sa), .sd_ba(sba), .sd_dqm(dqm), .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(dq));
         sdram_model #(.MEMW(21), .TCK(10), .TAC(2.0)) mem (.clk(~clk), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
             .addr(sa), .ba(sba), .dqm(dqm), .dq(dq));
-        always @(posedge clk) if (ctrl.st != 4'd5) sd_busy = sd_busy + 1;
+        always @(posedge clk) if (!reset && ctrl.st != 4'd5) sd_busy = sd_busy + 1;
         // per kind of traffic (by address): requests, words, controller cycles from ACTIVE to idle
         // 0 frame write-out, 1 records, 2 bins, 3 active lists, 4 texture fills, 5 texture upload
         integer k_req [0:5]; integer k_wd [0:5]; integer k_cyc [0:5];

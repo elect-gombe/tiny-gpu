@@ -241,9 +241,9 @@ def main():
                     'opt_clean; write_verilog -noattr %s' % (cfg['top'], g, src, cfg['top'], net)], check=True)
     lat = 1 + cfg['P']['PIPE']
     exe = os.path.join(work, 'sim')
-    subprocess.run(['iverilog', '-g2005', *cfg['defs'], '-o', exe, '-P', 'tb.N=%d' % n, '-P', 'tb.LAT=%d' % lat,
+    subprocess.run([os.path.join(ROOT, 'sim', 'vcc'), '-g2005', *cfg['defs'], '-o', exe, '-P', 'tb.N=%d' % n, '-P', 'tb.LAT=%d' % lat,
                     os.path.join(HERE, 'tb_fpu.v'), net], check=True)
-    subprocess.run(['vvp', '-n', exe], cwd=work, check=True, stdout=subprocess.DEVNULL, timeout=int(os.environ.get('SIM_TIMEOUT', '900')))
+    subprocess.run([os.path.join(ROOT, 'sim', 'vrun'), exe], cwd=work, check=True, stdout=subprocess.DEVNULL)
     outs = open(os.path.join(work, 'out.txt')).read().split('\n')
     try:
         import numpy as np

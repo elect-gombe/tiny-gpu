@@ -1,7 +1,7 @@
 #!/bin/sh
 # Usage: [XG="-G RASTER=1 ..." XTAG=_r] sim/run.sh <NUM_CORES> <WARPS_PER_CORE> [PIPELINE=0] [PROGRAM_CHANNELS=1] [ICACHE=0] [WIDE=0]   (from the repo root)
 # Converts the SystemVerilog to plain Verilog with yosys (read_slang), then runs
-# matadd and a 4x4 matmul at several data-memory latencies with Icarus Verilog.
+# matadd and a 4x4 matmul at several data-memory latencies with Verilator (SIM=iv: Icarus Verilog), through sim/vcc and sim/vrun.
 set -e
 NC=${1:-1}; NW=${2:-1}; PIPE=${3:-0}; PCH=${4:-1}; IC=${5:-0}; WIDE=${6:-0}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,7 +14,7 @@ DEFS="-DPCH=$PCH -DNW=$NW"; [ "$WIDE" = 1 ] && DEFS="$DEFS -DWIDE"
 if [ "$NC" = 1 ]; then
   if [ "$PIPE" = 1 ]; then DEFS="$DEFS -DPIPE_STATS -DANY_STATS"; else DEFS="$DEFS -DCORE_STATS -DANY_STATS"; fi
 fi
+$ROOT/sim/vcc -g2005 $DEFS -o "$OUT/sim_$TAG" "$ROOT/sim/tb.v" "$NET"
 for T in 0 1; do for L in ${LATS:-0 2 4 8 16}; do
-  iverilog -g2005 $DEFS -o "$OUT/sim_$TAG" -P tb.LAT=$L -P tb.TEST=$T "$ROOT/sim/tb.v" "$NET"
-  (cd "$ROOT/sim" && { perl -e 'alarm shift; exec @ARGV' ${SIM_TIMEOUT:-900} vvp -n "$OUT/sim_$TAG" || echo "RESULT TIMEOUT rc=$?"; } | grep RESULT | sed "s/^/cores=$NC warps=$NW pipe=$PIPE pch=$PCH ic=$IC wide=$WIDE /")
+  (cd "$ROOT/sim" && { $ROOT/sim/vrun "$OUT/sim_$TAG" +LAT=$L +TEST=$T || echo "RESULT TIMEOUT/error rc=$?"; } | grep RESULT | sed "s/^/cores=$NC warps=$NW pipe=$PIPE pch=$PCH ic=$IC wide=$WIDE /")
 done; done

@@ -109,7 +109,15 @@ packed LUT4.
 - Push milestones to the fork with Markdown notes; nothing upstream; ask before opening new PRs.
 - Heavy shading stays in general shader instructions (no new fixed-function units).
 
-Board-system sim (syn/host/sim.sh, used by run_vtx.py / run_setup.py) now builds with Verilator by
-default (`brew install verilator`, 5.054); `SIM=iv` keeps Icarus. Both give the same cycles and
-outputs (vertex N=200: KERNEL 34,944; setup+render 400 tris: KERNEL 165,504, RESULT 1,177,755, records
-and fb identical). 400 tris: 18.6 s vs 9 min 15 s. SIM_TIMEOUT (default 900 s) stops a hung run.
+All simulations build with Verilator by default (`brew install verilator`, 5.054) through
+sim/vcc (iverilog's arguments) and sim/vrun (stops after SIM_TIMEOUT s, default 900); `SIM=iv` keeps
+Icarus. Same cycles and outputs on both: host vertex N=200 KERNEL 34,944; host setup+render 400 tris
+KERNEL 165,504 / RESULT 1,177,755 (records, fb identical); run_raster many400 RESULT 313,381 (fb
+identical); run_quick, run_fp, sim/run.sh, fpu checks, video. Times: host 400 tris 18.6 s vs 9 min 15 s,
+run_raster 28 s vs 4 min 53 s, run_quick 10.9 s vs 25.4 s; the small FP/FPU/run.sh tests are a few
+seconds slower (C++ compile).
+Test bench changes for this: tb_quick uses xorshift instead of $random (the two simulators' $random
+differ) and checks the end 1 ns after the edge (a race with busy), so its cycles moved a little
+(gtexf 4,631 / ref 7,991); test settings of tb_quick, tb_fp, tb.v are plusargs (one build per run);
+tb_host marks unused program words with 32'hDEADBEEF (Verilator has no x); tb_raster's sdram_busy
+counts only after reset.
