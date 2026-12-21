@@ -5,7 +5,7 @@
 // shared LSUs, 18-bit data addresses), with packed ports for sim/quick/tb_quick.v
 module quick_top #(
     parameter SB = 0, parameter FP_IREG = 1, parameter FP_FPIPE = 2, parameter FMA = 0,
-    parameter RF_BRAM_RS = 1, parameter RF_BRAM_RT = 1
+    parameter RF_BRAM_RS = 1, parameter RF_BRAM_RT = 1, parameter FP16 = 1
 ) (
     input wire clk, input wire reset,
     input wire [2:0] warp_reset, input wire [2:0] start, output wire [2:0] done,
@@ -55,7 +55,7 @@ module quick_top #(
         .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_ADDR_BITS(8), .PROGRAM_MEM_DATA_BITS(32),
         .THREADS_PER_BLOCK(T), .WARPS(W), .ICACHE(1), .ICACHE_LINES(256), .HAS_DIV(0), .FP_LANES(2), .FP32(1),
         .RASTER(1), .LOGIC(1), .RCP(1), .SHLSU(1), .MSHIFT(1), .TEX_AB(12), .TEXC(1), .CSCALE(0), .FMA(FMA),
-        .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .SB(SB)
+        .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .SB(SB), .FP16(FP16)
     ) core (
         .clk(clk), .reset(reset), .warp_reset(warp_reset), .reset_pc(rpc), .start(start), .done(done),
         .block_id(bid), .thread_count(tcnt),

@@ -372,7 +372,37 @@ def _gtexc_src():
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
+def _gtexcs_src(cached=True):
+    """gtexc / gtex with the three planes interleaved, each on its own registers, so a
+    scoreboard can overlap them (same FP ops per plane, in the same order: bit-exact).
+    Pairs: x R2, y R4; plane z R6 + R8, u R10 + R12, v reuses x / y (their last use)."""
+    L = ["CONST R28, 0x8000"]
+    if cached:
+        L += ["CONST R0, 0xFFFF"]
+    L += ["main:", "FCVT.32 R4, R3, 0", "FCVT.32 R2, R2, 0"]
+    if cached:
+        L += ["CMP R1, R0", "BRZ have", "OR R0, R1, R1"]
+        for k, (rx, ry) in {0: (16, 18), 1: (20, 22), 2: (24, 26)}.items():
+            for r, wd in ((rx, 3 * k + 1), (ry, 3 * k + 2)):
+                L += [f"LDC R{r}, R1, #{2 * wd}", f"LDC R{r + 1}, R1, #{2 * wd + 1}"]
+        L += ["have:"]
+    else:
+        for k, (rx, ry) in {0: (16, 18), 1: (20, 22), 2: (24, 26)}.items():
+            for r, wd in ((rx, 3 * k + 1), (ry, 3 * k + 2)):
+                L += [f"LDC R{r}, R1, #{2 * wd}", f"LDC R{r + 1}, R1, #{2 * wd + 1}"]
+    L += ["FMUL.32 R6, R16, R2", "FMUL.32 R10, R20, R2", "FMUL.32 R8, R18, R4", "FMUL.32 R12, R22, R4",
+          "FMUL.32 R2, R24, R2", "FMUL.32 R4, R26, R4",
+          "FADD.32 R6, R6, R8", "FADD.32 R10, R10, R12", "FADD.32 R2, R2, R4",
+          "LDC R8, R1, #0", "LDC R9, R1, #1", "LDC R12, R1, #6", "LDC R13, R1, #7", "LDC R4, R1, #12", "LDC R5, R1, #13",
+          "FADD.32 R6, R6, R8", "FADD.32 R10, R10, R12", "FADD.32 R2, R2, R4",
+          "FCVT.32 R12, R10, 1", "FCVT.32 R13, R2, 1", "TEX R12, R12, R13",
+          "FCVT.32 R14, R6, 1", "ADD R14, R14, R28", "EMITR R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
 def gen_shaders():
+    SHADERS["gtexcs"] = _gtexcs_src(True)
+    SHADERS["gtexs"] = _gtexcs_src(False)
     SHADERS["gtexc"] = _gtexc_src()
     g = _gxyz_src()
     SHADERS["gtex"] = g + "        TEX R18, R16, R17\n        EMITR R18, R14\n"
@@ -406,7 +436,7 @@ def gen_attrs(gp, px, py):
 
 
 def shade_model(name, texel, z):
-    if name in ("tex", "gtex", "gtexc"):
+    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs"):
         return texel
     if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
@@ -661,7 +691,7 @@ def main():
          f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
          f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} -G ATTR={0 if GEN else 1} -G FMA={env.get('FMAHW', FMA)} "
          f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')}")
-    for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT", "FP_IREG", "FP_FPIPE", "SB"):   # passed only when set, so the gpu.sv defaults stay otherwise
+    for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT", "FP_IREG", "FP_FPIPE", "SB", "FP16"):   # passed only when set, so the gpu.sv defaults stay otherwise
         if p in env:
             G += f" -G {p}={env[p]}"
     subprocess.run(["yowasp-yosys", "-q", "-p",

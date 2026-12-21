@@ -21,6 +21,7 @@ module fp_exec #(
     parameter RCP = 1,         // 1: FRCP (FCVT sub 3), a reciprocal unit next to each lane
     parameter IREG = 1,        // 1: register the inputs (one more cycle of latency, shorter paths)
     parameter FPIPE = 2,       // alu32f PIPE: 2 splits its first stage (one more cycle of latency)
+    parameter ONLY32 = 0,      // 1: no FP16 format (all FP32-18)
     parameter FMA = 0          // 1: multiplies go through a multiplier in front of each lane, so
                                //    FMA (rd = rs * cst + rt) takes one lane slot; FMUL is FMA with
                                //    addend -0. Multiplies come out FMD cycles later, and the core
@@ -144,7 +145,7 @@ module fp_exec #(
                     ad_d[0] <= mfma ? b : (f_fmt0 ? 32'h80000000 : 32'h00008000);
                     for (int i = 1; i < FMD; i = i + 1) ad_d[i] <= ad_d[i-1];
                 end
-                alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(1), .INTDIV(0), .INTOPS(0)) u_m (
+                alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(1), .INTDIV(0), .INTOPS(0), .ONLY32(ONLY32)) u_m (
                     .clk(clk), .en(1'b1), .op(4'hC), .fmt(f_fmt0), .sub(2'd0),
                     .rs(a), .rt(mfma ? mcst : b), .out(pm_out), .nzp());
                 assign la = mmain ? pm_out : a;
@@ -154,7 +155,7 @@ module fp_exec #(
                 assign lb = b;
             end
             wire [31:0] a_out;
-            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0), .HASMUL(FMA == 0)) u (
+            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0), .HASMUL(FMA == 0), .ONLY32(ONLY32)) u (
                 .clk(clk), .en(1'b1), .op(f_op), .fmt(f_fmt), .sub(f_sub),
                 .rs(la), .rt(lb), .out(a_out), .nzp(f_nzp[g]));
             if (RCP) begin : rcp
@@ -171,7 +172,7 @@ module fp_exec #(
                 end else begin : notabx
                     assign r0x = 10'd0;
                 end
-                frcp #(.TABREG(FPIPE >= 2), .TABIN(TABX)) u_rcp (.clk(clk), .fmt(f_fmt && (HAS32 != 0)), .x(a), .r0_in(r0x), .y(r_out));
+                frcp #(.TABREG(FPIPE >= 2), .TABIN(TABX)) u_rcp (.clk(clk), .fmt((f_fmt || ONLY32) && (HAS32 != 0)), .x(a), .r0_in(r0x), .y(r_out));
                 assign f_out[g] = is_rcp[FPIPE] ? r_out : a_out;
             end else begin : norcp
                 assign f_out[g] = a_out;
@@ -192,7 +193,7 @@ module fp_exec #(
             w_sh[0] <= mw_d[FMD-1]; op_sh[0] <= 4'hC; rd_sh[0] <= mrd_d[FMD-1]; wide_sh[0] <= mfmt_d[FMD-1];
         end else begin
             w_sh[0] <= w; op_sh[0] <= op; rd_sh[0] <= rd;
-            wide_sh[0] <= (op == 4'hE) ? ((sub == 2'd2) ? !fmt : ((sub == 2'd0 || sub == 2'd3) ? fmt : 1'b0)) : (fmt && op != 4'hD);
+            wide_sh[0] <= (op == 4'hE) ? ((sub == 2'd2) ? (!fmt && !ONLY32) : ((sub == 2'd0 || sub == 2'd3) ? fmt : 1'b0)) : (fmt && op != 4'hD);
         end
         for (int i = 1; i < LAT; i = i + 1) begin
             w_sh[i] <= w_sh[i-1]; op_sh[i] <= op_sh[i-1]; rd_sh[i] <= rd_sh[i-1]; wide_sh[i] <= wide_sh[i-1];

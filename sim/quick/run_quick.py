@@ -11,6 +11,7 @@ Tests (each on a few warps' worth of work):
 Every written data word (vtx, setup) or every emitted pixel (shaders) must match the
 reference build; cycles are compared with it.
 
+SB=2 (or ANN=1) runs the programs through sim/sbann.py (barrier fields) for both builds.
 Usage: python3 sim/quick/run_quick.py [SB=1] [FP_IREG=0] [FP_FPIPE=1] [FMA=0] [JIT=3] [TESTS="vtx setup"]
        REF_* sets the reference build's parameters (default SB=0 FP_IREG=1 FP_FPIPE=2, today's board build).
 Prints one line per test: cycles (reference, change) and PASS / FAIL.
@@ -27,7 +28,7 @@ sys.path.insert(0, os.path.join(ROOT, "sim", "raster"))
 import check as C
 import asm
 
-PARAMS = ("SB", "FP_IREG", "FP_FPIPE", "FMA", "RF_BRAM_RS", "RF_BRAM_RT")
+PARAMS = ("SB", "FP_IREG", "FP_FPIPE", "FMA", "RF_BRAM_RS", "RF_BRAM_RT", "FP16")
 REF = {"SB": "0", "FP_IREG": "1", "FP_FPIPE": "2", "FMA": "0"}
 BUILD = os.path.join(HERE, "build")
 
@@ -84,7 +85,8 @@ def gen_shader(d, name):
     return {"MODE": 2, "NQ": len(q)}
 
 
-TESTS = {"vtx": gen_vtx, "setup": gen_setup, "gtexc": lambda d: gen_shader(d, "gtexc"), "gtex": lambda d: gen_shader(d, "gtex")}
+TESTS = {"vtx": gen_vtx, "setup": gen_setup, "gtexc": lambda d: gen_shader(d, "gtexc"), "gtex": lambda d: gen_shader(d, "gtex"),
+         "gtexcs": lambda d: gen_shader(d, "gtexcs"), "gtexs": lambda d: gen_shader(d, "gtexs")}
 
 
 def main():
@@ -92,7 +94,8 @@ def main():
     cfg = {k: env[k] for k in PARAMS if k in env}
     ref = dict(REF, **{k[4:]: env[k] for k in env if k.startswith("REF_")})
     jit = int(env.get("JIT", "3"))
-    tests = env.get("TESTS", " ".join(TESTS)).split()
+    tests = env.get("TESTS", "vtx setup gtexc gtex").split()
+    ann = env.get("ANN", "1" if cfg.get("SB") == "2" else "0") == "1"
     os.makedirs(BUILD, exist_ok=True)
     with ThreadPoolExecutor(2) as ex:
         fn = ex.submit(netlist, dict(REF, **cfg), "new")
@@ -102,6 +105,11 @@ def main():
             d = os.path.join(BUILD, "t_" + t)
             os.makedirs(d, exist_ok=True)
             dirs[t] = (d, TESTS[t](d))
+            if ann:     # barrier fields for SB=2 (harmless for the other builds)
+                import sbann
+                ph = os.path.join(d, "prog.hex")
+                ws = [int(x, 16) for x in open(ph).read().split()]
+                open(ph, "w").write("".join(f"{w:08x}\n" for w in sbann.annotate(ws)))
         nd, rd = fn.result(), fr.result()
 
     def one(t, side):

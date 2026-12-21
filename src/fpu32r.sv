@@ -26,7 +26,8 @@ module alu32f #(
     parameter PIPE = 1,
     parameter INTDIV = 1,
     parameter INTOPS = 1,    // 0: FP ops only (for a separate FP unit next to the integer lanes)
-    parameter HASMUL = 1     // 0: no FMUL (a multiplier in front does it)
+    parameter HASMUL = 1,    // 0: no FMUL (a multiplier in front does it)
+    parameter ONLY32 = 0     // 1 (with HAS32): every value is FP32-18 (no FP16 format)
 ) (
     input  wire clk,
     input  wire en,
@@ -46,7 +47,7 @@ module alu32f #(
     localparam BIAS = HAS32 ? 127 : 15;
     localparam MULW = (SW > 16) ? SW : 16;
 
-    wire f32 = HAS32 && fmt;
+    wire f32 = HAS32 && (fmt || ONLY32);
 
     // ------------------------------------------------------------------
     // unpack
@@ -236,7 +237,7 @@ module alu32f #(
     wire        p_nan = p_cvt ? c_nan : an_b;
     wire        p_inf = p_cvt ? c_inf : ai_b;
     wire        p_zs  = p_cvt ? c_s : (sx_b & sy_b);          // sign of an exact zero
-    wire        o_fmt = (op_b == OP_FCVT && sub_b == 2'd2) ? !f32_b : f32_b;
+    wire        o_fmt = (op_b == OP_FCVT && sub_b == 2'd2 && !ONLY32) ? !f32_b : f32_b;
 
     // ------------------------------------------------------------------
     // stage register
