@@ -25,7 +25,8 @@ module alu32f #(
     parameter RNE = 1,
     parameter PIPE = 1,
     parameter INTDIV = 1,
-    parameter INTOPS = 1     // 0: FP ops only (for a separate FP unit next to the integer lanes)
+    parameter INTOPS = 1,    // 0: FP ops only (for a separate FP unit next to the integer lanes)
+    parameter HASMUL = 1     // 0: no FMUL (a multiplier in front does it)
 ) (
     input  wire clk,
     input  wire en,
@@ -84,7 +85,7 @@ module alu32f #(
     // stage 1
     // ------------------------------------------------------------------
     wire is_fadd = (op == OP_FADD) || (op == OP_FSUB);
-    wire is_fmul = (op == OP_FMUL);
+    wire is_fmul = HASMUL && (op == OP_FMUL);
     wire is_cvtf = (op == OP_FCVT) && (sub != 2'd1);       // result is a float
 
     // ---- adder (also carries the conversions)
@@ -134,7 +135,7 @@ module alu32f #(
             end
         end
     endgenerate
-    wire is_fmul_b = (op_b == OP_FMUL);
+    wire is_fmul_b = HASMUL && (op_b == OP_FMUL);
     wire is_fadd_b = (op_b == OP_FADD) || (op_b == OP_FSUB);
     wire is_cvtf_b = (op_b == OP_FCVT) && (sub_b != 2'd1);
     // Alignment: sig >> dc with sticky, as a multiply by 2^(SW-1-dc) (a DSP, not a barrel

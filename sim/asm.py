@@ -14,8 +14,8 @@ import re, sys
 
 OPS = {"NOP": 0, "BR": 1, "CMP": 2, "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6,
        "LDR": 7, "STR": 8, "CONST": 9, "RET": 15}
-GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8}
-FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FRCP": 0xE}
+GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8, "LDC": 9}
+FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FRCP": 0xE, "FMA": 0xC}
 SPECIAL = {"%blockidx": 29, "%blockdim": 30, "%threadidx": 31}
 
 def reg(t):
@@ -51,6 +51,8 @@ def assemble(src, want_labels=False):
                 word = op | (reg(args[0]) << 18) | (reg(args[1]) << 13)
             elif m == "FCVT":
                 word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (int(args[2], 0) << 10)
+            elif m == "FMA":   # rd = rs * C[k] + rt, C: the warp's triangle constant words
+                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (1 << 11) | ((int(args[3].lstrip("#"), 0) & 15) << 7)
             elif m == "FRCP":
                 word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (3 << 10)
             else:
@@ -72,7 +74,10 @@ def assemble(src, want_labels=False):
         elif m == "CONST":
             word = (OPS[m] << 28) | (reg(args[0]) << 23) | (int(args[1].lstrip("#"), 0) & 0xFFFF)
         elif m in GROUP0:
-            if m in ("EMIT", "EMITR"):
+            if m == "LDC":     # LDC rd, rs, #k: 16-bit constant word k after rs's 32-bit word address
+                k = int(args[2].lstrip("#"), 0)
+                word = (reg(args[0]) << 23) | (reg(args[1]) << 18) | ((k & 31) << 13) | (GROUP0[m] << 8)
+            elif m in ("EMIT", "EMITR"):
                 word = (reg(args[0]) << 18) | (reg(args[1]) << 13) | (GROUP0[m] << 8) | ((m == "EMITR") << 12)
             else:
                 word = (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (GROUP0[m] << 8)

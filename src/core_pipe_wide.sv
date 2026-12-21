@@ -72,6 +72,7 @@ module core_pipe_wide #(
     parameter TEX_AB = 12,         // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
     parameter TEXC = 0,            // 1: TEX goes to the texture cache (tq / tr ports), which may take longer
     parameter CSCALE = 1,          // with LOGIC: 0 drops CSCALE (returns 0)
+    parameter FMA = 0,             // with RASTER: FMA.32 rd, rs, rt, #k = rs * C[k] + rt (C: the warp's triangle constants)
     parameter RF_BRAM_RS = 0,      // 1: rs read port of every register file in BSRAM (regfile_pair_bram.sv)
     parameter RF_BRAM_RT = 0       // rt read port in BSRAM for warps 0 .. RF_BRAM_RT-1
 ) (
@@ -125,7 +126,11 @@ module core_pipe_wide #(
     output reg [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_w,
     output reg [DATA_MEM_DATA_BITS-1:0] emit_color [THREADS_PER_BLOCK-1:0],
     output reg [DATA_MEM_DATA_BITS-1:0] emit_z [THREADS_PER_BLOCK-1:0],
-    input wire emit_ok                                     // the ROP takes EMITs (not clearing)
+    input wire emit_ok,                                    // the ROP takes EMITs (not clearing)
+    // triangle constants (raster ATTR = 0): LDC rd, rs, #k reads 16-bit word k after the 32-bit
+    // word address in lane 0's rs (the same value to every lane); LDC.32 a register pair
+    output wire [6:0] c_raddr,
+    input wire [31:0] c_q
 );
     localparam T = THREADS_PER_BLOCK;
     localparam NL = WARPS * T;
@@ -144,7 +149,7 @@ module core_pipe_wide #(
         is_fp = HAS_FP && (ins[31:28] >= OP_FADD) && (ins[31:28] <= OP_FCVT);
     endfunction
     localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6,
-               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8;
+               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8, SUB_LDC = 4'd9;
     // the warp is finished once this issues: RET, or EMIT with ins[12] set (EMIT.R)
     function automatic is_last(input [IW-1:0] ins);
         is_last = (ins[31:28] == OP_RET) || (RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT) && ins[12]);
@@ -195,6 +200,13 @@ module core_pipe_wide #(
     // FP issue spacing: fp_exec takes a new instruction every FPP cycles
     reg [FPP:0] fp_hist;               // fp_hist[k]: an FP instruction issued k+1 cycles ago
     wire fp_recent = (FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0]);
+    // FMA: a multiply's products enter the FP lanes 2 cycles late, so no other FP op may
+    // follow it within 2 + FPP - 1 cycles (another multiply may)
+    reg [2:0] mul_hist;
+    function automatic is_fmul(input [IW-1:0] ins);
+        is_fmul = HAS_FP && (FMA != 0) && (ins[31:28] == OP_FMUL);
+    endfunction
+    wire mul_recent = (FMA != 0) && (|mul_hist);
 
     reg tex_pending;                   // a TEX issued in the last cycle (TEX issues every 2 cycles at most)
     reg [1:0] tex_credit;              // TEXC: free request slots in the cache (3)
@@ -211,7 +223,7 @@ module core_pipe_wide #(
         issue_w = last_issue;
         for (int k = 1; k <= WARPS; k = k + 1) begin
             automatic int w = (last_issue + k) % WARPS;
-            if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) &&
+            if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) && !(is_fp(ibuf[w]) && !is_fmul(ibuf[w]) && mul_recent) &&
                 !(is_tex(ibuf[w]) && (tex_pending || (TEXC && tex_credit == 2'd0))) && !(is_emit(ibuf[w]) && !emit_ok) &&
                 !(SHLSU && is_mem(ibuf[w]) && mem_claim)) begin
                 issue_fire = 1'b1;
@@ -386,6 +398,16 @@ module core_pipe_wide #(
             prod[l] = s2_rs[l] * mb[l];
         end
     end
+    // LDC: the constant word address is lane 0's rs plus k (bits 17:14), read in READ
+    // FMA's constant: word k (bits 10:7) of the warp's constant block (base from the R1 preload)
+    reg [6:0] wt_base [WARPS-1:0];
+    always @(posedge clk)
+        for (int w = 0; w < WARPS; w = w + 1)
+            if (RASTER && FMA && preload_we[w] && preload_ra == 5'd1) wt_base[w] <= preload_d[0][6:0];
+    wire s1_fma = (FMA != 0) && (s1_ins[31:28] == OP_FMUL) && s1_ins[11];
+    assign c_raddr = !RASTER ? 7'd0 : s1_fma ? (wt_base[s1_w] + {3'b000, s1_ins[10:7]}) :
+                     (rf_rs[s1_w * T][6:0] + {3'b000, s1_ins[17:14]});
+    wire s2_ldc = RASTER && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_LDC);
     reg [D-1:0] alu [T-1:0];
     always @(*) begin
         for (int l = 0; l < T; l = l + 1) begin
@@ -405,6 +427,7 @@ module core_pipe_wide #(
                               SUB_SHR: alu[l] = !LOGIC ? {D{1'b0}} : MSHIFT ? prod[l][2*D-1:D] : (s2_rs[l] >> s2_rt[l][3:0]);
                               SUB_CSCALE: alu[l] = (LOGIC && CSCALE) ? cscale(s2_rs[l], s2_rt[l][5:0]) : {D{1'b0}};
                               SUB_MULHU: alu[l] = LOGIC ? prod[l][2*D-1:D] : {D{1'b0}};
+                              SUB_LDC: alu[l] = RASTER ? (s2_ins[13] ? c_q[31:16] : c_q[15:0]) : {D{1'b0}};
                               default: alu[l] = {D{1'b0}};
                           endcase
                 default:  alu[l] = {D{1'b0}};
@@ -424,6 +447,7 @@ module core_pipe_wide #(
         if (reset) begin
             last_issue <= WARPS - 1;
             fp_hist <= '0;
+            mul_hist <= '0;
             s1_valid <= 1'b0;
             s2_valid <= 1'b0;
             s3_valid <= 1'b0;
@@ -431,6 +455,7 @@ module core_pipe_wide #(
             // ---- ISSUE -> READ
             s1_valid <= issue_fire;
             fp_hist <= {fp_hist[FPP-1:0], issue_fire && is_fp(ibuf[issue_w])};
+            mul_hist <= {mul_hist[1:0], issue_fire && is_fmul(ibuf[issue_w])};
             if (issue_fire) begin
                 last_issue <= issue_w;
                 s1_w <= issue_w;
@@ -457,7 +482,7 @@ module core_pipe_wide #(
             s3_w <= s2_w;
             s3_rd <= s2_ins[27:23];
             s3_we <= (s2_op == OP_ADD) || (s2_op == OP_SUB) || (s2_op == OP_MUL) ||
-                     (s2_op == OP_DIV) || (s2_op == OP_CONST) || is_logic(s2_ins);
+                     (s2_op == OP_DIV) || (s2_op == OP_CONST) || is_logic(s2_ins) || s2_ldc;
             s3_nzp_we <= (s2_op == OP_CMP);
             s3_ret <= (s2_op == OP_RET);
             s3_next_pc <= s2_taken ? s2_ins[7:0] : s2_pc + 8'd1;
@@ -485,10 +510,11 @@ module core_pipe_wide #(
                 assign b[gl] = src32 ? {s2_rt_hi[gl], s2_rt[gl]} : {16'd0, s2_rt[gl]};
             end
             wire unused_busy;
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP), .FMA(FMA)) fp_exec_instance (
                 .clk(clk), .reset(reset),
                 .start_p(s2_valid && s2_is_fp), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
+                .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(c_q),
                 .done(fp_done), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
                 .done_wide(fp_done_wide), .res(fp_res), .done_nzp(fp_done_nzp));
         end else begin : nofpu
