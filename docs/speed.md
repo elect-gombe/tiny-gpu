@@ -673,3 +673,11 @@ pruned), so it was dropped. `SYNOPT=-nowidelut syn/host/synth.sh` maps the muxes
 |---|---|---|
 | FMA = 0 (brd21 code) | 13,948 | **12,653** |
 | FMA = 1 | 15,566 | **13,068** |
+
+Placed at 63 MHz (nw1 = FMA = 1, -nowidelut): 13,068 LUT4, 3,194 ALU, 43 BSRAM, **clk_gpu 94.18 MHz,
+clk_pix 223.71 MHz** (brd21 with wide LUTs: 70.88 / 96.46 MHz). The MUX2_LUT5..8 chains were both the
+LUT waste and the slow paths. synth.sh now uses -nowidelut by default (`SYNOPT=` for the old mapping).
+
+Board build now: ATTR=0 FMA=1 SUBMIT=1 FP_IREG=0 FP_FPIPE=2 SB=2 FP16=0 FPRF=1, SM + DMA, -nowidelut.
+MMD frame at 63 MHz: vertices ~0.58M + setup 0.80M + render 1.56M = **~2.95M cycles, ~47 ms**
+(section 11: ~3.78M, ~60 ms).
