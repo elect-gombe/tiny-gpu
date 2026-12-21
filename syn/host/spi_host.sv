@@ -1,0 +1,92 @@
+`default_nettype none
+// SPI SLAVE HOST PORT (mode 0, MSB first) for band_system: SCLK, MOSI and CS_n are
+// oversampled in clk (no extra clock domain), so SCLK must stay <= clk / 8 (7.8 MHz at 63 MHz).
+// A frame is one CS_n-low period: byte 0 command, bytes 1..3 a 24-bit argument A (big endian),
+// then 32-bit data words (big endian) from byte 4 on.
+//   01 REG    A[4:0] register; each data word is written to it (host registers of raster.sv),
+//             a word waits for reg_ready (status bit 3 shows a write still pending)
+//   02 STATUS MISO bytes 1.. : status byte {2'b0, done, mem_busy, reg_pend, reg_ready, busy, scan_busy}
+//   03 MEMWR  A[20:0] SDRAM word address (multiple of 8); exactly 8 data words, then one SDRAM
+//             burst write is started (status mem_busy until done)
+//   04 MEMRD  A[20:0]: one 8-word SDRAM burst read into the read buffer (mem_busy until done)
+//   05 RDBUF  MISO bytes 4..35: the 8 words of the read buffer (bytes 1..3 are don't care)
+//   06 PROG   A[7:0] first program-memory word; each data word goes to the next address
+//   07 CTRL   A[0] = 0: data word bit 0 holds the GPU in reset, bit 1 is the compute start
+//             (level, gpu.start; done is status bit 5; reset the GPU to run the next kernel)
+//             A[0] = 1: data word bits 7:0 go to the device control register (thread count)
+module spi_host (
+    input wire clk,
+    input wire reset,
+    input wire sclk, input wire mosi, input wire cs_n,
+    output reg miso,
+    input wire [7:0] status,
+    output reg reg_we, output reg [4:0] reg_addr, output reg [31:0] reg_wdata,
+    input wire reg_ready,
+    output reg reg_pend,
+    output reg pw_we, output reg [7:0] pw_a, output wire [31:0] pw_d,
+    output reg wb_we, output wire [2:0] wb_a, output wire [31:0] wb_d,
+    output wire [2:0] rb_a, input wire [31:0] rb_q,
+    output reg m_go, output reg m_we, output reg [20:0] m_addr,
+    output reg ctl_reset,
+    output reg ctl_start,
+    output reg dcr_we, output reg [7:0] dcr_d
+);
+    reg [2:0] s_ck; reg [1:0] s_cs, s_mo;
+    always @(posedge clk) begin s_ck <= {s_ck[1:0], sclk}; s_cs <= {s_cs[0], cs_n}; s_mo <= {s_mo[0], mosi}; end
+    wire rise = (s_ck[2:1] == 2'b01) && !s_cs[1];
+    wire fall = (s_ck[2:1] == 2'b10) && !s_cs[1];
+    reg [2:0] bc;                      // bits of the current byte
+    reg [5:0] n;                       // byte number (stays in 60..63 once there)
+    reg [31:0] sr;                     // last 32 bits in
+    reg [2:0] cmd;
+    reg [7:0] ob;
+    reg wdone;                         // a data word is complete in sr
+    wire [31:0] sr_n = {sr[30:0], s_mo[1]};
+    assign pw_d = sr; assign wb_d = sr;
+    assign wb_a = n[4:2] - 3'd2;       // word just finished (used a cycle after n advanced)
+    assign rb_a = n[4:2] - 3'd1;       // word of the byte being sent
+    wire [7:0] rb_byte = (n[1:0] == 2'd0) ? rb_q[31:24] : (n[1:0] == 2'd1) ? rb_q[23:16] :
+                         (n[1:0] == 2'd2) ? rb_q[15:8] : rb_q[7:0];
+    always @(posedge clk) begin
+        reg_we <= 1'b0; dcr_we <= 1'b0; pw_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
+        if (reset) begin
+            bc <= 3'd0; n <= 6'd0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0;
+        end else begin
+            if (s_cs[1]) begin bc <= 3'd0; n <= 6'd0; end
+            if (rise) begin
+                sr <= sr_n;
+                bc <= bc + 3'd1;
+                if (bc == 3'd7) begin
+                    n <= (n == 6'd63) ? 6'd60 : n + 6'd1;
+                    if (n == 6'd0) cmd <= sr_n[2:0];
+                    if (n == 6'd3) begin
+                        reg_addr <= sr_n[4:0]; m_addr <= sr_n[20:0]; pw_a <= sr_n[7:0];
+                        if (cmd == 3'd4) begin m_go <= 1'b1; m_we <= 1'b0; end
+                    end
+                    if (n[1:0] == 2'd3 && n != 6'd3) wdone <= 1'b1;
+                end
+            end
+            if (wdone) begin
+                case (cmd)
+                    3'd1: begin reg_wdata <= sr; reg_pend <= 1'b1; end
+                    3'd3: begin wb_we <= 1'b1; if (n == 6'd36) begin m_go <= 1'b1; m_we <= 1'b1; end end
+                    3'd6: pw_we <= 1'b1;
+                    3'd7: if (reg_addr[0]) begin dcr_we <= 1'b1; dcr_d <= sr[7:0]; end
+                          else begin ctl_reset <= sr[0]; ctl_start <= sr[1]; end
+                    default: ;
+                endcase
+            end
+            if (pw_we) pw_a <= pw_a + 8'd1;
+            if (reg_pend && reg_ready && !reg_we) begin reg_we <= 1'b1; reg_pend <= 1'b0; end
+            // MISO: a new byte at the falling edge after a byte's last bit
+            if (fall) begin
+                if (bc == 3'd0) begin
+                    ob <= (cmd == 3'd2) ? {status[6:0], 1'b0} : {rb_byte[6:0], 1'b0};
+                    miso <= (cmd == 3'd2) ? status[7] : rb_byte[7];
+                end else begin
+                    ob <= {ob[6:0], 1'b0}; miso <= ob[7];
+                end
+            end
+        end
+    end
+endmodule

@@ -209,6 +209,24 @@ syn/build/lutexp_rfb11/tiny_gpu.fs (not tried on the board). flat LUTSUM 9191.
 BSRAM is now nearly full (2 left): the SPI host bus frees 3 (command / texture ROMs) but
 uses its own buffers and the program BSRAM, so check the count when it goes in.
 
+### hostc = rfb11 + SPI host bus with the compute path (syn/host/)
+
+B's host files ported to the current src/: `syn/host/band_host_system.sv` (module
+band_host_system; RASTER_DSP and sd_arb WD_OR dropped, they only exist in B's tree),
+`fpga_band_host.sv`, `spi_host.sv`, `tb_host.v`, `tangnano20k_hdmi_spi.cst`,
+`synth.sh`, `sim.sh`. syn/exp_pnr.sh now takes CST=.
+
+    syn/host/sim.sh $PWD/syn/build/host_sim_tex $PWD/syn/build/rfb_tex   # REF = a run_raster.py OUT
+    syn/host/synth.sh hostc && CST=$PWD/syn/host/tangnano20k_hdmi_spi.cst syn/exp_pnr.sh hostc
+
+Sim: frame identical to the gpu-level run over SPI (117 register writes, 256 texture
+bursts, PROG), RDBUF read-back mismatches=0.
+PnR seed 1: **LUT4 13549 / 20736 (65%)**, ALU 3092, RAM16SDP4 127, BSRAM 43/46, MULT18X18 26,
+clk_gpu 83.26 MHz, clk_pix 108.73 MHz, nextpnr exit 0, bitstream
+syn/build/lutexp_hostc/tiny_gpu.fs (not tried on the board; check the SPI pins first).
+The compute data memory is still B's stand-in (reads return a hash of the address,
+writes fold into led_x): compute kernels can run but cannot load real data yet.
+
 ## SPI host bus (agent B, syn/build/expB/host/, not merged)
 
 Removes the command ROM + player, the texture ROM + boot copy and btn_start.

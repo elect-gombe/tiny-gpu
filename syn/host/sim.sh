@@ -1,0 +1,13 @@
+#!/bin/sh
+# Simulates band_host_system (tb_host.v) on the reference scene; compares the frame with
+# REFDIR/fb.hex (a gpu-level run_raster.py run of the same scene). Usage: syn/host/sim.sh OUTDIR REFDIR
+H=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$H/../.." && pwd)
+export PATH="$ROOT/.venv/bin:$PATH" YOWASP_CACHE_DIR="$ROOT/.venv/yowasp-cache"
+SD=${SRCDIR:-$ROOT/src}
+OUT=$1; REF=$2; mkdir -p $OUT; cp $REF/cmds.txt $REF/prog.hex $OUT/
+SRC="$(ls $SD/*.sv | tr '\n' ' ')"
+G="-G WARPS_PER_CORE=3 -G FP_LANES=2 -G LOGIC=1 -G HAS_DIV=0 -G RCP=1 -G DCH=4 -G BHB=3 -G PP=1 -G TCTS=3 -G TCWAYS=1 -G SD_INIT=20 -G RF_BRAM_RS=1 -G RF_BRAM_RT=1"
+yowasp-yosys -q -p "read_slang -j 1 --top band_host_system $G $SRC $H/spi_host.sv $H/band_host_system.sv; hierarchy -top band_host_system; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/sys.v" || exit 1
+iverilog -g2012 -o $OUT/sim $H/tb_host.v $OUT/sys.v $SD/sdram_ctrl.sv $ROOT/sim/sdram/sdram_model.v || exit 1
+cd $OUT && vvp -n sim | grep -E "PROG|MARK|RESULT|RDBUF|TIMEOUT|rror"
+cmp $OUT/fb.hex $REF/fb.hex && echo "FB identical to $REF"
