@@ -406,6 +406,14 @@ def _gtexf_src(cached=False):
     plane in the same order as gtex (bit-exact)."""
     L = ["CONST R28, 0x8000"] + (["CONST R0, 0xFFFF"] if cached else [])
     L += ["main:", "FCVT.32 F0, R2, 0", "FCVT.32 F1, R3, 0"]
+    if FMA:     # rs * C[k] + rt: per plane a0 from LDC.F, then x dx + a0, y dy + that (gen_attrs)
+        lds = [f"LDC.F F{r}, R1, #{wd}" for r, wd in ((8, 0), (9, 3), (10, 6))]
+        L += (["CMP R1, R0", "BRZ have", "OR R0, R1, R1"] + lds + ["have:"]) if cached else lds
+        L += ["FMA.32 F11, F0, F8, #1", "FMA.32 F12, F0, F9, #4", "FMA.32 F15, F0, F10, #7",
+              "FMA.32 F11, F1, F11, #2", "FMA.32 F12, F1, F12, #5", "FMA.32 F15, F1, F15, #8",
+              "FCVT.32 R12, F12, 1", "FCVT.32 R13, F15, 1", "FCVT.32 R14, F11, 1", "ADD R14, R14, R28",
+              "TEX R12, R12, R13", "EMITR R12, R14"]
+        return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
     lds = [f"LDC.F F{r}, R1, #{wd}" for r, wd in ((2, 1), (3, 2), (4, 4), (5, 5), (6, 7), (7, 8), (8, 0), (9, 3), (10, 6))]
     if cached:
         L += ["CMP R1, R0", "BRZ have", "OR R0, R1, R1"] + lds + ["have:"]

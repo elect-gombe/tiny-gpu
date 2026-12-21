@@ -399,7 +399,7 @@ module core_pipe_wide #(
                 // a TEX result never meets another write of its warp: TEX issues with no writes
                 // reserved, and nothing that writes at WB or from the FP unit issues while it is out
                 wire hz_port = FR ? ((w_int(in) && (wb_f(in) ? rsv_f[L_INT] : rsv_i[L_INT])) ||
-                                     (w_fp(in) && (fp_i(in) ? rsv_i[L_FP] : rsv_f[L_FP]))) :
+                                     (w_fp(in) && (fp_i(in) ? rsv_i[L_FP] : rsv_f[is_fmul(in) ? L_FPM : L_FP]))) :
                                !SBX[2] && ((w_int(in) && sb_rsv[gw][L_INT]) ||
                                (w_fp(in) && sb_rsv[gw][(FMA != 0 && in[31:28] == OP_FMUL) ? L_FPM : L_FP]) ||
                                (!SBX[1] && is_tex(in) && (sb_rsv[gw] != '0)) ||
@@ -415,7 +415,7 @@ module core_pipe_wide #(
             end else begin : nsb
                 wire [IW-1:0] in = ibuf[gw];
                 wire port_fr = FR && ((w_int(in) && (wb_f(in) ? rsv_f[L_INT] : rsv_i[L_INT])) ||
-                                      (w_fp(in) && (fp_i(in) ? rsv_i[L_FP] : rsv_f[L_FP])));
+                                      (w_fp(in) && (fp_i(in) ? rsv_i[L_FP] : rsv_f[is_fmul(in) ? L_FPM : L_FP])));
                 assign sb_ok[gw] = 1'b1;
                 assign fetch_target[gw] = inflight[gw] ? pc[gw] + PB'(1) : pc[gw];
                 assign can_issue[gw] = running[gw] && !inflight[gw] && ibuf_valid[gw] && (ibuf_pc[gw] == pc[gw]) && !port_fr;
@@ -647,7 +647,8 @@ module core_pipe_wide #(
                 rsv_i <= (rsv_i >> 1) | ((issue_fire && w_int(ibuf[issue_w]) && !wb_f(ibuf[issue_w])) ? RSVN'(1) << (L_INT - 1) : '0)
                                       | ((issue_fire && fp_i(ibuf[issue_w])) ? RSVN'(1) << (L_FP - 1) : '0);
                 rsv_f <= (rsv_f >> 1) | ((issue_fire && wb_f(ibuf[issue_w])) ? RSVN'(1) << (L_INT - 1) : '0)
-                                      | ((issue_fire && w_fp(ibuf[issue_w]) && !fp_i(ibuf[issue_w])) ? RSVN'(1) << (L_FP - 1) : '0);
+                                      | ((issue_fire && w_fp(ibuf[issue_w]) && !fp_i(ibuf[issue_w])) ?
+                                         RSVN'(1) << ((is_fmul(ibuf[issue_w]) ? L_FPM : L_FP) - 1) : '0);   // FMA: 2 late
             end
             fp_hist <= {fp_hist[FPP-1:0], issue_fire && is_fp(ibuf[issue_w])};
             mul_hist <= {mul_hist[1:0], issue_fire && is_fmul(ibuf[issue_w])};
