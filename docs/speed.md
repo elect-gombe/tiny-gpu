@@ -702,3 +702,4 @@ dmem_sd: j is 13 bits now (8191 slots a kernel), and the DMA addresses use adder
 
 0 mismatches (vertices; 400 tris and MMD setup unchanged: 86,592 / 804,768, records and pixels 0).
 quick vtxf / setupf PASS. nw2 (FMA = 1, -nowidelut): 13,113 packed LUT4, 2,763 ALU, 43 BSRAM.
+nw2 placed at 63 MHz: clk_gpu 78.55 MHz, clk_pix 151.65 MHz.
