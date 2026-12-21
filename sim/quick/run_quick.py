@@ -74,7 +74,7 @@ def gen_setup(d):
     sh([sys.executable, os.path.join(ROOT, "syn", "host", "run_setup.py")],
        env=gen_env(SCENE="many", NTRI="48", SIZE="6", THREADS="24", NOSIM="1", OUT=d))
     os.replace(os.path.join(d, "kprog.hex"), os.path.join(d, "prog.hex"))
-    return {"MODE": 1, "NBLK": 6, "B2": 0x40000, "B3": 0xE0000}
+    return {"MODE": 1, "NBLK": 6, "B2": 0x40000, "B3": 0xE0000, "DIN2": 1}
 
 
 def gen_shader(d, name, ref=None):
@@ -152,7 +152,7 @@ def main():
         bd = nd if side == "new" else rd
         wd = os.path.join(d, side)
         os.makedirs(wd, exist_ok=True)
-        for x in ("prog.hex", "din.hex", "din1.hex", "cmem.hex", "quads.hex"):
+        for x in ("prog.hex", "din.hex", "din1.hex", "din2.hex", "cmem.hex", "quads.hex"):
             if os.path.exists(os.path.join(d, x)):
                 open(os.path.join(wd, x), "w").write(open(os.path.join(d, x)).read())
         if side == "new" and os.path.exists(os.path.join(d, "prog_new.hex")):

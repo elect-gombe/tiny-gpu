@@ -612,3 +612,63 @@ the same noise).
 Colour cannot shrink the same way: 1,280 entries a bank (2 sets x 4 line pairs x 160) do not fit one
 1K x 18 BSRAM. Checks: run_raster many400, board setup + render 400 tris and the MMD frame, records /
 pixels / RDBUF 0 mismatches. brd19 (both): 13,642 packed LUT4, 39 BSRAM (7 free).
+
+## 13. Shared memory + DMA for the setup records (dmem_sd SM = 1, 2026-12-22)
+
+Region 2 is no longer cached: it is a 4K-word shared memory (4 BSRAMs, two 16-bit halves, port a for
+the gpu through dmem_sd's state machine, port b for a DMA on its own sd_arb client, the last one) of
+128 slots of 32 words, a ring over the triangles of one kernel:
+- the DMA fills slot j % 128 with triangle-list entry j (16 words, one burst, SDRAM base1 + 8 + 8 j),
+  at most 128 ahead of the oldest record not written out, only while the kernel runs (inv .. flush);
+- the kernel (run_setup.py kernel_f) reads the entry from its slot (a load from a slot not filled yet
+  waits), stores the record into words 0..29 of the same slot and then word 31 = 1;
+- the DMA polls word 31 of the oldest slot, writes the slot's 32 words to SDRAM base2 + 16 j (2 bursts),
+  clears word 31; busy (status done) waits for every finished record.
+The kernel takes triangles block by block (4 (b iters + it) + threadIdx, header words 2 and 3) so the
+three blocks in flight stay within the ring. The triangle list is 16 words a triangle (9 used) and each
+launch's block starts on a 2^14-word SDRAM boundary, like base2: the DMA's addresses are
+{base[20:14], j, ...}, no adders (tb_host DBASE1 moved to 0x100000: the padded blocks reached the program
+at 0xBF000). kernel() (the reference for sim/quick) reads the same 16-word entries and also writes word 31;
+sim/quick preloads the slots (din2.hex, no DMA there).
+
+| | Before (brd19 code) | SM + DMA |
+|---|---|---|
+| setup 400 tris | 138,576 | **86,304 (-37.7%)** |
+| misses (400 tris) | 1,750 | 369 (vertices and the y table only) |
+| MMD setup | 1,243,392 | **801,168 (-35.6%)** |
+| MMD frame at 63 MHz | ~3.78M cycles, ~60 ms | ~0.58M + 0.80M + 1.96M = **~3.34M cycles, ~53 ms** |
+| vertex N=500 | 57,552 | 57,840 |
+| quick setupf | 17,926 | 18,459 (ref 18,024), PASS |
+
+Records, pixels, RDBUF, vertices 0 mismatches (400 tris, 1,100 tris in 2 launches, MMD in 5 launches).
+brd20 (base + offset adders in the DMA): 14,393 packed LUT4, 43 BSRAM, placed at 63 MHz with clk_gpu 63.02 MHz.
+brd21 (aligned bases, no adders): 13,948 packed LUT4 (ALU 2,622 -> 2,590).
+
+## 14. FMA with FPRF, and synthesis without wide LUTs (2026-12-22)
+
+FMA (section 3: `FMA.32 rd, rs, rt, #k` = rs * C[k] + rt) now also works with FPRF = 1. The fix was in
+core_pipe_wide: the F file's write-port reservation (rsv_f, hz_port) counted every FP op at L_FP,
+but a multiply writes at L_FPM (2 later). Before the fix: 54 wrong pixels with SB = 2, 737 with SB = 0.
+gtexf with FMA (run_raster FMA=1): per plane `LDC.F a0`, then `FMA x, a0, #dx` and `FMA y, t, #dy`
+(gen_attrs' FMA order). run_setup passes FMA to the model.
+
+| | FMA = 0 | FMA = 1 |
+|---|---|---|
+| raster many400 gtexf (issued) | 321,650 (160,779) | **249,957 (94,251), -22%** |
+| MMD render (board) | 1,958,928 | **1,561,200 (-20%)** |
+| MMD setup | 801,168 | 804,768 (FMUL is 2 cycles longer) |
+| vertex N=500 | 57,840 | 59,280 |
+| quick vtxf / setupf / gtexf / gtexcf | | PASS (-17.7% / +3.4% / -29.7% / -28.4% vs ref) |
+
+All 0 mismatches (MMD records and pixels, 400 tris, vertices).
+
+Packed LUT4 with the default synth_gowin (wide LUTs): FMA = 1 gives 15,566 against 13,948. In fp_exec
+alone FMA costs only +241 LUT2-4 and +110 ALU. Most of the jump is constant LUT1s (INIT 00/11) that
+only feed MUX2_LUT5 inputs: 562 in brd21, 991 in brd22, plus LUT1 buffers between the mux levels.
+A lean FP32 multiplier in place of the front alu32f was larger (alu32f with op = FMUL is already
+pruned), so it was dropped. `SYNOPT=-nowidelut syn/host/synth.sh` maps the muxes into LUT4s instead:
+
+| packed LUT4 | wide LUTs | -nowidelut |
+|---|---|---|
+| FMA = 0 (brd21 code) | 13,948 | **12,653** |
+| FMA = 1 | 15,566 | **13,068** |

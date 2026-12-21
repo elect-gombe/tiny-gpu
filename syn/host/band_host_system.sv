@@ -86,14 +86,15 @@ module band_host_system #(
     wire [15:0] d_wdata [DCH-1:0];
     wire [15:0] d_rdata [DCH-1:0];
 
-    // SDRAM: scan-out first, then the GPU, the host port, the compute data memory, instruction refills
-    wire [4:0] s_req, s_we, s_ack, s_wr_next, s_rd_valid, s_done;
-    wire [20:0] s_addr [4:0];
-    wire [5:0] s_nb [4:0];
-    wire [31:0] s_wdata [4:0];
+    // SDRAM: scan-out first, then the GPU, the host port, the compute data memory, instruction refills,
+    // the data memory's DMA
+    wire [5:0] s_req, s_we, s_ack, s_wr_next, s_rd_valid, s_done;
+    wire [20:0] s_addr [5:0];
+    wire [5:0] s_nb [5:0];
+    wire [31:0] s_wdata [5:0];
     wire m_req, m_we, m_ack, m_wr_next, m_rd_valid, m_done;
     wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata, m_rdata;
-    sd_arb #(.N(5)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
+    sd_arb #(.N(6)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
         .c_wdata(s_wdata), .c_ack(s_ack), .c_wr_next(s_wr_next), .c_rd_valid(s_rd_valid), .c_done(s_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
@@ -102,7 +103,10 @@ module band_host_system #(
         .rv(d_rvalid), .ra(d_raddr), .rr(d_rready), .rd(d_rdata),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready),
         .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
-        .m_wdata(s_wdata[3]), .m_rd_valid(s_rd_valid[3]), .m_rdata(m_rdata), .m_done(s_done[3]));
+        .m_wdata(s_wdata[3]), .m_rd_valid(s_rd_valid[3]), .m_rdata(m_rdata), .m_done(s_done[3]),
+        // its shared memory's DMA (region 2: setup records), last in line
+        .n_req(s_req[5]), .n_we(s_we[5]), .n_addr(s_addr[5]), .n_nb(s_nb[5]), .n_ack(s_ack[5]),
+        .n_wr_next(s_wr_next[5]), .n_wdata(s_wdata[5]), .n_rd_valid(s_rd_valid[5]), .n_done(s_done[5]));
     assign s_nb[3] = 6'd1;
     always @(posedge clk) begin
         if (btn_reset) begin pf_req <= 1'b0; pf_busy <= 1'b0; end

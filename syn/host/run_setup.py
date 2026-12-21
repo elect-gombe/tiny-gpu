@@ -45,6 +45,7 @@ DBASE, DBASE1 = 0x0A0008, 0x0B0000
 VBASE = 0
 TL0 = 16
 CHUNK = 1024
+LBLK = 1 << 14        # SDRAM words between launches' triangle-list blocks (dmem_sd's DMA needs base1, base2 on 2^14)
 
 
 def f18(v): return C.encode(Fraction(v), 1, 1, 0)
@@ -70,7 +71,7 @@ def kernel():
         MUL R27, %blockIdx, %blockDim
         ADD R27, R27, %threadIdx
     LOOP:
-        CONST R0, #9
+        CONST R0, #16
         MUL R26, R27, R0
         LDR R1, R26, #16, @1
         LDR R2, R26, #17, @1
@@ -128,6 +129,8 @@ def kernel():
         STR R23, R0, #28, @2
         SUB R0, R4, R8
         STR R23, R0, #29, @2
+        CONST R0, #1
+        STR R23, R0, #31, @2
         CONST R6, #15
         SUB R0, R5, R7
         SHR R8, R0, R6
@@ -210,7 +213,7 @@ def kernel():
                 if i:
                     L += f"        FSUB.32 R{dst}, R{dst}, R4\n"
         else:
-            L += "        CONST R0, #9\n        MUL R26, R27, R0\n"
+            L += "        CONST R0, #16\n        MUL R26, R27, R0\n"
             for i, dst in enumerate((4, 6, 8)):
                 L += f"        LDR R0, R26, #{TL0 + 3 + 2 * i + (k - 1)}, @1\n        FCVT.32 R{dst}, R0, 0\n"
                 if i:
@@ -243,75 +246,35 @@ def kernel():
     return L
 
 
-def kernel_f_auto():
-    """kernel() for FPRF (F0..F31): the same instructions with the FP values in F registers;
-    the area's sign / zero test reads its high half (FCVT kind 2), FP constants are CONST.F (their
-    low halves are 0), the planes go out with STR.F. Bit-exact with kernel()."""
-    import re
-    src = kernel()
-    out = []
-    lines = src.splitlines()
-    i = 0
-    while i < len(lines):
-        ln = lines[i]
-        t = ln.strip()
-        m = re.match(r"(\w+(?:\.32)?)\s+(.*)", t)
-        if not m:
-            out.append(ln); i += 1; continue
-        op, args = m.group(1).upper(), [a.strip() for a in m.group(2).split(",")]
-        ind = ln[:len(ln) - len(ln.lstrip())]
-        toF = lambda r: "F" + r[1:] if r.upper().startswith("R") else r
-        if op in ("FADD.32", "FSUB.32", "FMUL.32", "FRCP.32"):
-            out.append(ind + op + " " + ", ".join(toF(a) for a in args))
-            if op == "FSUB.32" and args[0] == "R18" and args[1] == "R18" and args[2] == "R20":
-                out.append(ind + "FCVT.32 R19, F18, 2")         # the area's high half
-        elif op == "FCVT.32":
-            k = int(args[2], 0)
-            a0, a1 = (toF(args[0]), args[1]) if k == 0 else (args[0], toF(args[1]))
-            out.append(ind + f"FCVT.32 {a0}, {a1}, {k}")
-        elif t == "OR R24, R18, R19":
-            out.append(ind + "OR R24, R19, R19")              # zero iff the high half is (no subnormals)
-        elif op == "CONST" and i + 1 < len(lines) and re.match(r"\s*CONST R%d," % (int(args[0][1:]) + 1), lines[i + 1]) \
-                and int(args[0][1:]) in (20, 6) and "#" in args[1]:
-            lo_ = int(args[1].lstrip("#"), 0); hi_ = lines[i + 1].split("#")[1].strip()
-            assert lo_ == 0, "FP constant with a low half"
-            out.append(ind + f"CONST.F F{args[0][1:]}, #{hi_}")
-            i += 1
-        elif op == "STR" and len(args) == 4 and args[0] == "R26" and args[3] == "@2" and args[1] in ("R4", "R22", "R24"):
-            out.append(ind + f"STR.F {args[0]}, {toF(args[1])}, {args[2]}, @2")
-        elif op == "STR" and len(args) == 4 and args[0] == "R26" and args[3] == "@2" and args[1] in ("R5", "R23", "R25"):
-            pass                                               # high halves: in the STR.F above
-        else:
-            out.append(ln)
-        i += 1
-    return "\n".join(out) + "\n"
-
-
 def kernel_f():
-    """The FPRF setup kernel, by hand (bit-exact with kernel()): every load first (triangle list:
-    vertex addresses, u / v; vertices: x, y, depth), every record store last, in order (words
-    0..29), so each cache line is touched in one stretch: the 64-line data cache no longer evicts a
-    record or triangle-list line between its first and its last use. The integer registers that
-    kernel() needs for FP values hold the loaded words; the three planes stay in F registers."""
+    """The FPRF setup kernel, by hand (bit-exact with kernel()), for dmem_sd's shared memory
+    (region 2, SM = 1): block b takes triangles 4 (b iters + it) + threadIdx (header words 2, 3:
+    4 iters, 4), so the blocks in flight work on nearby triangles; triangle j's slot is
+    (j % 128) * 32: words 0..8 hold its triangle-list entry (filled by the DMA), the record goes into
+    words 0..29 and word 31 = 1 marks it done (the DMA writes it out). Every load first (slot,
+    vertices: x, y, depth), every record store last; the planes stay in F registers."""
     hi = lambda v: v >> 16
     tl = lambda k: TL0 + 3 + k           # u0 v0 u1 v1 u2 v2 in the triangle list
     L = f"""
         CONST R0, #0
         LDR R28, R0, #0, @1
-        MUL R27, %blockIdx, %blockDim
+        LDR R1, R0, #2, @1
+        MUL R27, %blockIdx, R1
         ADD R27, R27, %threadIdx
     LOOP:
-        CONST R0, #9
-        MUL R26, R27, R0
-        LDR R1, R26, #{TL0}, @1
-        LDR R2, R26, #{TL0 + 1}, @1
-        LDR R3, R26, #{TL0 + 2}, @1
-        LDR R13, R26, #{tl(0)}, @1
-        LDR R14, R26, #{tl(1)}, @1
-        LDR R15, R26, #{tl(2)}, @1
-        LDR R16, R26, #{tl(3)}, @1
-        LDR R17, R26, #{tl(4)}, @1
-        LDR R18, R26, #{tl(5)}, @1
+        CONST R0, #127
+        AND R26, R27, R0
+        CONST R0, #5
+        SHL R26, R26, R0
+        LDR R1, R26, #0, @2
+        LDR R2, R26, #1, @2
+        LDR R3, R26, #2, @2
+        LDR R13, R26, #3, @2
+        LDR R14, R26, #4, @2
+        LDR R15, R26, #5, @2
+        LDR R16, R26, #6, @2
+        LDR R17, R26, #7, @2
+        LDR R18, R26, #8, @2
         LDR R4, R1, #0
         LDR R5, R1, #1
         LDR R10, R1, #2
@@ -438,8 +401,10 @@ def kernel_f():
         FADD.32 F{a}, F{a}, F6
 """
     L += plane((10, 11, 12, 0), 26, 27, 28) + plane((13, 15, 17, 1), 29, 30, 31) + plane((14, 16, 18, 1), 4, 22, 24)
-    L += """        CONST R0, #5
-        SHL R26, R27, R0
+    L += """        CONST R0, #127
+        AND R26, R27, R0
+        CONST R0, #5
+        SHL R26, R26, R0
         STR.F R26, F26, #0, @2
         STR.F R26, F27, #2, @2
         STR.F R26, F28, #4, @2
@@ -467,8 +432,10 @@ def kernel_f():
         STR R26, R0, #28, @2
         SUB R0, R4, R8
         STR R26, R0, #29, @2
+        CONST R0, #1
+        STR R26, R0, #31, @2
         CONST R0, #0
-        LDR R0, R0, #1, @1
+        LDR R0, R0, #3, @1
         ADD R27, R27, R0
         CONST R0, #1
         SUB R28, R28, R0
@@ -532,7 +499,7 @@ def model_tri(xs, ys, ds, us, vs):
 def build_scene(env):
     """-> vertices (x, y in 12.4, depth), triangle list (vertex ids, u, v per corner in 8.8),
     texture (texels, log2 size)"""
-    RR.BAND = 1; RR.GEN = 1; RR.EW = 28
+    RR.BAND = 1; RR.GEN = 1; RR.EW = 28; RR.FMA = int(os.environ.get("FMA", "0"))   # sim.sh reads FMA too
     scene = env.get("SCENE", "many")
     if scene == "mmd":
         RR.W, RR.H = W, H
@@ -604,9 +571,10 @@ def main():
     mem = [0] * (VBASE + 3 * len(verts) + 8)
     for v, (x, y, d) in enumerate(verts):
         mem[VBASE + 3 * v: VBASE + 3 * v + 3] = [u16(x), u16(y), d & 0xFFFF]
-    blk = TL0 + 9 * CHUNK
+    blk = TL0 + 16 * CHUNK
     assert blk % 16 == 0
     mem1 = []
+    mem2 = [0] * (32 * 128)
     recs, ytab, draws = [], [], []
     iters_all = []
     for L in range(nl):
@@ -615,12 +583,14 @@ def main():
         iters_all.append(iters)
         assert iters * thr <= CHUNK or L == nl - 1
         b = [0] * blk
-        b[0], b[1] = iters, thr
+        b[0], b[1], b[2], b[3] = iters, thr, 4 * iters, 4
         for j in range(iters * thr):
             gid = L * CHUNK + j
             idx, us, vs = tl[gid] if j < nL else ([0, 0, 0], [0] * 3, [0] * 3)
-            if TL0 + 9 * j + 9 <= blk:
-                b[TL0 + 9 * j: TL0 + 9 * j + 9] = [VBASE + 3 * i for i in idx] + [u16(w) for p in zip(us, vs) for w in p]
+            ent = [VBASE + 3 * i for i in idx] + [u16(w) for p in zip(us, vs) for w in p]
+            b[TL0 + 16 * j: TL0 + 16 * j + 9] = ent
+            if L == 0 and j < 128:      # region 2 slots as the DMA fills them (for sim/quick, no DMA there)
+                mem2[32 * j: 32 * j + 9] = ent
             if j < nL:
                 xs = [s16(verts[i][0]) for i in idx]; ys = [s16(verts[i][1]) for i in idx]
                 ds = [verts[i][2] & 0xFFFF for i in idx]
@@ -628,7 +598,7 @@ def main():
                 recs.append(rec); ytab.append(yw)
                 if draw:
                     draws.append(draw)
-        mem1 += b
+        mem1 += b + [0] * (2 * LBLK - len(b))   # each launch's block at a 2^14-word SDRAM boundary
     out = env.get("OUT", os.path.join(ROOT, "syn", "build", "host_setup"))
     os.makedirs(out, exist_ok=True)
     src = kernel_f() if env.get("FPRF") == "1" else kernel()
@@ -639,7 +609,7 @@ def main():
     assert len(words) <= 1024
     with open(os.path.join(out, "kprog.hex"), "w") as fh:
         fh.write("".join(f"{w:08x}\n" for w in words))
-    for name, mm in (("din.hex", mem), ("din1.hex", mem1)):
+    for name, mm in (("din.hex", mem), ("din1.hex", mem1), ("din2.hex", mem2)):
         if len(mm) % 2:
             mm.append(0)
         with open(os.path.join(out, name), "w") as fh:
@@ -664,7 +634,7 @@ def main():
         return 0
     konly = int(env.get("KONLY", "0"))
     xp = (f"-P tb.KTHR={thr} -P tb.KREC={RBASE} -P tb.KRECN={n} -P tb.KY={ABASE} -P tb.KONLY={konly} "
-          f"-P tb.KL={nl} -P tb.KBLK={blk // 2} -P tb.KCH={CHUNK}")
+          f"-P tb.KL={nl} -P tb.KBLK={LBLK} -P tb.KCH={CHUNK}")
     r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="3", ATTR="0", XP=xp),
                        capture_output=True, text=True)
     print(r.stdout.strip()); print(r.stderr.strip()[-2000:])

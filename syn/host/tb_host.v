@@ -15,9 +15,10 @@ module tb;
                                        //    records -> drec.txt, then the normal replay of cmds.txt
     parameter integer KREC = 0, KRECN = 0, KY = 0;    // TEST 3: record base, count, y table base
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
-    parameter integer KL = 1, KBLK = 0, KCH = 1024;   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
+    parameter integer KL = 1, KBLK = 0, KCH = 1024;
+    parameter integer SIMT = 400000000;   // ns until TIMEOUT   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
-    localparam [20:0] DBASE1 = 21'h0B0000;  // region 1 (data words 0x8000..), CTRL A = 3
+    localparam [20:0] DBASE1 = 21'h100000;  // region 1 (data words 0x8000..), CTRL A = 3; 2^14-aligned for dmem_sd's DMA
     localparam [31:0] UNSET = 32'hDEADBEEF;   // unused program words (Verilator has no x)
     localparam [20:0] PBASE = 21'h0BF000;   // program (up to 1024 words, 1024-aligned), CTRL A = 6
     reg clk = 0; reg rst = 1;
@@ -293,5 +294,10 @@ module tb;
             sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [0], sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [1],
             sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [2]);
 `endif
-    initial begin #400000000; $display("TIMEOUT"); $finish; end
+    initial begin
+        #(SIMT); $display("TIMEOUT");
+        $display("TIMEOUT dmem ds=%0d in_p=%0d out_p=%0d mk=%0d run=%0d fbusy=%0d st=%0d", sys.\dmem.ds , sys.\dmem.in_p ,
+            sys.\dmem.out_p , sys.\dmem.mk , sys.\dmem.run , sys.\dmem.fbusy , sys.\dmem.st );
+        $finish;
+    end
 endmodule

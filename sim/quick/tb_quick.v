@@ -17,14 +17,14 @@ module tb;
     reg [31:0] seed_m, seed_t;
     integer B0 = 32'h0A0008, B1 = 32'h0B0000, B2 = 32'h040000, B3 = 32'h0E0000;
     integer LAT = 4, JIT = 0, TLAT = 6, SEED = 1;
-    integer MAXCYC = 2000000;
+    integer MAXCYC = 2000000, DIN2 = 0;
     integer ICF = 0, PLAT = 10;   // ICF = 1: 8-word program refills (core ICFILL) after PLAT cycles
     initial begin
         if ($value$plusargs("MODE=%d", MODE)) ; if ($value$plusargs("NBLK=%d", NBLK)) ; if ($value$plusargs("NQ=%d", NQ)) ;
         if ($value$plusargs("B0=%d", B0)) ; if ($value$plusargs("B1=%d", B1)) ; if ($value$plusargs("B2=%d", B2)) ;
         if ($value$plusargs("B3=%d", B3)) ; if ($value$plusargs("LAT=%d", LAT)) ; if ($value$plusargs("JIT=%d", JIT)) ;
         if ($value$plusargs("TLAT=%d", TLAT)) ; if ($value$plusargs("SEED=%d", SEED)) ;
-        if ($value$plusargs("MAXCYC=%d", MAXCYC)) ; if ($value$plusargs("ICF=%d", ICF)) ; if ($value$plusargs("PLAT=%d", PLAT)) ;
+        if ($value$plusargs("MAXCYC=%d", MAXCYC)) ; if ($value$plusargs("DIN2=%d", DIN2)) ; if ($value$plusargs("ICF=%d", ICF)) ; if ($value$plusargs("PLAT=%d", PLAT)) ;
         seed_m = SEED; seed_t = SEED + 7;
     end
     localparam integer SDN = 2097152;
@@ -221,6 +221,7 @@ module tb;
             for (i = 0; i < SDN; i = i + 1) begin sd[i] = 0; touched[i] = 0; end
             $readmemh("din.hex", sd, B0);
             $readmemh("din1.hex", sd, B1);
+            if (DIN2) $readmemh("din2.hex", sd, B2);   // setup: the shared-memory slots
             nlaunch = NBLK;
         end else begin
             $readmemh("cmem.hex", cmem);

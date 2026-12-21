@@ -18,22 +18,27 @@
 // > Addresses are 18 bits: A[17:16] (the LDR / STR region field) = 0 is the split above; 1, 2, 3
 //   are full 64K-word windows at base1, base2, base3 (A[15:0] / 2). Don't use region 0's
 //   upper half and region 1 in the same kernel (the same SDRAM word in two cache lines).
-// > NOFILL = 1: a store miss to word 0 of a region-2 line (the setup records) takes the line
-//   without reading SDRAM; the next cycle stores into it. Kernels must store word 0 of such a line
-//   before its other words (run_setup.py kernel_f stores each record in order, words 0..29); a
-//   line evicted half written is read back as usual on its next store miss (not word 0).
+// > SM = 1: region 2 is a shared memory (4K words, no cache, no misses) of 128 slots of 32 words
+//   for a stream of records (the setup kernel): a DMA fills slot j % 128 with the 16 words of
+//   SDRAM base1 + 8 + 8 j (triangle-list entry j: words 0..15), the kernel reads them, writes its
+//   record into the same slot and finally word 31 = 1; the DMA then writes the slot's 32 words to
+//   SDRAM base2 + 16 j, in order of j, and clears word 31. A load from a slot the DMA has not
+//   filled yet waits. j counts from 0 at inv; the DMA fills at most 128 slots ahead of the oldest
+//   record not written out, so the kernel must work on triangles about in order (within 128).
+//   busy stays high while a finished record waits to be written out. base1 and base2 must be
+//   multiples of 2^14 (the DMA's addresses are {base[20:14], j, ...}); up to 1024 records a kernel.
 // > A read also answers every other channel waiting for the same address (all lanes loading
 //   one matrix element or header word cost one access).
 module dmem_sd #(
     parameter CH = 4,
     parameter FAST = 1,
-    parameter NOFILL = 1
+    parameter SM = 1
 ) (
     input wire clk,
     input wire reset,
     input wire inv,
     input wire flush,
-    output reg busy,
+    output wire busy,
     input wire [20:0] base,                 // region 0 (A[15] = 0)
     input wire [20:0] base1,                // region 0 upper half (A[15] = 1) and region 1
     input wire [20:0] base2,                // region 2
@@ -55,7 +60,17 @@ module dmem_sd #(
     output wire [31:0] m_wdata,
     input wire m_rd_valid,
     input wire [31:0] m_rdata,
-    input wire m_done
+    input wire m_done,
+    // SM: the DMA's sd_arb client (read data on the shared m_rdata)
+    output reg n_req,
+    output reg n_we,
+    output reg [20:0] n_addr,
+    output reg [5:0] n_nb,
+    input wire n_ack,
+    input wire n_wr_next,
+    output wire [31:0] n_wdata,
+    input wire n_rd_valid,
+    input wire n_done
 );
     localparam CB = (CH > 1) ? $clog2(CH) : 1;
     localparam S_IDLE = 3'd0, S_LOOK = 3'd1, S_RD = 3'd2, S_FILL = 3'd3, S_WB = 3'd4, S_ACK = 3'd5, S_FL = 3'd6, S_FL2 = 3'd7;
@@ -73,13 +88,15 @@ module dmem_sd #(
     reg [63:0] valid, dirty;
     (* ram_style = "distributed" *) reg [7:0] tag [0:63];
     wire hit = valid[idx] && (tag[idx] == A[17:10]);
+    wire sm_sel = SM && A[17:16] == 2'd2;      // region 2: the shared memory (below)
+    reg fbusy;                                  // flush in progress
 
     // line data: {line index, word}
     (* ram_style = "block", no_rw_check *) reg [31:0] m [0:511];
     reg [31:0] q;
     wire [8:0] raddr = {idx, (st == S_WB) ? k : A[3:1]};
     wire fill_we = (st == S_FILL) && m_rd_valid;
-    wire hw_we = (st == S_LOOK) && hit && op_w;
+    wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel;
     always @(posedge clk) begin
         if (fill_we) m[{idx, k}] <= m_rdata;
         if (hw_we && !A[0]) m[{idx, A[3:1]}][15:0] <= D;
@@ -103,7 +120,7 @@ module dmem_sd #(
 
     // FAST = 1: the cycle that answers a request (a store hit in S_LOOK, a read in S_RD that no other channel shares) also picks the next
     // one (no S_IDLE cycle after a store hit); ans = the channel answered now
-    wire st_hit_w = (st == S_LOOK) && hit && op_w;
+    wire st_hit_w = (st == S_LOOK) && (sm_sel || hit) && op_w;
     reg [CH-1:0] same_a, ans;
     always @(*) begin
         for (int c = 0; c < CH; c = c + 1) same_a[c] = rv[c] && ra[c] == A;
@@ -120,7 +137,83 @@ module dmem_sd #(
         end
     end
     wire lone_rd = (st == S_RD) && ((same_a & ~ans) == '0);       // no other channel shares this read
-    wire fast_go = FAST && (st_hit_w || lone_rd) && pick && !busy && !flush;
+    wire fast_go = FAST && (st_hit_w || lone_rd) && pick && !fbusy && !flush;
+
+
+    // ---------------- shared memory (SM = 1: region 2) and its DMA ----------------
+    // two 16-bit halves (data word A: half A[0], entry A[11:1]); port a: the gpu, port b: the DMA
+    (* ram_style = "block", no_rw_check *) reg [15:0] sm_lo [0:2047];
+    (* ram_style = "block", no_rw_check *) reg [15:0] sm_hi [0:2047];
+    reg [15:0] sq_lo, sq_hi, sb_lo, sb_hi;
+    wire sa_we = (st == S_LOOK) && sm_sel && op_w;
+    reg [10:0] sb_i; reg sb_we_lo, sb_we_hi; reg [31:0] sb_d;
+    always @(posedge clk) begin
+        if (sa_we && !A[0]) sm_lo[A[11:1]] <= D;
+        sq_lo <= sm_lo[A[11:1]];
+    end
+    always @(posedge clk) begin
+        if (sa_we && A[0]) sm_hi[A[11:1]] <= D;
+        sq_hi <= sm_hi[A[11:1]];
+    end
+    always @(posedge clk) begin
+        if (sb_we_lo) sm_lo[sb_i] <= sb_d[15:0];
+        sb_lo <= sm_lo[sb_i];
+    end
+    always @(posedge clk) begin
+        if (sb_we_hi) sm_hi[sb_i] <= sb_d[31:16];
+        sb_hi <= sm_hi[sb_i];
+    end
+    assign n_wdata = {sb_hi, sb_lo};
+    // in_p: slots filled (triangle-list entries read), out_p: records written out (both = j)
+    reg [10:0] in_p, out_p;
+    reg [7:0] mk;                       // finished records not written out yet
+    reg run;                            // a kernel runs (inv .. flush): the DMA may fill slots
+    wire [10:0] fill_n = in_p - out_p;  // 0..128
+    wire [6:0] a_rel = A[11:5] - out_p[6:0];
+    wire sm_ready = {4'd0, a_rel} < fill_n;
+    localparam D_POLL = 3'd0, D_W = 3'd1, D_CHK = 3'd2, D_OUT = 3'd3, D_CLR = 3'd4, D_IN = 3'd5, D_INE = 3'd6;
+    reg [2:0] ds;
+    reg [3:0] dk;
+    wire mk_set = sa_we && A[4:0] == 5'd31;
+    always @(posedge clk) begin
+        sb_we_lo <= 1'b0; sb_we_hi <= 1'b0;
+        if (reset || inv) begin
+            in_p <= 11'd0; out_p <= 11'd0; mk <= 8'd0; ds <= D_POLL; n_req <= 1'b0; n_we <= 1'b0;
+            run <= !reset;
+        end else if (SM) begin
+            if (flush) run <= 1'b0;
+            mk <= mk + {7'd0, mk_set} - {7'd0, ds == D_CLR};
+            case (ds)
+                D_POLL: begin sb_i <= {out_p[6:0], 4'd15}; ds <= D_W; end   // word 31 of the oldest slot
+                D_W: ds <= D_CHK;
+                D_CHK: if (out_p != in_p && sb_hi == 16'd1) begin
+                    n_req <= 1'b1; n_we <= 1'b1; n_addr <= {base2[20:14], out_p[9:0], 4'd0}; n_nb <= 6'd2;
+                    dk <= 4'd0; sb_i <= {out_p[6:0], 4'd0}; ds <= D_OUT;
+                end else if (run && !fill_n[7]) begin
+                    n_req <= 1'b1; n_we <= 1'b0; n_addr <= {base1[20:14], in_p + 11'd1, 3'd0}; n_nb <= 6'd1;
+                    dk <= 4'd0; ds <= D_IN;
+                end else ds <= D_POLL;
+                D_OUT: begin                     // like the cache's write-back: word dk the cycle after wr_next
+                    if (n_ack) n_req <= 1'b0;
+                    if (n_wr_next) begin dk <= dk + 4'd1; sb_i <= {out_p[6:0], dk + 4'd1}; end
+                    if (n_done) begin
+                        sb_i <= {out_p[6:0], 4'd15}; sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;
+                    end
+                end
+                D_CLR: begin out_p <= out_p + 11'd1; ds <= D_POLL; end
+                D_IN: begin
+                    if (n_ack) n_req <= 1'b0;
+                    if (n_rd_valid) begin
+                        sb_i <= {in_p[6:0], dk}; sb_d <= m_rdata; sb_we_lo <= 1'b1; sb_we_hi <= 1'b1; dk <= dk + 4'd1;
+                    end
+                    if (n_done) ds <= D_INE;     // the last word is written this cycle
+                end
+                D_INE: begin in_p <= in_p + 11'd1; ds <= D_POLL; end
+                default: ds <= D_POLL;
+            endcase
+        end
+    end
+    assign busy = fbusy || (SM && (mk != 8'd0 || ds == D_OUT || ds == D_CLR || ds == D_IN || ds == D_INE));
 
 `ifdef TINYGPU_STATS
     (* keep *) reg [31:0] n_acc, n_miss, n_wb, n_busy;
@@ -130,9 +223,9 @@ module dmem_sd #(
         if (reset) begin n_acc <= 0; n_miss <= 0; n_wb <= 0; n_busy <= 0;
             n_ml0 <= 0; n_ml1 <= 0; n_ml2 <= 0; n_ml3 <= 0; n_ms0 <= 0; n_ms1 <= 0; n_ms2 <= 0; n_ms3 <= 0; n_cfill <= 0; n_cwb <= 0; end
         else begin
-            if ((st == S_IDLE && !busy && pick) || fast_go) n_acc <= n_acc + 1;
-            if (st == S_LOOK && !hit) n_miss <= n_miss + 1;
-            if (st == S_LOOK && !hit) case ({op_w, A[17:16]})
+            if ((st == S_IDLE && !fbusy && pick) || fast_go) n_acc <= n_acc + 1;
+            if (st == S_LOOK && !hit && !sm_sel) n_miss <= n_miss + 1;
+            if (st == S_LOOK && !hit && !sm_sel) case ({op_w, A[17:16]})
                 3'd0: n_ml0 <= n_ml0 + 1; 3'd1: n_ml1 <= n_ml1 + 1; 3'd2: n_ml2 <= n_ml2 + 1; 3'd3: n_ml3 <= n_ml3 + 1;
                 3'd4: n_ms0 <= n_ms0 + 1; 3'd5: n_ms1 <= n_ms1 + 1; 3'd6: n_ms2 <= n_ms2 + 1; default: n_ms3 <= n_ms3 + 1;
             endcase
@@ -146,13 +239,13 @@ module dmem_sd #(
     always @(posedge clk) begin
         if (reset) begin
             st <= S_IDLE; last <= '0; rr <= '0; wr <= '0; m_req <= 1'b0; m_we <= 1'b0; valid <= '0;
-            dirty <= '0; busy <= 1'b0; evict <= 1'b0;
+            dirty <= '0; fbusy <= 1'b0; evict <= 1'b0;
         end else begin
             rr <= '0; wr <= '0;
             if (inv) begin valid <= '0; dirty <= '0; end
-            if (flush) busy <= 1'b1;
+            if (flush) fbusy <= 1'b1;
             case (st)
-                S_IDLE: if (busy) begin
+                S_IDLE: if (fbusy) begin
                     fi <= 7'd0; st <= S_FL;
                 end else if (pick) begin
                     cur <= pc; last <= pc;
@@ -163,12 +256,14 @@ module dmem_sd #(
                 end
                 S_LOOK: begin
                     k <= 3'd0;
-                    if (!hit && valid[idx] && dirty[idx]) begin
+                    if (sm_sel) begin
+                        // shared memory: a store is done now, a load once its slot is filled
+                        if (op_w) begin wr[cur] <= 1'b1; st <= S_IDLE; end
+                        else if (sm_ready) st <= S_RD;
+                    end else if (!hit && valid[idx] && dirty[idx]) begin
                         // write the old line back first
                         A_save <= A; A <= {tag[idx], idx, 4'd0}; evict <= 1'b1;
                         m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
-                    end else if (!hit && NOFILL && op_w && A[17:16] == 2'd2 && A[3:0] == 4'd0) begin
-                        valid[idx] <= 1'b1; tag[idx] <= A[17:10];     // record stream: no fill (see above)
                     end else if (!hit) begin m_req <= 1'b1; m_we <= 1'b0; st <= S_FILL; end
                     else if (op_w) begin dirty[idx] <= 1'b1; wr[cur] <= 1'b1; st <= S_IDLE; end
                     else st <= S_RD;
@@ -177,7 +272,7 @@ module dmem_sd #(
                     end
                 end
                 S_RD: begin
-                    rdat <= A[0] ? q[31:16] : q[15:0];
+                    rdat <= sm_sel ? (A[0] ? sq_hi : sq_lo) : (A[0] ? q[31:16] : q[15:0]);
                     rr[cur] <= 1'b1;
                     for (int c = 0; c < CH; c = c + 1)
                         if (same_a[c] && !rr[c]) rr[c] <= 1'b1;
@@ -208,7 +303,7 @@ module dmem_sd #(
                 end
                 S_FL: begin                // flush: write back every dirty line, then idle
                     k <= 3'd0;
-                    if (fi[6]) begin busy <= 1'b0; st <= S_IDLE; end
+                    if (fi[6]) begin fbusy <= 1'b0; st <= S_IDLE; end
                     else begin
                         fi <= fi + 7'd1;
                         if (valid[fi[5:0]] && dirty[fi[5:0]]) begin
