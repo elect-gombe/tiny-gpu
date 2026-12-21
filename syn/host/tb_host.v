@@ -264,5 +264,17 @@ module tb;
             sys.\gpu_instance.cores[0].rast.raster_instance.sarb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.own ,
             sys.\gpu_instance.cores[0].rast.raster_instance.sarb.c_req , sys.\dmem.st , sys.\dmem.m_req , sys.\sdc.req , sys.\sdc.nb );
 `endif
+`ifdef DBGSB
+    always @(posedge clk) if (cycles % 20000 == 0)
+        $display("DBGSB c=%0d pc=%0d,%0d,%0d done=%b run=%b ibv=%b fet=%b br=%b mem=%b claim=%b mu=%b busy=%h,%h,%h", cycles,
+            sys.\gpu_instance.cores[0].wide.core_instance.pc [0], sys.\gpu_instance.cores[0].wide.core_instance.pc [1],
+            sys.\gpu_instance.cores[0].wide.core_instance.pc [2], sys.\gpu_instance.cores[0].wide.core_instance.done ,
+            sys.\gpu_instance.cores[0].wide.core_instance.running , sys.\gpu_instance.cores[0].wide.core_instance.ibuf_valid ,
+            sys.\gpu_instance.cores[0].wide.core_instance.fetching , sys.\gpu_instance.cores[0].wide.core_instance.sb_br ,
+            sys.\gpu_instance.cores[0].wide.core_instance.sb_mem , sys.\gpu_instance.cores[0].wide.core_instance.mem_claim ,
+            sys.\gpu_instance.cores[0].wide.core_instance.shlsu.mu_busy ,
+            sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [0], sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [1],
+            sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [2]);
+`endif
     initial begin #400000000; $display("TIMEOUT"); $finish; end
 endmodule

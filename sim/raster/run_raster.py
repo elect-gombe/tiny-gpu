@@ -395,8 +395,8 @@ def _gtexcs_src(cached=True):
           "FADD.32 R6, R6, R8", "FADD.32 R10, R10, R12", "FADD.32 R2, R2, R4",
           "LDC R8, R1, #0", "LDC R9, R1, #1", "LDC R12, R1, #6", "LDC R13, R1, #7", "LDC R4, R1, #12", "LDC R5, R1, #13",
           "FADD.32 R6, R6, R8", "FADD.32 R10, R10, R12", "FADD.32 R2, R2, R4",
-          "FCVT.32 R12, R10, 1", "FCVT.32 R13, R2, 1", "TEX R12, R12, R13",
-          "FCVT.32 R14, R6, 1", "ADD R14, R14, R28", "EMITR R12, R14"]
+          "FCVT.32 R12, R10, 1", "FCVT.32 R13, R2, 1", "FCVT.32 R14, R6, 1", "ADD R14, R14, R28",
+          "TEX R12, R12, R13", "EMITR R12, R14"]
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 

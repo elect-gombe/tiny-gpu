@@ -129,8 +129,10 @@ def main():
         for line in o.splitlines():
             if line.startswith("QUICK cycles="):
                 cyc = int(line.split("=")[1])
-            elif line.startswith("QUICK"):
+            elif line.startswith(("QUICK", "SB_ERROR", "RF_BRAM")):
                 print(f"  {t} {side}: {line}")
+                if not line.startswith("QUICK"):
+                    cyc = None
         outl = sorted(open(os.path.join(wd, "dout.txt")).read().split("\n"))
         return cyc, [x for x in outl if x]
 

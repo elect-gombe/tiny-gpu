@@ -234,9 +234,6 @@ module core_pipe_wide #(
     reg [WARPS-1:0] sb_tex;            // a TEX is between issue and its write-back
     reg [RSVN-1:0] sb_rsv [WARPS-1:0]; // bit k: the register file port is taken k cycles from now
     reg [2:0] sb_fpc [WARPS-1:0];      // SB = 2: FP instructions in flight
-    reg [WARPS-1:0] tb_v;              // TEX result held back (the port was taken)
-    reg [4:0] tb_rd [WARPS-1:0];
-    reg [D-1:0] tb_d [NL-1:0];
     wire [WARPS-1:0] sb_ok;            // scoreboard lets this warp's next instruction issue
 
     // Register files: R0..R28 in LUT RAM (one per thread per warp), R29-R31 are ids
@@ -353,8 +350,12 @@ module core_pipe_wide #(
                     assign hz_rd = !SBX[0] && w_reg(in) && (sb_busy[gw][rd] || (f_wide(in) && sb_busy[gw][rd | 5'd1]));
                     assign hz_nzp = ((in[31:28] == OP_BR) || w_nzp(in)) && sb_nzp[gw];
                 end
-                wire hz_port = !SBX[2] && (w_int(in) && sb_rsv[gw][L_INT]) ||
-                               (w_fp(in) && sb_rsv[gw][(FMA != 0 && in[31:28] == OP_FMUL) ? L_FPM : L_FP]);
+                // a TEX result never meets another write of its warp: TEX issues with no writes
+                // reserved, and nothing that writes at WB or from the FP unit issues while it is out
+                wire hz_port = !SBX[2] && ((w_int(in) && sb_rsv[gw][L_INT]) ||
+                               (w_fp(in) && sb_rsv[gw][(FMA != 0 && in[31:28] == OP_FMUL) ? L_FPM : L_FP]) ||
+                               (!SBX[1] && is_tex(in) && (sb_rsv[gw] != '0)) ||
+                               (!SBX[1] && (w_int(in) || w_fp(in)) && sb_tex[gw]));
                 wire sb_empty = ((SB == 2) ? (sb_fpc[gw] == 3'd0 && !(s1_valid && s1_w == gw) && !(s2_valid && s2_w == gw) && !(s3_valid && s3_w == gw))
                                            : ((sb_busy[gw] == 32'd0) && !sb_nzp[gw])) && !sb_mem[gw] && !sb_tex[gw] && !sb_br[gw];
                 assign sb_ok[gw] = !sb_br[gw] && !hz_rs && !hz_rt && !hz_rd && !hz_nzp && !hz_port &&
@@ -856,20 +857,23 @@ module core_pipe_wide #(
             // waits in tb, a load waits in the LSUs
             wire rsv0 = SB && !SBX[2] && sb_rsv[gw][0];
             wire tx_new = RASTER && tex_done && (tex_w == gw);
-            wire tx_go = (SB && !SBX[1]) ? (!rsv0 && (tb_v[gw] || tx_new)) : tx_new;
-            wire [4:0] tx_rd = (SB && tb_v[gw]) ? tb_rd[gw] : tex_rd;
+            wire tx_go = tx_new;
+            wire [4:0] tx_rd = tex_rd;
             wire tx_hit = tx_go && (tx_rd < 5'd29);
             wire ld_go = SB ? (mem_complete[gw] && !(mem_rd_en[gw] && (rsv0 || tx_go))) : mem_complete[gw];
             wire ld_hit = ld_go && mem_rd_en[gw] && (mem_rd[gw] < 5'd29);
             wire pl_hit = RASTER && preload_we[gw];
             assign mem_take[gw] = ld_go;
-            assign tex_hold[gw] = SB && !SBX[1] && tx_new && rsv0;
+            assign tex_hold[gw] = 1'b0;
+`ifndef SYNTHESIS
+            always @(posedge clk) if (SB && tx_new && rsv0) $display("SB_ERROR t=%0t warp %0d: TEX result meets a reserved write", $time, gw);
+`endif
             assign tex_wr[gw] = tx_go;
             assign wrf_any[gw] = wb_hit || ld_hit || fp_hit || tx_hit || pl_hit;
             for (gl = 0; gl < T; gl = gl + 1) begin : lane
                 localparam L = gw * T + gl;
                 wire we = ((wb_hit || ld_hit || fp_hit || tx_hit) && (gl < thread_count[gw])) || pl_hit;
-                wire [D-1:0] tx_d = (SB && tb_v[gw]) ? tb_d[L] : tex_res[gl];
+                wire [D-1:0] tx_d = tex_res[gl];
                 wire [4:0] wa = pl_hit ? preload_ra : tx_hit ? tx_rd : fp_hit ? fp_done_rd : (ld_hit ? mem_rd[gw] : s3_rd);
                 wire [D-1:0] wd = pl_hit ? preload_d[gl] : tx_hit ? tx_d : fp_hit ? fp_res[gl][D-1:0] : (ld_hit ? lsu_out[L] : s3_val[gl]);
                 if (HAS_FP && FP32 && (RF_BRAM_RS || gw < RF_BRAM_RT)) begin : pairb
@@ -925,7 +929,7 @@ module core_pipe_wide #(
                     mem_release[gw] <= 1'b0;
                     mem_rd[gw] <= 5'd0;
                     sb_busy[gw] <= 32'd0; sb_nzp[gw] <= 1'b0; sb_br[gw] <= 1'b0;
-                    sb_mem[gw] <= 1'b0; sb_tex[gw] <= 1'b0; sb_rsv[gw] <= '0; tb_v[gw] <= 1'b0; sb_fpc[gw] <= 3'd0;
+                    sb_mem[gw] <= 1'b0; sb_tex[gw] <= 1'b0; sb_rsv[gw] <= '0; sb_fpc[gw] <= 3'd0;
                 end else begin
                     // drop a buffered word that no longer matches the PC
                     if (ibuf_valid[gw] && !(SB ? sb_br[gw] : inflight[gw]) && ibuf_pc[gw] != pc[gw]) ibuf_valid[gw] <= 1'b0;
@@ -1054,7 +1058,7 @@ module core_pipe_wide #(
                             bclr[fp_done_rd] = 1'b1;
                             if (fp_done_wide) bclr[fp_done_rd | 5'd1] = 1'b1;
                         end
-                        if (tex_wr[gw]) bclr[tb_v[gw] ? tb_rd[gw] : tex_rd] = 1'b1;
+                        if (tex_wr[gw]) bclr[tex_rd] = 1'b1;
                         if (mem_take[gw] && mem_rd_en[gw]) bclr[mem_rd[gw]] = 1'b1;
                         if (SB != 2) sb_busy[gw] <= (sb_busy[gw] & ~bclr) | bset;
                         sb_fpc[gw] <= sb_fpc[gw] + ((iss && is_fp(in)) ? 3'd1 : 3'd0) - ((HAS_FP && fp_done && fp_done_w == gw) ? 3'd1 : 3'd0);
@@ -1065,11 +1069,7 @@ module core_pipe_wide #(
                         else if (mem_take[gw]) sb_mem[gw] <= 1'b0;
                         if (iss && is_tex(in)) sb_tex[gw] <= 1'b1;
                         else if (tex_wr[gw]) sb_tex[gw] <= 1'b0;
-                        if (tex_hold[gw]) begin
-                            tb_v[gw] <= 1'b1;
-                            tb_rd[gw] <= tex_rd;
-                            for (int l = 0; l < T; l = l + 1) tb_d[gw * T + l] <= tex_res[l];
-                        end else if (tex_wr[gw]) tb_v[gw] <= 1'b0;
+
                     end
                 end
             end
