@@ -8,7 +8,7 @@ export PATH="$ROOT/.venv/bin:$PATH" YOWASP_CACHE_DIR="$ROOT/.venv/yowasp-cache"
 SD=${SRCDIR:-$ROOT/src}
 OUT=$1; REF=$2; mkdir -p $OUT
 if [ "${TEST:-0}" = 1 ]; then cp $H/kmatmul.hex $OUT/prog.hex
-elif [ "${TEST:-0}" = 2 ]; then [ "$REF" = "$OUT" ] || cp $REF/prog.hex $REF/din.hex $OUT/
+elif [ "${TEST:-0}" = 2 ]; then [ "$REF" = "$OUT" ] || cp $REF/prog.hex $REF/din.hex $REF/din1.hex $OUT/
 else cp $REF/cmds.txt $REF/prog.hex $OUT/; fi
 SRC="$(ls $SD/*.sv | tr '\n' ' ')"
 G="-G WARPS_PER_CORE=3 -G FP_LANES=2 -G LOGIC=1 -G HAS_DIV=0 -G RCP=1 -G DCH=4 -G BHB=3 -G PP=1 -G TCTS=3 -G TCWAYS=1 -G SD_INIT=20 -G RF_BRAM_RS=1 -G RF_BRAM_RT=1"

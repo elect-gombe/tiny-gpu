@@ -71,6 +71,7 @@ module core_pipe_wide #(
     parameter MSHIFT = 1,          // 1: SHL / SHR go through the lane's multiplier (no barrel shifters)
     parameter TEX_AB = 12,         // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
     parameter TEXC = 0,            // 1: TEX goes to the texture cache (tq / tr ports), which may take longer
+    parameter CSCALE = 1,          // with LOGIC: 0 drops CSCALE (returns 0)
     parameter RF_BRAM_RS = 0,      // 1: rs read port of every register file in BSRAM (regfile_pair_bram.sv)
     parameter RF_BRAM_RT = 0       // rt read port in BSRAM for warps 0 .. RF_BRAM_RT-1
 ) (
@@ -402,7 +403,7 @@ module core_pipe_wide #(
                               SUB_OR:  alu[l] = LOGIC ? (s2_rs[l] | s2_rt[l]) : {D{1'b0}};
                               SUB_SHL: alu[l] = !LOGIC ? {D{1'b0}} : MSHIFT ? prod[l][D-1:0] : (s2_rs[l] << s2_rt[l][3:0]);
                               SUB_SHR: alu[l] = !LOGIC ? {D{1'b0}} : MSHIFT ? prod[l][2*D-1:D] : (s2_rs[l] >> s2_rt[l][3:0]);
-                              SUB_CSCALE: alu[l] = LOGIC ? cscale(s2_rs[l], s2_rt[l][5:0]) : {D{1'b0}};
+                              SUB_CSCALE: alu[l] = (LOGIC && CSCALE) ? cscale(s2_rs[l], s2_rt[l][5:0]) : {D{1'b0}};
                               SUB_MULHU: alu[l] = LOGIC ? prod[l][2*D-1:D] : {D{1'b0}};
                               default: alu[l] = {D{1'b0}};
                           endcase
@@ -575,6 +576,7 @@ module core_pipe_wide #(
     // ------------------------------------------------------------------
     localparam IB = $clog2(ICACHE_LINES);
     localparam TB = 8 - IB;
+    localparam TBW = (TB > 0) ? TB : 1;       // tag bits stored (256 lines: a constant 0, always equal)
 
     wire [WARPS-1:0] ic_want;
     reg  ic_req;
@@ -591,13 +593,16 @@ module core_pipe_wide #(
         end
     endgenerate
 
+    reg [IB:0] ic_sw;                  // sweep line counter, done at ICACHE_LINES
+    wire ic_sweeping = ICACHE && !ic_sw[IB];
+
     // one lookup per cycle, round-robin between warps that need a word
     always @(*) begin
         ic_req = 1'b0;
         ic_w = ic_last;
         for (int k = 1; k <= WARPS; k = k + 1) begin
             automatic int w = (ic_last + k) % WARPS;
-            if (ICACHE && ic_want[w] && !ic_req) begin
+            if (ICACHE && ic_want[w] && !ic_req && !ic_sweeping) begin
                 ic_req = 1'b1;
                 ic_w = w[WB-1:0];
             end
@@ -605,17 +610,16 @@ module core_pipe_wide #(
     end
     wire [7:0] ic_pc = fetch_target[ic_w];
 
-    // storage: {tag, instruction} per line, read one cycle after the request
-    reg [TB+IW-1:0] ic_mem [0:ICACHE_LINES-1];
-    reg [ICACHE_LINES-1:0] ic_valid;
-    reg [TB+IW-1:0] ic_rdata;
-    reg ic_rvalid;
+    // storage: {valid, tag, instruction} per line (one BSRAM), read one cycle after the request.
+    // After reset a sweep clears every line (ICACHE_LINES cycles, no lookups meanwhile).
+    reg [TBW+IW:0] ic_mem [0:ICACHE_LINES-1];
+    reg [TBW+IW:0] ic_rdata;
 
     // lookup stage
     reg lk_valid;
     reg [WB-1:0] lk_w;
     reg [7:0] lk_pc;
-    wire lk_hit = lk_valid && ic_rvalid && (ic_rdata[TB+IW-1:IW] == lk_pc[7:IB]);
+    wire lk_hit = lk_valid && ic_rdata[TBW+IW] && (ic_rdata[TBW+IW-1:IW] == TBW'(lk_pc >> IB));
 
     // refill (one miss at a time)
     reg miss_busy;
@@ -626,7 +630,8 @@ module core_pipe_wide #(
 
     always @(posedge clk) begin
         if (ic_req) ic_rdata <= ic_mem[ic_pc[IB-1:0]];
-        if (fill_done) ic_mem[miss_pc[IB-1:0]] <= {miss_pc[7:IB], program_mem_read_data[0]};
+        if (ic_sweeping) ic_mem[ic_sw[IB-1:0]] <= '0;
+        else if (fill_done) ic_mem[miss_pc[IB-1:0]] <= {1'b1, TBW'(miss_pc >> IB), program_mem_read_data[0]};
     end
 
     always @(*) begin
@@ -654,20 +659,19 @@ module core_pipe_wide #(
     always @(posedge clk) begin
         if (reset || !ICACHE) begin
             ic_last <= WARPS - 1;
-            ic_valid <= {ICACHE_LINES{1'b0}};
-            ic_rvalid <= 1'b0;
+            ic_sw <= '0;
             lk_valid <= 1'b0;
             miss_busy <= 1'b0;
             miss_valid <= 1'b0;
             miss_w <= 0;
             miss_pc <= 8'd0;
         end else begin
+            if (ic_sweeping) ic_sw <= ic_sw + 1'b1;
             lk_valid <= ic_req;
             if (ic_req) begin
                 ic_last <= ic_w;
                 lk_w <= ic_w;
                 lk_pc <= ic_pc;
-                ic_rvalid <= ic_valid[ic_pc[IB-1:0]];
             end
             if (lk_valid && !lk_hit && !miss_busy && !program_mem_read_ready[0]) begin
                 miss_busy <= 1'b1;
@@ -678,7 +682,6 @@ module core_pipe_wide #(
             if (fill_done) begin
                 miss_busy <= 1'b0;
                 miss_valid <= 1'b0;
-                ic_valid[miss_pc[IB-1:0]] <= 1'b1;
             end
         end
     end

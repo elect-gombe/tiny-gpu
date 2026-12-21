@@ -209,6 +209,35 @@ syn/build/lutexp_rfb11/tiny_gpu.fs (not tried on the board). flat LUTSUM 9191.
 BSRAM is now nearly full (2 left): the SPI host bus frees 3 (command / texture ROMs) but
 uses its own buffers and the program BSRAM, so check the count when it goes in.
 
+### hostsw = hostd2 + vertex kernel, write-back data cache, 256-line icache (syn/host/)
+
+- `syn/host/run_vtx.py`: MMD vertex transform like rc_xform (mmd-idf render_core.hpp):
+  skin matrix (bone or pre-blended BDEF2, times view-projection, rows pre-scaled by the
+  host) x position, FRCP(w), screen x / y in 12.4 and a 16-bit depth. 154-instruction
+  kernel, model1052 positions, bit-exact against a Python model of every FP op
+  (TEST=2 in tb_host.v: data straight into the SDRAM model, control over SPI).
+  Error vs float: <= 0.062 px. Vertices in groups of 4 sharing a matrix.
+- dmem_sd: two 32K-word regions (A[15]; CTRL A = 2 / 3 set base / base1): vertex chunks in
+  region 0 (the host moves base per launch), matrices in region 1 (up to 1024), so models
+  bigger than one window work. A read answers every channel waiting for the same address.
+  Write-back with a flush when the gpu is done (status done waits for it).
+- icache: ICACHE_LINES = 256 in the host build (whole program memory); valid bits moved
+  into the line BSRAM, cleared by a sweep after reset (cycles of the band sims unchanged).
+- CSCALE is now a parameter (gpu.sv / core_pipe_wide), 0 in the host build.
+
+Speed (504 vertices, 252 threads): merge only 213 cycles / vertex, + write-back 163,
++ 256-line icache 160 (icache misses were not the bottleneck). Model 1052 (5036 vertices):
+~0.8 M cycles, ~13 ms at 63 MHz. The data cache answers one request per ~4 cycles: the
+next lever is pipelining hits; then LDR with an immediate offset (fewer instructions).
+Without the trims the write-back build was 14484 (69.8%) and failed to place.
+
+PnR seed 1: **LUT4 14081 / 20736 (67.9%)**, ALU 3090, RAM16SDP4 135, BSRAM 44/46,
+clk_gpu 86.30 MHz, clk_pix 107.49 MHz, bitstream syn/build/lutexp_hostsw/tiny_gpu.fs.
+Tests: band sims tex / persp / fog / fog_ops bit-exact, cycles unchanged; host raster over
+SPI frame identical; kmatmul KTEST 0; run_vtx mismatches 0.
+
+    N=500 THREADS=252 python3 syn/host/run_vtx.py
+
 ### hostd2 = hostc + compute data memory in SDRAM + data base register (syn/host/)
 
 `syn/host/dmem_sd.sv`: the gpu's 4 data channels (16-bit words, now 16-bit addresses,

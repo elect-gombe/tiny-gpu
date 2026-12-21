@@ -12,6 +12,7 @@ module tb;
                                        // 2: prog.hex on din.hex (run_vtx.py), see vtest below
     parameter integer KTHR = 16, KOUT = 0, KOUTN = 0;   // TEST 2: threads, output data word range
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
+    localparam [20:0] DBASE1 = 21'h0B0000;  // region 1 (data words 0x8000..), CTRL A = 3
     reg clk = 0; reg rst = 1;
     always #5 clk = ~clk;
     reg sclk = 0, mosi = 0, cs_n = 1; wire miso;
@@ -129,9 +130,11 @@ module tb;
             for (np = 0; np < 256 && prog[np] !== 32'hxxxxxxxx; np = np + 1) word(prog[np]);
             frame_end;
             $readmemh("din.hex", mem.mem, DBASE);
+            $readmemh("din1.hex", mem.mem, DBASE1);
             frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
             frame_begin(8'h07, 24'd1); word(KTHR); frame_end;
             frame_begin(8'h07, 24'd2); word({11'd0, DBASE}); frame_end;
+            frame_begin(8'h07, 24'd3); word({11'd0, DBASE1}); frame_end;
             t0 = cycles;
             frame_begin(8'h07, 24'd0); word(32'd2); frame_end;
             status; while (!st[5]) status;

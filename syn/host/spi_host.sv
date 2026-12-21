@@ -16,7 +16,8 @@
 //             A[1:0] = 1: data word bits 7:0 go to the device control register (thread count;
 //             write it after releasing the GPU reset, the reset clears it)
 //             A[1:0] = 2: data word bits 20:0 = compute data base: data word D of the kernels is
-//             SDRAM word base + D / 2 (base a multiple of 8; after reset 0x1C0000)
+//             SDRAM word base + D[14:0] / 2 for D[15] = 0 (base a multiple of 8; after reset 0x1C0000)
+//             A[1:0] = 3: the same for D[15] = 1 (base1, after reset 0x1D0000)
 module spi_host (
     input wire clk,
     input wire reset,
@@ -33,7 +34,8 @@ module spi_host (
     output reg ctl_reset,
     output reg ctl_start,
     output reg dcr_we, output reg [7:0] dcr_d,
-    output reg [20:0] dbase
+    output reg [20:0] dbase,
+    output reg [20:0] dbase1
 );
     reg [2:0] s_ck; reg [1:0] s_cs, s_mo;
     always @(posedge clk) begin s_ck <= {s_ck[1:0], sclk}; s_cs <= {s_cs[0], cs_n}; s_mo <= {s_mo[0], mosi}; end
@@ -54,7 +56,7 @@ module spi_host (
     always @(posedge clk) begin
         reg_we <= 1'b0; dcr_we <= 1'b0; pw_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
-            bc <= 3'd0; n <= 6'd0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000;
+            bc <= 3'd0; n <= 6'd0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000;
         end else begin
             if (s_cs[1]) begin bc <= 3'd0; n <= 6'd0; end
             if (rise) begin
@@ -79,7 +81,7 @@ module spi_host (
                               2'd0: begin ctl_reset <= sr[0]; ctl_start <= sr[1]; end
                               2'd1: begin dcr_we <= 1'b1; dcr_d <= sr[7:0]; end
                               2'd2: dbase <= {sr[20:3], 3'b000};
-                              default: ;
+                              default: dbase1 <= {sr[20:3], 3'b000};
                           endcase
                     default: ;
                 endcase

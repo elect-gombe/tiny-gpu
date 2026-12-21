@@ -12,8 +12,10 @@ Data window (16-bit words, FP32-18 = two words, low half first):
   1 step_in    threads * 7          2 step_out  threads * 3
   3 vin        input base           4 vout      output base
   5..10        off_x, off_y, off_z (FP32-18)
-  16..         matrices, 32 words each, column-major m[0..15] like Matrix4
+  0x8000..     (region 1, its own base) matrices, 32 words each, column-major m[0..15] like Matrix4
   vin + 7 v:   px, py, pz (FP32-18), then the word address of the vertex's matrix
+Vertices come in groups of 4 with one matrix (the host sorts / pads them), so the 4 lanes
+of a warp load the same matrix words and the data memory answers them together.
   vout + 3 v:  sx, sy, depth (int16)
 Usage: python3 syn/host/run_vtx.py [N=1000] [THREADS=252] [NOSIM=1]
 """
@@ -32,7 +34,7 @@ MODEL_H = os.path.join(ROOT, "..", "mmd-idf", "main", "model1052.h")
 DBASE = 0x0A0008
 W, H = 320, 240
 NMAT = 8
-MAT0 = 16
+MAT0 = 0x8000
 
 
 def f18(v):
@@ -147,20 +149,21 @@ def main():
         M = matmul(PV, B)
         mats.append([f18(M[r][c]) for c in range(4) for r in range(4)])   # column-major
     offs = [f18(8 * W), f18(8 * H), f18(16384)]
-    vin = MAT0 + 32 * NMAT
+    vin = 16
     vout = vin + 7 * NP
     mem = [0] * (vout + 3 * NP + 16)
+    mem1 = [0] * (32 * NMAT)
     mem[0:5] = [iters, 7 * THR, 3 * THR, vin, vout]
     for k, o in enumerate(offs):
         mem[5 + 2 * k], mem[6 + 2 * k] = o & 0xFFFF, o >> 16
     for b, m in enumerate(mats):
         for k, x in enumerate(m):
-            mem[MAT0 + 32 * b + 2 * k], mem[MAT0 + 32 * b + 2 * k + 1] = x & 0xFFFF, x >> 16
+            mem1[32 * b + 2 * k], mem1[32 * b + 2 * k + 1] = x & 0xFFFF, x >> 16
     verts = []
     for v in range(NP):
         px, py, pz = pts[v] if v < N else pts[0]
         q = [f18(px), f18(py), f18(pz)]
-        bone = rng.randrange(NMAT)
+        bone = (v // 4 * 5 + 3) % NMAT if env.get("GROUP", "1") == "1" else rng.randrange(NMAT)
         verts.append((q, bone))
         base = vin + 7 * v
         for k in range(3):
@@ -187,10 +190,11 @@ def main():
     print(f"KERNEL {len(words)} instructions")
     with open(os.path.join(out, "prog.hex"), "w") as fh:
         fh.write("".join(f"{w:08x}\n" for w in words))
-    if len(mem) % 2:
-        mem.append(0)
-    with open(os.path.join(out, "din.hex"), "w") as fh:
-        fh.write("".join(f"{mem[2 * i] | (mem[2 * i + 1] << 16):08x}\n" for i in range(len(mem) // 2)))
+    for name, mm in (("din.hex", mem), ("din1.hex", mem1)):
+        if len(mm) % 2:
+            mm.append(0)
+        with open(os.path.join(out, name), "w") as fh:
+            fh.write("".join(f"{mm[2 * i] | (mm[2 * i + 1] << 16):08x}\n" for i in range(len(mm) // 2)))
     if env.get("NOSIM"):
         return 0
     xp = f"-P tb.KTHR={THR} -P tb.KOUT={vout} -P tb.KOUTN={3 * NP}"
