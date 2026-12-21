@@ -633,6 +633,8 @@ def main():
         tris_in = [tuple((p[0] * 2.5, p[1] * 2.5) + tuple(p[2:]) for p in t) for t in tris_in]
     sets = [s for s in (setup(t) for t in tris_in) if s]
     prog, labels = asm.assemble(SHADERS[shader], want_labels=True)
+    import sbann
+    prog = sbann.for_env(prog, env)
     entry = labels.get("main", 0)
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))

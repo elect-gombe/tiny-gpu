@@ -438,9 +438,10 @@ def main():
         mem1 += b
     out = env.get("OUT", os.path.join(ROOT, "syn", "build", "host_setup"))
     os.makedirs(out, exist_ok=True)
-    src = kernel()
+    src = kernel_f() if env.get("FPRF") == "1" else kernel()
     open(os.path.join(out, "kset.s"), "w").write(src)
-    words = asm.assemble(src)
+    import sbann
+    words = sbann.for_env(asm.assemble(src), env)
     print(f"SETUP tris={n} drawn={len(draws)} threads={thr} launches={nl} iters={iters_all} KERNEL {len(words)} instructions")
     assert len(words) <= 256
     with open(os.path.join(out, "kprog.hex"), "w") as fh:
@@ -454,6 +455,7 @@ def main():
     RR.gen_shaders()
     shader = env.get("SHADER", "gtex")
     prog, labels = asm.assemble(RR.SHADERS[shader], want_labels=True)
+    prog = sbann.for_env(prog, env)
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = RR.rgb565(16, 16, 24)

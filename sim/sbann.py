@@ -125,3 +125,10 @@ def annotate(words, fr=False):
         elif kind == "tex":
             tex = set(writes)
     return out
+
+
+def for_env(words, env):
+    """annotate when the build is SB=2 (FPRF=1: file-aware); otherwise unchanged"""
+    if str(env.get("SB", "0")) == "2":
+        return annotate(words, str(env.get("FPRF", "0")) == "1")
+    return words

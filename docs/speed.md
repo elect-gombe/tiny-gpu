@@ -406,6 +406,47 @@ Packed LUT4 14,006 (same as today). Vertex 78,432 -> 75,120 (-4.2%), quick gtexc
 FP 6 cycles (FP_IREG=0 and FP_FPIPE=1) was dropped: +958 LUT in synthesis (LUT1 + MUX2_LUT5, not
 the DSPs), even with the FRCP table kept in BSRAM (src/frcp_tab.sv, read a cycle early from READ).
 
+## 9. FP register file split (`-G FPRF=1`, with FP16=0) and SB=2
+
+### What changed
+
+- **Registers:** R0..R31 (16-bit, R29..R31 ids) and F0..F31 (32-bit FP32-18), each a file shared by
+  the 3 warps: per lane two BSRAM copies (read ports) with rows {warp, register}
+  (src/rf_shared.sv). 16 blocks as before (BSRAM 45/46); the per-warp write-source muxes and the
+  LUT-RAM read ports of warps 1, 2 are gone (RAM16SDP4 140 -> 76).
+- **Write ports (one per file):** WB and FP-unit results take their cycle at issue (rsv_i / rsv_f);
+  a TEX answer waits in the cache (tex_cache `r_ready`), a load in the LSUs, the raster preload
+  in the launcher (`preload_ok`).
+- **ISA:** every FP instruction is FP32-18 and uses F registers; FCVT crosses files (kind 0
+  int16 -> F, kind 1 F -> int16, kind 2 F's high half -> int16, exact; kind 3 FRCP F -> F);
+  LDC.F (32-bit constant word), CONST.F (F = imm << 16), LDR.F / STR.F (two data words, k and k+1).
+  sim/asm.py takes F registers and the .F forms.
+- **SB=2:** the warp keeps issuing; the hardware keeps an FP-in-flight count, the pending load and
+  TEX, and checks integer results against READ / EXEC / WB. Each instruction carries a 4-bit wait
+  field in bits it does not use (sim/sbann.py fills it after assembly; 0 = wait for everything,
+  so unannotated programs are safe).
+
+### Numbers (3 warps, FP_IREG=0)
+
+| Build | nextpnr packed LUT4 |
+|---|---|
+| FP16=0 | 13,666 |
+| FP16=0 + SB=2 | 14,157 |
+| FPRF=1 | 12,835 |
+| FPRF=1 + SB=2 | 13,519 |
+
+Quick core test (sim/quick, vs today's core with the old programs; outputs identical):
+
+| Kernel | Instructions | FPRF=1 | FPRF=1 + SB=2 |
+|---|---|---|---|
+| gtex -> gtexf | 38 -> 29 | -14.7% | -39.8% |
+| vertex (run_vtx.py kernel_f) | 154 -> 81 | -17.1% | -18.0% |
+| setup (run_setup.py kernel_f) | 227 -> 217 | -3.3% | -6.0% |
+
+The quick memory model serves one lane at a time, so vertex / setup gains are lower bounds.
+Run: `FPRF=1 FP16=0 SB=2 TESTS="gtexf vtxf setupf" python3 sim/quick/run_quick.py`.
+Whole systems: `FPRF=1 SB=2 FP16=0 FP_IREG=0` with run_setup.py (SHADER=gtexf), run_vtx.py, run_raster.py (SHADER=gtexf).
+
 ## Next (state on 2026-12-21, end of session)
 
 ### Today's numbers

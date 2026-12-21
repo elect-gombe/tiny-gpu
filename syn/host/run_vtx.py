@@ -219,9 +219,10 @@ def main():
           f" max xy error vs float {max(errs):.3f} px")
     out = env.get("OUT", os.path.join(ROOT, "syn", "build", "host_vtx"))
     os.makedirs(out, exist_ok=True)
-    src = kernel()
+    src = kernel_f() if env.get("FPRF") == "1" else kernel()
     open(os.path.join(out, "kvtx.s"), "w").write(src)
-    words = asm.assemble(src)
+    import sbann
+    words = sbann.for_env(asm.assemble(src), env)
     print(f"KERNEL {len(words)} instructions")
     with open(os.path.join(out, "prog.hex"), "w") as fh:
         fh.write("".join(f"{w:08x}\n" for w in words))
