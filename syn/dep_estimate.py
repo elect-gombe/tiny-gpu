@@ -111,3 +111,57 @@ RR.FMA=1; RR.gen_shaders(); gf=parse(RR.SHADERS['gtex']); RR.FMA=0
 report('gtex + FMA (per 2x2)', body(gf,'main'), '2x2')
 vk=parse(V.kernel()); report('vertex kernel (per 4 vertices / warp iter)', body(vk,'LOOP'), 'warp-iter')
 sk=parse(S.kernel()); report('setup kernel (per 4 tris / warp iter)', body(sk,'LOOP'), 'warp-iter')
+
+def sim_one_long(ins, lat, ii_fp=2):
+    """variant: one int-pipe instruction at a time (wait for it), plus at most one FP / memory /
+    TEX op outstanding; issue only if sources are ready"""
+    ready=collections.defaultdict(int); t=0; int_done=0; long_done=0; fp_free=0; last=0
+    for kind,m,dst,src in ins:
+        k='int' if kind=='br' else kind
+        t=max([t,int_done]+[ready[s] for s in src]+[ready[d] for d in dst])
+        if k!='int': t=max(t,long_done)
+        if k=='fp': t=max(t,fp_free); fp_free=t+ii_fp
+        done=t+lat[k]
+        if k=='int': int_done=done
+        else: long_done=done
+        if kind=='br': t=max(t,done)
+        for d in dst: ready[d]=done
+        last=max(last,done); t+=1
+    return max(last,t)
+print("variant: one int + one long op in flight")
+for name,ins in (('gtex',body(gt,'main')),('gtex FMA',body(gf,'main')),('vtx',body(vk,'LOOP')),('setup',body(sk,'LOOP'))):
+    for tag,lat in (('now',dict(int=4,fp=8,ld=14,st=10,tex=10)),('fast',dict(int=3,fp=6,ld=13,st=9,tex=9))):
+        v=sim_one_long(ins,lat); so,_=sched(ins,lat); v2=sim_one_long(so,lat)
+        n=len(ins); nfp=sum(1 for x in ins if x[0]=='fp')
+        print(f"  {name:8} {tag}: one warp {v} -> 3 warps {max(v/3,n,2*nfp):.1f}; scheduled {v2} -> {max(v2/3,n,2*nfp):.1f}")
+
+print("FP/INT register file split: cross-file uses (FCVT does the conversion transfers)")
+def split_count(ins):
+    # side of each instruction's destination and sources
+    def sides(k,m,d,s):
+        if k=='fp':
+            if m.startswith('FCVT'):
+                return None
+            return ('f','f')
+        if k in ('ld',): return ('i','i')   # LDR writes int file (data memory port)
+        if k=='st': return (None,'i')
+        return ('i','i')
+    writer={}; cross=collections.Counter(); ex=[]
+    for (k,m,d,s) in ins:
+        if m.startswith('FCVT'):
+            kind=None
+        sd=None
+        if m.startswith('FCVT'):
+            # parse kind from source text unavailable; guess: dst pair -> int->float
+            src_side,dst_side=('i','f') if len(d)==2 else ('f','i')
+        elif k=='fp': src_side,dst_side=('f','f')
+        elif k=='st': src_side,dst_side=('i',None)
+        else: src_side,dst_side=('i','i')
+        for r in s:
+            if r in writer and writer[r]!=src_side and isinstance(r,int):
+                cross[m.split('.')[0]+' reads '+('int' if writer[r]=='i' else 'fp')+'-written']+=1
+        for r in d:
+            if isinstance(r,int): writer[r]=dst_side
+    return cross
+for name,ins in (('gtex',body(gt,'main')),('vtx',body(vk,'LOOP')),('setup',body(sk,'LOOP'))):
+    c=split_count(ins); print(f"  {name}: {sum(c.values())} cross-file operand reads", dict(c))

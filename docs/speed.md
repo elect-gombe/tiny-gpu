@@ -286,6 +286,19 @@ instead (one access at a time: vertex ~48 memory instructions x 4 lanes x ~3.5 c
 ~670 cycles per 4 vertices, measured ~620; setup ~1,420 per 4 triangles with misses), so
 for them a faster data memory comes first.
 
+Cheaper scoreboard (one integer instruction plus one FP / memory / TEX op in flight per
+warp): gtex 75 -> 71 (60 rescheduled), FMA 39 / 35, vertex 381 -> 317, setup 507 -> 467.
+The shader's chains (LDC -> FMUL -> FADD -> FADD -> FCVT) leave little to overlap unless
+integer instructions also issue back to back, so the full scoreboard is the one that pays;
+it lets a warp's integer and FP results land in the same cycle, which a split register file
+(FP / integer) would take without arbitration.
+
+FP / integer register file split, counted on the code (syn/dep_estimate.py): operands
+read from the other file: gtex 18 (all FP constants from LDC), vertex 62 (matrix and
+position loads), setup 27 (18 stores of FP results, 6 FP constants, 3 integer tests of the
+area's sign / zero). With FCVT converting between the files and LDR / LDC / CONST / STR
+able to name either file, only those 3 setup instructions would need a move.
+
 Measured so far: FP 8 -> 6 cycles (FP_IREG=0, FP_FPIPE=1): vertex kernel 78,432 -> 74,832
 (-4.6%, 0 mismatches). Each change alone costs ~0 LUT (est 13,579 / 13,575), both together
 est 14,672 (+1,087, not understood yet).
