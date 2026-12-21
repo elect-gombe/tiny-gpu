@@ -55,7 +55,7 @@ module band_host_system #(
     wire reg_we, reg_ready, reg_pend; wire [4:0] reg_addr; wire [31:0] reg_wdata;
     wire scan_busy, busy;
     wire [12:0] pbase;
-    wire wb_we; wire [2:0] wb_a, rb_a; wire [31:0] wb_d; reg [31:0] rb_q;
+    wire wb_we; wire [2:0] wb_a, rb_a; wire [31:0] wb_d; wire [31:0] rb_q;
     wire hm_go, hm_we; wire [20:0] hm_addr;
     wire ctl_reset, ctl_start, dcr_we, g_done; wire [7:0] dcr_d; wire [20:0] dbase, dbase1, dbase2, dbase3;
     reg hm_busy;
@@ -117,17 +117,22 @@ module band_host_system #(
     wire p_ready = s_rd_valid[4];
     assign p_data_a[0] = m_rdata;
     assign led_x = 1'b0;
-    // host buffers (BSRAM): write buffer -> SDRAM, SDRAM -> read buffer, one 8-word burst each
-    (* ram_style = "block" *) reg [31:0] wbuf [0:7];
-    (* ram_style = "block" *) reg [31:0] rbuf [0:7];
+    // host buffer (one BSRAM): MEMWR fills it from SPI and then bursts it to SDRAM, MEMRD bursts
+    // SDRAM into it and then SPI sends it (one command at a time, so one 8-word buffer serves both)
+    (* ram_style = "block", no_rw_check *) reg [31:0] hbuf [0:7];
     reg [2:0] hw_k, hr_k;
     reg h_req;
-    reg [31:0] h_wd;
+    wire hb_we = wb_we || s_rd_valid[2];
+    wire [2:0] hb_wa = s_rd_valid[2] ? hr_k : wb_a;
+    wire [31:0] hb_wd = s_rd_valid[2] ? m_rdata : wb_d;
+    wire [2:0] hb_ra = hm_busy ? hw_k : rb_a;
+    reg [31:0] hb_q; reg wrn_d;
+    wire [31:0] h_wd = wrn_d ? hb_q : 32'd0;          // 0 except the cycle after wr_next
+    assign rb_q = hb_q;                               // SPI reads it once the burst is done
     always @(posedge clk) begin
-        if (wb_we) wbuf[wb_a] <= wb_d;
-        h_wd <= s_wr_next[2] ? wbuf[hw_k] : 32'd0;     // 0 except the cycle after wr_next
-        if (s_rd_valid[2]) rbuf[hr_k] <= m_rdata;
-        rb_q <= rbuf[rb_a];
+        if (hb_we) hbuf[hb_wa] <= hb_wd;
+        hb_q <= hbuf[hb_ra];
+        wrn_d <= s_wr_next[2];
         if (btn_reset) begin h_req <= 1'b0; hm_busy <= 1'b0; end
         else begin
             if (hm_go) begin h_req <= 1'b1; hm_busy <= 1'b1; hw_k <= 3'd0; hr_k <= 3'd0; end

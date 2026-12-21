@@ -45,6 +45,7 @@ module raster #(
     parameter BAND = 0,            // 1: band rendering (band_ctl.sv): frame in SDRAM, FB_W x FB_H up to 1023
     parameter BHB = 3,             // with BAND: log2 band height
     parameter PP = 1,              // with BAND: two band buffers (draw one while the other is written out)
+    parameter ZS = 1,              // with BAND and PP: one Z buffer (half the Z BSRAMs), cleared before each band
     parameter TCTS = 2,            // with TEXC: log2 texture tile side (2: 4 x 4, 3: 8 x 8)
     parameter TCWAYS = 1,          // with TEXC: cache ways
     parameter SUBMIT = 1,          // BAND: 0 no host triangle submit (a GPU program writes the records)
@@ -564,6 +565,13 @@ module raster #(
 
     reg clearing;
     reg [BA-1:0] c_addr;
+    // ZS: Z has one band buffer (no set bit): ZBA address bits, cleared by its own walk (zc_*)
+    localparam ZSE = BAND && PP && ZS;
+    localparam ZBA = ZSE ? BA - 1 : BA;
+    localparam ZBN = 1 << ZBA;
+    wire zclr_go;
+    reg zclearing;
+    reg [ZBA-1:0] zc_addr;
     wire clr_go, clr_set;              // BAND: clear one band buffer (band_ctl)
     wire band_set;
     assign emit_ok = BAND ? 1'b1 : (!clearing && !clear_go);
@@ -595,6 +603,7 @@ module raster #(
     wire [3:0] w_pass;
     // the clear writes in cycles the ROP does not (BAND: it runs beside the drawing)
     wire clr_step = clearing && (!BAND || w_mask == 4'd0);
+    wire zc_step = ZSE && zclearing && w_mask == 4'd0;
 
     // read port of the colour banks: scan-out (all banks at the same bank address, pick one a
     // cycle later) or, with BAND, the write-out of a band line (two banks make a word)
@@ -614,7 +623,7 @@ module raster #(
     genvar gb;
     generate
         for (gb = 0; gb < 4; gb = gb + 1) begin : bank
-            reg [15:0] zbuf [0:BN-1];
+            reg [15:0] zbuf [0:ZBN-1];
             reg [15:0] cbuf [0:BN-1];
             reg [15:0] zr, fr;
             assign z_rd[gb] = zr;
@@ -623,12 +632,14 @@ module raster #(
             assign w_pass[gb] = w_mask[gb] && (w_z[gb] < z_old);
             wire we = clr_step || w_pass[gb];
             wire [BA-1:0] wa = clr_step ? c_addr : w_addr;
+            // ZS: Z is written by the ROP or the Z clear (between bands: the ROP is idle)
+            wire zwe = ZSE ? (zc_step || w_pass[gb]) : we;
+            wire [ZBA-1:0] zwa = ZSE ? (zc_step ? zc_addr : w_addr[ZBA-1:0]) : wa[ZBA-1:0];
+            wire zclr = ZSE ? zc_step : clr_step;
             always @(posedge clk) begin
-                zr <= zbuf[r_addr];
-                if (we) begin
-                    zbuf[wa] <= clr_step ? 16'hFFFF : w_z[gb];
-                    cbuf[wa] <= clr_step ? clear_color : w_color[gb];
-                end
+                zr <= zbuf[r_addr[ZBA-1:0]];
+                if (zwe) zbuf[zwa] <= zclr ? 16'hFFFF : w_z[gb];
+                if (we) cbuf[wa] <= clr_step ? clear_color : w_color[gb];
             end
             if (BAND) begin : fc
                 always @(posedge clk) fr <= cbuf[f_addr];
@@ -647,6 +658,7 @@ module raster #(
             w_mask <= 4'd0;
             lw_valid <= 4'd0;
             clearing <= 1'b0;
+            zclearing <= 1'b0;
         end else begin
             lw_valid <= w_pass;
             lw_addr <= w_addr;
@@ -656,6 +668,13 @@ module raster #(
             for (int l = 0; l < 4; l = l + 1) begin
                 w_z[l] <= emit_z[l];
                 w_color[l] <= emit_color[l];
+            end
+            // ZS: the Z walk, like the colour clear's (visible columns of each line pair)
+            if (zclr_go) begin zclearing <= 1'b1; zc_addr <= '0; end
+            else if (zc_step) begin
+                if (zc_addr[7:0] == CW - 1) zc_addr <= {zc_addr[ZBA-1:8] + 1'b1, 8'd0};
+                else zc_addr <= zc_addr + 1'b1;
+                if (zc_addr[ZBA-1:8] == {(ZBA - 8){1'b1}} && zc_addr[7:0] == CW - 1) zclearing <= 1'b0;
             end
             if (!BAND && clear_go) begin
                 clearing <= 1'b1;
@@ -702,7 +721,7 @@ module raster #(
         wire cmd = reg_we && reg_addr == 5'd1;
         (* keep *) wire [31:0] n_tri_bands, n_carry;
         wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
-        band_ctl #(.CB(CB), .BHB(BHB), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT)) ctl (
+        band_ctl #(.CB(CB), .BHB(BHB), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT)) ctl (
             .clk(clk), .reset(reset), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
@@ -712,7 +731,7 @@ module raster #(
             .cur_id(cur_id), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
-            .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing),
+            .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(zclr_go), .zclr_busy(zclearing),
             .m_req(b_req), .m_we(b_we), .m_addr(b_addr), .m_nb(b_nb), .m_ack(a_ack[1]),
             .m_wr_next(a_wr_next[1]), .m_wdata(b_wdata), .m_rd_valid(a_rd_valid[1]), .m_rdata(m_rdata),
             .m_done(a_done[1]), .n_tri_bands(n_tri_bands), .n_carry(n_carry));
@@ -722,7 +741,7 @@ module raster #(
         assign hw_we = 1'b0; assign hw_addr = 5'd0; assign hw_data = 32'd0;
         assign cur_id = 16'd0; assign tri_go = 1'b0; assign band_y0 = '0; assign band_set = 1'b0;
         assign fl_set = 1'b0; assign fl_line = '0; assign fl_k = 8'd0;
-        assign clr_go = 1'b0; assign clr_set = 1'b0;
+        assign clr_go = 1'b0; assign clr_set = 1'b0; assign zclr_go = 1'b0;
         always @(*) begin a_req[1] = 1'b0; a_we[1] = 1'b0; a_addr[1] = 21'd0; a_nb[1] = 6'd1; a_wdata[1] = 32'd0; end
     end endgenerate
 

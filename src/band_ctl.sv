@@ -36,6 +36,7 @@ module band_ctl #(
     parameter FB_W = 320,
     parameter FB_H = 240,
     parameter PP = 1,
+    parameter ZS = 1,               // with PP: one Z buffer (only the drawn band needs Z), cleared before each band
     parameter EW = 28,
     parameter SUBMIT = 1,           // 0: no host submit (records come from a GPU program, CMD bit 4)
     parameter ATTR = 1              // 0: no Z U V words; record words 16..31 are the triangle's
@@ -79,6 +80,8 @@ module band_ctl #(
     output reg clr_go,
     output reg clr_set,
     input wire clr_busy,
+    output reg zclr_go,                          // ZS: clear the Z buffer
+    input wire zclr_busy,
 
     // SDRAM client port
     output wire m_req,
@@ -199,7 +202,9 @@ module band_ctl #(
     // ------------------------------------------------------------------
     localparam R_IDLE = 4'd0, R_CLR = 4'd1, R_BAND = 4'd2, R_FETCH = 4'd3,
                R_CHK = 4'd4, R_WR = 4'd5, R_END = 4'd6, R_NEXT = 4'd7, R_DONE = 4'd8,
-               R_WAITNOPP = 4'd9, R_YF = 4'd10, R_BX = 4'd11;
+               R_WAITNOPP = 4'd9, R_YF = 4'd10, R_BX = 4'd11, R_ZW = 4'd12;
+    localparam ZSE = ZS && PP;                  // R_NEXT goes through a Z clear (R_ZW)
+    localparam [3:0] R_GO = ZSE ? R_ZW : R_NEXT;
     reg [3:0] rs;
     reg [NBB-1:0] band;
     reg go_render;
@@ -296,6 +301,7 @@ module band_ctl #(
         tri_go <= 1'b0;
         hw_we <= 1'b0;
         clr_go <= 1'b0;
+        zclr_go <= 1'b0;
         if (reset) begin
             bs <= B_IDLE; rs <= R_IDLE; next_id <= 16'd0; go_render <= 1'b0;
             c3_req <= 1'b0; c2_req <= 1'b0; fl_req <= 1'b0; fl_busy <= 1'b0; fl_clr <= 1'b0;
@@ -379,7 +385,7 @@ module band_ctl #(
                 end
                 R_CLR: if (!clr_go && !clr_busy) begin
                     if (PP && !clr_set) begin clr_go <= 1'b1; clr_set <= 1'b1; end
-                    else rs <= R_NEXT;
+                    else begin rs <= R_GO; zclr_go <= ZSE; end
                 end
                 R_NEXT: begin
                     cur_tri <= 16'd0;
@@ -461,11 +467,12 @@ module band_ctl #(
                     if ({1'b0, band} == NB - 1) rs <= R_DONE;
                     else begin
                         band <= band + 1'b1; band_y0 <= band_y0 + BH;
-                        if (PP) begin band_set <= !band_set; rs <= R_NEXT; end
+                        if (PP) begin band_set <= !band_set; rs <= R_GO; zclr_go <= ZSE; end
                         else rs <= R_WAITNOPP;
                     end
                 end
                 R_WAITNOPP: if (!fl_busy && !fl_req) rs <= R_NEXT;
+                R_ZW: if (!zclr_go && !zclr_busy) rs <= R_NEXT;
                 R_DONE: if (!fl_busy && !fl_req) rs <= R_IDLE;
                 default: rs <= R_IDLE;
             endcase

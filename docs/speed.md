@@ -601,3 +601,14 @@ Packed LUT4 noise: brd17 (NOFILL=1) 13,868, the same code with NOFILL=0 13,033, 
 13,485. The no-fill branch is a few LUTs; synthesis moves the packed count by +-450 between near-identical
 netlists, so one packed number per change is not a reliable cost (the earlier "+438" for no-fill was
 the same noise).
+
+## 12. Freeing BSRAM for a shared memory (2026-12-22)
+
+| Change | BSRAM | Cost |
+|---|---|---|
+| SPI host buffers: wbuf + rbuf (8 x 32 bits each, one BSRAM each) -> one hbuf (MEMWR and MEMRD never overlap) | 44 -> 43 | write-side 32-bit mux |
+| Z single-buffered (raster / band_ctl ZS=1): only the drawn band needs Z, the write-out reads colour only; Z is cleared (640 cycles, visible columns) before each band (R_ZW), colour keeps its two sets | 43 -> 39 | render many400 313,381 -> 321,650 (+2.6%), MMD render 1,957,632 -> 1,959,216 (+0.08%) |
+
+Colour cannot shrink the same way: 1,280 entries a bank (2 sets x 4 line pairs x 160) do not fit one
+1K x 18 BSRAM. Checks: run_raster many400, board setup + render 400 tris and the MMD frame, records /
+pixels / RDBUF 0 mismatches. brd19 (both): 13,642 packed LUT4, 39 BSRAM (7 free).
