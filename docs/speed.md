@@ -406,10 +406,48 @@ Packed LUT4 14,006 (same as today). Vertex 78,432 -> 75,120 (-4.2%), quick gtexc
 FP 6 cycles (FP_IREG=0 and FP_FPIPE=1) was dropped: +958 LUT in synthesis (LUT1 + MUX2_LUT5, not
 the DSPs), even with the FRCP table kept in BSRAM (src/frcp_tab.sv, read a cycle early from READ).
 
-## Next
+## Next (state on 2026-12-21, end of session)
 
-- Data memory is the setup bottleneck (~56% busy). Options in order: 32-bit STR (half the
-  stores), skip the fill for record lines (needs per-word masks), DMA into a shared BSRAM
-  (BSRAM is 45/46 used; the SPI host's two 8-word buffers could move to LUT RAM).
-- Render is now the largest part (46 ms): shader-bound (gtex ~82 cycles a quad with 3 warps);
-  FMA (-32% shader cycles, +758 LUT) is the obvious next step if it places.
+### Today's numbers
+
+| Build | nextpnr packed LUT4 | GPU clock (placed) | Notes |
+|---|---|---|---|
+| this branch before today (k16) | 14,012 (67.6%) | 84.9 MHz | |
+| FP 7 cycles (FP_IREG=0, FP_FPIPE=2) | 14,006 | 66.8 MHz (PASS at 63) | vertex -4.2%, quick shaders -4.5..-4.8% |
+| scoreboard (SB=1) | 15,812 (76%) | not placed (stopped) | shaders -14..-18%, vertex -8.1% |
+| SB=1 minus register compares (SBX=1) | 16,136 | - | LUT experiments: none of the parts alone |
+| SB=1 minus TEX holding register (SBX=2) | 16,457 | - | is the cost; the yosys estimate and the |
+| SB=1 minus port reservation (SBX=4) | 16,073 | - | packed count move by hundreds anyway |
+
+- Place and route of the board build, run alone: placement (HeAP) 193 s plus annealing, routing 181 s.
+  With several runs at once each takes about twice as long.
+- `yowasp-nextpnr-himbaechel-gowin ... --pack-only` gives the packed LUT4 in about a minute;
+  the yosys "packed est" moves by several hundred LUT between near-identical builds.
+- Working order: synth (4-5 min) -> packed LUT4 (pack-only) -> quick core test (sim/quick, ~25 s)
+  -> whole scenes and placement at milestones.
+- Not finished: the board-system setup run with SB=1 (run_setup.py SB=1) did not finish in
+  14 minutes once (a hang or just slow; the quick setup test passes). Run it again before
+  turning SB on.
+
+### Ideas, roughly in order of payoff
+
+1. **Shader register allocation for the scoreboard.** gtex / gtexc reuse R6..R13 for all three
+   planes, so even with SB=1 the planes cannot overlap (WAW / RAW on the same registers). Give
+   each plane its own temporaries and interleave the planes; measure with
+   `SB=1 TESTS="gtexc gtex" sim/quick/run_quick.py` (and SB=0 as reference).
+2. **A cheaper scoreboard.** SB=1 costs +1,800 LUT. Options: busy bits per unit (FP in flight,
+   load / store waiting, TEX waiting) instead of per register (cheap, but serializes
+   independent FP ops); or barrier numbers in the instruction (Maxwell-style): the assembler
+   marks "signals barrier k" / "waits for barriers m", the hardware keeps a few counters per
+   warp. Needs instruction bits (see section 7: ADD-type ops have 12:0 free, FP ops few).
+3. **FP register file split** (section 7): F0..F31 32-bit, LDR / STR .32, FCVT crossing files,
+   LDC.F, CONST.F. More registers for the scoreboard to overlap, half the loads in vertex /
+   setup, separate write ports for FP and integer results.
+4. **Drop FP16** (only FP32-18 is used by today's shaders): removes the format muxes in
+   fp_exec / alu32f and the FP16 cases of FCVT. Measure the packed LUT4 first.
+5. **32-bit integer ops**: would remove FCVT round trips and pairs for addresses, but doubles
+   the integer datapath and register width; estimate with the split (3.) in mind.
+6. **Non-blocking LSU** (several data-memory requests in flight) for vertex / setup, which
+   wait on data memory most of the time; 32-bit STR halves the setup stores.
+7. **FMA** (-32% shader cycles, +758 LUT) once LUT is freed.
+8. Render: the per-band y-table reread (~9% of the MMD render).
