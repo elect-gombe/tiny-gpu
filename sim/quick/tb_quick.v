@@ -28,7 +28,7 @@ module tb;
     wire p_valid; wire [7:0] p_addr; reg p_ready = 0; reg [31:0] p_data = 0;
     wire [3:0] d_rv, d_wv; wire [71:0] d_ra, d_wa; reg [3:0] d_rr = 0, d_wr = 0; reg [63:0] d_rd = 0; wire [63:0] d_wd;
     reg [2:0] pl_we = 0; reg [4:0] pl_ra = 0; reg [63:0] pl_d = 0;
-    wire tq_valid; wire [1:0] tq_w; wire [4:0] tq_rd; wire [63:0] tq_a;
+    wire tq_valid; wire [1:0] tq_w; wire [4:0] tq_rd; wire [63:0] tq_a; wire tr_ready, pl_ok;
     reg tq_pop = 0, tr_valid = 0; reg [1:0] tr_w = 0; reg [4:0] tr_rd = 0; reg [63:0] tr_d = 0;
     wire emit_valid; wire [1:0] emit_w; wire [63:0] emit_color, emit_z;
     wire [6:0] c_raddr; reg [31:0] c_q = 0;
@@ -37,7 +37,7 @@ module tb;
         .p_valid(p_valid), .p_addr(p_addr), .p_ready(p_ready), .p_data(p_data),
         .d_rv(d_rv), .d_ra(d_ra), .d_rr(d_rr), .d_rd(d_rd), .d_wv(d_wv), .d_wa(d_wa), .d_wd(d_wd), .d_wr(d_wr),
         .pl_we(pl_we), .pl_ra(pl_ra), .pl_d(pl_d),
-        .tq_valid(tq_valid), .tq_w(tq_w), .tq_rd(tq_rd), .tq_a(tq_a), .tq_pop(tq_pop),
+        .tq_valid(tq_valid), .tq_w(tq_w), .tq_rd(tq_rd), .tq_a(tq_a), .tq_pop(tq_pop), .tr_ready(tr_ready), .pl_ok(pl_ok),
         .tr_valid(tr_valid), .tr_w(tr_w), .tr_rd(tr_rd), .tr_d(tr_d),
         .emit_valid(emit_valid), .emit_w(emit_w), .emit_color(emit_color), .emit_z(emit_z),
         .c_raddr(c_raddr), .c_q(c_q));
@@ -116,17 +116,20 @@ module tb;
         texel = (a * 16'h9E37) ^ (a >> 3) ^ 16'h5A5A;
     endfunction
     always @(posedge clk) begin
-        tq_pop <= 0; tr_valid <= 0;
+        tq_pop <= 0;
         if (!reset) begin
-            if (t_busy) begin
+            if (tr_valid) begin
+                if (tr_ready) begin        // taken this cycle
+                    tr_valid <= 0; tq_pop <= 1;
+                    for (k = 0; k < 3; k = k + 1) begin q_w[k] = q_w[k + 1]; q_rd[k] = q_rd[k + 1]; q_a[k] = q_a[k + 1]; end
+                    q_n = q_n - 1;
+                end
+            end else if (t_busy) begin
                 if (t_left > 0) t_left = t_left - 1;
                 else begin
                     t_busy = 0;
                     tr_valid <= 1; tr_w <= q_w[0]; tr_rd <= q_rd[0];
                     for (k = 0; k < 4; k = k + 1) tr_d[16 * k +: 16] <= texel(q_a[0][16 * k +: 16]);
-                    for (k = 0; k < 3; k = k + 1) begin q_w[k] = q_w[k + 1]; q_rd[k] = q_rd[k + 1]; q_a[k] = q_a[k + 1]; end
-                    q_n = q_n - 1;
-                    tq_pop <= 1;
                 end
             end else if (q_n > 0) begin
                 t_busy = 1;
@@ -146,8 +149,9 @@ module tb;
     reg [2:0] busy = 0;
     reg launching;
     always @(posedge clk) begin
-        warp_reset <= 0; pl_we <= 0;
+        warp_reset <= 0;
         if (!reset) begin
+            if (pl_we != 0 && pl_ok) pl_we <= 0;     // written this cycle
             launching = 0;
             for (w = 0; w < 3; w = w + 1) if (busy[w] && ph[w] <= 5) launching = 1;
             for (w = 0; w < 3; w = w + 1) begin
@@ -155,14 +159,14 @@ module tb;
                     // ph: 1 reset, 2..4 preload (MODE 2), then start; running until done
                     if (ph[w] == 1) begin
                         ph[w] = (MODE == 2) ? 2 : 5;
-                    end else if (ph[w] >= 2 && ph[w] <= 4) begin
+                    end else if (ph[w] >= 2 && ph[w] <= 4 && !(pl_we[w] && !pl_ok)) begin
                         pl_we[w] <= 1'b1;
                         pl_ra <= ph[w] - 1;
                         for (k = 0; k < 4; k = k + 1)
                             pl_d[16 * k +: 16] <= (ph[w] == 2) ? quads[qid[w]][15:0] :
                                                   (ph[w] == 3) ? (quads[qid[w]][31:16] + (k & 1)) : (quads[qid[w]][47:32] + (k >> 1));
                         ph[w] = ph[w] + 1;
-                    end else if (ph[w] == 5) begin
+                    end else if (ph[w] == 5 && !(pl_we[w] && !pl_ok)) begin
                         start[w] <= 1'b1; ph[w] = 6; qid_e[w] = qid[w];   // emits until now were the last quad's
                     end else if (ph[w] == 6) begin
                         ph[w] = 7;

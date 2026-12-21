@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.join(ROOT, "sim", "raster"))
 import check as C
 import asm
 
-PARAMS = ("SB", "FP_IREG", "FP_FPIPE", "FMA", "RF_BRAM_RS", "RF_BRAM_RT", "FP16")
+PARAMS = ("SB", "FP_IREG", "FP_FPIPE", "FMA", "RF_BRAM_RS", "RF_BRAM_RT", "FP16", "FPRF")
 REF = {"SB": "0", "FP_IREG": "1", "FP_FPIPE": "2", "FMA": "0"}
 BUILD = os.path.join(HERE, "build")
 
@@ -57,6 +57,14 @@ def gen_vtx(d):
     return {"MODE": 1, "NBLK": 6}
 
 
+def gen_vtx_f(d):
+    tp = gen_vtx(d)
+    sys.path.insert(0, os.path.join(ROOT, "syn", "host"))
+    import run_vtx
+    open(os.path.join(d, "prog_new.hex"), "w").write("".join(f"{w:08x}\n" for w in asm.assemble(run_vtx.kernel_f())))
+    return tp
+
+
 def gen_setup(d):
     sh([sys.executable, os.path.join(ROOT, "syn", "host", "run_setup.py")],
        env=dict(os.environ, SCENE="many", NTRI="48", SIZE="6", THREADS="24", NOSIM="1", OUT=d))
@@ -64,10 +72,13 @@ def gen_setup(d):
     return {"MODE": 1, "NBLK": 6, "B2": 0x40000, "B3": 0xE0000}
 
 
-def gen_shader(d, name):
+def gen_shader(d, name, ref=None):
+    """ref: the reference build runs this shader instead (a new-ISA shader against the old one)"""
     import run_raster as RR
     RR.gen_shaders()
-    open(os.path.join(d, "prog.hex"), "w").write("".join(f"{w:08x}\n" for w in asm.assemble(RR.SHADERS[name])))
+    open(os.path.join(d, "prog.hex"), "w").write("".join(f"{w:08x}\n" for w in asm.assemble(RR.SHADERS[ref or name])))
+    if ref:
+        open(os.path.join(d, "prog_new.hex"), "w").write("".join(f"{w:08x}\n" for w in asm.assemble(RR.SHADERS[name])))
     rnd = random.Random(5)
     f18 = lambda v: C.encode(Fraction(v).limit_denominator(1 << 20), 1, 1, 0)
     cmem = [0] * 128
@@ -85,8 +96,9 @@ def gen_shader(d, name):
     return {"MODE": 2, "NQ": len(q)}
 
 
-TESTS = {"vtx": gen_vtx, "setup": gen_setup, "gtexc": lambda d: gen_shader(d, "gtexc"), "gtex": lambda d: gen_shader(d, "gtex"),
-         "gtexcs": lambda d: gen_shader(d, "gtexcs"), "gtexs": lambda d: gen_shader(d, "gtexs")}
+TESTS = {"vtx": gen_vtx, "vtxf": gen_vtx_f, "setup": gen_setup, "gtexc": lambda d: gen_shader(d, "gtexc"), "gtex": lambda d: gen_shader(d, "gtex"),
+         "gtexcs": lambda d: gen_shader(d, "gtexcs"), "gtexs": lambda d: gen_shader(d, "gtexs"),
+         "gtexf": lambda d: gen_shader(d, "gtexf", "gtex"), "gtexcf": lambda d: gen_shader(d, "gtexcf", "gtexc")}
 
 
 def main():
@@ -108,8 +120,12 @@ def main():
             if ann:     # barrier fields for SB=2 (harmless for the other builds)
                 import sbann
                 ph = os.path.join(d, "prog.hex")
-                ws = [int(x, 16) for x in open(ph).read().split()]
-                open(ph, "w").write("".join(f"{w:08x}\n" for w in sbann.annotate(ws)))
+                for x in ("prog.hex", "prog_new.hex"):
+                    ph = os.path.join(d, x)
+                    if os.path.exists(ph):
+                        ws = [int(v, 16) for v in open(ph).read().split()]
+                        frm = x == "prog_new.hex" and cfg.get("FPRF") == "1"
+                        open(ph, "w").write("".join(f"{w:08x}\n" for w in sbann.annotate(ws, frm)))
         nd, rd = fn.result(), fr.result()
 
     def one(t, side):
@@ -120,6 +136,8 @@ def main():
         for x in ("prog.hex", "din.hex", "din1.hex", "cmem.hex", "quads.hex"):
             if os.path.exists(os.path.join(d, x)):
                 open(os.path.join(wd, x), "w").write(open(os.path.join(d, x)).read())
+        if side == "new" and os.path.exists(os.path.join(d, "prog_new.hex")):
+            open(os.path.join(wd, "prog.hex"), "w").write(open(os.path.join(d, "prog_new.hex")).read())
         P = dict(tp, JIT=jit)
         simb = os.path.join(wd, "sim")
         sh(["iverilog", "-g2012"] + [a for k, v in P.items() for a in ("-P", f"tb.{k}={v}")] +

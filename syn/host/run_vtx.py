@@ -96,6 +96,41 @@ def kernel():
     return "\n".join(L) + "\n"
 
 
+def kernel_f():
+    """the vertex kernel for FPRF (F0..F31, LDR.F): the same FP ops in the same order (bit-exact).
+    Positions F0..F2, accumulators F3..F6, offsets F7..F9 (loaded once), the 16 matrix words
+    F10..F25, products F26..F31 in turn."""
+    L = ["CONST R25, #1", "CONST R24, #0",
+         "LDR R1, R24", "LDR R2, R24, #1", "LDR R4, R24, #2", "LDR R0, R24, #3", "LDR R3, R24, #4",
+         "LDR.F F7, R24, #5", "LDR.F F8, R24, #7", "LDR.F F9, R24, #9",
+         "MUL R5, %blockIdx, %blockDim", "ADD R5, R5, %threadIdx",
+         "CONST R26, #7", "MUL R27, R5, R26", "ADD R0, R0, R27",
+         "CONST R26, #3", "MUL R27, R5, R26", "ADD R3, R3, R27",
+         "LOOP:",
+         "LDR.F F0, R0", "LDR.F F1, R0, #2", "LDR.F F2, R0, #4", "LDR R5, R0, #6"]
+    for i in range(16):
+        L += [f"LDR.F F{10 + i}, R5, #{2 * i}"]
+    acc = {0: 3, 1: 4, 2: 5, 3: 6}
+    tmp = 26
+    for c in range(4):
+        for r in range(4):
+            t = 10 + 4 * c + r
+            if c == 0:
+                L += [f"FMUL.32 F{acc[r]}, F{t}, F{c}"]
+            elif c < 3:
+                L += [f"FMUL.32 F{tmp}, F{t}, F{c}", f"FADD.32 F{acc[r]}, F{acc[r]}, F{tmp}"]
+                tmp = 26 + (tmp - 25) % 6
+            else:
+                L += [f"FADD.32 F{acc[r]}, F{acc[r]}, F{t}"]
+    L += ["FRCP.32 F6, F6"]
+    for k in range(3):
+        a = acc[k]
+        L += [f"FMUL.32 F{a}, F{a}, F6", f"FADD.32 F{a}, F{a}, F{7 + k}", f"FCVT.32 R{26 + k}, F{a}, 1",
+              f"STR R3, R{26 + k}, #{k}"]
+    L += ["ADD R0, R0, R2", "ADD R3, R3, R4", "SUB R1, R1, R25", "CMP R1, R24", "BRn LOOP", "RET"]
+    return "\n".join(L) + "\n"
+
+
 def model_vertex(px, py, pz, m):
     """bit-exact model of one kernel iteration; m = 16 FP32-18 words (column-major)"""
     P = [px, py, pz]

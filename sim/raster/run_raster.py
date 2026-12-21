@@ -400,7 +400,29 @@ def _gtexcs_src(cached=True):
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
+def _gtexf_src(cached=False):
+    """gtex for FPRF (FP registers F0..F31): every constant in its own F register (LDC.F), the
+    three planes interleaved; cached: the nine constants stay while R0 == R1. Same FP ops per
+    plane in the same order as gtex (bit-exact)."""
+    L = ["CONST R28, 0x8000"] + (["CONST R0, 0xFFFF"] if cached else [])
+    L += ["main:", "FCVT.32 F0, R2, 0", "FCVT.32 F1, R3, 0"]
+    lds = [f"LDC.F F{r}, R1, #{wd}" for r, wd in ((2, 1), (3, 2), (4, 4), (5, 5), (6, 7), (7, 8), (8, 0), (9, 3), (10, 6))]
+    if cached:
+        L += ["CMP R1, R0", "BRZ have", "OR R0, R1, R1"] + lds + ["have:"]
+    else:
+        L += lds
+    L += ["FMUL.32 F11, F2, F0", "FMUL.32 F12, F4, F0", "FMUL.32 F13, F3, F1", "FMUL.32 F14, F5, F1",
+          "FMUL.32 F15, F6, F0", "FMUL.32 F16, F7, F1",
+          "FADD.32 F11, F11, F13", "FADD.32 F12, F12, F14", "FADD.32 F15, F15, F16",
+          "FADD.32 F11, F11, F8", "FADD.32 F12, F12, F9", "FADD.32 F15, F15, F10",
+          "FCVT.32 R12, F12, 1", "FCVT.32 R13, F15, 1", "FCVT.32 R14, F11, 1", "ADD R14, R14, R28",
+          "TEX R12, R12, R13", "EMITR R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
 def gen_shaders():
+    SHADERS["gtexf"] = _gtexf_src(False)
+    SHADERS["gtexcf"] = _gtexf_src(True)
     SHADERS["gtexcs"] = _gtexcs_src(True)
     SHADERS["gtexs"] = _gtexcs_src(False)
     SHADERS["gtexc"] = _gtexc_src()
@@ -436,7 +458,7 @@ def gen_attrs(gp, px, py):
 
 
 def shade_model(name, texel, z):
-    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs"):
+    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexcf"):
         return texel
     if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
@@ -691,7 +713,7 @@ def main():
          f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
          f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} -G ATTR={0 if GEN else 1} -G FMA={env.get('FMAHW', FMA)} "
          f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')}")
-    for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT", "FP_IREG", "FP_FPIPE", "SB", "FP16"):   # passed only when set, so the gpu.sv defaults stay otherwise
+    for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT", "FP_IREG", "FP_FPIPE", "SB", "FP16", "FPRF"):   # passed only when set, so the gpu.sv defaults stay otherwise
         if p in env:
             G += f" -G {p}={env[p]}"
     subprocess.run(["yowasp-yosys", "-q", "-p",

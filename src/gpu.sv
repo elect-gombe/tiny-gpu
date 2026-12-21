@@ -46,6 +46,7 @@ module gpu #(
     parameter SB = 0,                        // core_pipe_wide scoreboard
     parameter SBX = 0,
     parameter FP16 = 1,
+    parameter FPRF = 0,
     parameter FMA = 0,                       // with FP_LANES, RASTER, ATTR = 0: FMA with a triangle constant
     parameter SUBMIT = 1,                    // BAND: 0 no host triangle submit (records from a GPU program)
     parameter ATTR = 1                       // with RASTER: 1 the scanner interpolates z / u / v; 0 the shader
@@ -302,7 +303,7 @@ module gpu #(
             wire r_pl_wide;
             wire [TAB-1:0] r_tex_addr_a, r_tex_addr_b;
             wire [DATA_MEM_DATA_BITS-1:0] r_tex_data_a, r_tex_data_b;
-            wire r_tq_valid, r_tq_pop, r_tr_valid;
+            wire r_tq_valid, r_tq_pop, r_tr_valid, r_tr_ready, r_pl_ok;
             wire [WBI-1:0] r_tq_w, r_tr_w;
             wire [4:0] r_tq_rd, r_tr_rd;
             wire [15:0] r_tq_a [THREADS_PER_BLOCK-1:0];
@@ -316,18 +317,18 @@ module gpu #(
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
-                         .PAIR((FP_LANES > 0) && FP32), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
+                         .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? 28 : 26), .ATTR(ATTR), .SUBMIT(SUBMIT)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
                     .warp_reset(r_reset), .warp_start(r_start), .warp_pc(r_pc), .warp_done(warp_done),
                     .preload_we(r_pl_we), .preload_ra(r_pl_ra), .preload_d(r_pl_d),
-                    .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi),
+                    .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi), .preload_ok(r_pl_ok),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
                     .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_pop(r_tq_pop),
-                    .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d),
+                    .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d), .tr_ready(r_tr_ready),
                     .m_req(gfx_req), .m_we(gfx_we), .m_addr(gfx_addr), .m_nb(gfx_nb), .m_ack(gfx_ack),
                     .m_wr_next(gfx_wr_next), .m_wdata(gfx_wdata), .m_rd_valid(gfx_rd_valid),
                     .m_rdata(gfx_rdata), .m_done(gfx_done), .reg_ready(reg_ready),
@@ -428,7 +429,7 @@ module gpu #(
                     .FP32(FP32),
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
-                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .FP16(FP16), .SHLSU(SHL),
+                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .FP16(FP16), .FPRF(FPRF), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
                     .TEX_AB(TAB), .TEXC(TEXC && RA), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
@@ -471,7 +472,8 @@ module gpu #(
                     .tex_rdata_a(r_tex_data_a),
                     .tex_rdata_b(r_tex_data_b),
                     .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_pop(r_tq_pop),
-                    .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d),
+                    .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d), .tr_ready(r_tr_ready),
+                    .preload_ok(r_pl_ok),
                     .emit_pre(r_emit_pre),
                     .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid),
@@ -483,6 +485,7 @@ module gpu #(
                     .c_q(r_c_q)
                 );
             end else if (PIPELINE) begin : pipe
+                assign r_tr_ready = 1'b1; assign r_pl_ok = 1'b1;
                 core_pipe #(
                     .ICACHE(ICACHE),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
@@ -515,6 +518,7 @@ module gpu #(
                     .data_mem_write_ready(core_lsu_write_ready)
                 );
             end else begin : multi
+                assign r_tr_ready = 1'b1; assign r_pl_ok = 1'b1;
                 core #(
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
                     .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),

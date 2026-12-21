@@ -23,7 +23,7 @@ def reg(t):
     t = t.strip().lower()
     if t in SPECIAL:
         return SPECIAL[t]
-    m = re.fullmatch(r"r(\d+)", t)
+    m = re.fullmatch(r"[rf](\d+)", t)          # F0..F31: the FP file (FPRF), same field
     if not m or int(m.group(1)) > 31:
         raise ValueError(f"bad register {t}")
     return int(m.group(1))
@@ -43,9 +43,11 @@ def assemble(src, want_labels=False):
         mnem, _, rest = line.partition(" ")
         args = [a.strip() for a in rest.split(",")] if rest.strip() else []
         m = mnem.upper()
-        f32 = 0
+        f32 = ff = 0
         if m.endswith(".32"):
             m, f32 = m[:-3], 1
+        if m.endswith(".F"):        # FPRF: LDR.F / STR.F (two words, F data register), LDC.F, CONST.F
+            m, ff = m[:-2], 1
         if m in FPOPS:
             op = FPOPS[m] << 28
             if m == "FCMP":
@@ -83,13 +85,15 @@ def assemble(src, want_labels=False):
                 word = (OPS[m] << 28) | (reg(args[0]) << 23) | (reg(args[1]) << 18)
             else:
                 word = (OPS[m] << 28) | (reg(args[0]) << 18) | (reg(args[1]) << 13)
-            word |= (r_ << 11) | (k << 5)
+            word |= (r_ << 11) | (k << 5) | (ff << 4)
         elif m == "CONST":
-            word = (OPS[m] << 28) | (reg(args[0]) << 23) | (int(args[1].lstrip("#"), 0) & 0xFFFF)
+            word = (OPS[m] << 28) | (reg(args[0]) << 23) | (int(args[1].lstrip("#"), 0) & 0xFFFF) | (ff << 22)
         elif m in GROUP0:
             if m == "LDC":     # LDC rd, rs, #k: 16-bit constant word k after rs's 32-bit word address
                 k = int(args[2].lstrip("#"), 0)
-                word = (reg(args[0]) << 23) | (reg(args[1]) << 18) | ((k & 31) << 13) | (GROUP0[m] << 8)
+                if ff:         # LDC.F fd, rs, #k: the 32-bit constant word k
+                    k = 2 * k
+                word = (reg(args[0]) << 23) | (reg(args[1]) << 18) | ((k & 31) << 13) | (GROUP0[m] << 8) | (ff << 12)
             elif m in ("EMIT", "EMITR"):
                 word = (reg(args[0]) << 18) | (reg(args[1]) << 13) | (GROUP0[m] << 8) | ((m == "EMITR") << 12)
             else:

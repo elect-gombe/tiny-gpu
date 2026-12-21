@@ -5,7 +5,7 @@
 // shared LSUs, 18-bit data addresses), with packed ports for sim/quick/tb_quick.v
 module quick_top #(
     parameter SB = 0, parameter FP_IREG = 1, parameter FP_FPIPE = 2, parameter FMA = 0,
-    parameter RF_BRAM_RS = 1, parameter RF_BRAM_RT = 1, parameter FP16 = 1
+    parameter RF_BRAM_RS = 1, parameter RF_BRAM_RT = 1, parameter FP16 = 1, parameter FPRF = 0
 ) (
     input wire clk, input wire reset,
     input wire [2:0] warp_reset, input wire [2:0] start, output wire [2:0] done,
@@ -15,7 +15,7 @@ module quick_top #(
     output wire [3:0] d_wv, output wire [71:0] d_wa, output wire [63:0] d_wd, input wire [3:0] d_wr,
     input wire [2:0] pl_we, input wire [4:0] pl_ra, input wire [63:0] pl_d,
     output wire tq_valid, output wire [1:0] tq_w, output wire [4:0] tq_rd, output wire [63:0] tq_a,
-    input wire tq_pop, input wire tr_valid, input wire [1:0] tr_w, input wire [4:0] tr_rd, input wire [63:0] tr_d,
+    input wire tq_pop, output wire tr_ready, output wire pl_ok, input wire tr_valid, input wire [1:0] tr_w, input wire [4:0] tr_rd, input wire [63:0] tr_d,
     output wire emit_valid, output wire [1:0] emit_w, output wire [63:0] emit_color, output wire [63:0] emit_z,
     output wire [6:0] c_raddr, input wire [31:0] c_q
 );
@@ -55,7 +55,7 @@ module quick_top #(
         .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_ADDR_BITS(8), .PROGRAM_MEM_DATA_BITS(32),
         .THREADS_PER_BLOCK(T), .WARPS(W), .ICACHE(1), .ICACHE_LINES(256), .HAS_DIV(0), .FP_LANES(2), .FP32(1),
         .RASTER(1), .LOGIC(1), .RCP(1), .SHLSU(1), .MSHIFT(1), .TEX_AB(12), .TEXC(1), .CSCALE(0), .FMA(FMA),
-        .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .SB(SB), .FP16(FP16)
+        .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .SB(SB), .FP16(FP16), .FPRF(FPRF)
     ) core (
         .clk(clk), .reset(reset), .warp_reset(warp_reset), .reset_pc(rpc), .start(start), .done(done),
         .block_id(bid), .thread_count(tcnt),
@@ -67,6 +67,6 @@ module quick_top #(
         .tq_valid(tq_valid), .tq_w(tq_w), .tq_rd(tq_rd), .tq_a(tqa), .tq_pop(tq_pop),
         .tr_valid(tr_valid), .tr_w(tr_w), .tr_rd(tr_rd), .tr_d(trd),
         .emit_pre(unused_pre), .emit_pre_w(unused_prew), .emit_valid(emit_valid), .emit_w(emit_w),
-        .emit_color(ec), .emit_z(ez), .emit_ok(1'b1), .c_raddr(c_raddr), .c_q(c_q)
+        .emit_color(ec), .emit_z(ez), .emit_ok(1'b1), .c_raddr(c_raddr), .c_q(c_q), .tr_ready(tr_ready), .preload_ok(pl_ok)
     );
 endmodule

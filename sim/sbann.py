@@ -27,57 +27,63 @@ def _field_pos(w):
     return 0
 
 
-def _pair(r):
-    return {r & ~1, r | 1}
-
-
-def _info(w):
-    """-> (kind, reads, writes): kind 'fp', 'mem', 'tex', 'int' or None; regs as sets ('nzp' too)"""
+def _info(w, fr=False):
+    """-> (kind, reads, writes): kind 'fp', 'mem', 'st', 'tex', 'int' or None; registers as
+    ('i', n) / ('f', n) (fr: FPRF, FP registers in a file of their own) and 'nzp'"""
     op = w >> 28
     rd, rs, rt = (w >> 23) & 31, (w >> 18) & 31, (w >> 13) & 31
     f32 = (w >> 12) & 1
+    I = lambda n: ("i", n)
+    F = lambda n: ("f", n)
+    P = lambda n: {I(n & ~1), I(n | 1)}          # FP32-18 register pair (fr = False)
     reads, writes, kind = set(), set(), None
     if 0xA <= op <= 0xE:
         kind = "fp"
         if op == 0xE:
             k = (w >> 10) & 3
-            reads |= _pair(rs) if (f32 and k != 0) else {rs}
-            wide = (not f32) if k == 2 else (f32 if k in (0, 3) else False)
-            writes |= _pair(rd) if wide else {rd}
+            if fr:
+                reads.add(I(rs) if k == 0 else F(rs))
+                writes.add(I(rd) if k == 1 else F(rd))
+            else:
+                reads |= P(rs) if (f32 and k != 0) else {I(rs)}
+                wide = (not f32) if k == 2 else (f32 if k in (0, 3) else False)
+                writes |= P(rd) if wide else {I(rd)}
         else:
-            reads |= (_pair(rs) | _pair(rt)) if f32 else {rs, rt}
+            if fr:
+                reads |= {F(rs), F(rt)}
+            else:
+                reads |= (P(rs) | P(rt)) if f32 else {I(rs), I(rt)}
             if op == 0xD:
                 writes.add("nzp")
             else:
-                writes |= _pair(rd) if f32 else {rd}
+                writes |= {F(rd)} if fr else (P(rd) if f32 else {I(rd)})
     elif op == 0x7:
-        kind, reads, writes = "mem", {rs}, {rd}
+        kind, reads, writes = "mem", {I(rs)}, {F(rd) if (fr and (w >> 4) & 1) else I(rd)}
     elif op == 0x8:
-        kind, reads = "st", {rs, rt}
+        kind, reads = "st", {I(rs), F(rt) if (fr and (w >> 4) & 1) else I(rt)}
     elif op == 0x0:
         sub = (w >> 8) & 15
         if sub == 1:
-            kind, reads, writes = "tex", {rs, rt}, {rd}
+            kind, reads, writes = "tex", {I(rs), I(rt)}, {I(rd)}
         elif sub == 2:
-            reads = {rs, rt}
+            reads = {I(rs), I(rt)}
         elif 3 <= sub <= 8:
-            kind, reads, writes = "int", {rs, rt}, {rd}
+            kind, reads, writes = "int", {I(rs), I(rt)}, {I(rd)}
         elif sub == 9:
-            kind, reads, writes = "int", {rs}, {rd}
+            kind, reads, writes = "int", {I(rs)}, {F(rd) if (fr and f32) else I(rd)}
     elif op in (0x3, 0x4, 0x5, 0x6):
-        kind, reads, writes = "int", {rs, rt}, {rd}
+        kind, reads, writes = "int", {I(rs), I(rt)}, {I(rd)}
     elif op == 0x2:
-        kind, reads, writes = "int", {rs, rt}, {"nzp"}
+        kind, reads, writes = "int", {I(rs), I(rt)}, {"nzp"}
     elif op == 0x9:
-        kind, writes = "int", {rd}
+        kind, writes = "int", {F(rd) if (fr and (w >> 22) & 1) else I(rd)}
     elif op == 0x1:
         reads = {"nzp"}
-    reads = {r for r in reads if r == "nzp" or r < 29}
-    writes = {r for r in writes if r == "nzp" or r < 29}
-    return kind, reads, writes
+    ok = lambda r: r == "nzp" or r[0] == "f" or r[1] < 29
+    return kind, {r for r in reads if ok(r)}, {r for r in writes if ok(r)}
 
 
-def annotate(words):
+def annotate(words, fr=False):
     targets = {w & 0xFF for w in words if (w >> 28) == 0x1}
     out = []
     fp = []                 # register sets written by the FP instructions in flight, oldest first
@@ -88,9 +94,9 @@ def annotate(words):
         if pc in targets:   # unknown: wait for everything (field 0)
             out.append(w)
             fp, mem, tex = [], set(), set()
-            kind, reads, writes = _info(w)
+            kind, reads, writes = _info(w, fr)
         else:
-            kind, reads, writes = _info(w)
+            kind, reads, writes = _info(w, fr)
             need = set(reads)
             if kind != "fp":
                 need_fp = need | writes          # a write that would land before an older FP write

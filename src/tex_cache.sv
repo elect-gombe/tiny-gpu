@@ -42,6 +42,7 @@ module tex_cache #(
     output wire q_pop,
 
     output reg r_valid,
+    input wire r_ready,                // the core takes the answer (WAYS = 1; else tie to 1)
     output reg [WB-1:0] r_w,
     output reg [4:0] r_rd,
     output wire [D-1:0] r_d [T-1:0],
@@ -212,7 +213,10 @@ module tex_cache #(
             if (s_valid[k] && !s_busy[k]) begin pick_any = 1'b1; start_s = k[QB-1:0]; end
     end
     // a request arriving now can start at once (its slot is written in the same cycle)
-    wire can_start = !a_valid && !filling && !clearing;
+    // an answer the core cannot take yet stays in B (no new look-up meanwhile, and lanes 2, 3
+    // are read again from the same addresses so the data outputs hold)
+    wire stall = !LATE && b_valid && !r_ready;
+    wire can_start = !a_valid && !filling && !clearing && !stall;
     wire start = can_start && (pick_any || q_valid);
     wire start_new = can_start && !pick_any && q_valid;
     wire [15:0] w_q [T-1:0];
@@ -236,8 +240,8 @@ module tex_cache #(
             da_a = b_valid_l ? dad(w_a[b_s][2], hway_r[2]) : dad(w_a[a_s][0], hway[0]);
             da_b = b_valid_l ? dad(w_a[b_s][3], hway_r[3]) : dad(w_a[a_s][1], hway[1]);
         end else begin
-            da_a = a_valid ? dad(w_a[a_s][2], 1'b0) : dad(st_a[0], 1'b0);
-            da_b = a_valid ? dad(w_a[a_s][3], 1'b0) : dad(st_a[1], 1'b0);
+            da_a = a_valid ? dad(w_a[a_s][2], 1'b0) : stall ? dad(w_a[b_s][2], 1'b0) : dad(st_a[0], 1'b0);
+            da_b = a_valid ? dad(w_a[a_s][3], 1'b0) : stall ? dad(w_a[b_s][3], 1'b0) : dad(st_a[1], 1'b0);
         end
         dw_a = m_rdata[15:0];
         dw_b = m_rdata[31:16];
@@ -266,7 +270,7 @@ module tex_cache #(
         r_w = s_w[ans_s];
         r_rd = s_rd[ans_s];
     end
-    assign q_pop = ans;
+    assign q_pop = ans && r_ready;
 
     // SDRAM address of the tile being filled
     assign m_addr = tbase + ({9'd0, f_tile} << LWB);
@@ -297,10 +301,12 @@ module tex_cache #(
                 n_look <= n_look + 1;
 `endif
             end
-            b_s <= a_s;
+            if (!stall) begin
+                b_s <= a_s;
+                b_valid <= a_valid && !a_miss;
+                b_take <= a_keep[3:2];
+            end
             hway_r <= hway;
-            b_valid <= a_valid && !a_miss;
-            b_take <= a_keep[3:2];
             if (!LATE) begin
                 // lanes 0, 1 came out in A, lanes 2, 3 come out in B (the answer)
                 if (a_valid)
@@ -338,7 +344,7 @@ module tex_cache #(
                 n_fill <= n_fill + 1;
 `endif
             end
-            if (ans) s_valid[ans_s] <= 1'b0;
+            if (ans && r_ready) s_valid[ans_s] <= 1'b0;
             if (m_ack) m_req <= 1'b0;
             if (filling && m_rd_valid) f_k <= f_k + 1'b1;
             if (filling && m_done) filling <= 1'b0;

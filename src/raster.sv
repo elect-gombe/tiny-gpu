@@ -71,6 +71,7 @@ module raster #(
     output reg [D-1:0] preload_d [T-1:0],
     output reg preload_wide,                   // also write preload_d_hi to register preload_ra + 1
     output reg [D-1:0] preload_d_hi [T-1:0],
+    input wire preload_ok,                     // the core writes the preload this cycle (else hold it)
 
     // texture port of the core
     input wire [TEX_AB-1:0] tex_raddr_a,
@@ -88,6 +89,7 @@ module raster #(
     output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tr_w,
     output wire [4:0] tr_rd,
     output wire [D-1:0] tr_d [T-1:0],
+    input wire tr_ready,                       // the core takes tr_* this cycle
 
     // SDRAM client port (TEXC = 1): see sdram_ctrl.sv
     output wire m_req,
@@ -265,7 +267,7 @@ module raster #(
         tex_cache #(.WB(WB), .T(T), .D(D), .TS(TCTS), .WAYS(TCWAYS)) cache (
             .clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval),
             .busy(c_busy), .q_valid(tq_valid), .q_w(tq_w), .q_rd(tq_rd), .q_a(tq_a), .q_pop(tq_pop),
-            .r_valid(tr_valid), .r_w(tr_w), .r_rd(tr_rd), .r_d(tr_d),
+            .r_valid(tr_valid), .r_ready(tr_ready), .r_w(tr_w), .r_rd(tr_rd), .r_d(tr_d),
             .m_req(c_req), .m_addr(c_addr), .m_nb(c_nb), .m_ack(a_ack[0]), .m_rd_valid(a_rd_valid[0]), .m_rdata(m_rdata),
             .m_done(a_done[0]), .n_look(n_look), .n_fill(n_fill));
         reg [31:0] u_wd;
@@ -461,7 +463,7 @@ module raster #(
     reg [T-1:0] wt_mask [WARPS-1:0];
     wire [2:0] pl_last = !ATTR ? (PAIR ? 3'd1 : 3'd2) :
                          PAIR ? ((npre <= 3'd1) ? 3'd0 : (npre <= 3'd3) ? 3'd1 : 3'd2) : npre - 3'd1;
-    wire pl_end = pl_busy && (pl_k == pl_last);
+    wire pl_end = pl_busy && (pl_k == pl_last) && preload_ok;
 
     reg free_any;
     reg [WB-1:0] free_w;
@@ -528,7 +530,7 @@ module raster #(
             pl_busy <= 1'b0;
             pl_k <= 3'd0;
         end else begin
-            if (pl_busy) pl_k <= pl_k + 3'd1;
+            if (pl_busy && preload_ok) pl_k <= pl_k + 3'd1;
             if (pl_end) begin
                 pl_busy <= 1'b0;
                 running[pl_w] <= 1'b1;
