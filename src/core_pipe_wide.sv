@@ -225,7 +225,7 @@ module core_pipe_wide #(
     // FPRF = 1: which file each operand / result uses
     localparam FR = (FPRF != 0) && (FP_LANES > 0) && (D == 16) && (FP32 != 0) && (FP16 == 0);
     function automatic d_f(input [IW-1:0] ins);       // the result goes to F
-        d_f = FR && ((w_fp(ins) && !(ins[31:28] == OP_FCVT && ins[11:10] == 2'd1)) ||
+        d_f = FR && ((w_fp(ins) && !(ins[31:28] == OP_FCVT && (ins[11:10] == 2'd1 || ins[11:10] == 2'd2))) ||
                      (is_ldc_f(ins) && ins[12]) || (ins[31:28] == OP_CONST && ins[22]) || (ins[31:28] == OP_LDR && ins[4]));
     endfunction
     function automatic s_f(input [IW-1:0] ins);       // rs is an F register

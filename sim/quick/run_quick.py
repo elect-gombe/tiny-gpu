@@ -96,7 +96,15 @@ def gen_shader(d, name, ref=None):
     return {"MODE": 2, "NQ": len(q)}
 
 
-TESTS = {"vtx": gen_vtx, "vtxf": gen_vtx_f, "setup": gen_setup, "gtexc": lambda d: gen_shader(d, "gtexc"), "gtex": lambda d: gen_shader(d, "gtex"),
+def gen_setup_f(d):
+    tp = gen_setup(d)
+    sys.path.insert(0, os.path.join(ROOT, "syn", "host"))
+    import run_setup
+    open(os.path.join(d, "prog_new.hex"), "w").write("".join(f"{w:08x}\n" for w in asm.assemble(run_setup.kernel_f())))
+    return tp
+
+
+TESTS = {"vtx": gen_vtx, "vtxf": gen_vtx_f, "setupf": gen_setup_f, "setup": gen_setup, "gtexc": lambda d: gen_shader(d, "gtexc"), "gtex": lambda d: gen_shader(d, "gtex"),
          "gtexcs": lambda d: gen_shader(d, "gtexcs"), "gtexs": lambda d: gen_shader(d, "gtexs"),
          "gtexf": lambda d: gen_shader(d, "gtexf", "gtex"), "gtexcf": lambda d: gen_shader(d, "gtexcf", "gtexc")}
 

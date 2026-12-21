@@ -87,7 +87,9 @@ module alu32f #(
     // ------------------------------------------------------------------
     wire is_fadd = (op == OP_FADD) || (op == OP_FSUB);
     wire is_fmul = HASMUL && (op == OP_FMUL);
-    wire is_cvtf = (op == OP_FCVT) && (sub != 2'd1);       // result is a float
+    wire is_cvtf = (op == OP_FCVT) && (sub != 2'd1) && !(ONLY32 && sub == 2'd2);   // result is a float
+    // ONLY32: FCVT kind 2 has no format to convert to; it copies the high half (bits 31:16) to an
+    // integer register instead (sign, exponent and top fraction bits, exact)
 
     // ---- adder (also carries the conversions)
     wire bsub = (op == OP_FSUB);
@@ -138,7 +140,7 @@ module alu32f #(
     endgenerate
     wire is_fmul_b = HASMUL && (op_b == OP_FMUL);
     wire is_fadd_b = (op_b == OP_FADD) || (op_b == OP_FSUB);
-    wire is_cvtf_b = (op_b == OP_FCVT) && (sub_b != 2'd1);
+    wire is_cvtf_b = (op_b == OP_FCVT) && (sub_b != 2'd1) && !(ONLY32 && sub_b == 2'd2);
     // Alignment: sig >> dc with sticky, as a multiply by 2^(SW-1-dc) (a DSP, not a barrel
     // shifter): q_al = sig << (SW-1-dc) keeps the bits above SW-1 and the ones shifted out
     // below. A shift past SW-1 (dc = SW .. AW) multiplies by 1 and shifts the top 3 bits of
@@ -216,13 +218,13 @@ module alu32f #(
     // ---- integer results
     reg [15:0] ires;
     always @(*) begin
-        if (!INTOPS) ires = f2i;
+        if (!INTOPS) ires = (ONLY32 && op_b == OP_FCVT && sub_b == 2'd2) ? rs_b[31:16] : f2i;
         else case (op_b)
             OP_ADD:  ires = rs_b[15:0] + rt_b[15:0];
             OP_SUB:  ires = rs_b[15:0] - rt_b[15:0];
             OP_MUL:  ires = prod[15:0];
             OP_DIV:  ires = INTDIV ? rs_b[15:0] / rt_b[15:0] : 16'd0;
-            OP_FCVT: ires = f2i;
+            OP_FCVT: ires = (ONLY32 && sub_b == 2'd2) ? rs_b[31:16] : f2i;
             default: ires = 16'd0;
         endcase
     end

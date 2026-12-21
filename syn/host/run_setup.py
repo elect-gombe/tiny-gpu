@@ -243,6 +243,50 @@ def kernel():
     return L
 
 
+def kernel_f():
+    """kernel() for FPRF (F0..F31): the same instructions with the FP values in F registers;
+    the area's sign / zero test reads its high half (FCVT kind 2), FP constants are CONST.F (their
+    low halves are 0), the planes go out with STR.F. Bit-exact with kernel()."""
+    import re
+    src = kernel()
+    out = []
+    lines = src.splitlines()
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        t = ln.strip()
+        m = re.match(r"(\w+(?:\.32)?)\s+(.*)", t)
+        if not m:
+            out.append(ln); i += 1; continue
+        op, args = m.group(1).upper(), [a.strip() for a in m.group(2).split(",")]
+        ind = ln[:len(ln) - len(ln.lstrip())]
+        toF = lambda r: "F" + r[1:] if r.upper().startswith("R") else r
+        if op in ("FADD.32", "FSUB.32", "FMUL.32", "FRCP.32"):
+            out.append(ind + op + " " + ", ".join(toF(a) for a in args))
+            if op == "FSUB.32" and args[0] == "R18" and args[1] == "R18" and args[2] == "R20":
+                out.append(ind + "FCVT.32 R19, F18, 2")         # the area's high half
+        elif op == "FCVT.32":
+            k = int(args[2], 0)
+            a0, a1 = (toF(args[0]), args[1]) if k == 0 else (args[0], toF(args[1]))
+            out.append(ind + f"FCVT.32 {a0}, {a1}, {k}")
+        elif t == "OR R24, R18, R19":
+            out.append(ind + "OR R24, R19, R19")              # zero iff the high half is (no subnormals)
+        elif op == "CONST" and i + 1 < len(lines) and re.match(r"\s*CONST R%d," % (int(args[0][1:]) + 1), lines[i + 1]) \
+                and int(args[0][1:]) in (20, 6) and "#" in args[1]:
+            lo_ = int(args[1].lstrip("#"), 0); hi_ = lines[i + 1].split("#")[1].strip()
+            assert lo_ == 0, "FP constant with a low half"
+            out.append(ind + f"CONST.F F{args[0][1:]}, #{hi_}")
+            i += 1
+        elif op == "STR" and len(args) == 4 and args[0] == "R26" and args[3] == "@2" and args[1] in ("R4", "R22", "R24"):
+            out.append(ind + f"STR.F {args[0]}, {toF(args[1])}, {args[2]}, @2")
+        elif op == "STR" and len(args) == 4 and args[0] == "R26" and args[3] == "@2" and args[1] in ("R5", "R23", "R25"):
+            pass                                               # high halves: in the STR.F above
+        else:
+            out.append(ln)
+        i += 1
+    return "\n".join(out) + "\n"
+
+
 def model_tri(xs, ys, ds, us, vs):
     """bit-exact model of one kernel iteration: (record words {k: 32-bit}, y word, draw dict or None)"""
     x0, x1, x2 = xs; y0, y1, y2 = ys

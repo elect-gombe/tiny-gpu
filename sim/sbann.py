@@ -43,7 +43,7 @@ def _info(w, fr=False):
             k = (w >> 10) & 3
             if fr:
                 reads.add(I(rs) if k == 0 else F(rs))
-                writes.add(I(rd) if k == 1 else F(rd))
+                writes.add(I(rd) if k in (1, 2) else F(rd))     # kind 2: the high half, to an integer register
             else:
                 reads |= P(rs) if (f32 and k != 0) else {I(rs)}
                 wide = (not f32) if k == 2 else (f32 if k in (0, 3) else False)
