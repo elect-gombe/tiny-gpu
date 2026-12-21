@@ -243,7 +243,7 @@ def main():
     exe = os.path.join(work, 'sim')
     subprocess.run(['iverilog', '-g2005', *cfg['defs'], '-o', exe, '-P', 'tb.N=%d' % n, '-P', 'tb.LAT=%d' % lat,
                     os.path.join(HERE, 'tb_fpu.v'), net], check=True)
-    subprocess.run(['vvp', '-n', exe], cwd=work, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['vvp', '-n', exe], cwd=work, check=True, stdout=subprocess.DEVNULL, timeout=int(os.environ.get('SIM_TIMEOUT', '900')))
     outs = open(os.path.join(work, 'out.txt')).read().split('\n')
     try:
         import numpy as np

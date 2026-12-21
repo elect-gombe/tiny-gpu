@@ -33,8 +33,15 @@ REF = {"SB": "0", "FP_IREG": "1", "FP_FPIPE": "2", "FMA": "0"}
 BUILD = os.path.join(HERE, "build")
 
 
+SIM_TIMEOUT = int(os.environ.get("SIM_TIMEOUT", "900"))   # vvp limit (s)
+
+
 def sh(cmd, cwd=None, env=None):
-    r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    try:
+        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
+                           timeout=SIM_TIMEOUT if cmd[0] == "vvp" else None)
+    except subprocess.TimeoutExpired:
+        sys.exit(f"TIMEOUT ({SIM_TIMEOUT} s): {' '.join(cmd)}")
     if r.returncode:
         sys.exit(f"failed: {' '.join(cmd)}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
     return r.stdout

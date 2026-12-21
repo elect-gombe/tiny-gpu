@@ -16,5 +16,5 @@ if [ "$NC" = 1 ]; then
 fi
 for T in 0 1; do for L in ${LATS:-0 2 4 8 16}; do
   iverilog -g2005 $DEFS -o "$OUT/sim_$TAG" -P tb.LAT=$L -P tb.TEST=$T "$ROOT/sim/tb.v" "$NET"
-  (cd "$ROOT/sim" && vvp -n "$OUT/sim_$TAG" | grep RESULT | sed "s/^/cores=$NC warps=$NW pipe=$PIPE pch=$PCH ic=$IC wide=$WIDE /")
+  (cd "$ROOT/sim" && { perl -e 'alarm shift; exec @ARGV' ${SIM_TIMEOUT:-900} vvp -n "$OUT/sim_$TAG" || echo "RESULT TIMEOUT rc=$?"; } | grep RESULT | sed "s/^/cores=$NC warps=$NW pipe=$PIPE pch=$PCH ic=$IC wide=$WIDE /")
 done; done

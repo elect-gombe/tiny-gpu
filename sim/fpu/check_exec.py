@@ -31,7 +31,7 @@ def main():
     exe = os.path.join(work, 'sim')
     subprocess.run(['iverilog', '-g2005', '-o', exe, '-P', 'tb.N=%d' % n, '-P', 'tb.GAP=%d' % gap, '-P', 'tb.NFP=%d' % nfp,
                     os.path.join(C.HERE, 'tb_exec.v'), net], check=True)
-    r = subprocess.run(['vvp', '-n', exe], cwd=work, check=True, capture_output=True, text=True)
+    r = subprocess.run(['vvp', '-n', exe], cwd=work, check=True, capture_output=True, text=True, timeout=int(os.environ.get('SIM_TIMEOUT', '900')))
     print(r.stdout.strip())
     lines = open(os.path.join(work, 'out.txt')).read().split('\n')
     bad = 0

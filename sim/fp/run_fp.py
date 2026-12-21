@@ -157,7 +157,7 @@ def main():
         exe = os.path.join(work, 'sim')
         subprocess.run(['iverilog', '-g2005', '-DSTATS', '-DFPP=%d' % (4 // nfp), '-o', exe, '-P', 'tb.LAT=%s' % lat,
                         os.path.join(HERE, 'tb_fp.v'), net], check=True)
-        r = subprocess.run(['vvp', '-n', exe], cwd=work, check=True, capture_output=True, text=True)
+        r = subprocess.run(['vvp', '-n', exe], cwd=work, check=True, capture_output=True, text=True, timeout=int(os.environ.get('SIM_TIMEOUT', '900')))
         line = [l for l in r.stdout.split('\n') if l.startswith('RESULT')][0]
         dump = [int(x, 16) for x in open(os.path.join(work, 'dump.txt')).read().split()]
         bad = [(a, dump[a], w) for a, w in sorted(want.items()) if not same(dump[a], w, a)]
