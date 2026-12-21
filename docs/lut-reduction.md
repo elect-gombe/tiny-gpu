@@ -209,6 +209,28 @@ syn/build/lutexp_rfb11/tiny_gpu.fs (not tried on the board). flat LUTSUM 9191.
 BSRAM is now nearly full (2 left): the SPI host bus frees 3 (command / texture ROMs) but
 uses its own buffers and the program BSRAM, so check the count when it goes in.
 
+### hostd2 = hostc + compute data memory in SDRAM + data base register (syn/host/)
+
+`syn/host/dmem_sd.sv`: the gpu's 4 data channels (16-bit words, now 16-bit addresses,
+DATA_MEM_ADDR_BITS = 16) go to a 4th sd_arb client through a 64-line direct-mapped,
+write-through, write-allocate cache (1 BSRAM; line = one 8-word SDRAM burst = 16 data words,
+index A[9:4], tag A[15:10]). Data word A = SDRAM word dbase + A / 2 (low half for even A),
+so the host writes inputs with MEMWR and reads results with MEMRD. Stores write the line
+back before write_ready, so SDRAM is current when done; the cache is dropped when the
+compute start rises.
+CTRL A[1:0] = 2 sets dbase (bits 20:3; reset 0x1C0000): the 64K-word window moves over
+all of SDRAM between launches (a big MMD model's vertices: several launches).
+Host order: CTRL reset=1, PROG, MEMWR data, CTRL reset=0, **then** DCR (the GPU reset
+clears it), dbase, start; poll STATUS done (bit 5); MEMRD + RDBUF.
+DCR is 8 bits: at most 255 threads per launch (loop inside the kernel for more).
+
+Tests: `TEST=1 syn/host/sim.sh OUT -` runs syn/host/kmatmul.s (4x4 matmul without DIV,
+results at 0x830 and, same cache index / other tag, 0x30; dbase 0x0A0008): KTEST
+mismatches=0. Raster over SPI (`syn/host/sim.sh OUT syn/build/rfb_tex`): frame identical.
+PnR seed 1: **LUT4 13950 / 20736 (67%)**, ALU 3064, BSRAM 44/46, MULT18X18 26,
+clk_gpu 87.98 MHz, clk_pix 109.19 MHz, nextpnr exit 0, bitstream
+syn/build/lutexp_hostd2/tiny_gpu.fs (not tried on the board).
+
 ### hostc = rfb11 + SPI host bus with the compute path (syn/host/)
 
 B's host files ported to the current src/: `syn/host/band_host_system.sv` (module

@@ -4,8 +4,12 @@
 // stream as MEMWR bursts straight into SDRAM at the TEXADDR address, the shader through PROG.
 // Then reads back 8 frame words with MEMRD + RDBUF and dumps the frame from the SDRAM model
 // into fb.hex.
+// TEST = 1: loads kmatmul.hex, writes A / B into the compute data memory with MEMWR, sets
+// 16 threads, starts the kernel, waits for done and reads C back with MEMRD + RDBUF.
 module tb;
     parameter integer FBW = 320, NPIX = 320 * 240;
+    parameter integer TEST = 0;        // 1: compute kernel (kmatmul.hex) on data in SDRAM, see ktest below
+    localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
     reg clk = 0; reg rst = 1;
     always #5 clk = ~clk;
     reg sclk = 0, mosi = 0, cs_n = 1; wire miso;
@@ -61,11 +65,62 @@ module tb;
     reg [31:0] prog [0:255]; integer np;
     integer cycles = 0;
     always @(posedge clk) cycles = cycles + 1;
+    // ---- TEST = 1: compute kernel through the data memory in SDRAM
+    integer ka [0:15]; integer kb [0:15]; integer kc, kerr, kr, kcol, kk;
+    reg [31:0] kw [0:7];
+    task ktest;
+        integer b, j;
+        begin
+            for (j = 0; j < 16; j = j + 1) begin ka[j] = j + 1; kb[j] = ((j * 3) & 7) + 1; end
+            frame_begin(8'h07, 24'd0); word(32'd1); frame_end;          // hold in reset
+            frame_begin(8'h06, 24'd0);
+            for (np = 0; np < 256 && prog[np] !== 32'hxxxxxxxx; np = np + 1) word(prog[np]);
+            frame_end;
+            // data words 0..31 = SDRAM words DBASE .. DBASE + 15, two bursts
+            for (b = 0; b < 2; b = b + 1) begin
+                status; while (st[4]) status;
+                frame_begin(8'h03, {3'd0, 21'(DBASE + b * 8)});
+                for (j = 0; j < 8; j = j + 1) begin
+                    kk = b * 16 + j * 2;
+                    word({16'(kk + 1 < 16 ? ka[kk + 1] : kb[kk + 1 - 16]), 16'(kk < 16 ? ka[kk] : kb[kk - 16])});
+                end
+                frame_end;
+            end
+            status; while (st[4]) status;
+            frame_begin(8'h07, 24'd0); word(32'd0); frame_end;          // release reset (it clears the DCR)
+            frame_begin(8'h07, 24'd1); word(32'd16); frame_end;         // then 16 threads
+            frame_begin(8'h07, 24'd2); word({11'd0, DBASE}); frame_end; // compute data base
+            t0 = cycles;
+            frame_begin(8'h07, 24'd0); word(32'd2); frame_end;          // start
+            status; while (!st[5]) status;
+            $display("KERNEL done cycles=%0d (incl. SPI polls)", cycles - t0);
+            kerr = 0;
+            for (b = 0; b < 2; b = b + 1) begin
+                frame_begin(8'h04, {3'd0, 21'(DBASE + (b ? 21'h18 : 21'h418))}); frame_end;
+                status; while (st[4]) status;
+                cs_n = 0; #40; xfer(8'h05, rx); xfer(0, rx); xfer(0, rx); xfer(0, rx);
+                for (j = 0; j < 8; j = j + 1) begin rword; kw[j] = rw; end
+                frame_end;
+                for (j = 0; j < 16; j = j + 1) begin
+                    kr = j >> 2; kcol = j & 3; kc = 0;
+                    for (kk = 0; kk < 4; kk = kk + 1) kc = kc + ka[kr * 4 + kk] * kb[kk * 4 + kcol];
+                    kc = (kc + b) & 16'hffff;
+                    if (((j & 1) ? kw[j >> 1][31:16] : kw[j >> 1][15:0]) !== kc[15:0]) begin
+                        kerr = kerr + 1;
+                        $display("C%0d[%0d] got %h want %h", b, j, (j & 1) ? kw[j >> 1][31:16] : kw[j >> 1][15:0], kc[15:0]);
+                    end
+                end
+            end
+            $display("KTEST mismatches=%0d", kerr);
+        end
+    endtask
+
     initial begin
         for (i = 0; i < 256; i = i + 1) prog[i] = 32'hxxxxxxxx;
         $readmemh("prog.hex", prog);
         repeat (20) @(posedge clk); #1 rst = 0;
         repeat (200) @(posedge clk);
+        if (TEST == 1) begin ktest; $finish; end
         // shader: hold the GPU in reset, write the program, release
         frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
         frame_begin(8'h06, 24'd0);

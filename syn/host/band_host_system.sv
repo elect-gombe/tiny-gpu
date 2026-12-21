@@ -1,7 +1,7 @@
 `default_nettype none
 // The band-rendering build driven by an external host over SPI (spi_host.sv): gpu (BAND = 1,
 // texture cache), the SDRAM controller shared by scan-out, the GPU and the host port, a
-// host-writable program memory (BSRAM, 256 words) and the stand-in data memory. The host
+// host-writable program memory (BSRAM, 256 words) and the compute data memory in SDRAM (dmem_sd.sv). The host
 // writes the raster registers, polls the status byte instead of the old op 1 / op 2 waits,
 // writes textures / reads frames straight in SDRAM (8-word bursts) and loads the shader.
 module band_host_system #(
@@ -48,13 +48,13 @@ module band_host_system #(
     wire pw_we; wire [7:0] pw_a; wire [31:0] pw_d;
     wire wb_we; wire [2:0] wb_a, rb_a; wire [31:0] wb_d; reg [31:0] rb_q;
     wire hm_go, hm_we; wire [20:0] hm_addr;
-    wire ctl_reset, ctl_start, dcr_we, g_done; wire [7:0] dcr_d;
+    wire ctl_reset, ctl_start, dcr_we, g_done; wire [7:0] dcr_d; wire [20:0] dbase;
     reg hm_busy;
     spi_host host (.clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, g_done, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .pw_we(pw_we), .pw_a(pw_a), .pw_d(pw_d), .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
-        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d));
+        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .dbase(dbase));
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
 
@@ -70,34 +70,33 @@ module band_host_system #(
     end
     always @(posedge clk) p_ready <= p_valid && !p_ready;
 
-    // compute data memory: a hash of the address (fit / timing only)
-    wire [DCH-1:0] d_rvalid, d_wvalid;
-    wire [7:0] d_raddr [DCH-1:0];
-    wire [7:0] d_waddr [DCH-1:0];
+    // compute data memory: SDRAM words dbase + A / 2 through a small cache (dmem_sd.sv)
+    wire [DCH-1:0] d_rvalid, d_wvalid, d_rready, d_wready;
+    wire [15:0] d_raddr [DCH-1:0];
+    wire [15:0] d_waddr [DCH-1:0];
     wire [15:0] d_wdata [DCH-1:0];
     wire [15:0] d_rdata [DCH-1:0];
-    reg [15:0] wacc;
-    genvar c;
-    for (c = 0; c < DCH; c = c + 1) begin : dch
-        assign d_rdata[c] = {2{d_raddr[c] ^ 8'h5a}} + c;
-    end
-    always @(posedge clk)
-        for (int i = 0; i < DCH; i = i + 1)
-            if (d_wvalid[i]) wacc <= wacc ^ d_wdata[i] ^ {2{d_waddr[i]}};
-    assign led_x = ^wacc;
 
-    // SDRAM: scan-out first, then the GPU, then the host port
-    wire [2:0] s_req, s_we, s_ack, s_wr_next, s_rd_valid, s_done;
-    wire [20:0] s_addr [2:0];
-    wire [5:0] s_nb [2:0];
-    wire [31:0] s_wdata [2:0];
+    // SDRAM: scan-out first, then the GPU, the host port, the compute data memory
+    wire [3:0] s_req, s_we, s_ack, s_wr_next, s_rd_valid, s_done;
+    wire [20:0] s_addr [3:0];
+    wire [5:0] s_nb [3:0];
+    wire [31:0] s_wdata [3:0];
     wire m_req, m_we, m_ack, m_wr_next, m_rd_valid, m_done;
     wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata, m_rdata;
-    // WD_OR: scan-out's wdata is 0, the GPU's and the host's are 0 except after their wr_next
-    sd_arb #(.N(3)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
+    sd_arb #(.N(4)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
         .c_wdata(s_wdata), .c_ack(s_ack), .c_wr_next(s_wr_next), .c_rd_valid(s_rd_valid), .c_done(s_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
+    reg start_d;
+    always @(posedge clk) start_d <= ctl_start;
+    dmem_sd #(.CH(DCH)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d), .base(dbase),
+        .rv(d_rvalid), .ra(d_raddr), .rr(d_rready), .rd(d_rdata),
+        .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready),
+        .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
+        .m_wdata(s_wdata[3]), .m_rd_valid(s_rd_valid[3]), .m_rdata(m_rdata), .m_done(s_done[3]));
+    assign s_nb[3] = 6'd1;
+    assign led_x = 1'b0;
     // host buffers (BSRAM): write buffer -> SDRAM, SDRAM -> read buffer, one 8-word burst each
     (* ram_style = "block" *) reg [31:0] wbuf [0:7];
     (* ram_style = "block" *) reg [31:0] rbuf [0:7];
@@ -138,7 +137,7 @@ module band_host_system #(
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
-        .ICACHE_LINES(128), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
+        .ICACHE_LINES(128), .DATA_MEM_ADDR_BITS(16), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
     ) gpu_instance (
@@ -147,9 +146,9 @@ module band_host_system #(
         .program_mem_read_valid(p_valid), .program_mem_read_address(p_addr),
         .program_mem_read_ready(p_ready), .program_mem_read_data(p_data_a),
         .data_mem_read_valid(d_rvalid), .data_mem_read_address(d_raddr),
-        .data_mem_read_ready(d_rvalid), .data_mem_read_data(d_rdata),
+        .data_mem_read_ready(d_rready), .data_mem_read_data(d_rdata),
         .data_mem_write_valid(d_wvalid), .data_mem_write_address(d_waddr),
-        .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wvalid),
+        .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wready),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
         .fb_clk(clk), .fb_raddr('0), .fb_rdata(), .reg_ready(reg_ready),
