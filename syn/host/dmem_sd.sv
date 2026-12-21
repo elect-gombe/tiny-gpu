@@ -33,7 +33,9 @@
 module dmem_sd #(
     parameter CH = 4,
     parameter FAST = 1,
-    parameter SM = 1
+    parameter SM = 1,
+    parameter ERD = 1                       // the memories are read with the address being picked, so a load
+                                            // answers in S_LOOK (no S_RD) when that read is good
 ) (
     input wire clk,
     input wire reset,
@@ -91,12 +93,18 @@ module dmem_sd #(
     (* ram_style = "distributed" *) reg [7:0] tag [0:63];
     wire hit = valid[idx] && (tag[idx] == A[17:10]);
     wire sm_sel = SM && A[17:16] == 2'd2;      // region 2: the shared memory (below)
+    wire go_new, early, fast_go, pick_w;        // ERD (below)
+    wire [17:0] nA;
+    wire [CB-1:0] pc_w;
     reg fbusy;                                  // flush in progress
 
     // line data: {line index, word}
     (* ram_style = "block", no_rw_check *) reg [31:0] m [0:511];
     reg [31:0] q;
-    wire [8:0] raddr = {idx, (st == S_WB) ? k : A[3:1]};
+    // ERD: the request taken this cycle (S_IDLE pick or FAST's next one); nA = the address S_LOOK will have
+    assign go_new = (st == S_IDLE && !fbusy && pick_w) || fast_go;
+    assign nA = (ERD && go_new) ? (rv[pc_w] ? ra[pc_w] : wa[pc_w]) : A;
+    wire [8:0] raddr = (st == S_WB) ? {idx, k} : {nA[9:4], nA[3:1]};
     wire fill_we = (st == S_FILL) && m_rd_valid;
     wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel;
     always @(posedge clk) begin
@@ -130,7 +138,7 @@ module dmem_sd #(
         ans = '0;
         ans[cur] = 1'b1;
     end
-    assign rr = (st == S_RD) ? (same_a | ans) : '0;
+    assign rr = (st == S_RD || early) ? (same_a | ans) : '0;
     assign wr = st_hit_w ? ans : '0;
     reg pick; reg [CB-1:0] pc;
     always @(*) begin
@@ -141,8 +149,9 @@ module dmem_sd #(
             if (!pick && (rv[c] || wv[c]) && !rr[c] && !wr[c] && !(FAST && ans[c])) begin pick = 1'b1; pc = c[CB-1:0]; end
         end
     end
-    wire lone_rd = (st == S_RD) && ((same_a & ~ans) == '0);       // no other channel shares this read
-    wire fast_go = FAST && (st_hit_w || lone_rd) && pick && !fbusy && !flush;
+    wire lone_rd = (st == S_RD || early) && ((same_a & ~ans) == '0);       // no other channel shares this read
+    assign fast_go = FAST && (st_hit_w || lone_rd) && pick && !fbusy && !flush;
+    assign pick_w = pick; assign pc_w = pc;
 
 
     // ---------------- shared memory (SM = 1: region 2) and its DMA ----------------
@@ -154,13 +163,14 @@ module dmem_sd #(
     assign rdat_hi = sm_sel ? sq_hi : q[31:16];
     wire sa_we = (st == S_LOOK) && sm_sel && op_w;
     reg [10:0] sb_i; reg sb_we_lo, sb_we_hi; reg [31:0] sb_d;
+    wire [10:0] sa_i = sa_we ? A[11:1] : nA[11:1];     // one address a port: a store's cycle reads A
     always @(posedge clk) begin
-        if (sa_we && !A[0]) sm_lo[A[11:1]] <= D;
-        sq_lo <= sm_lo[A[11:1]];
+        if (sa_we && !A[0]) sm_lo[sa_i] <= D;
+        sq_lo <= sm_lo[sa_i];
     end
     always @(posedge clk) begin
-        if (sa_we && A[0]) sm_hi[A[11:1]] <= D;
-        sq_hi <= sm_hi[A[11:1]];
+        if (sa_we && A[0]) sm_hi[sa_i] <= D;
+        sq_hi <= sm_hi[sa_i];
     end
     always @(posedge clk) begin
         if (sb_we_lo) sm_lo[sb_i] <= sb_d[15:0];
@@ -178,6 +188,15 @@ module dmem_sd #(
     wire [12:0] fill_n = in_p - out_p;  // 0..128
     wire [6:0] a_rel = A[11:5] - out_p[6:0];
     wire sm_ready = {6'd0, a_rel} < fill_n;
+    wire [6:0] na_rel = nA[11:5] - out_p[6:0];
+    wire na_ready = {6'd0, na_rel} < fill_n;            // nA's slot is filled already (before this read)
+    // qv: S_LOOK's q / sq hold A's word (read in the pick cycle): not after a fill, not when the pick
+    // cycle also stored (the cache's read of the same word gives the old value, the SM port reads A)
+    reg qv;
+    always @(posedge clk)
+        qv <= ERD && go_new && !(st == S_LOOK && op_w) &&
+              ((SM && nA[17:16] == 2'd2) ? na_ready : 1'b1);
+    assign early = ERD && (st == S_LOOK) && qv && !op_w && (sm_sel ? sm_ready : hit);
     localparam D_POLL = 3'd0, D_W = 3'd1, D_CHK = 3'd2, D_OUT = 3'd3, D_CLR = 3'd4, D_IN = 3'd5, D_INE = 3'd6;
     reg [2:0] ds;
     reg [3:0] dk;
@@ -264,7 +283,8 @@ module dmem_sd #(
                 end
                 S_LOOK: begin
                     k <= 3'd0;
-                    if (sm_sel) begin
+                    if (early) st <= S_IDLE;     // answered now (rr above)
+                    else if (sm_sel) begin
                         // shared memory: a store is done now, a load once its slot is filled
                         if (op_w) st <= S_IDLE;
                         else if (sm_ready) st <= S_RD;

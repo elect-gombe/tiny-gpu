@@ -1278,12 +1278,14 @@ module core_pipe_wide #(
     // per warp and cycle while it runs: issued, no instruction fetched, waits (SB = 2: an operand
     // still in the pipe, its FP-count wait field, a memory op), other hazards (port, nzp, branch,
     // TEX), ready but not picked (another warp issued, FP / multiply spacing, LSU claim)
-    (* keep *) reg [31:0] n_cyc, n_iss, n_fetch, n_op, n_fpw, n_memw, n_oth, n_lost, n_lfp, n_lmul, n_lmem, n_lw;
+    (* keep *) reg [31:0] n_cyc, n_iss, n_fetch, n_op, n_fpw, n_memw, n_oth, n_lost, n_lfp, n_lmul, n_lmem, n_lw, n_mc, n_mops;
     integer nw_c;
     always @(posedge clk) begin
-        if (reset) begin n_rfw <= 0; n_rfcol <= 0; n_cyc <= 0; n_iss = 0; n_fetch = 0; n_op = 0; n_fpw = 0; n_memw = 0; n_oth = 0; n_lost = 0; n_lfp = 0; n_lmul = 0; n_lmem = 0; n_lw = 0; end
+        if (reset) begin n_rfw <= 0; n_rfcol <= 0; n_cyc <= 0; n_iss = 0; n_fetch = 0; n_op = 0; n_fpw = 0; n_memw = 0; n_oth = 0; n_lost = 0; n_lfp = 0; n_lmul = 0; n_lmem = 0; n_lw = 0; n_mc = 0; n_mops = 0; end
         else begin
             if (|running) n_cyc <= n_cyc + 1;
+            if (mem_claim) n_mc = n_mc + 1;
+            if (issue_fire && is_mem(ibuf[issue_w])) n_mops = n_mops + 1;
             for (int w = 0; w < WARPS; w = w + 1) if (running[w]) begin
                 if (issue_fire && issue_w == w) n_iss = n_iss + 1;
                 else if (!(ibuf_valid[w] && ibuf_pc[w] == pc[w])) n_fetch = n_fetch + 1;

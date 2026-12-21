@@ -116,11 +116,21 @@ def kernel_f():
          "CONST R0, #127", "AND R0, R6, R0", "CONST R26, #5", "SHL R0, R0, R26",
          "LDR.F F0, R0, #0, @2", "LDR.F F1, R0, #2, @2", "LDR.F F2, R0, #4, @2", "LDR R5, R0, #6, @2",
          "STR R0, R7, #31, @2"]
-    for i in range(16):
-        L += [f"LDR.F F{10 + i}, R5, #{2 * i}"]
     acc = {0: 3, 1: 4, 2: 5, 3: 6}
     tmp = 26
+    ld = lambda c: [f"LDR.F F{10 + 4 * c + r}, R5, #{2 * (4 * c + r)}" for r in range(4)]
+    # VORD: 1 (default) loads column c + LA while computing column c (memory ops between the FP
+    # ops), 0: all 16 loads first
+    la = int(os.environ.get("VLA", "1"))
+    if la == 0:
+        for c in range(4):
+            L += ld(c)
+    else:
+        for c in range(la):
+            L += ld(c)
     for c in range(4):
+        if la and c + la < 4:
+            L += ld(c + la)
         for r in range(4):
             t = 10 + 4 * c + r
             if c == 0:

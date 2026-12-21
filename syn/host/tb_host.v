@@ -174,6 +174,8 @@ module tb;
                 sys.\gpu_instance.cores[0].wide.core_instance.n_fetch , sys.\gpu_instance.cores[0].wide.core_instance.n_memw ,
                 sys.\gpu_instance.cores[0].wide.core_instance.n_fpw , sys.\gpu_instance.cores[0].wide.core_instance.n_op ,
                 sys.\gpu_instance.cores[0].wide.core_instance.n_oth , sys.\gpu_instance.cores[0].wide.core_instance.n_lost );
+            $display("KERNEL memory ops=%0d cycles with one in flight=%0d", sys.\gpu_instance.cores[0].wide.core_instance.n_mops ,
+                sys.\gpu_instance.cores[0].wide.core_instance.n_mc );
             $display("KERNEL not_picked: other_warp=%0d fp_spacing=%0d mul_spacing=%0d mem_claim=%0d",
                 sys.\gpu_instance.cores[0].wide.core_instance.n_lw , sys.\gpu_instance.cores[0].wide.core_instance.n_lfp ,
                 sys.\gpu_instance.cores[0].wide.core_instance.n_lmul , sys.\gpu_instance.cores[0].wide.core_instance.n_lmem );
