@@ -43,6 +43,8 @@ module gpu #(
     parameter RF_BRAM_RT = 0,                // with WIDE + FP32: rt read port in BSRAM for this many warps
     parameter FP_IREG = 1,                   // FP unit input register (0: one cycle less, longer paths)
     parameter FP_FPIPE = 2,                  // alu32f PIPE (1: one cycle less)
+    parameter SB = 0,                        // core_pipe_wide scoreboard
+    parameter SBX = 0,
     parameter FMA = 0,                       // with FP_LANES, RASTER, ATTR = 0: FMA with a triangle constant
     parameter SUBMIT = 1,                    // BAND: 0 no host triangle submit (records from a GPU program)
     parameter ATTR = 1                       // with RASTER: 1 the scanner interpolates z / u / v; 0 the shader
@@ -425,7 +427,7 @@ module gpu #(
                     .FP32(FP32),
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
-                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SHLSU(SHL),
+                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
                     .TEX_AB(TAB), .TEXC(TEXC && RA), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),

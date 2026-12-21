@@ -40,6 +40,7 @@ module fp_exec #(
     input  wire mul_p,               // FMA = 1: FMUL / FMA (op_p = FMUL)
     input  wire fma_p,               // FMA: rs * cst_p + rt
     input  wire [31:0] cst_p,        // FMA's constant (the same for all threads)
+    input  wire [6:0] ridx_e [T-1:0],// TABX: each thread's FRCP table index, the cycle before start_p
     output wire busy,
 
     output wire done,
@@ -51,7 +52,13 @@ module fp_exec #(
     output wire [2:0] done_nzp       // lane 0's compare result (branches use lane 0)
 );
     localparam P = T / NFP;          // passes per instruction
-    localparam LAT = P + FPIPE;      // start -> done (one more with IREG, counted from start_p)
+    localparam LAT = P + FPIPE;
+    // TABX: with no input register and FPIPE = 1, frcp has no stage to read its table in, so
+    // the table (a block ROM per lane) is read from ridx_e: pass 0's threads the cycle before
+    // start, pass 1's at start (FP instructions are 2 cycles apart, so these never meet)
+    localparam TABX = (RCP != 0) && (IREG == 0) && (FPIPE < 2) && (P == 2) && (FMA == 0);
+    reg [6:0] ridx_q [T-1:0];
+    always @(posedge clk) for (int l = 0; l < T; l = l + 1) ridx_q[l] <= ridx_e[l];      // start -> done (one more with IREG, counted from start_p)
 
     // ---- optional input register: the core's decode and operand muxes end here
     reg start; reg [WB-1:0] w; reg [3:0] op; reg fmt; reg [1:0] sub; reg [RW-1:0] rd;
@@ -158,7 +165,13 @@ module fp_exec #(
                 always @(posedge clk) begin
                     is_rcp <= {is_rcp[FPIPE-1:0], (f_op == 4'hE) && (f_sub == 2'd3)};
                 end
-                frcp #(.TABREG(FPIPE >= 2)) u_rcp (.clk(clk), .fmt(f_fmt && (HAS32 != 0)), .x(a), .y(r_out));
+                wire [9:0] r0x;
+                if (TABX) begin : tabx
+                    frcp_tab u_tab (.clk(clk), .a(start ? ridx_q[NFP + g] : ridx_e[g]), .q(r0x));
+                end else begin : notabx
+                    assign r0x = 10'd0;
+                end
+                frcp #(.TABREG(FPIPE >= 2), .TABIN(TABX)) u_rcp (.clk(clk), .fmt(f_fmt && (HAS32 != 0)), .x(a), .r0_in(r0x), .y(r_out));
                 assign f_out[g] = is_rcp[FPIPE] ? r_out : a_out;
             end else begin : norcp
                 assign f_out[g] = a_out;

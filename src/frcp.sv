@@ -12,11 +12,14 @@
 // > 1/0 = inf, 1/inf = 0, NaN in -> quiet NaN; subnormal inputs count as 0, results that
 //   would be subnormal are flushed to 0.
 module frcp #(
-    parameter TABREG = 0           // 1: the table is a block ROM read in an extra first stage
-) (                                //    (y three cycles after x instead of two, no table LUTs)
+    parameter TABREG = 0,          // 1: the table is a block ROM read in an extra first stage
+                                   //    (y three cycles after x instead of two, no table LUTs)
+    parameter TABIN = 0            // 1: r0_in is the table entry for x, read outside (with x)
+) (
     input  wire clk,
     input  wire fmt,               // 0 FP16, 1 FP32-18
     input  wire [31:0] x,
+    input  wire [9:0] r0_in,
     output reg  [31:0] y           // two cycles after x (TABREG = 1: three)
 );
     function automatic [9:0] rcp_tab(input [6:0] i);
@@ -160,7 +163,7 @@ module frcp #(
     wire f_zero0 = fmt ? (x[22:6] == 17'd0) : (x[9:0] == 10'd0);
     reg fmt_t, s, f_zero; reg [7:0] e; reg [16:0] fr; reg [9:0] r0;
     generate
-        if (TABREG) begin : treg
+        if (TABREG && !TABIN) begin : treg
             (* rom_style = "block" *) reg [9:0] tab [0:127];
             initial begin
             tab[0] = 10'd1020;
@@ -299,7 +302,7 @@ module frcp #(
         end else begin : tcomb
             always @(*) begin
                 fmt_t = fmt; s = s0; e = e0; fr = fr0; f_zero = f_zero0;
-                r0 = rcp_tab(fr0[16:10]);
+                r0 = TABIN ? r0_in : rcp_tab(fr0[16:10]);
             end
         end
     endgenerate

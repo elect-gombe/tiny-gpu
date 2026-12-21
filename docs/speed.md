@@ -352,6 +352,60 @@ New instructions go into the 0 group or into unused bits of existing ones.
 - many400 gtex render 479,304 -> 423,931 cycles (-11.6%), vertex 78,432 -> 74,832 (-4.6%), 0 mismatches.
 - The +1,087 LUT synth estimate for both together is the FRCP table: with no register in front of it, the 2 SPX9 block ROMs become LUTs. Needs a registered table read before this is worth placing.
 
+## 8. Scoreboard (`-G SB=1`) and the quick core test
+
+### Quick core test (sim/quick/run_quick.py, about 25 seconds)
+
+The band build's core alone (sim/quick/quick_top.sv: 3 warps, icache, 2 FP lanes, TEXC, shared
+LSUs, 18-bit data addresses) runs small real kernels with simple models (sim/quick/tb_quick.v):
+data memory one access at a time (LAT + 0..JIT cycles), TEX through a 3-deep queue (TLAT + 0..JIT),
+constants from a BSRAM-like memory. Each test runs on the new build and on a reference build
+(default SB=0 FP_IREG=1 FP_FPIPE=2) and must give the same written words / emitted pixels.
+
+```
+python3 sim/quick/run_quick.py SB=1                # all four tests, vs today's core
+SB=1 JIT=9 python3 sim/quick/run_quick.py          # more random memory / TEX latency
+FP_IREG=0 TESTS="gtexc gtex" python3 sim/quick/run_quick.py
+REF_SB=1 SB=1 FP_IREG=0 python3 sim/quick/run_quick.py   # change the reference too
+```
+
+Tests: vtx (run_vtx.py kernel, 96 vertices), setup (run_setup.py kernel, 48 triangles),
+gtexc / gtex (96 quads over 8 triangles). Cycle counts are relative (the memory model is a
+cache that always hits); whole-scene runs (run_raster.py, run_setup.py, run_vtx.py) stay
+for milestones.
+
+Workflow: synth estimate (syn/host/synth.sh, 4-5 min here) or nextpnr's packed LUT4 (printed
+right after packing, before placement), then the quick test, then whole scenes.
+The yosys "packed est" moves by several hundred LUT between near-identical builds, so small
+differences need the nextpnr number.
+
+### Scoreboard
+
+A warp keeps issuing while its earlier instructions are in flight (in order). Per warp:
+a busy bit per register (set at issue, cleared by the write), compare-in-flight, branch
+(blocks issue until WB), one memory op and one TEX at a time, and a register-file write-port
+reservation (WB 3 cycles after issue, FP results L_FP cycles after); a TEX result that finds the
+port taken waits in a holding register, a load waits in the LSUs. PC advances at issue.
+
+| Test | SB=0 | SB=1 |
+|---|---|---|
+| many400 gtexc, whole scene | 447,674 | 384,582 (-14.1%), 0 mismatches |
+| vertex N=500, board system | 78,432 | 72,096 (-8.1%), 0 mismatches |
+| quick gtexc / gtex | 8,510 / 7,988 | 6,990 / 6,692 (-17.9% / -16.2%) |
+| quick vtx / setup | 32,866 / 17,676 | 32,168 / 17,346 (-2.1% / -1.9%) |
+
+Cost: nextpnr packed LUT4 15,812 vs 14,012 (+1,800, 76%). Removing parts one at a time
+(register compares, TEX holding register, port reservation) did not lower the yosys estimate,
+so the cost is spread out; cheaper variants to try: unit-level busy bits, or barrier numbers
+in the instruction (Maxwell-style) with a few counters per warp.
+The board-system setup run with SB=1 has not finished yet (the quick setup test passes).
+
+### FP 7 cycles (FP_IREG=0, FP_FPIPE=2)
+
+Packed LUT4 14,006 (same as today). Vertex 78,432 -> 75,120 (-4.2%), quick gtexc / gtex -4.5% / -4.8%.
+FP 6 cycles (FP_IREG=0 and FP_FPIPE=1) was dropped: +958 LUT in synthesis (LUT1 + MUX2_LUT5, not
+the DSPs), even with the FRCP table kept in BSRAM (src/frcp_tab.sv, read a cycle early from READ).
+
 ## Next
 
 - Data memory is the setup bottleneck (~56% busy). Options in order: 32-bit STR (half the

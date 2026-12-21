@@ -661,7 +661,7 @@ def main():
          f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
          f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} -G ATTR={0 if GEN else 1} -G FMA={env.get('FMAHW', FMA)} "
          f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')}")
-    for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT", "FP_IREG", "FP_FPIPE"):   # passed only when set, so the gpu.sv defaults stay otherwise
+    for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT", "FP_IREG", "FP_FPIPE", "SB"):   # passed only when set, so the gpu.sv defaults stay otherwise
         if p in env:
             G += f" -G {p}={env[p]}"
     subprocess.run(["yowasp-yosys", "-q", "-p",
@@ -673,7 +673,7 @@ def main():
                     "-P", f"tb.BAND={BAND}", "-P", f"tb.FBW={W}", "-P", f"tb.NPIX={W * H}", "-o", simbin,
                     os.path.join(HERE, "tb_raster.v"), net] + extra, check=True)
     r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
-    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM", "BAND", "RF "))]
+    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM", "BAND", "RF ", "RF_BRAM", "SB_"))]
     print("\n".join(lines))
 
     got = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]

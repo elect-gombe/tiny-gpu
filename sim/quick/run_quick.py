@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Quick core test: the band build's core (sim/quick/quick_top.sv) runs small real kernels with
+simple memory models (tb_quick.v), against a reference build of the same core. Seconds instead
+of the half hour a whole band-system simulation takes.
+
+Tests (each on a few warps' worth of work):
+  vtx    syn/host/run_vtx.py's vertex kernel, 96 vertices
+  setup  syn/host/run_setup.py's triangle setup kernel, 48 triangles
+  gtexc  the gtexc fragment shader, 96 quads over 8 triangles (slopes kept in registers)
+  gtex   the gtex fragment shader, the same quads
+Every written data word (vtx, setup) or every emitted pixel (shaders) must match the
+reference build; cycles are compared with it.
+
+Usage: python3 sim/quick/run_quick.py [SB=1] [FP_IREG=0] [FP_FPIPE=1] [FMA=0] [JIT=3] [TESTS="vtx setup"]
+       REF_* sets the reference build's parameters (default SB=0 FP_IREG=1 FP_FPIPE=2, today's board build).
+Prints one line per test: cycles (reference, change) and PASS / FAIL.
+"""
+import os, random, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "sim", "fpu"))
+sys.path.insert(0, os.path.join(ROOT, "sim"))
+sys.path.insert(0, os.path.join(ROOT, "sim", "raster"))
+import check as C
+import asm
+
+PARAMS = ("SB", "FP_IREG", "FP_FPIPE", "FMA", "RF_BRAM_RS", "RF_BRAM_RT")
+REF = {"SB": "0", "FP_IREG": "1", "FP_FPIPE": "2", "FMA": "0"}
+BUILD = os.path.join(HERE, "build")
+
+
+def sh(cmd, cwd=None, env=None):
+    r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"failed: {' '.join(cmd)}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+    return r.stdout
+
+
+def netlist(params, name):
+    out = os.path.join(BUILD, name)
+    os.makedirs(out, exist_ok=True)
+    srcs = sorted(os.path.join(ROOT, "src", x) for x in os.listdir(os.path.join(ROOT, "src")) if x.endswith(".sv"))
+    G = " ".join(f"-G {k}={v}" for k, v in params.items())
+    sh(["yowasp-yosys", "-q", "-p", f"read_slang -j 1 --top quick_top {G} {' '.join(srcs)} {os.path.join(HERE, 'quick_top.sv')}; "
+        f"hierarchy -top quick_top; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {out}/core.v"])
+    sh(["iverilog", "-g2012", "-o", f"{out}/sim", os.path.join(HERE, "tb_quick.v"), f"{out}/core.v"])
+    return out
+
+
+def gen_vtx(d):
+    sh([sys.executable, os.path.join(ROOT, "syn", "host", "run_vtx.py")],
+       env=dict(os.environ, N="96", THREADS="24", NOSIM="1", OUT=d))
+    return {"MODE": 1, "NBLK": 6}
+
+
+def gen_setup(d):
+    sh([sys.executable, os.path.join(ROOT, "syn", "host", "run_setup.py")],
+       env=dict(os.environ, SCENE="many", NTRI="48", SIZE="6", THREADS="24", NOSIM="1", OUT=d))
+    os.replace(os.path.join(d, "kprog.hex"), os.path.join(d, "prog.hex"))
+    return {"MODE": 1, "NBLK": 6, "B2": 0x40000, "B3": 0xE0000}
+
+
+def gen_shader(d, name):
+    import run_raster as RR
+    RR.gen_shaders()
+    open(os.path.join(d, "prog.hex"), "w").write("".join(f"{w:08x}\n" for w in asm.assemble(RR.SHADERS[name])))
+    rnd = random.Random(5)
+    f18 = lambda v: C.encode(Fraction(v).limit_denominator(1 << 20), 1, 1, 0)
+    cmem = [0] * 128
+    for slot in range(8):
+        for k, (a0, sl) in enumerate(((40000, 40), (2000, 3), (3000, 3))):    # z, u, v planes (8.8 texels)
+            vals = (rnd.uniform(0, a0), rnd.uniform(-sl, sl), rnd.uniform(-sl, sl))
+            for j, v in enumerate(vals):
+                cmem[16 * slot + 3 * k + j] = f18(round(v, 3))
+    open(os.path.join(d, "cmem.hex"), "w").write("".join(f"{w:08x}\n" for w in cmem))
+    q = []
+    for i in range(96):
+        slot = (i // 12) % 8
+        q.append((rnd.randrange(0, 300, 2) << 32) | (rnd.randrange(0, 220, 2) << 16) | (16 * slot))
+    open(os.path.join(d, "quads.hex"), "w").write("".join(f"{w:012x}\n" for w in q))
+    return {"MODE": 2, "NQ": len(q)}
+
+
+TESTS = {"vtx": gen_vtx, "setup": gen_setup, "gtexc": lambda d: gen_shader(d, "gtexc"), "gtex": lambda d: gen_shader(d, "gtex")}
+
+
+def main():
+    env = os.environ
+    cfg = {k: env[k] for k in PARAMS if k in env}
+    ref = dict(REF, **{k[4:]: env[k] for k in env if k.startswith("REF_")})
+    jit = int(env.get("JIT", "3"))
+    tests = env.get("TESTS", " ".join(TESTS)).split()
+    os.makedirs(BUILD, exist_ok=True)
+    with ThreadPoolExecutor(2) as ex:
+        fn = ex.submit(netlist, dict(REF, **cfg), "new")
+        fr = ex.submit(netlist, ref, "ref")
+        dirs = {}
+        for t in tests:
+            d = os.path.join(BUILD, "t_" + t)
+            os.makedirs(d, exist_ok=True)
+            dirs[t] = (d, TESTS[t](d))
+        nd, rd = fn.result(), fr.result()
+
+    def one(t, side):
+        d, tp = dirs[t]
+        bd = nd if side == "new" else rd
+        wd = os.path.join(d, side)
+        os.makedirs(wd, exist_ok=True)
+        for x in ("prog.hex", "din.hex", "din1.hex", "cmem.hex", "quads.hex"):
+            if os.path.exists(os.path.join(d, x)):
+                open(os.path.join(wd, x), "w").write(open(os.path.join(d, x)).read())
+        P = dict(tp, JIT=jit)
+        simb = os.path.join(wd, "sim")
+        sh(["iverilog", "-g2012"] + [a for k, v in P.items() for a in ("-P", f"tb.{k}={v}")] +
+           ["-o", simb, os.path.join(HERE, "tb_quick.v"), os.path.join(bd, "core.v")])
+        o = sh(["vvp", "-n", simb], cwd=wd)
+        cyc = None
+        for line in o.splitlines():
+            if line.startswith("QUICK cycles="):
+                cyc = int(line.split("=")[1])
+            elif line.startswith("QUICK"):
+                print(f"  {t} {side}: {line}")
+        outl = sorted(open(os.path.join(wd, "dout.txt")).read().split("\n"))
+        return cyc, [x for x in outl if x]
+
+    jobs = [(t, s) for t in tests for s in ("new", "ref")]
+    with ThreadPoolExecutor(4) as ex:
+        res = dict(zip(jobs, ex.map(lambda a: one(*a), jobs)))
+    ok = True
+    print("config " + (" ".join(f"{k}={v}" for k, v in cfg.items()) or "(reference)") + "  vs  " + " ".join(f"{k}={v}" for k, v in ref.items()))
+    for t in tests:
+        (cn, on), (cr, orf) = res[(t, "new")], res[(t, "ref")]
+        same = (on == orf) and cn is not None and cr is not None
+        ok &= same
+        ch = f"{100 * (cn - cr) / cr:+.1f}%" if (cn and cr) else "-"
+        print(f"{t:6s} cycles {cn} (ref {cr}, {ch})  outputs {len(on)}  {'PASS' if same else 'FAIL'}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
