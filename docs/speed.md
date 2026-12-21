@@ -143,9 +143,29 @@ before the 16-word change).
 Limits now: u, v are 8.8 in an int16 plane, so a texture coordinate must stay under 128
 texels; vertex coordinates must stay within about +-1,000 px (16-bit differences).
 
+## 5. One MMD frame: model1052 (5,036 vertices, 4,784 faces)
+
+Vertices through run_vtx.py's bit-exact vertex model (one camera matrix), then the setup
+kernel on the GPU (5 launches of 1,024, THREADS=128) and the band render (gtex, one 128x128
+texture), all over SPI in syn/host/tb_host.v. Measured on the 32-word-record build (the
+16-word one is ~20% faster in setup):
+
+| phase | cycles | ms at 63 MHz |
+|-------|--------|--------------|
+| vertex transform (~156 cycles a vertex, measured on 500) | ~790k | ~12.5 |
+| triangle setup on the GPU (incl. SPI control) | 2,166,432 | 34.4 |
+| band render | 2,909,472 | 46.2 |
+| **frame** | ~5.9M | **~93 (~10.7 fps)** |
+
+Before: SPI setup alone ~1.3 s a frame. All 4,784 records bit-exact; the frame is 0 pixel
+mismatches against the model (26,643 pixels drawn):
+
+![model1052 frame](images/speed_mmd_frame.png)
+
 ## Next
 
 - Data memory is the setup bottleneck (~56% busy). Options in order: 32-bit STR (half the
   stores), skip the fill for record lines (needs per-word masks), DMA into a shared BSRAM
   (BSRAM is 45/46 used; the SPI host's two 8-word buffers could move to LUT RAM).
-- One full MMD frame (model1052, 4,784 faces, 5 launches of 1024) through setup + render.
+- Render is now the largest part (46 ms): shader-bound (gtex ~82 cycles a quad with 3 warps);
+  FMA (-32% shader cycles, +758 LUT) is the obvious next step if it places.

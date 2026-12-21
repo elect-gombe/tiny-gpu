@@ -298,6 +298,7 @@ def build_scene(env):
     RR.BAND = 1; RR.GEN = 1; RR.EW = 28
     scene = env.get("SCENE", "many")
     if scene == "mmd":
+        RR.W, RR.H = W, H
         return build_mmd(env)
     RR.W, RR.H = 128, 96                       # scenes are made for 128 x 96 (as run_raster.py)
     tris = RR.SCENES[scene]()
