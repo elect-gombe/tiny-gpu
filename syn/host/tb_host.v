@@ -182,6 +182,8 @@ module tb;
             $display("KERNEL done cycles=%0d (incl. SPI polls) prog=%0d launches=%0d", cycles - t0, np, KL);
             $display("KERNEL dmem accesses=%0d misses=%0d writebacks=%0d busy=%0d", sys.\dmem.n_acc , sys.\dmem.n_miss ,
                 sys.\dmem.n_wb , sys.\dmem.n_busy );
+            $display("KERNEL rf writes=%0d collision_cycles=%0d", sys.\gpu_instance.cores[0].wide.core_instance.n_rfw ,
+                sys.\gpu_instance.cores[0].wide.core_instance.n_rfcol );
             vf = $fopen("drec.txt", "w");
             for (j = 0; j < KRECN; j = j + 1) begin
                 for (q = 0; q < 15; q = q + 1)

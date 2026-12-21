@@ -72,6 +72,8 @@ module core_pipe_wide #(
     parameter TEX_AB = 12,         // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
     parameter TEXC = 0,            // 1: TEX goes to the texture cache (tq / tr ports), which may take longer
     parameter CSCALE = 1,          // with LOGIC: 0 drops CSCALE (returns 0)
+    parameter FP_IREG = 1,         // fp_exec IREG / FPIPE: 1 / 2 add a cycle each for timing; 0 / 1 shorten FP to 6 cycles
+    parameter FP_FPIPE = 2,
     parameter FMA = 0,             // with RASTER: FMA.32 rd, rs, rt, #k = rs * C[k] + rt (C: the warp's triangle constants)
     parameter RF_BRAM_RS = 0,      // 1: rs read port of every register file in BSRAM (regfile_pair_bram.sv)
     parameter RF_BRAM_RT = 0       // rt read port in BSRAM for warps 0 .. RF_BRAM_RT-1
@@ -512,7 +514,7 @@ module core_pipe_wide #(
                 assign b[gl] = src32 ? {s2_rt_hi[gl], s2_rt[gl]} : {16'd0, s2_rt[gl]};
             end
             wire unused_busy;
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP), .FMA(FMA)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA)) fp_exec_instance (
                 .clk(clk), .reset(reset),
                 .start_p(s2_valid && s2_is_fp), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
@@ -731,6 +733,7 @@ module core_pipe_wide #(
     // Register files in LUT RAM. Write port: WB of this warp, or its load
     // finishing (never both: one instruction in flight per warp).
     // ------------------------------------------------------------------
+    wire [WARPS-1:0] wrf_any;
     generate
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wrf
             wire wb_hit = s3_valid && (s3_w == gw) && s3_we && (s3_rd < 5'd29);
@@ -738,6 +741,7 @@ module core_pipe_wide #(
             wire fp_hit = HAS_FP && fp_done && (fp_done_w == gw) && (fp_done_op != OP_FCMP) && (fp_done_rd < 5'd29);
             wire tx_hit = RASTER && tex_done && (tex_w == gw) && (tex_rd < 5'd29);
             wire pl_hit = RASTER && preload_we[gw];
+            assign wrf_any[gw] = wb_hit || ld_hit || fp_hit || tx_hit || pl_hit;
             for (gl = 0; gl < T; gl = gl + 1) begin : lane
                 localparam L = gw * T + gl;
                 wire we = ((wb_hit || ld_hit || fp_hit || tx_hit) && (gl < thread_count[gw])) || pl_hit;
@@ -893,4 +897,19 @@ module core_pipe_wide #(
             end
         end
     endgenerate
+`ifdef TINYGPU_STATS
+    // statistics: register-file writes per cycle summed over the warps (any lane), and cycles
+    // with writes to two or more warps (what a register file shared by the warps would see)
+    (* keep *) reg [31:0] n_rfw, n_rfcol;
+    integer nw_c;
+    always @(posedge clk) begin
+        if (reset) begin n_rfw <= 0; n_rfcol <= 0; end
+        else begin
+            nw_c = 0;
+            for (int w = 0; w < WARPS; w = w + 1) if (|wrf_any[w]) nw_c = nw_c + 1;
+            n_rfw <= n_rfw + nw_c;
+            if (nw_c > 1) n_rfcol <= n_rfcol + 1;
+        end
+    end
+`endif
 endmodule

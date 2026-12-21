@@ -125,6 +125,9 @@ module tb;
         end
         $fclose(f);
         $display("RESULT cycles=%0d quads=%0d emits=%0d issued=%0d", cycles, quads, emits, issued);
+`ifdef RFSTATS
+        $display("RF writes=%0d collision_cycles=%0d", dut.\cores[0].wide.core_instance.n_rfw , dut.\cores[0].wide.core_instance.n_rfcol );
+`endif
         if (BAND) $display("BAND loads=%0d carries=%0d", dut.\cores[0].rast.raster_instance.bandc.ctl.n_tri_bands ,
                            dut.\cores[0].rast.raster_instance.bandc.ctl.n_carry );
         if (TEXC || BAND) sd.report;

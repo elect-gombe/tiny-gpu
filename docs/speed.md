@@ -259,6 +259,37 @@ Waste and what could change:
 5. Band buffers: banks are 256 columns deep for 160 used (62.5%); inherent to the bank
    addressing, not cheap to fix.
 
+### Instruction latency and what other warps / a scoreboard can absorb (estimate)
+
+Per instruction, counted from the RTL (issue to the warp's next issue):
+
+- integer / LDC: 4 = issue, register read (BSRAM), execute, write-back
+- FP32: 8 = issue, register read, hand-over to fp_exec, input register (IREG), 2 passes
+  (4 threads on 2 lanes), split stage (FPIPE = 2), done / write-back
+- the FP unit itself takes a new FP op (from another warp) every 2 cycles
+
+Static analysis of the programs (syn/dep_estimate.py): one warp's time for the loop body,
+in order; with a scoreboard (the next instruction issues as soon as its sources are
+ready, still in order); with the body rescheduled; then 3 warps = max(one warp / 3,
+instructions (1 issue a cycle), 2 x FP ops (FP unit)). "fast" = int 3, FP 6 cycles.
+
+| program (unit) | instr / FP | today | + scoreboard | + scoreboard + schedule | fast + scoreboard + schedule |
+|----------------|------------|-------|--------------|-------------------------|------------------------------|
+| gtex shader (2x2) | 38 / 17 | 75 (measured ~76-82) | 44 | 40 | 38 (issue-bound) |
+| gtex + FMA (2x2) | 20 / 11 | 43 | 33 | 30 | 23 |
+| vertex kernel (4 vertices) | 135 / 34 | 381 | 191 | 186 | 160 |
+| setup kernel (4 triangles) | 223 / 62 | 507 | 268 | 254 | 223 |
+
+The shader is latency-bound: 3 warps hide only a third of one warp's 226 cycles, so a
+scoreboard cuts it by ~40%. The vertex and setup kernels are bound by the data memory
+instead (one access at a time: vertex ~48 memory instructions x 4 lanes x ~3.5 cycles =
+~670 cycles per 4 vertices, measured ~620; setup ~1,420 per 4 triangles with misses), so
+for them a faster data memory comes first.
+
+Measured so far: FP 8 -> 6 cycles (FP_IREG=0, FP_FPIPE=1): vertex kernel 78,432 -> 74,832
+(-4.6%, 0 mismatches). Each change alone costs ~0 LUT (est 13,579 / 13,575), both together
+est 14,672 (+1,087, not understood yet).
+
 ### SDRAM latency (simulation: SDRAM clocked with the GPU; on the board it runs at 120 MHz
 against 63, so about half these in GPU cycles)
 
