@@ -549,3 +549,55 @@ MMD frame at 63 MHz: vertex ~0.62M (estimated from N=500) + setup 1.57M + render
 
 sim/quick/run_quick.py fix: the reference build's programs were generated with the build variables still set,
 so with FPRF=1 the reference got the F kernels (vtxf timed out, setupf mismatched). gen_env() drops them.
+
+## 11. Data memory: answer and pick in one cycle (dmem_sd FAST=1, 2026-12-22)
+
+dmem_sd served one request per S_IDLE -> S_LOOK (-> S_RD) round: the setup kernel (about 62 data-memory
+accesses a triangle) kept it busy 60% of the time. With FAST=1 the cycle that answers a store hit
+(S_LOOK) or a read no other channel shares (S_RD) also picks the next request, so back-to-back hits
+skip S_IDLE. A read shared by several channels still goes through S_IDLE (excluding its sharers from
+the pick cost about +300 LUT for nothing measurable).
+
+| Build | Packed LUT4 | Setup 400 tris | Vertex N=500 |
+|---|---|---|---|
+| brd12 (before) | 13,419 | 165,504 | 61,296 |
+| brd15: store hits only | 13,434 (+15) | 158,592 (-4.2%) | - |
+| brd14: every hit, sharers excluded | 13,731 (+312) | 147,936 (-10.6%) | - |
+| **brd16: store hits + lone reads** | **13,485 (+66)** | **147,936 (-10.6%)** | **57,552 (-6.1%)** |
+
+Checks (brd16 code, Verilator): setup + render 400 tris records / pixels 0 mismatches (RESULT 1,160,187);
+vertex N=500 0 mismatches; MMD frame setup 1,396,752 (-11.2% from 1,573,008), render 1,957,488, records
+4,784 / pixels 0 mismatches. MMD frame at 63 MHz: ~0.58M + 1.40M + 1.96M = ~3.94M cycles, **~62.5 ms**.
+
+### Setup kernel by hand (kernel_f) and the record stream (NOFILL=1)
+
+Misses by region (sim-only counters, 400 tris, brd16 code): record stores 1,294 (2 lines a record:
+800 at best), triangle-list loads 748 (~225 at best), vertex loads 316; SDRAM fill + write-back
+cycles 64k of the setup's 148k. The kernel touched each line twice, far apart: record words 18..29
+first and the planes (0..17) last, vertex indices first and u / v (same triangle-list line) and the
+vertex depths late, so 12 threads' lines (64-line direct-mapped cache) evicted each other in between.
+run_setup.py kernel_f is now written by hand (kernel_f_auto keeps the old translation): every load at
+the top (R10..R18 hold the depths and u / v: with FPRF they are free), the three planes in F26..F31
+and F4 / F22 / F24, every record store at the end in order (words 0..29). Bit-exact (records identical).
+With that order each record line's first store is word 0, so dmem_sd NOFILL=1 takes a region-2 line
+on a store miss to word 0 without reading SDRAM (a line evicted half written is read back on its
+next, non-word-0, store miss).
+
+| 400 tris (board system) | Setup cycles | Misses (rec. stores / tri list / vertex) | Fill + WB cycles |
+|---|---|---|---|
+| brd16 code | 147,936 | 1,294 / 748 / 316 | 39,358 + 24,813 |
+| + kernel_f by hand | 143,472 (-3.0%) | 1,024 / 344 / 256 | 27,508 + 20,029 |
+| + NOFILL=1 (brd17) | **138,576 (-3.4%)** | 1,045 / 369 / 256 | 23,966 + 20,381 |
+
+MMD frame (brd17 code): setup **1,243,392** (1,573,008 at the start of the day: -21%), render
+1,957,632, records 4,784 / pixels 0 mismatches. Frame at 63 MHz: ~0.58M + 1.24M + 1.96M = ~3.78M cycles,
+**~60 ms**. quick setupf: 17,926 (+1.2% vs the reference: its fixed-latency memory has no misses, so
+only the longer load runs show), outputs identical.
+
+Placement at 63 MHz (syn/host/tangnano20k_hdmi_spi.cst): brd16 13,485 LUT4, clk_gpu 75.96 MHz; **brd17
+13,868 LUT4, 44 BSRAM, clk_gpu 70.73 MHz** (bitstream syn/build/lutexp_brd17/tiny_gpu.fs).
+
+Packed LUT4 noise: brd17 (NOFILL=1) 13,868, the same code with NOFILL=0 13,033, brd16 (no NOFILL code)
+13,485. The no-fill branch is a few LUTs; synthesis moves the packed count by +-450 between near-identical
+netlists, so one packed number per change is not a reliable cost (the earlier "+438" for no-fill was
+the same noise).

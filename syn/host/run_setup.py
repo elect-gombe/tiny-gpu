@@ -243,7 +243,7 @@ def kernel():
     return L
 
 
-def kernel_f():
+def kernel_f_auto():
     """kernel() for FPRF (F0..F31): the same instructions with the FP values in F registers;
     the area's sign / zero test reads its high half (FCVT kind 2), FP constants are CONST.F (their
     low halves are 0), the planes go out with STR.F. Bit-exact with kernel()."""
@@ -285,6 +285,199 @@ def kernel_f():
             out.append(ln)
         i += 1
     return "\n".join(out) + "\n"
+
+
+def kernel_f():
+    """The FPRF setup kernel, by hand (bit-exact with kernel()): every load first (triangle list:
+    vertex addresses, u / v; vertices: x, y, depth), every record store last, in order (words
+    0..29), so each cache line is touched in one stretch: the 64-line data cache no longer evicts a
+    record or triangle-list line between its first and its last use. The integer registers that
+    kernel() needs for FP values hold the loaded words; the three planes stay in F registers."""
+    hi = lambda v: v >> 16
+    tl = lambda k: TL0 + 3 + k           # u0 v0 u1 v1 u2 v2 in the triangle list
+    L = f"""
+        CONST R0, #0
+        LDR R28, R0, #0, @1
+        MUL R27, %blockIdx, %blockDim
+        ADD R27, R27, %threadIdx
+    LOOP:
+        CONST R0, #9
+        MUL R26, R27, R0
+        LDR R1, R26, #{TL0}, @1
+        LDR R2, R26, #{TL0 + 1}, @1
+        LDR R3, R26, #{TL0 + 2}, @1
+        LDR R13, R26, #{tl(0)}, @1
+        LDR R14, R26, #{tl(1)}, @1
+        LDR R15, R26, #{tl(2)}, @1
+        LDR R16, R26, #{tl(3)}, @1
+        LDR R17, R26, #{tl(4)}, @1
+        LDR R18, R26, #{tl(5)}, @1
+        LDR R4, R1, #0
+        LDR R5, R1, #1
+        LDR R10, R1, #2
+        LDR R6, R2, #0
+        LDR R7, R2, #1
+        LDR R11, R2, #2
+        LDR R8, R3, #0
+        LDR R9, R3, #1
+        LDR R12, R3, #2
+        SUB R0, R6, R4
+        FCVT.32 F10, R0, 0
+        SUB R0, R7, R5
+        FCVT.32 F12, R0, 0
+        SUB R0, R8, R4
+        FCVT.32 F14, R0, 0
+        SUB R0, R9, R5
+        FCVT.32 F16, R0, 0
+        FMUL.32 F18, F10, F16
+        FMUL.32 F20, F12, F14
+        FSUB.32 F18, F18, F20
+        FCVT.32 R19, F18, 2
+        CONST R0, #15
+        SHR R25, R19, R0
+        OR R24, R19, R19
+        CONST R0, #0
+        SUB R0, R0, R24
+        OR R24, R24, R0
+        CONST R0, #15
+        SHR R24, R24, R0
+        SUB R0, R8, R6
+        MUL R0, R0, R25
+        ADD R6, R6, R0
+        SUB R8, R8, R0
+        SUB R0, R9, R7
+        MUL R0, R0, R25
+        ADD R7, R7, R0
+        SUB R9, R9, R0
+        CONST R20, #15
+        SUB R0, R5, R7
+        SHR R25, R0, R20
+        MUL R0, R0, R25
+        ADD R22, R7, R0
+        SUB R0, R22, R9
+        SHR R25, R0, R20
+        MUL R0, R0, R25
+        ADD R22, R9, R0
+        SUB R0, R5, R7
+        SHR R25, R0, R20
+        MUL R0, R0, R25
+        SUB R21, R5, R0
+        SUB R0, R21, R9
+        SHR R25, R0, R20
+        MUL R0, R0, R25
+        SUB R21, R21, R0
+        CONST R0, #16376
+        ADD R22, R22, R0
+        ADD R21, R21, R0
+        CONST R0, #4
+        SHR R22, R22, R0
+        SHR R21, R21, R0
+        CONST R0, #1024
+        SUB R22, R22, R0
+        CONST R0, #1023
+        SUB R21, R21, R0
+        SHR R25, R22, R20
+        MUL R25, R25, R22
+        SUB R22, R22, R25
+        CONST R0, #1
+        SHR R22, R22, R0
+        SHL R22, R22, R0
+        CONST R0, #{H - 1}
+        SUB R25, R21, R0
+        SHR R23, R25, R20
+        MUL R25, R25, R23
+        ADD R21, R0, R25
+        SUB R0, R21, R22
+        SHR R0, R0, R20
+        CONST R23, #1
+        SUB R23, R23, R24
+        OR R0, R0, R23
+        CONST R23, #1023
+        SUB R23, R23, R22
+        MUL R23, R23, R0
+        ADD R22, R22, R23
+        MUL R23, R21, R0
+        SUB R21, R21, R23
+        CONST R23, #1
+        SHL R23, R27, R23
+        STR R23, R22, #0, @3
+        STR R23, R21, #1, @3
+        FRCP.32 F18, F18
+        CONST.F F20, #{hi(F16)}
+        FMUL.32 F18, F18, F20
+        FMUL.32 F16, F16, F18
+        FMUL.32 F12, F12, F18
+        FMUL.32 F10, F10, F18
+        FMUL.32 F14, F14, F18
+        CONST R0, #8
+        SUB R25, R0, R4
+        FCVT.32 F18, R25, 0
+        SUB R25, R0, R5
+        FCVT.32 F20, R25, 0
+        CONST.F F6, #{hi(F1_16)}
+        FMUL.32 F18, F18, F6
+        FMUL.32 F20, F20, F6
+        CONST R26, #32768
+"""
+    # the three planes: z into F26 F27 F28, u into F29 F30 F31, v into F4 F22 F24
+    def plane(base, a, b, c):
+        o = ""
+        for n, (dst, src) in enumerate(((a, base[0]), (6, base[1]), (8, base[2]))):
+            o += f"        FCVT.32 F{dst}, R{src}, 0\n" if base[3] else f"        ADD R0, R{src}, R26\n        FCVT.32 F{dst}, R0, 0\n"
+            if n:
+                o += f"        FSUB.32 F{dst}, F{dst}, F{a}\n"
+        return o + f"""        FMUL.32 F{b}, F6, F16
+        FMUL.32 F{c}, F8, F12
+        FSUB.32 F{b}, F{b}, F{c}
+        FMUL.32 F{c}, F8, F10
+        FMUL.32 F8, F6, F14
+        FSUB.32 F{c}, F{c}, F8
+        FMUL.32 F6, F{b}, F18
+        FADD.32 F{a}, F{a}, F6
+        FMUL.32 F6, F{c}, F20
+        FADD.32 F{a}, F{a}, F6
+"""
+    L += plane((10, 11, 12, 0), 26, 27, 28) + plane((13, 15, 17, 1), 29, 30, 31) + plane((14, 16, 18, 1), 4, 22, 24)
+    L += """        CONST R0, #5
+        SHL R26, R27, R0
+        STR.F R26, F26, #0, @2
+        STR.F R26, F27, #2, @2
+        STR.F R26, F28, #4, @2
+        STR.F R26, F29, #6, @2
+        STR.F R26, F30, #8, @2
+        STR.F R26, F31, #10, @2
+        STR.F R26, F4, #12, @2
+        STR.F R26, F22, #14, @2
+        STR.F R26, F24, #16, @2
+        STR R26, R4, #18, @2
+        STR R26, R5, #19, @2
+        STR R26, R6, #20, @2
+        STR R26, R7, #21, @2
+        STR R26, R8, #22, @2
+        STR R26, R9, #23, @2
+        SUB R0, R5, R7
+        STR R26, R0, #24, @2
+        SUB R0, R6, R4
+        STR R26, R0, #25, @2
+        SUB R0, R7, R9
+        STR R26, R0, #26, @2
+        SUB R0, R8, R6
+        STR R26, R0, #27, @2
+        SUB R0, R9, R5
+        STR R26, R0, #28, @2
+        SUB R0, R4, R8
+        STR R26, R0, #29, @2
+        CONST R0, #0
+        LDR R0, R0, #1, @1
+        ADD R27, R27, R0
+        CONST R0, #1
+        SUB R28, R28, R0
+        CONST R0, #0
+        CMP R28, R0
+        BRn LOOP
+        RET
+"""
+    return L
 
 
 def model_tri(xs, ys, ds, us, vs):

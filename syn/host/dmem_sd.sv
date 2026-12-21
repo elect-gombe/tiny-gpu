@@ -18,10 +18,16 @@
 // > Addresses are 18 bits: A[17:16] (the LDR / STR region field) = 0 is the split above; 1, 2, 3
 //   are full 64K-word windows at base1, base2, base3 (A[15:0] / 2). Don't use region 0's
 //   upper half and region 1 in the same kernel (the same SDRAM word in two cache lines).
+// > NOFILL = 1: a store miss to word 0 of a region-2 line (the setup records) takes the line
+//   without reading SDRAM; the next cycle stores into it. Kernels must store word 0 of such a line
+//   before its other words (run_setup.py kernel_f stores each record in order, words 0..29); a
+//   line evicted half written is read back as usual on its next store miss (not word 0).
 // > A read also answers every other channel waiting for the same address (all lanes loading
 //   one matrix element or header word cost one access).
 module dmem_sd #(
-    parameter CH = 4
+    parameter CH = 4,
+    parameter FAST = 1,
+    parameter NOFILL = 1
 ) (
     input wire clk,
     input wire reset,
@@ -95,23 +101,43 @@ module dmem_sd #(
         assign rd[g] = rdat;
     end endgenerate
 
+    // FAST = 1: the cycle that answers a request (a store hit in S_LOOK, a read in S_RD that no other channel shares) also picks the next
+    // one (no S_IDLE cycle after a store hit); ans = the channel answered now
+    wire st_hit_w = (st == S_LOOK) && hit && op_w;
+    reg [CH-1:0] same_a, ans;
+    always @(*) begin
+        for (int c = 0; c < CH; c = c + 1) same_a[c] = rv[c] && ra[c] == A;
+        ans = '0;
+        ans[cur] = 1'b1;
+    end
     reg pick; reg [CB-1:0] pc;
     always @(*) begin
         pick = 1'b0; pc = last;
         for (int j = 1; j <= CH; j = j + 1) begin
             automatic int c = (last + j) % CH;
-            // rr / wr high: that channel was answered this cycle and its valid drops next cycle
-            if (!pick && (rv[c] || wv[c]) && !rr[c] && !wr[c]) begin pick = 1'b1; pc = c[CB-1:0]; end
+            // rr / wr high: that channel was answered last cycle and its valid drops this cycle
+            if (!pick && (rv[c] || wv[c]) && !rr[c] && !wr[c] && !(FAST && ans[c])) begin pick = 1'b1; pc = c[CB-1:0]; end
         end
     end
+    wire lone_rd = (st == S_RD) && ((same_a & ~ans) == '0);       // no other channel shares this read
+    wire fast_go = FAST && (st_hit_w || lone_rd) && pick && !busy && !flush;
 
 `ifdef TINYGPU_STATS
     (* keep *) reg [31:0] n_acc, n_miss, n_wb, n_busy;
+    // misses by region (A[17:16]) and kind, cycles waiting on SDRAM (fill / write-back)
+    (* keep *) reg [31:0] n_ml0, n_ml1, n_ml2, n_ml3, n_ms0, n_ms1, n_ms2, n_ms3, n_cfill, n_cwb;
     always @(posedge clk) begin
-        if (reset) begin n_acc <= 0; n_miss <= 0; n_wb <= 0; n_busy <= 0; end
+        if (reset) begin n_acc <= 0; n_miss <= 0; n_wb <= 0; n_busy <= 0;
+            n_ml0 <= 0; n_ml1 <= 0; n_ml2 <= 0; n_ml3 <= 0; n_ms0 <= 0; n_ms1 <= 0; n_ms2 <= 0; n_ms3 <= 0; n_cfill <= 0; n_cwb <= 0; end
         else begin
-            if (st == S_IDLE && !busy && pick) n_acc <= n_acc + 1;
+            if ((st == S_IDLE && !busy && pick) || fast_go) n_acc <= n_acc + 1;
             if (st == S_LOOK && !hit) n_miss <= n_miss + 1;
+            if (st == S_LOOK && !hit) case ({op_w, A[17:16]})
+                3'd0: n_ml0 <= n_ml0 + 1; 3'd1: n_ml1 <= n_ml1 + 1; 3'd2: n_ml2 <= n_ml2 + 1; 3'd3: n_ml3 <= n_ml3 + 1;
+                3'd4: n_ms0 <= n_ms0 + 1; 3'd5: n_ms1 <= n_ms1 + 1; 3'd6: n_ms2 <= n_ms2 + 1; default: n_ms3 <= n_ms3 + 1;
+            endcase
+            if (st == S_FILL) n_cfill <= n_cfill + 1;
+            if (st == S_WB) n_cwb <= n_cwb + 1;
             if (st == S_WB && m_done) n_wb <= n_wb + 1;
             if (st != S_IDLE) n_busy <= n_busy + 1;
         end
@@ -141,16 +167,24 @@ module dmem_sd #(
                         // write the old line back first
                         A_save <= A; A <= {tag[idx], idx, 4'd0}; evict <= 1'b1;
                         m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
+                    end else if (!hit && NOFILL && op_w && A[17:16] == 2'd2 && A[3:0] == 4'd0) begin
+                        valid[idx] <= 1'b1; tag[idx] <= A[17:10];     // record stream: no fill (see above)
                     end else if (!hit) begin m_req <= 1'b1; m_we <= 1'b0; st <= S_FILL; end
                     else if (op_w) begin dirty[idx] <= 1'b1; wr[cur] <= 1'b1; st <= S_IDLE; end
                     else st <= S_RD;
+                    if (fast_go) begin          // next request now (after the store hit above)
+                        cur <= pc; last <= pc; op_w <= !rv[pc]; A <= rv[pc] ? ra[pc] : wa[pc]; D <= wd[pc]; st <= S_LOOK;
+                    end
                 end
                 S_RD: begin
                     rdat <= A[0] ? q[31:16] : q[15:0];
                     rr[cur] <= 1'b1;
                     for (int c = 0; c < CH; c = c + 1)
-                        if (rv[c] && ra[c] == A && !rr[c]) rr[c] <= 1'b1;
+                        if (same_a[c] && !rr[c]) rr[c] <= 1'b1;
                     st <= S_IDLE;
+                    if (fast_go) begin
+                        cur <= pc; last <= pc; op_w <= !rv[pc]; A <= rv[pc] ? ra[pc] : wa[pc]; D <= wd[pc]; st <= S_LOOK;
+                    end
                 end
                 S_FILL: begin
                     if (m_ack) m_req <= 1'b0;
