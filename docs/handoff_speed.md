@@ -108,3 +108,8 @@ packed LUT4.
 - Don't place the same build again with other settings; place only when LUT changed.
 - Push milestones to the fork with Markdown notes; nothing upstream; ask before opening new PRs.
 - Heavy shading stays in general shader instructions (no new fixed-function units).
+
+Board-system sim (syn/host/sim.sh, used by run_vtx.py / run_setup.py) now builds with Verilator by
+default (`brew install verilator`, 5.054); `SIM=iv` keeps Icarus. Both give the same cycles and
+outputs (vertex N=200: KERNEL 34,944; setup+render 400 tris: KERNEL 165,504, RESULT 1,177,755, records
+and fb identical). 400 tris: 18.6 s vs 9 min 15 s. SIM_TIMEOUT (default 900 s) stops a hung run.

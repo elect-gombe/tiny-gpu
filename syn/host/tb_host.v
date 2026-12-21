@@ -18,6 +18,7 @@ module tb;
     parameter integer KL = 1, KBLK = 0, KCH = 1024;   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
     localparam [20:0] DBASE1 = 21'h0B0000;  // region 1 (data words 0x8000..), CTRL A = 3
+    localparam [31:0] UNSET = 32'hDEADBEEF;   // unused program words (Verilator has no x)
     localparam [20:0] PBASE = 21'h0BF000;   // program (up to 1024 words, 1024-aligned), CTRL A = 6
     reg clk = 0; reg rst = 1;
     always #5 clk = ~clk;
@@ -79,7 +80,7 @@ module tb;
         reg [31:0] w;
         begin
             np = 0;
-            while (np < 1024 && (which ? kprog[np] : prog[np]) !== 32'hxxxxxxxx) np = np + 1;
+            while (np < 1024 && (which ? kprog[np] : prog[np]) !== UNSET) np = np + 1;
             for (b = 0; b < (np + 7) / 8; b = b + 1) begin
                 status; while (st[4]) status;
                 frame_begin(8'h03, {3'd0, 21'(PBASE + b * 8)});
@@ -176,7 +177,7 @@ module tb;
         integer j, q;
         reg [31:0] w;
         begin
-            for (j = 0; j < 1024; j = j + 1) kprog[j] = 32'hxxxxxxxx;
+            for (j = 0; j < 1024; j = j + 1) kprog[j] = UNSET;
             $readmemh("kprog.hex", kprog);
             frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
             loadprog(1);
@@ -210,7 +211,7 @@ module tb;
     endtask
 
     initial begin
-        for (i = 0; i < 1024; i = i + 1) prog[i] = 32'hxxxxxxxx;
+        for (i = 0; i < 1024; i = i + 1) prog[i] = UNSET;
         $readmemh("prog.hex", prog);
         repeat (20) @(posedge clk); #1 rst = 0;
         repeat (200) @(posedge clk);
