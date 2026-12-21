@@ -642,7 +642,8 @@ sim/quick preloads the slots (din2.hex, no DMA there).
 
 Records, pixels, RDBUF, vertices 0 mismatches (400 tris, 1,100 tris in 2 launches, MMD in 5 launches).
 brd20 (base + offset adders in the DMA): 14,393 packed LUT4, 43 BSRAM, placed at 63 MHz with clk_gpu 63.02 MHz.
-brd21 (aligned bases, no adders): 13,948 packed LUT4 (ALU 2,622 -> 2,590).
+brd21 (aligned bases, no adders): 13,948 packed LUT4 (ALU 2,622 -> 2,590), 43 BSRAM, placed at 63 MHz:
+clk_gpu 70.88 MHz, clk_pix 96.46 MHz.
 
 ## 14. FMA with FPRF, and synthesis without wide LUTs (2026-12-22)
 
