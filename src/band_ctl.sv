@@ -39,6 +39,7 @@ module band_ctl #(
     parameter PP = 1,
     parameter ZS = 1,               // with PP: one Z buffer (only the drawn band needs Z), cleared before each band
     parameter EW = 28,              // edge value bits (ATTR = 0: in units of 16, see hw_data)
+    parameter HALF = 0,             // the SDRAM runs at half of clk: the first word takes 14 cycles or more, not 10
     parameter SUBMIT = 1,           // 0: no host submit (records come from a GPU program, CMD bit 4)
     parameter ATTR = 1              // 0: no Z U V words; record words 16..31 are the triangle's
                                     // constants (CDATA, register 12), 4 bursts a record
@@ -441,7 +442,12 @@ module band_ctl #(
     assign hq_pop = (rs == R_CHK) || (rs == R_END && !fl_busy);
     assign rec_start = c_ack[1];
 `ifdef TINYGPU_STATS
-    always @(posedge clk) if (!reset && c_rd_valid[1] && rs != R_FETCH && !(!ATTR && fk >= 5'd13)) $display("ERROR band_ctl: record word outside R_FETCH");
+    reg rc_tail = 1'b0;                          // words after the last one needed still come
+    always @(posedge clk) begin
+        if (c_done[1]) rc_tail <= 1'b0;
+        else if (rs == R_FETCH && c_rd_valid[1] && fk == 5'd12) rc_tail <= !ATTR;
+        if (!reset && c_rd_valid[1] && rs != R_FETCH && !rc_tail) $display("ERROR band_ctl: record word outside R_FETCH");
+    end
 `endif
     assign render_busy = (rs != R_IDLE) || go_render;
 
@@ -574,7 +580,7 @@ module band_ctl #(
                     hw_we <= 1'b1;
                     // the next record's request (its first word comes 10 or more cycles later, after
                     // the last write here)
-                    if (wk == 4'd2 && ph == 2'd2 && ek == 2'd0 && hq_any && !hq_end && slot_ok) begin
+                    if ((HALF ? wk == 4'd1 : (wk == 4'd2 && ph == 2'd2 && ek == 2'd0)) && hq_any && !hq_end && slot_ok) begin
                         fk <= 5'd0; c2_req <= 1'b1; rf_ahead <= 1'b1;
                     end
                     if (wk == 4'd1) begin

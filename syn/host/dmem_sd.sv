@@ -51,6 +51,7 @@ module dmem_sd #(
     input wire reset,
     input wire inv,
     input wire flush,
+    input wire [12:0] n_ent,                // entries of the list (0: unknown)
     output wire busy,
     input wire [20:0] base,                 // region 0 (A[15] = 0)
     input wire [20:0] base1,                // region 0 upper half (A[15] = 1) and region 1
@@ -236,6 +237,8 @@ module dmem_sd #(
     wire mk_set = sa_we && A[4:0] == 5'd25;
     wire [20:0] in_a = base1 + 21'd8 + {5'd0, in_p, 3'd0};
     wire in4 = (in_a[4:3] == 2'd0) && !(&fill_n[6:2]);          // (fill_n < 124)
+    reg in_end;                         // all read (4 at a time: maybe a few more)
+    always @(posedge clk) in_end <= !inv && (n_ent != 13'd0) && (in_p >= n_ent);
     always @(posedge clk) begin
         sb_we_lo <= 1'b0; sb_we_hi <= 1'b0; in_inc <= 1'b0;
         if (reset || inv) begin
@@ -255,7 +258,7 @@ module dmem_sd #(
                         ds <= D_W2;
                     end else if (out_p != in_p && sb_hi[1]) begin
                         sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;      // released, nothing to write out
-                    end else if (run && !fill_n[7]) begin
+                    end else if (run && !fill_n[7] && !in_end) begin
                         n_req <= 1'b1; n_we <= 1'b0; n_addr <= in_a; n_nb <= in4 ? 6'd4 : 6'd1;
                         ds <= D_IN;
                     end else ds <= D_POLL;

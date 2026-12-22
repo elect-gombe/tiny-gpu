@@ -99,7 +99,7 @@ def main():
                 p = pts[a + j] if j < c else pts[nv - 1]
                 h += [w for x in p for w in half(V.f18(x))] + [MAT0] + [0] * 9
             put(vl, h)
-            desc.append([0, thr, MATS, vl, 0, 0, PV, 0]); vl += (len(h) // 2 + 31) & ~31
+            desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, 0, PV, 0]); vl += (len(h) // 2 + 31) & ~31
         else:
             put(hs, [it, thr, 4 * it, 4, S.ZC[0], S.ZC[1]])
             h = [0] * 16
@@ -107,7 +107,7 @@ def main():
                 idx, us, vs = tl[a + j] if j < c else ([tl[a][0][0]] * 3, [0] * 3, [0] * 3)
                 h += S.uv_entry(us, vs) + [vaddr(i) for i in idx] + [0]
             put(tr, h)
-            desc.append([0, thr, hs - HB // 2, tr, S.RBASE + 16 * a, S.ABASE + a - 0x4000, PS, 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
+            desc.append([0, thr | (thr * it) << 16, hs - HB // 2, tr, S.RBASE + 16 * a, S.ABASE + a - 0x4000, PS, 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
     assert vl <= TL and tr <= 0x180000
     desc[-1][0] = 1
     for i, d in enumerate(desc):

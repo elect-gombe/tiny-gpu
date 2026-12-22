@@ -1,5 +1,9 @@
 # Speeding up the PR #9 host build (branch `speed`, on top of `lut-reduce`)
 
+> **All clock frequencies (Fmax) in this file up to §22 are too high and must not be used** (found 2026-12-23, §23): nextpnr 0.11.1 has no
+> timing for LUT1, LUT2 and LUT3, so it left out every path through them. The build of §22 (+ §23) reaches 47.95 MHz, not 126. Cycle
+> counts, LUT / BSRAM counts and the pixel checks are not affected; times in ms hold only if the clock is reached.
+
 Starting point: PR #9 (lut-reduce, 89a2a49): WARPS=3, T=4, FP_LANES=2, regfile rs ports
 in BSRAM, SPI host bus, compute data memory in SDRAM (dmem_sd), vertex kernel.
 Placed at 14,081 LUT4 (67.9%).
@@ -1113,3 +1117,24 @@ Not taken: a fixed order of the triangles in the list. Reversed it was 11% fewer
 cycle counts for 126 MHz (CL 3, tRP and tRCD 3, tRFC 9, refresh every 1,400) the same frame takes 1,098,480 cycles (+1.8%), 8.7 ms, 0
 mismatches. Open: the SDRAM die's limits (its AC timings are not in the FPGA's data sheet), the read capture with the
 inverted clock, and routing with 126 MHz as the target (126.47 MHz with 63 as the target leaves no margin).
+
+## 23. Wrong clock frequencies; GPU at twice the SDRAM's clock (2026-12-23)
+
+**nextpnr 0.11.1 (yowasp 0.11.1.0.post826) does not time LUT1, LUT2 and LUT3.** 25 LUT2 in a row between two flip-flops, all of them
+placed, are "1154 MHz"; the same netlist with the cells named LUT4 is 55 MHz. Fixed upstream on 2026-10-17 (YosysHQ/nextpnr e677d5c3),
+later than the last release; LUT RAM and dual-port BSRAM timing were completed after that too. `syn/lut4ize.py` (now in
+syn/exp_pnr.sh) turns LUT1 .. LUT3 into LUT4 before nextpnr. 65% of this design's LUTs are of these kinds, more since the area mapping of §17,
+which is why the reported clock went up there (83 -> 124 MHz).
+
+Build h126 (10,805 LUT4, HALF = 1, 126 MHz asked for): reported 128.11 MHz, really **clk_gpu 47.95 MHz, clk_pix 74.50 MHz** (25.2
+needed). The board's 63 MHz is not reached either. Longest path, 20.9 ns: the choice of the warp that issues, its hazards, the branch result,
+the instruction buffer's clock enable. The multipliers (MULT18X18 without their registers) have no timing in any nextpnr version, and the
+data sheet (DS102 table 3-15) gives none for the unregistered mode: paths through them are still not checked.
+
+**HALF = 1** (sdram_ctrl, band_host_system, fpga_band_host; default 0): clk is twice the SDRAM's clock; the controller moves on every
+second edge. Simulated, 0 mismatches: 1,344,576 cycles, then 1,294,080 with the three changes below. It needs the core to reach 126 MHz, so
+it is far away for now.
+- sdram_ctrl takes a request for another bank while the last row still closes (also with HALF = 0: 1,078,752 -> 1,073,568).
+- The launch descriptor tells the DMA how many entries the list has (word 1 bits 28:16): it no longer reads up to 128 past the end.
+- HALF = 1: band_ctl asks for the next record earlier.
+

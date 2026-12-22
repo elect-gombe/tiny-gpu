@@ -5,7 +5,7 @@ H=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$H/../.." && pwd)
 export PATH="$ROOT/.venv/bin:$PATH" YOWASP_CACHE_DIR="$ROOT/.venv/yowasp-cache"
 SD=${SRCDIR:-$ROOT/src}
 OUT=$ROOT/syn/build/lutexp_$1; mkdir -p "$OUT"
-G="-G WARPS_PER_CORE=${WARPS:-3} -G FP_LANES=${FP_LANES:-2} -G LOGIC=1 -G HAS_DIV=0 -G RCP=1 -G DCH=4 -G BHB=3 -G PP=1 -G TCTS=3 -G TCWAYS=1 -G RF_BRAM_RS=${RF_BRAM_RS:-1} -G RF_BRAM_RT=${RF_BRAM_RT:-1} -G ATTR=${ATTR:-1} -G FMA=${FMA:-0} -G SUBMIT=${SUBMIT:-1} -G FP_IREG=${FP_IREG:-1} -G FP_FPIPE=${FP_FPIPE:-2} -G SB=${SB:-0} -G SBX=${SBX:-0} -G VM=${VM:-1} -G FP16=${FP16:-1} -G FPRF=${FPRF:-0}"
+G="-G WARPS_PER_CORE=${WARPS:-3} -G FP_LANES=${FP_LANES:-2} -G LOGIC=1 -G HAS_DIV=0 -G RCP=1 -G DCH=4 -G BHB=3 -G PP=1 -G TCTS=3 -G TCWAYS=1 -G RF_BRAM_RS=${RF_BRAM_RS:-1} -G RF_BRAM_RT=${RF_BRAM_RT:-1} -G ATTR=${ATTR:-1} -G FMA=${FMA:-0} -G SUBMIT=${SUBMIT:-1} -G FP_IREG=${FP_IREG:-1} -G FP_FPIPE=${FP_FPIPE:-2} -G SB=${SB:-0} -G SBX=${SBX:-0} -G VM=${VM:-1} -G HALF=${HALF:-0} -G FP16=${FP16:-1} -G FPRF=${FPRF:-0}"
 SRC="$(ls $SD/*.sv | tr '\n' ' ')"
 # LUT mapping by area (default; LUTOPT=0 for synth_gowin's own delay-driven abc9 run): adders and
 # compares of up to ADDLUT bits go to LUTs (each ALU chain costs about 2 LUT4 slots beside its bits),

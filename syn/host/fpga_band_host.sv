@@ -28,6 +28,7 @@ module fpga_band_host #(
     parameter FP_FPIPE = 2,
     parameter SB = 0,
     parameter VM = 1,
+    parameter HALF = 0,             // 1: GPU at 126 MHz, SDRAM at 63 MHz; 0: both at 63 MHz
     parameter SBX = 0,
     parameter FP16 = 1,
     parameter FPRF = 0,
@@ -47,7 +48,7 @@ module fpga_band_host #(
     inout wire [31:0] IO_sdram_dq
 );
     // clocks
-    wire clk_ser, lock, clk_pix, clk_gpu;
+    wire clk_ser, lock, clk_pix, clk_gpu, clk_63;
     rPLL #(
         .FCLKIN("27"), .IDIV_SEL(2), .FBDIV_SEL(13), .ODIV_SEL(8),   // 27 * 14 / 3 = 126 MHz, VCO 1008 MHz
         .DYN_IDIV_SEL("false"), .DYN_FBDIV_SEL("false"), .DYN_ODIV_SEL("false"),
@@ -55,10 +56,11 @@ module fpga_band_host #(
         .CLKOUTP_BYPASS("false"), .CLKOUTD_BYPASS("false"), .DYN_DA_EN("false"),
         .CLKOUTD_SRC("CLKOUT"), .CLKOUTD3_SRC("CLKOUT"), .DEVICE("GW2AR-18C")
     ) pll (
-        .CLKIN(clk), .CLKOUT(clk_ser), .LOCK(lock), .CLKOUTP(), .CLKOUTD(clk_gpu), .CLKOUTD3(),
+        .CLKIN(clk), .CLKOUT(clk_ser), .LOCK(lock), .CLKOUTP(), .CLKOUTD(clk_63), .CLKOUTD3(),
         .RESET(1'b0), .RESET_P(1'b0), .CLKFB(1'b0), .FBDSEL(6'd0), .IDSEL(6'd0), .ODSEL(6'd0),
         .PSDA(4'd0), .DUTYDA(4'd0), .FDLY(4'd0)
     );
+    assign clk_gpu = HALF ? clk_ser : clk_63;
     CLKDIV #(.DIV_MODE("5"), .GSREN("false")) div (
         .HCLKIN(clk_ser), .RESETN(lock), .CALIB(1'b1), .CLKOUT(clk_pix));
 
@@ -83,15 +85,14 @@ module fpga_band_host #(
     wire [15:0] fb_d;
     wire [31:0] dq_o; wire dq_oe;
     assign IO_sdram_dq = dq_oe ? dq_o : 32'hzzzzzzzz;
-    assign O_sdram_clk = ~clk_gpu;
     band_host_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
-        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
+        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
         .clk(clk_gpu), .btn_reset(reset), .led_done(done), .led_x(unused_x),
         .spi_sclk(spi_sclk), .spi_mosi(spi_mosi), .spi_cs_n(spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(reset_pix), .fb_x(fx), .fb_y(fy), .row_start(row_start),
         .frame_start(frame_start), .fb_d(fb_d),
-        .sd_cke(O_sdram_cke), .sd_cs_n(O_sdram_cs_n), .sd_ras_n(O_sdram_ras_n), .sd_cas_n(O_sdram_cas_n),
+        .sd_clk(O_sdram_clk), .sd_cke(O_sdram_cke), .sd_cs_n(O_sdram_cs_n), .sd_ras_n(O_sdram_ras_n), .sd_cas_n(O_sdram_cas_n),
         .sd_we_n(O_sdram_wen_n), .sd_addr(O_sdram_addr), .sd_ba(O_sdram_ba), .sd_dqm(O_sdram_dqm),
         .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(IO_sdram_dq));
     assign led_done_n = !done;
