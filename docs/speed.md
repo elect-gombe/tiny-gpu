@@ -1065,3 +1065,46 @@ gave wrong records).
 
 All pixels, records and vertices match, quick 4/4 PASS. LUT4 10,151, DFF 5,690, BSRAM 43; after routing clk_gpu 146.41 MHz,
 clk_pix 191.35 MHz (63 and 25.2 needed), with §20's change in it. Not run on the board.
+
+## 22. Whole-frame work: vertices on chip, launch list, lighter setup, nearest first, shorter y walk (2026-12-22)
+
+MMD frame (4,784 triangles, 5,036 vertices), vertex kernel + setup + render, `syn/host/run_frame.py`, simulated. Every step: records and
+pixels 0 mismatches (pixels where two triangles have the same depth are counted apart, "ties").
+
+| step | vertices + setup | render |
+|---|---|---|
+| before: vertices through SDRAM, every launch set over SPI | 628,272 | 866,976 |
+| launch list | 552,336 | |
+| vertices in the texture cache's data memory | 474,144 | 866,976 |
+| setup kernel 196 -> 110 instructions a loop | 426,192 | 868,272 |
+| slot DMA in longer bursts, no conflict of header and matrix, y lines without a fill | 400,992 | |
+| nearest depth class of the queue first | 407,184 | 831,408 |
+| y walk skips chunks | | 712,608 |
+| queue of 32, record used as it arrives | | **671,568** |
+
+Sum 1,495,248 -> **1,078,752 (-28%)**, 17.1 ms at 63 MHz (texture upload and the shader's program load not in it). Turned about its y axis
+(`ROTY=`): 90 degrees 963,696, 180 1,088,112, 270 940,368. LUT4 10,151 -> 10,748, DFF 5,757, BSRAM 43 -> 42; after routing
+clk_gpu 126.47 MHz (the y walk's new pointer logic is the longest path; 146 before), clk_pix 179.79 MHz. Not run on the board.
+
+- **Vertex memory** (dmem_sd `VM`, tex_cache `vm_*`): the texture cache's 4096 x 16 data memory is idle while kernels run. Region 0's
+  upper half is now a ring of 1024 vertices in it (x, y, depth, one word free). The host's lists alternate vertex batches and the triangles
+  that have all their vertices (20 launches for the MMD; `plan()` in run_frame.py); a vertex must not be overwritten while a later
+  triangle needs it (the MMD's reach back 711 at most). 2048 vertices in block RAMs of its own were only 1% faster.
+- **Launch list** (CTRL A = 7, spi_host.sv): descriptors of 8 words in SDRAM, run one after the other. A launch over SPI costs about
+  4,000 cycles. They do not change from frame to frame.
+- **Setup kernel**: band_ctl now makes the edges' differences, the winding (sign of the area, record word 12) and the lines from the
+  vertices; the triangle list has u0, u1 - u0, u2 - u0 (and v) ready as FP32-18; the depth is signed from the vertex kernel on.
+  Zero-area triangles are no longer sorted out: they cover no pixel.
+- **Region 3's upper half**: a store that misses takes the line without reading it. Only for arrays written in full, with no other address
+  on the same cache lines (at most 496 triangles a launch, the header on line 62).
+- **Nearest first**: 4 bits of the least depth in the y table word (base and shift per frame in the setup header). While a triangle is drawn,
+  band_ctl looks through its hit queue and draws the nearest class next, so early Z drops more. In a model, quads that reach a warp: -12 to
+  -33% (4 views) with 16 entries, -24 to -52% with a full sort.
+- **y walk**: the first band's walk notes the first and last band of every 32 triangles (one BSRAM); later bands skip chunks that do not
+  reach them: 674 chunk reads instead of 4,500. Good while neighbours in the list are neighbours on the screen.
+- **BSRAM**: one FRCP table (two ports) for two lanes, and no texture upload buffer in the board build (`TEXUP=0`; the host writes
+  textures to SDRAM itself): -2.
+- `XPX=-DMON` and `tools/mon.py` print how busy the units are. Now, vertex / setup / render: FP lanes 69 / 45 / 58%, issue slot 74 / 52 / 45%,
+  LSU 60 / 78 / 0%, SDRAM 53 / 64 / 43%.
+
+Not taken: a fixed order of the triangles in the list. Reversed it was 11% fewer quads from the front, but 47% more from one side.
