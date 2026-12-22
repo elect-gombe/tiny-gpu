@@ -256,7 +256,10 @@ def main():
     src = kernel_f() if env.get("FPRF") == "1" else kernel()
     open(os.path.join(out, "kvtx.s"), "w").write(src)
     import sbann
-    words = sbann.for_env(asm.assemble(src), env)
+    import sched
+    words, src = sched.for_env(asm.assemble(src), src, env, (6, 4, 20))
+    open(os.path.join(out, "kvtx.s"), "w").write(src)
+    words = sbann.for_env(words, env)
     print(f"KERNEL {len(words)} instructions")
     with open(os.path.join(out, "prog.hex"), "w") as fh:
         fh.write("".join(f"{w:08x}\n" for w in words))

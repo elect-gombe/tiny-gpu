@@ -138,6 +138,9 @@ def main():
                     if os.path.exists(ph):
                         ws = [int(v, 16) for v in open(ph).read().split()]
                         frm = x == "prog_new.hex" and cfg.get("FPRF") == "1"
+                        if frm and env.get("SCHED", "1") == "1":     # kernels only: a block with TEX / EMIT stays
+                            import sched
+                            ws = sched.schedule(ws, env)[0]
                         open(ph, "w").write("".join(f"{w:08x}\n" for w in sbann.annotate(ws, frm)))
         nd, rd = fn.result(), fr.result()
 

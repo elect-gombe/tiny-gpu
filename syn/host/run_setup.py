@@ -604,7 +604,10 @@ def main():
     src = kernel_f() if env.get("FPRF") == "1" else kernel()
     open(os.path.join(out, "kset.s"), "w").write(src)
     import sbann
-    words = sbann.for_env(asm.assemble(src), env)
+    import sched
+    words, src = sched.for_env(asm.assemble(src), src, env)
+    open(os.path.join(out, "kset.s"), "w").write(src)
+    words = sbann.for_env(words, env)
     print(f"SETUP tris={n} drawn={len(draws)} threads={thr} launches={nl} iters={iters_all} KERNEL {len(words)} instructions")
     assert len(words) <= 1024
     with open(os.path.join(out, "kprog.hex"), "w") as fh:

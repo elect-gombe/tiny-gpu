@@ -192,15 +192,18 @@ module dmem_sd #(
     // a slot's address carries j's bit 7 in A[12] ((j % 256) * 32): a load of j >= out_p + 128 waits
     wire [7:0] a_rel = A[12:5] - out_p[7:0];
     wire sm_ready = {5'd0, a_rel} < fill_n;
-    wire [7:0] na_rel = nA[12:5] - out_p[7:0];
-    wire na_ready = {5'd0, na_rel} < fill_n;            // nA's slot is filled already (before this read)
+    // A's slot was filled already in the pick cycle (before S_LOOK's word was read): the pointers of
+    // that cycle against A, so the compare is not behind the pick (timing)
+    reg [7:0] out_d; reg [12:0] fill_d;
+    always @(posedge clk) begin out_d <= out_p[7:0]; fill_d <= fill_n; end
+    wire [7:0] pa_rel = A[12:5] - out_d;
+    wire pa_ready = {5'd0, pa_rel} < fill_d;
     // qv: S_LOOK's q / sq hold A's word (read in the pick cycle): not after a fill, not when the pick
     // cycle also stored (the cache's read of the same word gives the old value, the SM port reads A)
     reg qv;
     always @(posedge clk)
-        qv <= ERD && go_new && !(st == S_LOOK && op_w) &&
-              ((SM && nA[17:16] == 2'd2) ? na_ready : 1'b1);
-    assign early = ERD && (st == S_LOOK) && qv && !op_w && (sm_sel ? sm_ready : hit);
+        qv <= ERD && go_new && !(st == S_LOOK && op_w);
+    assign early = ERD && (st == S_LOOK) && qv && !op_w && (sm_sel ? pa_ready : hit);
     localparam D_POLL = 3'd0, D_W = 3'd1, D_CHK = 3'd2, D_OUT = 3'd3, D_CLR = 3'd4, D_IN = 3'd5, D_INE = 3'd6;
     reg [2:0] ds;
     reg [3:0] dk;

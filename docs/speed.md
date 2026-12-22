@@ -830,3 +830,28 @@ Fixed priority (lowest warp first) gave 21,696 / 54,624: not taken, the last war
 
 Placement of the 16d build (mpw) at 63 MHz: clk_gpu 74.13 MHz, clk_pix 220.60 MHz; the same critical
 path (dmem answer -> LSU -> dmem pick -> qv).
+
+Placement of the 16e build (issr) at 63 MHz: clk_gpu 63.21 MHz (barely), clk_pix 246.73 MHz; still
+dmem answer -> LSU -> dmem pick -> slot compare (qv). The compare now runs a cycle later on
+registers (pa_ready), with the same cycles in every sim: 13,846 LUT4, 6,723 DFF (qvcut).
+
+### 16f. Instruction scheduler (sim/sched.py)
+
+The core issues a warp's instructions in order, and the setup kernel reused R0 / R25 for every
+temporary, so results were waited for one after the other. sim/sched.py reorders each basic block
+of an FPRF kernel and renames its registers (list scheduling on a simple latency model), before
+sbann sets the wait fields. Loads pass loads; stores keep their order with accesses of their
+region; blocks with TEX / EMIT (the shaders) are left alone. SCHED=0 turns it off.
+
+| | written order | scheduled |
+|---|---|---|
+| vertex N=500 | 21,984 | **19,968 (-9.2%)** |
+| 400 tris setup | 54,048 | **46,128 (-14.7%)** |
+| MMD setup | 525,264 | **416,544 (-20.7%)** |
+
+0 mismatches, quick PASS. The assumed latencies (FP, integer, load) are picked per kernel by
+simulation: 6/4/20 vertex, 9/4/30 setup. The result is sensitive to them: setup with 6/4/20 takes
+60,096 (400 tris) / 475,008 (MMD); why is not known. Others tried: 45,696 to 49,584 / 416,544 to
+461,040. Round-robin issue with scheduled kernels: vertex 24,864 or more, setup about the same.
+In setup FP and operand waits are nearly gone; what is left is fetch (one lookup in flight a warp)
+and the LSU.
