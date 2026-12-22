@@ -9,7 +9,7 @@ registers live there survive the end of the program).
   across the block. A list scheduler follows a simple model of the core (one warp; latencies
   below) and picks the instruction that can issue first, then the one with the longest path.
 > Memory: loads may pass loads; a store keeps its order with every access of the same region
-  (0 and 1 count as one: they can overlap), so a shared-memory marker (word 31) stays last.
+  (0 and 1 count as one: they can overlap), so a shared-memory marker (word 25) stays last.
   TEX and EMIT keep their order among themselves.
 > Costs cross the block boundaries: what is still in flight at the end of a block delays its
   users in the next one, and a value the next block needs early counts as urgent.

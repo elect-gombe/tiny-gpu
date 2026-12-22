@@ -24,12 +24,12 @@
 // > SM = 1: region 2 is a shared memory (4K words, no cache, no misses) of 128 slots of 32 words
 //   for a stream of records (the setup kernel): a DMA fills slot j % 128 with the 16 words of
 //   SDRAM base1 + 8 + 8 j (triangle-list entry j: words 0..15), the kernel reads them, writes its
-//   record into the same slot and finally word 31 = any odd number; the DMA then writes the slot's 32 words to
-//   SDRAM base2 + 16 j, in order of j, and clears word 31. A load from a slot the DMA has not
+//   record into the same slot and finally data word 25 = any odd number; the DMA then writes the slot's 32 words to
+//   SDRAM base2 + 16 j, in order of j, and clears word 25. A load from a slot the DMA has not
 //   filled yet waits. Kernels address slot j as (j % 256) * 32 (A[12] = j's bit 7, not stored):
 //   a load of j >= out_p + 128 (the slot still holds j - 128) then waits too. j counts from 0 at inv; the DMA fills at most 128 slots ahead of the oldest
 //   record not written out, so the kernel must work on triangles about in order (within 128).
-//   busy stays high while a finished record waits to be written out. Word 31 = 2 instead
+//   busy stays high while a finished record waits to be written out. Word 25 = 2 instead
 //   releases the slot without writing it out (the vertex kernel: it only reads its slot).
 //   Up to 8191 slots a kernel (j: 13 bits).
 // > VM = 1: region 0's upper half (A[17:15] = 1) is the vertex memory instead: 1024 vertices of 4 words (x, y,
@@ -233,7 +233,7 @@ module dmem_sd #(
     reg [4:0] dk;
     reg two;                            // the write-out has two records
     reg [6:0] in_w; reg in_inc;         // slot being filled; in_p counts it a cycle after its last word was given to port b
-    wire mk_set = sa_we && A[4:0] == 5'd31;
+    wire mk_set = sa_we && A[4:0] == 5'd25;
     wire [20:0] in_a = base1 + 21'd8 + {5'd0, in_p, 3'd0};
     wire in4 = (in_a[4:3] == 2'd0) && !(&fill_n[6:2]);          // (fill_n < 124)
     always @(posedge clk) begin
@@ -246,12 +246,12 @@ module dmem_sd #(
             mk <= mk + {7'd0, mk_set} - {7'd0, ds == D_CLR};
             if (in_inc) in_p <= in_p + 13'd1;
             case (ds)
-                D_POLL: begin sb_i <= {out_p[6:0], 4'd15}; ds <= D_W; end   // word 31 of the oldest slot
+                D_POLL: begin sb_i <= {out_p[6:0], 4'd12}; ds <= D_W; end   // data word 25 of the oldest slot
                 D_W: ds <= D_CHK;
                 D_CHK: begin
                     two <= 1'b0; dk <= 5'd0;
                     if (out_p != in_p && sb_hi[0]) begin
-                        sb_i <= {out_p[6:1], 1'b1, 4'd15};
+                        sb_i <= {out_p[6:1], 1'b1, 4'd12};
                         ds <= D_W2;
                     end else if (out_p != in_p && sb_hi[1]) begin
                         sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;      // released, nothing to write out
@@ -271,12 +271,12 @@ module dmem_sd #(
                     if (n_ack) n_req <= 1'b0;
                     if (n_wr_next) begin dk <= dk + 5'd1; sb_i <= {out_p[6:1], out_p[0] ^ (two && (dk + 5'd1) >> 4 == 5'd1), dk[3:0] + 4'd1}; end
                     if (n_done) begin
-                        sb_i <= {out_p[6:0], 4'd15}; sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;
+                        sb_i <= {out_p[6:0], 4'd12}; sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;
                     end
                 end
                 D_CLR: begin
                     out_p <= out_p + 13'd1; two <= 1'b0;
-                    if (two) begin sb_i <= {out_p[6:1], 1'b1, 4'd15}; sb_we_hi <= 1'b1; end       // the second one next
+                    if (two) begin sb_i <= {out_p[6:1], 1'b1, 4'd12}; sb_we_hi <= 1'b1; end       // the second one next
                     else ds <= D_POLL;
                 end
                 D_IN: begin

@@ -65,9 +65,9 @@ def kernel():
     for r in (7, 8, 9, 10, 11):
         L += [f"LDR R{r}, R24", "ADD R24, R24, R25"]
     L += ["LDR R5, R24"]                       # matrix address
-    # the same stores as kernel_f: word 31 = 2 of vertex R28's shared-memory slot (R22, R23 hold FP32)
+    # the same stores as kernel_f: word 25 = 2 of vertex R28's shared-memory slot (R22, R23 hold FP32)
     L += ["CONST R26, #255", "AND R26, R28, R26", "CONST R27, #5", "SHL R26, R26, R27",
-          "CONST R27, #2", "STR R26, R27, #31, @2"]
+          "CONST R27, #2", "STR R26, R27, #25, @2"]
     acc = {0: 12, 1: 14, 2: 16, 3: 18}
     p = {0: 6, 1: 8, 2: 10}
     n = 0
@@ -104,7 +104,7 @@ def kernel_f(stride=3):
     Positions F0..F2, accumulators F3..F6, offsets F7..F9 (loaded once), the 16 matrix words
     F10..F25, products F26..F31 in turn. The vertex record comes from dmem_sd's shared memory
     (region 2): block b takes vertices 4 (b iters + it) + threadIdx (header word 5: 4 iters),
-    vertex j's record is in slot (j % 256) * 32 (bit 12: j bit 7; filled by the DMA), and word 31 = 2 gives the
+    vertex j's record is in slot (j % 256) * 32 (bit 12: j bit 7; filled by the DMA), and word 25 = 2 gives the
     slot back once it is read. The header (words 0..13) is in region 1, before the vertex list, so a launch
     only moves base1; stride: output words a vertex (4 for dmem_sd's vertex memory)."""
     L = ["CONST R25, #1", "CONST R24, #0",
@@ -116,7 +116,7 @@ def kernel_f(stride=3):
          "LOOP:",
          "CONST R0, #255", "AND R0, R6, R0", "CONST R26, #5", "SHL R0, R0, R26",
          "LDR.F F0, R0, #0, @2", "LDR.F F1, R0, #2, @2", "LDR.F F2, R0, #4, @2", "LDR R5, R0, #6, @2",
-         "STR R0, R7, #31, @2"]
+         "STR R0, R7, #25, @2"]
     acc = {0: 3, 1: 4, 2: 5, 3: 6}
     tmp = 26
     ld = lambda c: [f"LDR.F F{10 + 4 * c + r}, R5, #{2 * (4 * c + r)}" for r in range(4)]

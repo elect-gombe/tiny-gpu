@@ -223,7 +223,7 @@ module band_ctl #(
     reg [3:0] rs;
     reg [NBB-1:0] band;
     reg go_render;
-    localparam HQB = 4;                         // log2 entries of the hit queue
+    localparam HQB = 5;                         // log2 entries of the hit queue
     // hit queue: {depth class, id, by1, by0}; id = next_id ends a band. While submitting, the same memory
     // collects the y words of ids next_id & ~7 .. (written out as a burst)
     // The nearest class in the queue is drawn first (early Z then drops more of what is behind): while
@@ -289,7 +289,7 @@ module band_ctl #(
     wire cap_base = (rs == R_FETCH) && c_rd_valid[1] && (ATTR ? (fk >= 5'd2 && fk <= 5'd7) : (fk >= 5'd9 && fk <= 5'd11));
     wire cap_step = ATTR && (rs == R_FETCH) && c_rd_valid[1] && ((fk >= 5'd12 && fk <= 5'd14) || (fk >= 5'd19 && fk <= 5'd21));
     wire wr_shift = (rs == R_WR) && (wk != 4'd1) && (ATTR || ph == 2'd2);
-    always @(posedge clk) if (!ATTR && rs == R_FETCH && c_rd_valid[1] && fk == 5'd15) begin
+    always @(posedge clk) if (!ATTR && rs == R_FETCH && c_rd_valid[1] && fk == 5'd12) begin
         t_neg <= m_rdata[31]; zmin <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
     end
     // !ATTR: the x box from the three vertices (t_base x halves): R_CHK registers min / max,
@@ -325,7 +325,7 @@ module band_ctl #(
     reg yb_rec;
     always @(posedge clk) begin
         if (c_wr_next[3]) begin
-            c3_y <= ywr; c3_id <= (rk == 5'd0); c3_0 <= (rk == 5'd15 || rk == 5'd22 || rk == 5'd23);
+            c3_y <= ywr; c3_id <= (rk == 5'd0); c3_0 <= (ATTR ? (rk == 5'd15 || rk == 5'd22 || rk == 5'd23) : (rk == 5'd12));
             c3_yw <= {{(12-CB){1'b0}}, he[2*CB-1:CB], 4'd0, {(12-CB){1'b0}}, he[CB-1:0], 4'd8};   // (see yq)
         end
         // the record's y word goes to the y table buffer a cycle after it was read
@@ -441,7 +441,7 @@ module band_ctl #(
     assign hq_pop = (rs == R_CHK) || (rs == R_END && !fl_busy);
     assign rec_start = c_ack[1];
 `ifdef TINYGPU_STATS
-    always @(posedge clk) if (!reset && c_rd_valid[1] && rs != R_FETCH) $display("ERROR band_ctl: record word outside R_FETCH");
+    always @(posedge clk) if (!reset && c_rd_valid[1] && rs != R_FETCH && !(!ATTR && fk >= 5'd13)) $display("ERROR band_ctl: record word outside R_FETCH");
 `endif
     assign render_busy = (rs != R_IDLE) || go_render;
 
@@ -521,7 +521,7 @@ module band_ctl #(
                 end
             end
             if (rs == R_FETCH) rf_ahead <= 1'b0;
-            if (rs == R_FETCH && c_done[1]) rs <= R_CHK;
+            if (rs == R_FETCH && (ATTR ? c_done[1] : c_rd_valid[1] && fk == 5'd12)) rs <= R_CHK;     // (words 13 .. 15: nothing)
 
             case (rs)
                 R_IDLE: if (go_render) begin

@@ -7,10 +7,9 @@ One thread per triangle. The kernel reads the triangle's three vertices (screen 
 host used to send over SPI as 21 register writes:
   record (raster ATTR = 0, band_ctl.sv vertex-form edges), 16 words at RBASE + id * 16:
     words 0..8   z, u, v planes (a0 at pixel (0, 0), d/dx, d/dy) in FP32-18 for the shader
-    words 9..11  {ya, xa} of edge i's first vertex (counter-clockwise order)
-    words 12..14 {B, A} with A = ya - yb, B = xb - xa (1/16 px)
-    word 15      {used by the kernel, least vertex depth (0: no early Z)}
-    (band_ctl computes the x box and the edge start values itself)
+    words 9..11  {y, x} of the three vertices, in the triangle's own order
+    word 12      {bit 31: the area's sign, least vertex depth - 32768}; words 13..15 are not used
+    (band_ctl computes the x box and the edges itself)
   y table word {max y + 8, min y} at ABASE + id, 12.4; the low 4 bits of max y + 8 are a depth class (0 the nearest):
     band_ctl draws the nearest of the triangles waiting in its queue first.
 Then the host sets the count (CMD bit 4) and renders.
@@ -112,7 +111,7 @@ def kernel():
         MIN R0, R0, R6
         LDR R6, R3, #2
         MIN R0, R0, R6
-        STR R23, R0, #30, @2
+        STR R23, R0, #24, @2
         CONST R6, #0
         LDR R20, R6, #4, @1
         SUB R20, R0, R20
@@ -131,7 +130,7 @@ def kernel():
         OR R21, R21, R20
         CONST R0, #1
         OR R6, R19, R0
-        STR R23, R6, #31, @2
+        STR R23, R6, #25, @2
         SHL R7, R27, R0
         STR R7, R22, #0, @3
         STR R7, R21, #1, @3
@@ -200,7 +199,7 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
     (region 2, SM = 1): block b takes triangles 4 (b iters + it) + threadIdx (header words 2, 3:
     4 iters, 4), so the blocks in flight work on nearby triangles; triangle j's slot is
     (j % 256) * 32 (bit 12: j bit 7, see dmem_sd): words 0..14 hold its triangle-list entry (filled by the DMA), the
-    record goes into words 0..23, 30 (the least depth of the three, for the raster unit's early Z) and 31 (odd: done,
+    record goes into words 0..23, 24 (the least depth of the three, for the raster unit's early Z) and 25 (odd: done,
     the DMA writes it out; bit 15: the sign of the area). Every load first (slot, vertices: x, y, depth), every
     record store last; the planes stay in F registers. Constants of the loop: R20 1, R21 0, R22 4, R23 255,
     R13 / R14 / R15 depth class: base, shift, 12; R24 5, R25 8, F30 16, F31 1/16.
@@ -308,14 +307,14 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
 """
     for k, r in enumerate((0, 3, 4, 21, 5, 6, 24, 7, 8)):
         L += f"        STR.F R26, F{r}, #{2 * k}, @2\n"
-    L += """        STR R26, R2, #30, @2
+    L += """        STR R26, R2, #24, @2
         STR R26, R4, #18, @2
         STR R26, R5, #19, @2
         STR R26, R6, #20, @2
         STR R26, R7, #21, @2
         STR R26, R8, #22, @2
         STR R26, R9, #23, @2
-        STR R26, R19, #31, @2
+        STR R26, R19, #25, @2
         ADD R27, R27, R22
         SUB R28, R28, R20
         CMP R28, R21
@@ -382,7 +381,7 @@ def model_tri(xs, ys, ds, us, vs):
         org = fadd(fadd(a0, fmul(dadx, ox)), fmul(dady, oy))
         planes.append((org, dadx, dady))
         rec[3 * k], rec[1 + 3 * k], rec[2 + 3 * k] = org, dadx, dady
-    rec[15] = u16(min(ds) - 32768) | (neg << 31)     # (the other bits of the high half: anything)
+    rec[12] = u16(min(ds) - 32768) | (neg << 31)     # (the other bits of the high half: anything)
     draw = None
     if not cull:
         # what the hardware draws: box and edges as band_ctl computes them (= host setup())
@@ -502,7 +501,7 @@ def check(out, env, recs, ytab, draws, tex, tlog, clear, konly):
         g = {int(t.split(":")[0]): int(t.split(":")[1], 16) for t in got[j] if t[0] != "y"}
         gy = int([t for t in got[j] if t[0] == "y"][0].split(":")[1], 16)
         for k, w in recs[j].items():
-            if (g[k] & 0x8000FFFF if k == 15 else g[k]) != w:
+            if (g[k] & 0x8000FFFF if k == 12 else g[k]) != w:
                 bad += 1
                 if bad <= 8:
                     print(f"  tri {j} word {k}: got {g[k]:08x} want {w:08x}")
