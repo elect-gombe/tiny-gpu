@@ -72,6 +72,7 @@ def main():
     vb = int(env.get("VB", "1008")); chunk = min(496, S.CHUNK)
     verts, tl, tex, tlog = S.build_scene(dict(env, SCENE="mmd"))
     pts, uvs, m, offs = S.mmd_input
+    S.set_depth_classes([d for (_, _, d) in verts])
     nv, n = len(verts), len(tl)
     L = plan([t[0] for t in tl], nv, ring, vb, chunk)
     mem = {}
@@ -100,7 +101,7 @@ def main():
             put(vl, h)
             desc.append([0, thr, MATS, vl, 0, 0, PV, 0]); vl += (len(h) // 2 + 31) & ~31
         else:
-            put(hs, [it, thr, 4 * it, 4])
+            put(hs, [it, thr, 4 * it, 4, S.ZC[0], S.ZC[1]])
             h = [0] * 16
             for j in range(thr * it):
                 idx, us, vs = tl[a + j] if j < c else ([tl[a][0][0]] * 3, [0] * 3, [0] * 3)

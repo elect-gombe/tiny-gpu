@@ -498,7 +498,8 @@ TEXLW = TEXLH = 6
 BAND = 0
 
 
-def model(tris, tex, shader, clear=0x0000):
+def model(tris, tex, shader, clear=0x0000, ties=None):
+    """the frame, the first of two triangles of the same depth in front; ties (a dict) gets the colours of the others"""
     zb = [0xFFFF] * (W * H)
     cb = [clear] * (W * H)
     for t in tris:
@@ -524,6 +525,10 @@ def model(tris, tex, shader, clear=0x0000):
                 if z < zb[i]:
                     zb[i] = z
                     cb[i] = c
+                    if ties is not None:
+                        ties.pop(i, None)
+                elif ties is not None and z == zb[i]:
+                    ties.setdefault(i, set()).add(c)
     return cb
 
 

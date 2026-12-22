@@ -224,12 +224,20 @@ module band_ctl #(
     reg [NBB-1:0] band;
     reg go_render;
     localparam HQB = 4;                         // log2 entries of the hit queue
-    // hit queue: {id, by1, by0}; id = next_id ends a band. While submitting, the same memory
+    // hit queue: {depth class, id, by1, by0}; id = next_id ends a band. While submitting, the same memory
     // collects the y words of ids next_id & ~7 .. (written out as a burst)
-    reg [16+2*CB-1:0] hq [0:(1 << HQB)-1];
+    // The nearest class in the queue is drawn first (early Z then drops more of what is behind): while
+    // a triangle is drawn, the entries up to the end mark are looked at, one a cycle; when the next one is wanted, the
+    // best so far goes to sel and the head entry takes its place in the queue.
+    localparam HEB = 4 + 16 + 2 * CB;
+    reg [HEB-1:0] hq [0:(1 << HQB)-1];
+    reg sel_v; reg [HEB-5:0] sel;                // the hit being drawn (or the end mark)
+    reg [HQB:0] sc_i;                            // the entry to look at
+    reg sc_v; reg [3:0] sc_z; reg [HQB-1:0] sc_b;    // best so far
+    reg sc_mv;                                   // the head goes to the place of the taken entry
     reg [HQB:0] hq_w, hq_r;
     wire [HQB:0] hq_n = hq_w - hq_r;
-    wire hq_any = hq_w != hq_r;
+    wire hq_any = sel_v;
     wire hq_full = hq_n[HQB];
     wire hq_pop;
     reg [4:0] fk;                              // record word (fetch)
@@ -244,9 +252,11 @@ module band_ctl #(
     reg [31:0] t_step [0:NW-1];
 
     wire [CB:0] band_last = {1'b0, band_y0} + (1 << BHB) - 1;
-    wire [16+2*CB-1:0] he = hq[ywr ? {{(HQB-3){1'b0}}, yk} : hq_r[HQB-1:0]];
-    wire [2*CB-1:0] ye = he[2*CB-1:0];
-    assign cur_tri = he[16+2*CB-1:2*CB];    // the hit being drawn (or the end mark)
+    wire sc_take = !sel_v && sc_v && !sc_mv;
+    wire [HEB-1:0] he = hq[ywr ? {{(HQB-3){1'b0}}, yk} : sc_take ? sc_b : sc_mv ? hq_r[HQB-1:0] : sc_i[HQB-1:0]];
+    wire [2*CB-1:0] ye = sel[2*CB-1:0];
+    assign cur_tri = sel[16+2*CB-1:2*CB];
+    wire he_end = he[16+2*CB-1:2*CB] == next_id;
     wire hq_end = cur_tri == next_id;
     wire [CB-1:0] shift = (band_y0 > t_by0) ? (band_y0 - t_by0) : {CB{1'b0}};
     wire [CB-1:0] new_by0 = (band_y0 > t_by0) ? band_y0 : t_by0;
@@ -316,7 +326,7 @@ module band_ctl #(
     always @(posedge clk) begin
         if (c_wr_next[3]) begin
             c3_y <= ywr; c3_id <= (rk == 5'd0); c3_0 <= (rk == 5'd15 || rk == 5'd22 || rk == 5'd23);
-            c3_yw <= {{(12-CB){1'b0}}, ye[2*CB-1:CB], 4'd0, {(12-CB){1'b0}}, ye[CB-1:0], 4'd8};   // (as 12.4, see yq)
+            c3_yw <= {{(12-CB){1'b0}}, he[2*CB-1:CB], 4'd0, {(12-CB){1'b0}}, he[CB-1:0], 4'd8};   // (see yq)
         end
         // the record's y word goes to the y table buffer a cycle after it was read
         yb_rec <= SUBMIT && !reset && !ywr && bs == B_REC && c_wr_next[3] && rk == (ATTR ? 5'd1 : 5'd15);
@@ -327,12 +337,13 @@ module band_ctl #(
     reg [NBB-1:0] wband;
     reg yq_v;
     reg [2*CB-1:0] yq;                           // the word's lines
-    // a word is {max y, min y} of the vertices in signed 12.4: lines (min - 8) / 16 (then even) to
-    // (max - 8) / 16 + 1, clipped to the frame
+    // a word is {max y + 8 (the low 4 bits: depth class, 0 the nearest), min y} of the vertices in signed 12.4:
+    // lines (min - 8) / 16 (then even) to (max - 8) / 16 + 1, clipped to the frame
     wire signed [12:0] ly0 = ($signed({m_rdata[15], m_rdata[15:0]}) - 17'sd8) >>> 4;
-    wire signed [12:0] ly1 = ($signed({m_rdata[31], m_rdata[31:16]}) + 17'sd8) >>> 4;
+    wire signed [12:0] ly1 = $signed({m_rdata[31], m_rdata[31:20]});
     wire signed [12:0] y0_n = ly0[12] ? 13'sd0 : {ly0[12:1], 1'b0};
     wire signed [12:0] y1_n = (ly1 > FB_H - 1) ? FB_H - 1 : ly1;
+    reg [3:0] yq_z;
     reg yq_ne;                                   // not empty
     reg [4:0] rid, yq_id;                        // low id bits of the word arriving, of yq
     wire [CB:0] wy1 = {1'b0, wy0} + (1 << BHB) - 1;
@@ -343,7 +354,7 @@ module band_ctl #(
     always @(posedge clk) begin
         yq_v <= ybusy && c_rd_valid[4];
         yq <= {y1_n[CB-1:0], y0_n[CB-1:0]};
-        yq_ne <= y0_n <= y1_n;
+        yq_ne <= y0_n <= y1_n; yq_z <= m_rdata[19:16];
         yq_id <= rid;
         if (reset || (rs == R_IDLE && !go_render)) begin
             y_req <= 1'b0; ybusy <= 1'b0; yend <= 1'b0; wrun <= 1'b0;
@@ -368,17 +379,36 @@ module band_ctl #(
             end
         end
     end
+    wire sc_mvw = sc_mv && !hq_push;
+    wire sc_go = sc_mvw || (sc_take && sc_b == hq_r[HQB-1:0]);      // the head leaves the queue
     always @(posedge clk) begin
         if (reset || (rs == R_IDLE && !go_render)) begin hq_w <= 0; hq_r <= 0; end
         else begin
             if (hq_push) hq_w <= hq_w + 1'b1;
-            if (hq_pop) hq_r <= hq_r + 1'b1;
+            if (sc_go) hq_r <= hq_r + 1'b1;
         end
     end
-    wire hq_we = hq_push || yb_rec;
-    wire [HQB-1:0] hq_wa = yb_rec ? {{(HQB-3){1'b0}}, next_id[2:0]} : hq_w[HQB-1:0];
+    always @(posedge clk) begin
+        if (reset || rs == R_IDLE) begin
+            sel_v <= 1'b0; sc_v <= 1'b0; sc_mv <= 1'b0; sc_i <= '0;
+        end else begin
+            if (hq_pop) sel_v <= 1'b0;
+            if (sc_take) begin
+                sel <= he[HEB-5:0]; sel_v <= 1'b1; sc_v <= 1'b0;
+                sc_mv <= sc_b != hq_r[HQB-1:0];
+            end else if (sc_mv) begin
+                if (!hq_push) sc_mv <= 1'b0;
+            end else if (sc_i != hq_w && (!he_end || sc_i == hq_r)) begin
+                if (!sc_v || he[HEB-1:HEB-4] < sc_z) begin sc_v <= 1'b1; sc_z <= he[HEB-1:HEB-4]; sc_b <= sc_i[HQB-1:0]; end
+                if (!he_end) sc_i <= sc_i + 1'b1;
+            end
+            if (sc_go) sc_i <= hq_r + 1'b1;
+        end
+    end
+    wire hq_we = hq_push || yb_rec || sc_mv;
+    wire [HQB-1:0] hq_wa = yb_rec ? {{(HQB-3){1'b0}}, next_id[2:0]} : hq_push ? hq_w[HQB-1:0] : sc_b;
     wire [2*CB-1:0] hq_wy = yb_rec ? {rec_word[16+CB-1:16], rec_word[CB-1:0]} : yq;
-    always @(posedge clk) if (hq_we) hq[hq_wa] <= {wtri, hq_wy};
+    always @(posedge clk) if (hq_we) hq[hq_wa] <= (sc_mv && !hq_push) ? he : {yq_z, wtri, hq_wy};
 
     // the queue's head is given back once its record is here, or when its end mark is used
     assign hq_pop = (rs == R_CHK) || (rs == R_END && !fl_busy);

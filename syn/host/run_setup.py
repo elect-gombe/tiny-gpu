@@ -11,8 +11,8 @@ host used to send over SPI as 21 register writes:
     words 12..14 {B, A} with A = ya - yb, B = xb - xa (1/16 px)
     word 15      {used by the kernel, least vertex depth (0: no early Z)}
     (band_ctl computes the x box and the edge start values itself)
-  y table word {by1, by0} at ABASE + id; a culled triangle (zero area, or nothing on screen in
-    y) gets {0, 0x3FF}, so no band takes it.
+  y table word {max y + 8, min y} at ABASE + id, 12.4; the low 4 bits of max y + 8 are a depth class (0 the nearest):
+    band_ctl draws the nearest of the triangles waiting in its queue first.
 Then the host sets the count (CMD bit 4) and renders.
 
 Data (16-bit words; LDR / STR rs, #k, @r: region r, offset k):
@@ -113,10 +113,22 @@ def kernel():
         LDR R6, R3, #2
         MIN R0, R0, R6
         STR R23, R0, #30, @2
+        CONST R6, #0
+        LDR R20, R6, #4, @1
+        SUB R20, R0, R20
+        LDR R6, R6, #5, @1
+        SHL R20, R20, R6
+        CONST R6, #12
+        SHR R20, R20, R6
         MIN R22, R5, R7
         MIN R22, R22, R9
         MAX R21, R5, R7
         MAX R21, R21, R9
+        CONST R0, #8
+        ADD R21, R21, R0
+        CONST R0, #65520
+        AND R21, R21, R0
+        OR R21, R21, R20
         CONST R0, #1
         OR R6, R19, R0
         STR R23, R6, #31, @2
@@ -191,7 +203,7 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
     record goes into words 0..23, 30 (the least depth of the three, for the raster unit's early Z) and 31 (odd: done,
     the DMA writes it out; bit 15: the sign of the area). Every load first (slot, vertices: x, y, depth), every
     record store last; the planes stay in F registers. Constants of the loop: R20 1, R21 0, R22 4, R23 255,
-    R24 5, R25 8, F30 16, F31 1/16.
+    R13 / R14 / R15 depth class: base, shift, 12; R24 5, R25 8, F30 16, F31 1/16.
     ybit = 0x4000: the y table at region 3 word 0x8000 (dmem_sd: stores without a fill); hdr: where the header is."""
     hi = lambda v: v >> 16
     L = f"""
@@ -200,6 +212,9 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
         LDR R28, R2, {hdr.format(0)}
         LDR R1, R2, {hdr.format(2)}
         LDR R22, R2, {hdr.format(3)}
+        LDR R13, R2, {hdr.format(4)}
+        LDR R14, R2, {hdr.format(5)}
+        CONST R15, #12
         CONST R20, #1
         CONST R23, #255
         CONST R24, #5
@@ -250,6 +265,15 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
         MAX R18, R18, R9
         SHL R16, R27, R20
         STR R16, R17, #0, @3
+        ADD R18, R18, R25
+        CONST R0, #65520
+        AND R18, R18, R0
+        MIN R2, R10, R11
+        MIN R2, R2, R12
+        SUB R17, R2, R13
+        SHL R17, R17, R14
+        SHR R17, R17, R15
+        OR R18, R18, R17
         STR R16, R18, #1, @3
         FRCP.32 F18, F18
         FMUL.32 F18, F18, F30
@@ -268,8 +292,6 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
         FSUB.32 F1, F1, F0
         FCVT.32 F2, R12, 0
         FSUB.32 F2, F2, F0
-        MIN R10, R10, R11
-        MIN R10, R10, R12
 """
     # the three planes (a0, d1, d2) -> a0, dx, dy: z F0 F3 F4, u F21 F5 F6, v F24 F7 F8
     for (a, p, q, b, c) in ((0, 1, 2, 3, 4), (21, 22, 23, 5, 6), (24, 25, 26, 7, 8)):
@@ -286,7 +308,7 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
 """
     for k, r in enumerate((0, 3, 4, 21, 5, 6, 24, 7, 8)):
         L += f"        STR.F R26, F{r}, #{2 * k}, @2\n"
-    L += """        STR R26, R10, #30, @2
+    L += """        STR R26, R2, #30, @2
         STR R26, R4, #18, @2
         STR R26, R5, #19, @2
         STR R26, R6, #20, @2
@@ -314,6 +336,24 @@ def uv_entry(us, vs):
     return o
 
 
+def depth_class(d):
+    """4 bits of a least vertex depth (unsigned) for the drawing order: header words 4 (base, int16), 5 (shift)"""
+    return ((((d - 32768 - ZC[0]) & 0xFFFF) << ZC[1]) & 0xFFFF) >> 12
+
+
+ZC = (0, 0)
+
+
+def set_depth_classes(depths):
+    """the classes cover the frame's depths (a host knows them from the model's distance and size); d outside wraps"""
+    global ZC
+    lo, hi = min(depths), max(depths)
+    sh = 0
+    while sh < 12 and (hi - lo) << (sh + 1) < 65536:
+        sh += 1
+    ZC = (s16(lo - 32768), sh)
+
+
 def model_tri(xs, ys, ds, us, vs):
     """bit-exact model of one kernel iteration: (record words {k: 32-bit}, y word, draw dict or None)"""
     x0, x1, x2 = xs; y0, y1, y2 = ys
@@ -323,7 +363,7 @@ def model_tri(xs, ys, ds, us, vs):
     ex, ey = [x0, x1, x2], [y0, y1, y2]
     rec = {9 + i: u16(ex[i]) | (u16(ey[i]) << 16) for i in range(3)}
     mn, mx = min(ey), max(ey)
-    yw = u16(mn) | (u16(mx) << 16)
+    yw = u16(mn) | ((u16(mx + 8) & 0xFFF0 | depth_class(min(ds))) << 16)
     # band_ctl: the lines (none: never drawn), the edges the other way round if the area is negative
     by0 = max(0, (mn - 8) >> 4) & ~1
     by1 = min(H - 1, (mx + 8) >> 4)
@@ -404,7 +444,8 @@ def build_mmd(env):
     near, far = 1.0, 100.0
     Pm = [[f / 2 * H / W, 0, 0, 0], [0, -f / 2, 0, 0],
           [0, 0, far / (far - near), -near * far / (far - near)], [0, 0, 1, 0]]
-    Vm = [[1, 0, 0, 0], [0, 1, 0, -10], [0, 0, 1, 30], [0, 0, 0, 1]]
+    ry = math.radians(float(env.get("ROTY", "0")))        # the model turned about its y axis
+    Vm = [[math.cos(ry), 0, math.sin(ry), 0], [0, 1, 0, -10], [-math.sin(ry), 0, math.cos(ry), 30], [0, 0, 0, 1]]
     S = [[16 * W, 0, 0, 0], [0, 16 * H, 0, 0], [0, 0, 16384, 0], [0, 0, 0, 1]]
     M = V.matmul(S, V.matmul(Pm, Vm))
     m = [V.f18(M[r][c]) for c in range(4) for r in range(4)]
@@ -474,9 +515,11 @@ def check(out, env, recs, ytab, draws, tex, tlog, clear, konly):
         return 1 if bad else 0
     fb = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]
     RR.TEXLW = RR.TEXLH = tlog
-    ref = RR.model(draws, tex, shader, clear)
-    badp = sum(1 for a, b in zip(fb, ref) if a != b)
-    print(f"CHECK pixels={len(fb)} drawn={sum(1 for a in fb if a != clear)} mismatches={badp}")
+    ref = RR.model(draws, tex, shader, clear, ties=(alt := {}))
+    bads = [i for i, (a, b) in enumerate(zip(fb, ref)) if a != b]
+    ties = sum(fb[i] in alt.get(i, ()) for i in bads)      # another triangle of the same depth won
+    badp = len(bads) - ties
+    print(f"CHECK pixels={len(fb)} drawn={sum(1 for a in fb if a != clear)} mismatches={badp} ties={ties}")
     try:
         from PIL import Image
         for nm, px in (("gpu.png", fb), ("model.png", ref)):
@@ -493,6 +536,7 @@ def main():
     env = os.environ
     thr = int(env.get("THREADS", "128"))
     verts, tl, tex, tlog = build_scene(env)
+    set_depth_classes([d for (_, _, d) in verts])
     n = len(tl)
     nl = -(-n // CHUNK)
     assert VBASE + 3 * len(verts) <= 32768, "too many vertices for region 0 (32K words; NTRI <= 3640)"
@@ -511,7 +555,7 @@ def main():
         iters_all.append(iters)
         assert iters * thr <= CHUNK or L == nl - 1
         b = [0] * blk
-        b[0], b[1], b[2], b[3] = iters, thr, 4 * iters, 4
+        b[0:6] = iters, thr, 4 * iters, 4, u16(ZC[0]), ZC[1]
         for j in range(iters * thr):
             gid = L * CHUNK + j
             idx, us, vs = tl[gid] if j < nL else ([0, 0, 0], [0] * 3, [0] * 3)
