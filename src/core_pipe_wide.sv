@@ -80,7 +80,6 @@ module core_pipe_wide #(
     parameter RF_BRAM_RT = 0,      // rt read port in BSRAM for warps 0 .. RF_BRAM_RT-1
     parameter FP16 = 1,            // 0: no FP16 format: every FP instruction is FP32-18 (.32 or not)
     parameter IPF = 1,             // ICACHE, SB: fetch pc + 1 into a second buffer while ibuf waits to issue
-    parameter MEMF = 1,            // SHLSU: the next memory op issues in the cycle the last one is done with
     parameter MEMQ = 1,            // SHLSU: 1: EXEC asks the data memory directly (a cycle before the LSU)
     parameter WRD = 0,             // 1 (FPRF, SHLSU): the data memory also answers the odd word of an even
                                    // address (data_mem_read_data_hi): LDR.F at an even address is one access
@@ -317,8 +316,7 @@ module core_pipe_wide #(
 
     reg tex_pending;                   // a TEX issued in the last cycle (TEX issues every 2 cycles at most)
     reg [1:0] tex_credit;              // TEXC: free request slots in the cache (3)
-    reg mem_claim;                     // SHLSU: a memory op is between issue and completion
-    wire mem_free;                     // SHLSU: ... and is done with this cycle (the next may issue now)
+    wire mem_claim;                    // SHLSU: the LSU pipeline takes no further memory op
     function automatic is_mem(input [IW-1:0] ins);
         is_mem = (ins[31:28] == OP_LDR) || (ins[31:28] == OP_STR);
     endfunction
@@ -333,7 +331,7 @@ module core_pipe_wide #(
             automatic int w = (last_issue + k) % WARPS;
             if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) && !(is_fp(ibuf[w]) && !is_fmul(ibuf[w]) && mul_recent) &&
                 !(is_tex(ibuf[w]) && (tex_pending || (TEXC && tex_credit == 2'd0))) && !(is_emit(ibuf[w]) && !emit_ok) &&
-                !(SHLSU && is_mem(ibuf[w]) && mem_claim && !mem_free)) begin
+                !(SHLSU && is_mem(ibuf[w]) && mem_claim)) begin
                 issue_fire = 1'b1;
                 issue_w = w[WB-1:0];
             end
@@ -446,73 +444,94 @@ module core_pipe_wide #(
     // LSUs
     // ------------------------------------------------------------------
     generate if (SHLSU) begin : shlsu
-        // T LSUs for the whole core, like the FP unit: the warp whose LDR / STR is in EXEC
-        // takes them (issue lets one memory op at a time past ISSUE) and waits. Lane l drives
-        // data port l straight from its registers; the other ports stay idle.
-        reg mu_busy;
-        reg [WB-1:0] mu_w;
-        reg [T-1:0] mu_en, mu_done, mu_rv, mu_wv;
-        reg [DATA_MEM_ADDR_BITS-1:0] mu_addr [T-1:0];
-        reg [D-1:0] mu_wd [T-1:0];
-        reg [D-1:0] mu_out [T-1:0];
-        // FPRF: LDR.F / STR.F move two words (k, k + 1): each lane goes again for the second
-        reg mu_two;
-        reg [T-1:0] mu_ph, mu_again;
-        reg [D-1:0] mu_wd_hi [T-1:0];
-        reg [D-1:0] mu_out_hi [T-1:0];
-        wire mu_fin = mu_busy && (&(mu_done | ~mu_en));
-        wire mu_take = mu_fin && mem_take[mu_w];
-        assign mem_free = MEMF && mu_take;
+        // One LSU of T lanes for the whole core, like the FP unit, as a pipeline for the memory ops
+        // of different warps (one a warp), in order:
+        //   P  waits for the ports (only when Q is taken as the op leaves EXEC)
+        //   Q  drives the data ports (lane l: port l); its answers go into R
+        //   R  a finished op: its results wait for the register file port
+        // Issue lets two ops past it that have not finished Q (mu_cnt), so P always has room.
+        // A load answered while R still holds the op before is not taken: its request stays and
+        // is answered again.
+        reg [1:0] mu_cnt;
+        reg p_v, p_two, p_ld, q_v, q_two, q_ld, r_v;
+        reg [WB-1:0] p_w, q_w, mu_w;                        // mu_w: R's warp
+        reg [T-1:0] p_en, q_en, q_done, q_ph, q_again;      // q_en: lanes asking now, q_done: lanes finished
+        reg [DATA_MEM_ADDR_BITS-1:0] p_addr [T-1:0], q_addr [T-1:0];
+        reg [D-1:0] p_wd [T-1:0], p_wd_hi [T-1:0], q_wd [T-1:0], q_wd_hi [T-1:0];
+        reg [D-1:0] mu_out [T-1:0], mu_out_hi [T-1:0];
+        wire s2_m = s2_valid && is_mem(s2_ins);
+        wire s2_ld = (s2_ins[31:28] == OP_LDR);
+        wire r_ok = !r_v || mem_take[mu_w];
+        // FPRF: LDR.F / STR.F move two words (k, k + 1): a lane goes again for the second (q_again)
+        // unless one access has both (WRD, even address)
+        wire [T-1:0] q_ans, q_fst, q_last, s2_en;
+        wire [DATA_MEM_ADDR_BITS-1:0] s2_a [T-1:0];
+        for (gl = 0; gl < T; gl = gl + 1) begin : qans
+            assign s2_en[gl] = gl < thread_count[s2_w];
+            // 18-bit data addresses: region ins[12:11], offset ins[10:5] (LDR / STR rs, #k, @r)
+            assign s2_a[gl] = (DATA_MEM_ADDR_BITS > D) ?
+                {s2_ins[12:11], s2_rs[gl] + {{(D-6){1'b0}}, s2_ins[10:5]}} : s2_rs[gl][DATA_MEM_ADDR_BITS-1:0];
+            assign q_ans[gl] = q_v && q_en[gl] && (q_ld ? (data_mem_read_ready[gl] && r_ok) : data_mem_write_ready[gl]);
+            assign q_fst[gl] = q_two && !q_ph[gl];
+            assign q_last[gl] = q_ans[gl] && (!q_fst[gl] || (WRD && !q_addr[gl][0]));
+        end
+        wire q_end = q_v && r_ok && (&(q_done | q_last));
+        wire q_free = !q_v || q_end;
+        assign mem_claim = mu_cnt[1];
         always @(posedge clk) begin
             if (reset) begin
-                mu_busy <= 1'b0; mu_rv <= '0; mu_wv <= '0; mu_done <= '0; mem_claim <= 1'b0; mu_again <= '0;
+                p_v <= 1'b0; q_v <= 1'b0; r_v <= 1'b0; mu_cnt <= '0; q_en <= '0; q_again <= '0;
             end else begin
-                if (mu_take) begin mu_busy <= 1'b0; mem_claim <= 1'b0; end
-                if (issue_fire && is_mem(ibuf[issue_w])) mem_claim <= 1'b1;   // (also in mu_take's cycle)
-                if (s2_valid && is_mem(s2_ins)) begin
-                    mu_busy <= 1'b1;
-                    mu_w <= s2_w;
-                    mu_done <= '0;
-                    mu_two <= FR && s2_ins[4];
-                    mu_ph <= '0; mu_again <= '0;
-                    for (int l = 0; l < T; l = l + 1) begin
-                        mu_wd_hi[l] <= s2_rt_hi[l];
-                        mu_en[l] <= l < thread_count[s2_w];
-                        mu_rv[l] <= (l < thread_count[s2_w]) && (s2_ins[31:28] == OP_LDR);
-                        mu_wv[l] <= (l < thread_count[s2_w]) && (s2_ins[31:28] == OP_STR);
-                        // 18-bit data addresses: region ins[12:11], offset ins[10:5] (LDR / STR rs, #k, @r)
-                        if (DATA_MEM_ADDR_BITS > D) mu_addr[l] <= {s2_ins[12:11], s2_rs[l] + {{(D-6){1'b0}}, s2_ins[10:5]}};
-                        else mu_addr[l] <= s2_rs[l][DATA_MEM_ADDR_BITS-1:0];
-                        mu_wd[l] <= s2_rt[l];
+                mu_cnt <= mu_cnt + 2'(issue_fire && is_mem(ibuf[issue_w])) - 2'(q_end);
+                // R
+                if (q_end) begin r_v <= 1'b1; mu_w <= q_w; end
+                else if (mem_take[mu_w]) r_v <= 1'b0;
+                // Q
+                for (int l = 0; l < T; l = l + 1) begin
+                    if (q_ans[l] && q_ld) begin
+                        if (!q_ph[l]) mu_out[l] <= data_mem_read_data[l];
+                        if (q_ph[l]) mu_out_hi[l] <= data_mem_read_data[l];
+                        else if (WRD) mu_out_hi[l] <= data_mem_read_data_hi[l];
                     end
-                end else begin
+                    if (q_ans[l]) begin
+                        q_en[l] <= 1'b0;
+                        if (q_last[l]) q_done[l] <= 1'b1;
+                        else begin q_ph[l] <= 1'b1; q_again[l] <= 1'b1; end
+                    end
+                    if (q_again[l]) begin     // the second word, a cycle later
+                        q_again[l] <= 1'b0; q_en[l] <= 1'b1;
+                        q_addr[l] <= q_addr[l] + 1'b1;
+                        q_wd[l] <= q_wd_hi[l];
+                    end
+                end
+                if (q_free) begin
+                    q_v <= p_v || s2_m;
+                    q_w <= p_v ? p_w : s2_w;
+                    q_two <= p_v ? p_two : (FR && s2_ins[4]);
+                    q_ld <= p_v ? p_ld : s2_ld;
+                    q_en <= p_v ? p_en : s2_en; q_done <= ~(p_v ? p_en : s2_en);
+                    q_ph <= '0; q_again <= '0;
                     for (int l = 0; l < T; l = l + 1) begin
-                        automatic logic second = mu_two && !mu_ph[l];     // the first of two words done
-                        if (mu_rv[l] && data_mem_read_ready[l]) begin
-                            mu_rv[l] <= 1'b0;
-                            if (mu_ph[l]) mu_out_hi[l] <= data_mem_read_data[l]; else mu_out[l] <= data_mem_read_data[l];
-                            if (WRD && second && !mu_addr[l][0]) begin     // both words in one access
-                                mu_out_hi[l] <= data_mem_read_data_hi[l]; mu_done[l] <= 1'b1;
-                            end else if (second) begin mu_ph[l] <= 1'b1; mu_again[l] <= 1'b1; end else mu_done[l] <= 1'b1;
-                        end
-                        if (mu_wv[l] && data_mem_write_ready[l]) begin
-                            mu_wv[l] <= 1'b0;
-                            if (WRD && second && !mu_addr[l][0]) mu_done[l] <= 1'b1;     // both words at once
-                            else if (second) begin mu_ph[l] <= 1'b1; mu_again[l] <= 1'b1; end else mu_done[l] <= 1'b1;
-                        end
-                        if (mu_again[l]) begin     // the second word, a cycle later
-                            mu_again[l] <= 1'b0;
-                            mu_addr[l] <= mu_addr[l] + 1'b1;
-                            mu_wd[l] <= mu_wd_hi[l];
-                            mu_rv[l] <= mem_rd_en[mu_w];
-                            mu_wv[l] <= mem_wr_en[mu_w];
-                        end
+                        q_addr[l] <= p_v ? p_addr[l] : s2_a[l];
+                        q_wd[l] <= p_v ? p_wd[l] : s2_rt[l];
+                        q_wd_hi[l] <= p_v ? p_wd_hi[l] : s2_rt_hi[l];
+                    end
+                end
+                // P
+                p_v <= (p_v && !q_free) || (s2_m && (p_v || !q_free));
+                if (s2_m) begin
+                    p_w <= s2_w; p_two <= FR && s2_ins[4]; p_ld <= s2_ld; p_en <= s2_en;
+                    for (int l = 0; l < T; l = l + 1) begin
+                        p_addr[l] <= s2_a[l]; p_wd[l] <= s2_rt[l]; p_wd_hi[l] <= s2_rt_hi[l];
                     end
                 end
             end
         end
+`ifndef SYNTHESIS
+        always @(posedge clk) if (!reset && s2_m && p_v && !q_free) $display("SB_ERROR t=%0t LSU: P taken", $time);
+`endif
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wdone
-            assign mem_complete[gw] = mu_fin && (mu_w == gw);
+            assign mem_complete[gw] = r_v && (mu_w == gw);
             for (gl = 0; gl < T; gl = gl + 1) begin : lane
                 assign lsu_out[gw * T + gl] = mu_out[gl];
             end
@@ -520,21 +539,18 @@ module core_pipe_wide #(
         for (gl = 0; gl < T; gl = gl + 1) begin : lhi
             assign lsu_out_hi[gl] = mu_out_hi[gl];
         end
-        // EXEC also asks the data memory straight away (the LSU is free then: one memory op at a
-        // time); the LSU's registered request takes over the cycle after
-        wire s2_mem = MEMQ && s2_valid && is_mem(s2_ins);
+        // EXEC also asks the data memory straight away when Q is empty (Q takes over the cycle after)
+        wire s2_mem = MEMQ && s2_m && !q_v;
         for (gl = 0; gl < NL; gl = gl + 1) begin : port
             if (gl < T) begin : used
-                wire en_d = s2_mem && (gl < thread_count[s2_w]);
-                wire [DATA_MEM_ADDR_BITS-1:0] a_d = (DATA_MEM_ADDR_BITS > D) ?
-                    {s2_ins[12:11], s2_rs[gl] + {{(D-6){1'b0}}, s2_ins[10:5]}} : s2_rs[gl][DATA_MEM_ADDR_BITS-1:0];
-                assign data_mem_read_valid[gl] = mu_rv[gl] || (en_d && s2_ins[31:28] == OP_LDR);
-                assign data_mem_read_address[gl] = s2_mem ? a_d : mu_addr[gl];
-                assign data_mem_write_valid[gl] = mu_wv[gl] || (en_d && s2_ins[31:28] == OP_STR);
-                assign data_mem_write_address[gl] = s2_mem ? a_d : mu_addr[gl];
-                assign data_mem_write_data[gl] = s2_mem ? s2_rt[gl] : mu_wd[gl];
-                assign data_mem_write_data_hi[gl] = s2_mem ? s2_rt_hi[gl] : mu_wd_hi[gl];
-                assign data_mem_write_wide[gl] = WRD && (s2_mem ? (FR && s2_ins[4] && !a_d[0]) : (mu_two && !mu_ph[gl] && !mu_addr[gl][0]));
+                wire [DATA_MEM_ADDR_BITS-1:0] a = (MEMQ && !q_v) ? s2_a[gl] : q_addr[gl];
+                assign data_mem_read_valid[gl] = (q_v && q_en[gl] && q_ld) || (s2_mem && s2_en[gl] && s2_ld);
+                assign data_mem_write_valid[gl] = (q_v && q_en[gl] && !q_ld) || (s2_mem && s2_en[gl] && !s2_ld);
+                assign data_mem_read_address[gl] = a;
+                assign data_mem_write_address[gl] = a;
+                assign data_mem_write_data[gl] = (MEMQ && !q_v) ? s2_rt[gl] : q_wd[gl];
+                assign data_mem_write_data_hi[gl] = (MEMQ && !q_v) ? s2_rt_hi[gl] : q_wd_hi[gl];
+                assign data_mem_write_wide[gl] = WRD && !a[0] && ((MEMQ && !q_v) ? (FR && s2_ins[4]) : q_fst[gl]);
             end else begin : idle
                 assign data_mem_read_valid[gl] = 1'b0;
                 assign data_mem_read_address[gl] = '0;
@@ -550,8 +566,7 @@ module core_pipe_wide #(
             assign data_mem_write_data_hi[gl] = '0;
         end
         // one LSU per thread per warp (lsu.sv; core_state carries REQUEST / UPDATE pulses)
-        always @(posedge clk) mem_claim <= 1'b0;
-        assign mem_free = 1'b0;
+        assign mem_claim = 1'b0;
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wlsu
             wire [T-1:0] lane_done;
             assign mem_complete[gw] = mem_busy[gw] && !mem_kick[gw] && (&lane_done);

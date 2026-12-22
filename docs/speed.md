@@ -761,3 +761,24 @@ The early issue (the next memory op issues in the cycle the last one is done wit
 MMD record mismatches; the cause was the shared-memory slot alias (j + 128 read slot j, fixed
 in §16), which faster loads hit. Back in, 0 mismatches, quick PASS:
 vertex 31,920 -> 29,904 (-6.3%), 400 tris 66,288 -> 65,136, MMD setup 626,640 -> 609,792.
+
+### 16c. The shared LSU as a pipeline (sim and pack only)
+
+One memory op at a time was the vertex kernel's limit. The one shared LSU (T lanes) is now three
+stages, so memory ops of different warps overlap (still one a warp, in order):
+P waits for the ports (address, store data), Q drives the ports and takes the answers, R holds
+the results until the register file port is free. Issue lets two ops past it that have not
+finished Q, so P always has room and READ / EXEC never stall. A load answered while R is still
+taken is not accepted: its request stays up and is answered again. MEMF is gone (the count
+covers it).
+
+| | one op (16b) | state copied x 2 | x 3 | **pipeline P/Q/R** |
+|---|---|---|---|---|
+| vertex N=500 | 29,904 | 25,728 | 25,296 | **25,728 (-14.0%)** |
+| 400 tris setup | 65,136 | 60,384 | 60,096 | **60,240 (-7.5%)** |
+| MMD setup | 609,792 | 567,744 | 565,872 | **568,320 (-6.8%)** |
+| packed LUT4 | 13,927 | 14,361 | - | **13,940** |
+| packed DFF | 6,505 | 6,866 | - | **6,702** |
+
+0 mismatches (vertices, records, pixels), quick PASS. The copied versions were not kept. Not
+placed: the clock is not known yet.
