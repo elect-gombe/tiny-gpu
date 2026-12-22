@@ -782,3 +782,27 @@ covers it).
 
 0 mismatches (vertices, records, pixels), quick PASS. The copied versions were not kept. Not
 placed: the clock is not known yet.
+
+### 16d. Memory ops of one warp overlap too (MPW = 1, sim and pack only)
+
+The trace of 16c: a warp's consecutive loads / stores each waited 9 to 16 cycles for the one
+before, with the dmem idle half the time. The pipeline keeps order, so a warp may now issue its
+next memory op at once; the data register travels with the op (P / Q / R), and the core counts a
+warp's pending loads. sbann's bit 2 = 0 waits until no load is pending (it now collects the
+registers of all pending loads); pending stores hold nobody up (EXEC has read their registers).
+
+| | 16c | MPW | + VIL |
+|---|---|---|---|
+| vertex N=500 | 25,728 | 24,720 (-3.9%) | **24,576** |
+| 400 tris setup | 60,240 | **54,768 (-9.1%)** | |
+| MMD setup | 568,320 | **528,432 (-7.0%)** | |
+
+VIL = 1: the vertex kernel finishes w first and runs x, y, z side by side (-0.6%). VLA = 0 is
+slower (26,304). 0 mismatches, quick PASS.
+
+Vertex trace now (22,951 cycles): with the LSU full the dmem is busy (idle in 426 cycles only),
+so those phases are bound by dmem throughput: 7,122 accesses (one a cycle at best; per-lane
+addresses) and 4,354 cycles of line fills + write-backs (19%; most fills are store misses of the
+output). The rest is FADD chains waiting for each other (8 cycles each).
+
+Packed: 13,929 LUT4, 6,702 DFF (16c: 13,940 / 6,702).

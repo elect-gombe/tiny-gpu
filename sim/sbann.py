@@ -1,12 +1,12 @@
 """Barrier fields for the core's SB=2 mode (core_pipe_wide.sv): the hardware keeps only a
-count of the warp's FP instructions in flight, one pending load and one pending TEX; each
+count of the warp's FP instructions and loads in flight and one pending TEX; each
 instruction says how long to wait for them. Integer results (WB 3 cycles after issue) are
 checked by the hardware against the instructions in READ / EXEC / WB.
 
 Field (4 bits; ins[19:16] for CONST, ins[11:8] for BR, ins[3:0] otherwise; all of them are
 unused by the instruction itself, so an annotated program runs the same on SB=0 / SB=1):
   bits 1:0  issue only when at most n FP instructions of this warp are in flight (3: don't wait)
-  bit 2     1: don't wait for a pending load
+  bit 2     1: don't wait for the pending loads (0: until none is)
   bit 3     1: don't wait for a pending TEX
 0 everywhere is the safe default (wait for everything). FP instructions complete in order
 (FMA=0), so "at most n in flight" means every FP instruction but the n most recent is done.
@@ -121,7 +121,7 @@ def annotate(words, fr=False):
         if kind == "fp":
             fp.append(writes)
         elif kind == "mem":
-            mem = set(writes)
+            mem |= writes            # loads of a warp overlap (core MPW): all pending ones count
         elif kind == "tex":
             tex = set(writes)
     return out

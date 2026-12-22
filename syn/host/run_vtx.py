@@ -122,6 +122,7 @@ def kernel_f():
     # VORD: 1 (default) loads column c + LA while computing column c (memory ops between the FP
     # ops), 0: all 16 loads first
     la = int(os.environ.get("VLA", "1"))
+    vil = os.environ.get("VIL", "1") == "1"
     if la == 0:
         for c in range(4):
             L += ld(c)
@@ -131,7 +132,7 @@ def kernel_f():
     for c in range(4):
         if la and c + la < 4:
             L += ld(c + la)
-        for r in range(4):
+        for r in ((3, 0, 1, 2) if (vil and c == 3) else range(4)):
             t = 10 + 4 * c + r
             if c == 0:
                 L += [f"FMUL.32 F{acc[r]}, F{t}, F{c}"]
@@ -140,8 +141,16 @@ def kernel_f():
                 tmp = 26 + (tmp - 25) % 6
             else:
                 L += [f"FADD.32 F{acc[r]}, F{acc[r]}, F{t}"]
-    L += ["FRCP.32 F6, F6"]
-    for k in range(3):
+                if vil and r == 3:
+                    L += ["FRCP.32 F6, F6"]
+    if vil:      # x, y, z side by side: each waits for its own result while the others run
+        L += [f"FMUL.32 F{acc[k]}, F{acc[k]}, F6" for k in range(3)]
+        L += [f"FADD.32 F{acc[k]}, F{acc[k]}, F{7 + k}" for k in range(3)]
+        L += [f"FCVT.32 R{26 + k}, F{acc[k]}, 1" for k in range(3)]
+        L += [f"STR R3, R{26 + k}, #{k}" for k in range(3)]
+    else:
+        L += ["FRCP.32 F6, F6"]
+    for k in range(0 if vil else 3):
         a = acc[k]
         L += [f"FMUL.32 F{a}, F{a}, F6", f"FADD.32 F{a}, F{a}, F{7 + k}", f"FCVT.32 R{26 + k}, F{a}, 1",
               f"STR R3, R{26 + k}, #{k}"]
