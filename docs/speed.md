@@ -827,3 +827,6 @@ warp waiting for memory / FP drop from 26.1% / 15.7% to 18.1% / 5.0%.
 
 Fixed priority (lowest warp first) gave 21,696 / 54,624: not taken, the last warp can starve.
 0 mismatches, quick PASS; packs to 13,974 LUT4 (+45 over 16d), 6,702 DFF.
+
+Placement of the 16d build (mpw) at 63 MHz: clk_gpu 74.13 MHz, clk_pix 220.60 MHz; the same critical
+path (dmem answer -> LSU -> dmem pick -> qv).
