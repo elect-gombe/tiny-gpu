@@ -855,3 +855,28 @@ simulation: 6/4/20 vertex, 9/4/30 setup. The result is sensitive to them: setup 
 461,040. Round-robin issue with scheduled kernels: vertex 24,864 or more, setup about the same.
 In setup FP and operand waits are nearly gone; what is left is fetch (one lookup in flight a warp)
 and the LSU.
+
+Placement of the 16f build (qvcut) at 63 MHz: clk_gpu 83.17 MHz, clk_pix 250.25 MHz.
+
+### 16g. Scheduling the shaders and across branches (programs only, same hardware)
+
+sim/sched.py now takes TEX / EMIT, so shaders are scheduled too (the written order weighs more
+there: SHADER_BIAS), and looks over branches: what is in flight at the end of a block delays its
+users in the next one, a value the next block needs early is urgent (at most SCHED_TAIL = 20
+cycles of it), and arithmetic may move from the top of a block to the end of every block before it
+when the estimate (frequency * (cycles + SCHED_SLOT * issue slots)) drops. Loads, stores, TEX and
+EMIT never move over a branch. sbann joins the states of all ways into a branch target; before,
+the first instruction there waited for everything in flight.
+
+| | 16f | 16g |
+|---|---|---|
+| vertex N=500 | 19,968 | **19,680 (-1.4%)**, 4 instructions moved |
+| 400 tris setup | 46,128 | **45,408 (-1.6%)**, 2 moved |
+| MMD setup | 416,544 | **409,632 (-1.7%)** |
+| MMD render (gtexf) | 1,463,856 | **1,449,888 (-1.0%)** |
+
+0 mismatches, quick PASS, raster scene (TEXC=1 BAND=1) 0. Shaders with the kernels' settings were
+slower (render 1,480,992 to 1,523,760). Setup moves by about 5% with small changes of the settings,
+so differences of this size between settings are partly luck.
+Known and older than this: SHADER=gtexcf (constants kept while R0 == R1) has 41 to 43 wrong pixels in
+the MMD scene, with or without scheduling and with the old sbann; gtexf, the default, has none.

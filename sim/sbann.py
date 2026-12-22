@@ -10,9 +10,9 @@ unused by the instruction itself, so an annotated program runs the same on SB=0 
   bit 3     1: don't wait for a pending TEX
 0 everywhere is the safe default (wait for everything). FP instructions complete in order
 (FMA=0), so "at most n in flight" means every FP instruction but the n most recent is done.
-annotate(words) -> words with the fields set: per straight-line run, the smallest wait that
-covers every source (and, for a writer, every pending write of another kind to its register).
-Branch targets start from "unknown" (wait for everything).
+annotate(words) -> words with the fields set: the smallest wait that covers every source (and, for
+a writer, every pending write of another kind to its register). At a branch target the
+instructions in flight on every way into it count.
 """
 
 NOWAIT = 0b1111
@@ -83,48 +83,60 @@ def _info(w, fr=False):
     return kind, {r for r in reads if ok(r)}, {r for r in writes if ok(r)}
 
 
+def _join(a, b):
+    """what may be in flight on either way into a branch target; a state: (register sets of the
+    FP instructions, newest first: 3 of them and the union of the older ones; loads; TEX)"""
+    if a is None or b is None:
+        return b if a is None else a
+    return tuple(x | y for x, y in zip(a[0], b[0])), a[1] | b[1], a[2] | b[2]
+
+
 def annotate(words, fr=False):
-    targets = {w & 0xFF for w in words if (w >> 28) == 0x1}
-    out = []
-    fp = []                 # register sets written by the FP instructions in flight, oldest first
-    mem, tex = set(), set()
-    for pc, w in enumerate(words):
-        pos = _field_pos(w)
-        w &= ~(0xF << pos)
-        if pc in targets:   # unknown: wait for everything (field 0)
-            out.append(w)
-            fp, mem, tex = [], set(), set()
+    E = frozenset()
+    empty = ((E, E, E, E), E, E)
+    n = len(words)
+    tgt = lambda w: ((w >> 12) & 3) << 8 | (w & 0xFF)
+    into = {tgt(w): None for w in words if (w >> 28) == 0x1}
+    while True:                                      # until the states at the targets are stable
+        before = dict(into)
+        out, st = [], empty
+        for pc, w in enumerate(words):
+            pos = _field_pos(w)
+            w &= ~(0xF << pos)
+            if pc in into:
+                st = _join(st, into[pc])
+            if st is None:                           # not reached from above (after RET, BRnzp)
+                st = empty
+            fp, mem, tex = st
             kind, reads, writes = _info(w, fr)
-        else:
-            kind, reads, writes = _info(w, fr)
-            need = set(reads)
-            if kind != "fp":
-                need_fp = need | writes          # a write that would land before an older FP write
-            else:
-                need_fp = need
-            n = 3
-            for i in range(len(fp)):
-                if fp[i] & need_fp:
-                    n = min(n, len(fp) - 1 - i)
-            n = min(n, 3)
-            if n < 3:
-                n = min(n, 2)
-                fp = fp[len(fp) - n:] if n else []
-            mw = bool((need | (writes if kind != "mem" else set())) & mem)
-            tw = bool((need | (writes if kind != "tex" else set())) & tex)
-            if mw:
-                mem = set()
-            if tw:
-                tex = set()
-            field = n | ((0 if mw else 1) << 2) | ((0 if tw else 1) << 3)
-            out.append(w | (field << pos))
-        if kind == "fp":
-            fp.append(writes)
-        elif kind == "mem":
-            mem |= writes            # loads of a warp overlap (core MPW): all pending ones count
-        elif kind == "tex":
-            tex = set(writes)
-    return out
+            # a write that would land before an older FP write waits too
+            need = reads if kind == "fp" else reads | writes
+            k = 3
+            for i in range(4):
+                if fp[i] & need:
+                    k = min(i, 2)
+                    break
+            if k < 3:
+                fp = fp[:k] + (E,) * (4 - k)
+            mw = bool((reads | (writes if kind != "mem" else set())) & mem)
+            tw = bool((reads | (writes if kind != "tex" else set())) & tex)
+            mem = E if mw else mem
+            tex = E if tw else tex
+            out.append(w | ((k | (0 if mw else 4) | (0 if tw else 8)) << pos))
+            if kind == "fp":
+                fp = (frozenset(writes), fp[0], fp[1], fp[2] | fp[3])
+            elif kind == "mem":
+                mem = mem | writes            # loads of a warp overlap (core MPW): all pending ones count
+            elif kind == "tex":
+                tex = frozenset(writes)
+            st = (fp, frozenset(mem), frozenset(tex))
+            op = w >> 28
+            if op == 0x1:
+                into[tgt(w)] = _join(into[tgt(w)], st)
+            if op == 0xF or (op == 0x1 and (w >> 25) & 7 == 7) or (op == 0 and (w >> 8) & 15 == 2 and (w >> 12) & 1):
+                st = None
+        if into == before:
+            return out
 
 
 def for_env(words, env):

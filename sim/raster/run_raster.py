@@ -428,6 +428,10 @@ def _gtexf_src(cached=False):
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
+SHADER_LAT = (9, 4, 30)      # sim/sched.py: assumed FP, integer, load latency
+SHADER_BIAS = 24             # ... and the weight of the written order
+
+
 def gen_shaders():
     SHADERS["gtexf"] = _gtexf_src(False)
     SHADERS["gtexcf"] = _gtexf_src(True)
@@ -642,8 +646,9 @@ def main():
     sets = [s for s in (setup(t) for t in tris_in) if s]
     prog, labels = asm.assemble(SHADERS[shader], want_labels=True)
     import sbann
+    import sched
+    prog, _, entry = sched.for_env(prog, SHADERS[shader], env, SHADER_LAT, labels.get("main", 0), SHADER_BIAS)
     prog = sbann.for_env(prog, env)
-    entry = labels.get("main", 0)
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = rgb565(16, 16, 24)

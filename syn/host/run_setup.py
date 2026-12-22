@@ -605,7 +605,7 @@ def main():
     open(os.path.join(out, "kset.s"), "w").write(src)
     import sbann
     import sched
-    words, src = sched.for_env(asm.assemble(src), src, env)
+    words, src, _ = sched.for_env(asm.assemble(src), src, env)
     open(os.path.join(out, "kset.s"), "w").write(src)
     words = sbann.for_env(words, env)
     print(f"SETUP tris={n} drawn={len(draws)} threads={thr} launches={nl} iters={iters_all} KERNEL {len(words)} instructions")
@@ -621,6 +621,7 @@ def main():
     RR.gen_shaders()
     shader = env.get("SHADER", "gtex")
     prog, labels = asm.assemble(RR.SHADERS[shader], want_labels=True)
+    prog, _, entry = sched.for_env(prog, RR.SHADERS[shader], env, RR.SHADER_LAT, labels.get("main", 0), RR.SHADER_BIAS)
     prog = sbann.for_env(prog, env)
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
@@ -628,7 +629,7 @@ def main():
     base = 0x180000
     cmds = [f"00 {1 | (3 << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
     cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
-    cmds += [f"18 {labels.get('main', 0):x}"]
+    cmds += [f"18 {entry:x}"]
     cmds += [f"1c 0", f"1d {RBASE:x}", "1e c0000", f"1f {ABASE:x}", f"17 {clear:x}", "i", "c 0"]
     cmds += ["01 4", "i", f"01 {(n << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
     with open(os.path.join(out, "cmds.txt"), "w") as f:

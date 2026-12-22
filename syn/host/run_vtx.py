@@ -257,7 +257,7 @@ def main():
     open(os.path.join(out, "kvtx.s"), "w").write(src)
     import sbann
     import sched
-    words, src = sched.for_env(asm.assemble(src), src, env, (6, 4, 20))
+    words, src, _ = sched.for_env(asm.assemble(src), src, env, (6, 4, 20))
     open(os.path.join(out, "kvtx.s"), "w").write(src)
     words = sbann.for_env(words, env)
     print(f"KERNEL {len(words)} instructions")
