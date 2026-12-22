@@ -409,4 +409,33 @@ module tb;
     end
     // dmem_sd printed its deadlock error: stop (a run killed from outside loses its output)
     always @(posedge clk) if (sys.\dmem.n_stuck == 15'd20005) $finish;
+`ifdef MON
+    // XPX=-DMON (run_frame.py): how busy the units are: 0 while the vertex kernel runs, 1 the setup kernel (the program at
+    // PBASE + 0x400), 2 between kernels, 3 the band renderer. tools/mon.py prints the lines
+    integer mc[0:3][0:15]; integer mx, my, mw; reg [3:0] mo;
+    initial for (mx = 0; mx < 4; mx = mx + 1) for (my = 0; my < 16; my = my + 1) mc[mx][my] = 0;
+    always @(posedge clk) begin
+        mw = sys.l_busy ? ((sys.ctl_start && !sys.h_done) ? (sys.pbase[2] ? 1 : 0) : 2) : rbusy ? 3 : -1;
+        if (mw >= 0) begin
+            mc[mw][0] = mc[mw][0] + 1;
+            if (sys.\gpu_instance.cores[0].wide.core_instance.tc_iss ) begin
+                mc[mw][1] = mc[mw][1] + 1; mo = sys.\gpu_instance.cores[0].wide.core_instance.tc_op ;
+                if (mo >= 10 && mo <= 14) mc[mw][2] = mc[mw][2] + 1;        // FP: 2 cycles of the lanes each
+                else if (mo == 7 || mo == 8) mc[mw][3] = mc[mw][3] + 1;
+            end
+            if (sys.\gpu_instance.cores[0].wide.core_instance.shlsu.q_v ) mc[mw][4] = mc[mw][4] + 1;
+            if (sys.\dmem.tr_st != 0) mc[mw][5] = mc[mw][5] + 1;
+            if (|sys.d_rready || |sys.d_wready ) mc[mw][6] = mc[mw][6] + 1;
+            if (sys.\dmem.tr_st == 3 || sys.\dmem.tr_st == 4) mc[mw][7] = mc[mw][7] + 1;
+            if (sys.\arb.busy ) begin
+                mc[mw][8] = mc[mw][8] + 1;
+                for (my = 0; my < 6; my = my + 1) if (sys.\arb.oh [my]) mc[mw][10 + my] = mc[mw][10 + my] + 1;
+            end
+            if (sys.m_rd_valid || sys.m_wr_next ) mc[mw][9] = mc[mw][9] + 1;
+        end
+    end
+    final for (mx = 0; mx < 4; mx = mx + 1) begin
+        $write("KERNEL MON %0d", mx); for (my = 0; my < 16; my = my + 1) $write(" %0d", mc[mx][my]); $write("\n");
+    end
+`endif
 endmodule

@@ -97,7 +97,7 @@ def main():
             h = [it, thr, 4 * it, 4] + [0] * 12
             for j in range(thr * it):
                 idx, us, vs = tl[a + j] if j < c else ([tl[a][0][0]] * 3, [0] * 3, [0] * 3)
-                h += [vaddr(i) for i in idx] + [w for p in zip(us, vs) for w in p] + [0] * 7
+                h += S.uv_entry(us, vs) + [vaddr(i) for i in idx] + [0]
             put(tr, h)
             desc.append([0, thr, MATS, tr, S.RBASE + 16 * a, S.ABASE + a, PS, 0]); tr += len(h) // 2
     assert vl <= TL and tr <= 0x180000

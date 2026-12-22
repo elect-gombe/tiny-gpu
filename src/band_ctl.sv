@@ -148,7 +148,7 @@ module band_ctl #(
     reg c3_req;
     reg [31:0] c3_yw;                            // the y table word to send
     reg c3_y, c3_id, c3_0;                       // send that, the id, zeros (else rec_word)
-    wire [31:0] c3_wd = c3_y ? c3_yw : (ATTR && c3_id) ? {16'd0, next_id} : c3_0 ? 32'd0 : rec_word;
+    wire [31:0] c3_wd = c3_y ? c3_yw : (ATTR && c3_id) ? {16'd0, next_id} : c3_0 ? {16'd0, !ATTR, 15'd0} : rec_word;
     assign rec_re = c_wr_next[3];
     reg ywr;                                     // client 3 is writing the y table burst
     reg [2:0] yk;
@@ -264,7 +264,12 @@ module band_ctl #(
     reg [1:0] ph, ek;
     reg signed [31:0] eacc;
     wire signed [15:0] e_xa = t_base[0][15:0], e_ya = t_base[0][31:16];
-    wire signed [15:0] e_A = t_step[0][15:0], e_B = t_step[0][31:16];
+    // edge k runs from vertex k (t_base[0]) to the next one (t_base[1]), A = ya - yb, B = xb - xa; t_neg (the
+    // triangle's area is negative): the other way round, B - A = ~(A + ~B)
+    reg t_neg;
+    wire [15:0] e_yb = t_base[1][31:16], e_xb = t_base[1][15:0];
+    wire signed [15:0] e_A = (e_ya + ~e_yb + 16'(!t_neg)) ^ {16{t_neg}};
+    wire signed [15:0] e_B = (e_xb + ~e_xa + 16'(!t_neg)) ^ {16{t_neg}};
     wire signed [16:0] e_dx = $signed({3'b000, bx0_c, 4'b1000}) - e_xa;
     wire signed [16:0] e_dy = $signed({3'b000, new_by0, 4'b1000}) - e_ya;
     wire signed [15:0] e_cf = (ph == 2'd0) ? e_A : e_B;
@@ -272,9 +277,11 @@ module band_ctl #(
     wire e_tl = (e_A > 0) || (e_A == 0 && e_B > 0);
     wire [31:0] e_val = eacc + e_prod[31:0] - {31'd0, !e_tl};
     wire cap_base = (rs == R_FETCH) && c_rd_valid[1] && (ATTR ? (fk >= 5'd2 && fk <= 5'd7) : (fk >= 5'd9 && fk <= 5'd11));
-    wire cap_step = (rs == R_FETCH) && c_rd_valid[1] && (ATTR ? ((fk >= 5'd12 && fk <= 5'd14) || (fk >= 5'd19 && fk <= 5'd21)) : (fk >= 5'd12 && fk <= 5'd14));
+    wire cap_step = ATTR && (rs == R_FETCH) && c_rd_valid[1] && ((fk >= 5'd12 && fk <= 5'd14) || (fk >= 5'd19 && fk <= 5'd21));
     wire wr_shift = (rs == R_WR) && (wk != 4'd1) && (ATTR || ph == 2'd2);
-    always @(posedge clk) if (!ATTR && rs == R_FETCH && c_rd_valid[1] && fk == 5'd15) zmin <= m_rdata[15:0];
+    always @(posedge clk) if (!ATTR && rs == R_FETCH && c_rd_valid[1] && fk == 5'd15) begin
+        t_neg <= m_rdata[31]; zmin <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
+    end
     // !ATTR: the x box from the three vertices (t_base x halves): R_CHK registers min / max,
     // R_BX the clipped box (skipped if empty), like the host's bx0 = max(0, (min - 8) // 16) & ~1,
     // bx1 = min(W - 1, (max - 8) // 16 + 1)
@@ -297,7 +304,7 @@ module band_ctl #(
     always @(posedge clk) begin
         if (cap_base || wr_shift) begin
             for (int k = 0; k < NW - 1; k = k + 1) t_base[k] <= t_base[k + 1];
-            t_base[NW-1] <= m_rdata;
+            t_base[NW-1] <= (ATTR || cap_base) ? m_rdata : t_base[0];     // (ATTR = 0: round, edge 2 ends at vertex 0)
         end
         if (cap_step || wr_shift) begin
             for (int k = 0; k < NW - 1; k = k + 1) t_step[k] <= t_step[k + 1];
@@ -309,7 +316,7 @@ module band_ctl #(
     always @(posedge clk) begin
         if (c_wr_next[3]) begin
             c3_y <= ywr; c3_id <= (rk == 5'd0); c3_0 <= (rk == 5'd15 || rk == 5'd22 || rk == 5'd23);
-            c3_yw <= {{(16-CB){1'b0}}, ye[2*CB-1:CB], {(16-CB){1'b0}}, ye[CB-1:0]};
+            c3_yw <= {{(12-CB){1'b0}}, ye[2*CB-1:CB], 4'd0, {(12-CB){1'b0}}, ye[CB-1:0], 4'd8};   // (as 12.4, see yq)
         end
         // the record's y word goes to the y table buffer a cycle after it was read
         yb_rec <= SUBMIT && !reset && !ywr && bs == B_REC && c_wr_next[3] && rk == (ATTR ? 5'd1 : 5'd15);
@@ -319,16 +326,24 @@ module band_ctl #(
     reg [CB-1:0] wy0;                            // first line of the walk's band
     reg [NBB-1:0] wband;
     reg yq_v;
-    reg [2*CB-1:0] yq;                           // the word
+    reg [2*CB-1:0] yq;                           // the word's lines
+    // a word is {max y, min y} of the vertices in signed 12.4: lines (min - 8) / 16 (then even) to
+    // (max - 8) / 16 + 1, clipped to the frame
+    wire signed [12:0] ly0 = ($signed({m_rdata[15], m_rdata[15:0]}) - 17'sd8) >>> 4;
+    wire signed [12:0] ly1 = ($signed({m_rdata[31], m_rdata[31:16]}) + 17'sd8) >>> 4;
+    wire signed [12:0] y0_n = ly0[12] ? 13'sd0 : {ly0[12:1], 1'b0};
+    wire signed [12:0] y1_n = (ly1 > FB_H - 1) ? FB_H - 1 : ly1;
+    reg yq_ne;                                   // not empty
     reg [4:0] rid, yq_id;                        // low id bits of the word arriving, of yq
     wire [CB:0] wy1 = {1'b0, wy0} + (1 << BHB) - 1;
     wire yq_t = yq_v && yq_id == wtri[4:0] && wtri != next_id;
-    wire yq_hit = ({1'b0, yq[CB-1:0]} <= wy1) && ({1'b0, yq[2*CB-1:CB]} >= {1'b0, wy0});
+    wire yq_hit = yq_ne && ({1'b0, yq[CB-1:0]} <= wy1) && ({1'b0, yq[2*CB-1:CB]} >= {1'b0, wy0});
     wire w_end = wrun && !ybusy && wtri == next_id;                 // this band's walk is over
     wire hq_push = !hq_full && ((yq_t && yq_hit) || w_end);
     always @(posedge clk) begin
         yq_v <= ybusy && c_rd_valid[4];
-        yq <= {m_rdata[16+CB-1:16], m_rdata[CB-1:0]};
+        yq <= {y1_n[CB-1:0], y0_n[CB-1:0]};
+        yq_ne <= y0_n <= y1_n;
         yq_id <= rid;
         if (reset || (rs == R_IDLE && !go_render)) begin
             y_req <= 1'b0; ybusy <= 1'b0; yend <= 1'b0; wrun <= 1'b0;

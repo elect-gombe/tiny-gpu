@@ -68,6 +68,7 @@ F1_16 = f18(Fraction(1, 16))
 
 
 def kernel():
+    """the setup kernel for register pairs (no FPRF); the reference of sim/quick"""
     lo = lambda v: v & 0xFFFF
     hi = lambda v: v >> 16
     L = """
@@ -78,9 +79,9 @@ def kernel():
     LOOP:
         CONST R0, #16
         MUL R26, R27, R0
-        LDR R1, R26, #16, @1
-        LDR R2, R26, #17, @1
-        LDR R3, R26, #18, @1
+        LDR R1, R26, #28, @1
+        LDR R2, R26, #29, @1
+        LDR R3, R26, #30, @1
         LDR R4, R1, #0
         LDR R5, R1, #1
         LDR R6, R2, #0
@@ -98,22 +99,6 @@ def kernel():
         FMUL.32 R18, R10, R16
         FMUL.32 R20, R12, R14
         FSUB.32 R18, R18, R20
-        CONST R0, #15
-        SHR R25, R19, R0
-        OR R24, R18, R19
-        CONST R0, #0
-        SUB R0, R0, R24
-        OR R24, R24, R0
-        CONST R0, #15
-        SHR R24, R24, R0
-        SUB R0, R8, R6
-        MUL R0, R0, R25
-        ADD R6, R6, R0
-        SUB R8, R8, R0
-        SUB R0, R9, R7
-        MUL R0, R0, R25
-        ADD R7, R7, R0
-        SUB R9, R9, R0
         CONST R0, #5
         SHL R23, R27, R0
         STR R23, R4, #18, @2
@@ -122,82 +107,20 @@ def kernel():
         STR R23, R7, #21, @2
         STR R23, R8, #22, @2
         STR R23, R9, #23, @2
-        SUB R0, R5, R7
-        STR R23, R0, #24, @2
-        SUB R0, R6, R4
-        STR R23, R0, #25, @2
-        SUB R0, R7, R9
-        STR R23, R0, #26, @2
-        SUB R0, R8, R6
-        STR R23, R0, #27, @2
-        SUB R0, R9, R5
-        STR R23, R0, #28, @2
-        SUB R0, R4, R8
-        STR R23, R0, #29, @2
-        CONST R25, #32768
         LDR R0, R1, #2
-        ADD R0, R0, R25
         LDR R6, R2, #2
-        ADD R6, R6, R25
         MIN R0, R0, R6
         LDR R6, R3, #2
-        ADD R6, R6, R25
         MIN R0, R0, R6
-        ADD R0, R0, R25
         STR R23, R0, #30, @2
+        MIN R22, R5, R7
+        MIN R22, R22, R9
+        MAX R21, R5, R7
+        MAX R21, R21, R9
         CONST R0, #1
-        STR R23, R0, #31, @2
-        CONST R6, #15
-        SUB R0, R5, R7
-        SHR R8, R0, R6
-        MUL R0, R0, R8
-        ADD R22, R7, R0
-        SUB R0, R22, R9
-        SHR R8, R0, R6
-        MUL R0, R0, R8
-        ADD R22, R9, R0
-        SUB R0, R5, R7
-        SHR R8, R0, R6
-        MUL R0, R0, R8
-        SUB R21, R5, R0
-        SUB R0, R21, R9
-        SHR R8, R0, R6
-        MUL R0, R0, R8
-        SUB R21, R21, R0
-        CONST R0, #16376
-        ADD R22, R22, R0
-        ADD R21, R21, R0
-        CONST R0, #4
-        SHR R22, R22, R0
-        SHR R21, R21, R0
-        CONST R0, #1024
-        SUB R22, R22, R0
-        CONST R0, #1023
-        SUB R21, R21, R0
-        SHR R8, R22, R6
-        MUL R8, R8, R22
-        SUB R22, R22, R8
-        CONST R0, #1
-        SHR R22, R22, R0
-        SHL R22, R22, R0
-        CONST R0, #{H1}
-        SUB R8, R21, R0
-        SHR R7, R8, R6
-        MUL R8, R8, R7
-        ADD R21, R0, R8
-        SUB R0, R21, R22
-        SHR R0, R0, R6
-        CONST R7, #1
-        SUB R7, R7, R24
-        OR R0, R0, R7
-        CONST R7, #1023
-        SUB R7, R7, R22
-        MUL R7, R7, R0
-        ADD R22, R22, R7
-        MUL R7, R21, R0
-        SUB R21, R21, R7
-        CONST R7, #1
-        SHL R7, R27, R7
+        OR R6, R19, R0
+        STR R23, R6, #31, @2
+        SHL R7, R27, R0
         STR R7, R22, #0, @3
         STR R7, R21, #1, @3
         FRCP.32 R18, R18
@@ -217,23 +140,21 @@ def kernel():
         CONST R7, #{FIH}
         FMUL.32 R18, R18, R6
         FMUL.32 R20, R20, R6
-    """.replace("{H1}", str(H - 1)).replace("{F16L}", str(lo(F16))).replace("{F16H}", str(hi(F16))) \
+    """.replace("{F16L}", str(lo(F16))).replace("{F16H}", str(hi(F16))) \
        .replace("{FIL}", str(lo(F1_16))).replace("{FIH}", str(hi(F1_16)))
-    # the three planes: z from the vertices' depth (+ 0x8000 = int16 d - 32768), u, v from the
+    # the three planes: z from the vertices' depth (int16), u, v (first value, differences) from the
     # triangle list; record words 3 k .. (data 6 k ..)
     for k in range(3):
         if k == 0:
-            L += "        CONST R26, #32768\n"
             for i, (dst, ra) in enumerate(((4, 1), (6, 2), (8, 3))):
-                L += f"        LDR R0, R{ra}, #2\n        ADD R0, R0, R26\n        FCVT.32 R{dst}, R0, 0\n"
+                L += f"        LDR R0, R{ra}, #2\n        FCVT.32 R{dst}, R0, 0\n"
                 if i:
                     L += f"        FSUB.32 R{dst}, R{dst}, R4\n"
         else:
             L += "        CONST R0, #16\n        MUL R26, R27, R0\n"
             for i, dst in enumerate((4, 6, 8)):
-                L += f"        LDR R0, R26, #{TL0 + 3 + 2 * i + (k - 1)}, @1\n        FCVT.32 R{dst}, R0, 0\n"
-                if i:
-                    L += f"        FSUB.32 R{dst}, R{dst}, R4\n"
+                for h in range(2):
+                    L += f"        LDR R{dst + h}, R26, #{TL0 + 6 * (k - 1) + 2 * i + h}, @1\n"
         L += """        FMUL.32 R22, R6, R16
         FMUL.32 R24, R8, R12
         FSUB.32 R22, R22, R24
@@ -266,31 +187,37 @@ def kernel_f():
     """The FPRF setup kernel, by hand (bit-exact with kernel()), for dmem_sd's shared memory
     (region 2, SM = 1): block b takes triangles 4 (b iters + it) + threadIdx (header words 2, 3:
     4 iters, 4), so the blocks in flight work on nearby triangles; triangle j's slot is
-    (j % 256) * 32 (bit 12: j bit 7, see dmem_sd): words 0..8 hold its triangle-list entry (filled by the DMA), the record goes into
-    words 0..30 (30: the least depth of the three, for the raster unit's early Z) and word 31 = 1 marks it done (the DMA writes it out). Every load first (slot,
-    vertices: x, y, depth), every record store last; the planes stay in F registers."""
+    (j % 256) * 32 (bit 12: j bit 7, see dmem_sd): words 0..14 hold its triangle-list entry (filled by the DMA), the
+    record goes into words 0..23, 30 (the least depth of the three, for the raster unit's early Z) and 31 (odd: done,
+    the DMA writes it out; bit 15: the sign of the area). Every load first (slot, vertices: x, y, depth), every
+    record store last; the planes stay in F registers. Constants of the loop: R20 1, R21 0, R22 4, R23 255,
+    R24 5, R25 8, F30 16, F31 1/16."""
     hi = lambda v: v >> 16
-    tl = lambda k: TL0 + 3 + k           # u0 v0 u1 v1 u2 v2 in the triangle list
     L = f"""
-        CONST R0, #0
-        LDR R28, R0, #0, @1
-        LDR R1, R0, #2, @1
+        CONST R21, #0
+        LDR R28, R21, #0, @1
+        LDR R1, R21, #2, @1
+        LDR R22, R21, #3, @1
+        CONST R20, #1
+        CONST R23, #255
+        CONST R24, #5
+        CONST R25, #8
+        CONST.F F30, #{hi(F16)}
+        CONST.F F31, #{hi(F1_16)}
         MUL R27, %blockIdx, R1
         ADD R27, R27, %threadIdx
     LOOP:
-        CONST R0, #255
-        AND R26, R27, R0
-        CONST R0, #5
-        SHL R26, R26, R0
-        LDR R1, R26, #0, @2
-        LDR R2, R26, #1, @2
-        LDR R3, R26, #2, @2
-        LDR R13, R26, #3, @2
-        LDR R14, R26, #4, @2
-        LDR R15, R26, #5, @2
-        LDR R16, R26, #6, @2
-        LDR R17, R26, #7, @2
-        LDR R18, R26, #8, @2
+        AND R26, R27, R23
+        SHL R26, R26, R24
+        LDR R1, R26, #12, @2
+        LDR R2, R26, #13, @2
+        LDR R3, R26, #14, @2
+        LDR.F F21, R26, #0, @2
+        LDR.F F22, R26, #2, @2
+        LDR.F F23, R26, #4, @2
+        LDR.F F24, R26, #6, @2
+        LDR.F F25, R26, #8, @2
+        LDR.F F26, R26, #10, @2
         LDR R4, R1, #0
         LDR R5, R1, #1
         LDR R10, R1, #2
@@ -312,146 +239,75 @@ def kernel_f():
         FMUL.32 F20, F12, F14
         FSUB.32 F18, F18, F20
         FCVT.32 R19, F18, 2
-        CONST R0, #15
-        SHR R25, R19, R0
-        OR R24, R19, R19
-        CONST R0, #0
-        SUB R0, R0, R24
-        OR R24, R24, R0
-        CONST R0, #15
-        SHR R24, R24, R0
-        SUB R0, R8, R6
-        MUL R0, R0, R25
-        ADD R6, R6, R0
-        SUB R8, R8, R0
-        SUB R0, R9, R7
-        MUL R0, R0, R25
-        ADD R7, R7, R0
-        SUB R9, R9, R0
-        CONST R20, #15
-        MIN R22, R5, R7
-        MIN R22, R22, R9
-        MAX R21, R5, R7
-        MAX R21, R21, R9
-        CONST R0, #16376
-        ADD R22, R22, R0
-        ADD R21, R21, R0
-        CONST R0, #4
-        SHR R22, R22, R0
-        SHR R21, R21, R0
-        CONST R0, #1024
-        SUB R22, R22, R0
-        CONST R0, #1023
-        SUB R21, R21, R0
-        CONST R0, #0
-        MAX R22, R22, R0
-        CONST R0, #1
-        SHR R22, R22, R0
-        SHL R22, R22, R0
-        CONST R0, #{H - 1}
-        MIN R21, R21, R0
-        SUB R0, R21, R22
-        SHR R0, R0, R20
-        CONST R23, #1
-        SUB R23, R23, R24
-        OR R0, R0, R23
-        CONST R23, #1023
-        SUB R23, R23, R22
-        MUL R23, R23, R0
-        ADD R22, R22, R23
-        MUL R23, R21, R0
-        SUB R21, R21, R23
-        CONST R23, #1
-        SHL R23, R27, R23
-        STR R23, R22, #0, @3
-        STR R23, R21, #1, @3
+        OR R19, R19, R20
+        MIN R17, R5, R7
+        MIN R17, R17, R9
+        MAX R18, R5, R7
+        MAX R18, R18, R9
+        SHL R16, R27, R20
+        STR R16, R17, #0, @3
+        STR R16, R18, #1, @3
         FRCP.32 F18, F18
-        CONST.F F20, #{hi(F16)}
-        FMUL.32 F18, F18, F20
+        FMUL.32 F18, F18, F30
         FMUL.32 F16, F16, F18
         FMUL.32 F12, F12, F18
         FMUL.32 F10, F10, F18
         FMUL.32 F14, F14, F18
-        CONST R0, #8
-        SUB R25, R0, R4
-        FCVT.32 F18, R25, 0
-        SUB R25, R0, R5
-        FCVT.32 F20, R25, 0
-        CONST.F F6, #{hi(F1_16)}
-        FMUL.32 F18, F18, F6
-        FMUL.32 F20, F20, F6
-        CONST R26, #32768
-"""
-    # the three planes: z into F26 F27 F28, u into F29 F30 F31, v into F4 F22 F24
-    def plane(base, a, b, c):
-        o = ""
-        for n, (dst, src) in enumerate(((a, base[0]), (6, base[1]), (8, base[2]))):
-            o += f"        FCVT.32 F{dst}, R{src}, 0\n" if base[3] else f"        ADD R{src}, R{src}, R26\n        FCVT.32 F{dst}, R{src}, 0\n"
-            if n:
-                o += f"        FSUB.32 F{dst}, F{dst}, F{a}\n"
-        return o + f"""        FMUL.32 F{b}, F6, F16
-        FMUL.32 F{c}, F8, F12
-        FSUB.32 F{b}, F{b}, F{c}
-        FMUL.32 F{c}, F8, F10
-        FMUL.32 F8, F6, F14
-        FSUB.32 F{c}, F{c}, F8
-        FMUL.32 F6, F{b}, F18
-        FADD.32 F{a}, F{a}, F6
-        FMUL.32 F6, F{c}, F20
-        FADD.32 F{a}, F{a}, F6
-"""
-    L += plane((10, 11, 12, 0), 26, 27, 28)
-    # the least depth, for the raster unit's early Z (depth - 32768 is a signed number)
-    L += """        MIN R10, R10, R11
+        SUB R0, R25, R4
+        FCVT.32 F18, R0, 0
+        SUB R0, R25, R5
+        FCVT.32 F20, R0, 0
+        FMUL.32 F18, F18, F31
+        FMUL.32 F20, F20, F31
+        FCVT.32 F0, R10, 0
+        FCVT.32 F1, R11, 0
+        FSUB.32 F1, F1, F0
+        FCVT.32 F2, R12, 0
+        FSUB.32 F2, F2, F0
+        MIN R10, R10, R11
         MIN R10, R10, R12
-        ADD R10, R10, R26
 """
-    L += plane((13, 15, 17, 1), 29, 30, 31) + plane((14, 16, 18, 1), 4, 22, 24)
-    L += """        CONST R0, #255
-        AND R26, R27, R0
-        CONST R0, #5
-        SHL R26, R26, R0
-        STR.F R26, F26, #0, @2
-        STR R26, R10, #30, @2
-        STR.F R26, F27, #2, @2
-        STR.F R26, F28, #4, @2
-        STR.F R26, F29, #6, @2
-        STR.F R26, F30, #8, @2
-        STR.F R26, F31, #10, @2
-        STR.F R26, F4, #12, @2
-        STR.F R26, F22, #14, @2
-        STR.F R26, F24, #16, @2
+    # the three planes (a0, d1, d2) -> a0, dx, dy: z F0 F3 F4, u F21 F5 F6, v F24 F7 F8
+    for (a, p, q, b, c) in ((0, 1, 2, 3, 4), (21, 22, 23, 5, 6), (24, 25, 26, 7, 8)):
+        L += f"""        FMUL.32 F{b}, F{p}, F16
+        FMUL.32 F{c}, F{q}, F12
+        FSUB.32 F{b}, F{b}, F{c}
+        FMUL.32 F{c}, F{q}, F10
+        FMUL.32 F{q}, F{p}, F14
+        FSUB.32 F{c}, F{c}, F{q}
+        FMUL.32 F{p}, F{b}, F18
+        FADD.32 F{a}, F{a}, F{p}
+        FMUL.32 F{p}, F{c}, F20
+        FADD.32 F{a}, F{a}, F{p}
+"""
+    for k, r in enumerate((0, 3, 4, 21, 5, 6, 24, 7, 8)):
+        L += f"        STR.F R26, F{r}, #{2 * k}, @2\n"
+    L += """        STR R26, R10, #30, @2
         STR R26, R4, #18, @2
         STR R26, R5, #19, @2
         STR R26, R6, #20, @2
         STR R26, R7, #21, @2
         STR R26, R8, #22, @2
         STR R26, R9, #23, @2
-        SUB R0, R5, R7
-        STR R26, R0, #24, @2
-        SUB R0, R6, R4
-        STR R26, R0, #25, @2
-        SUB R0, R7, R9
-        STR R26, R0, #26, @2
-        SUB R0, R8, R6
-        STR R26, R0, #27, @2
-        SUB R0, R9, R5
-        STR R26, R0, #28, @2
-        SUB R0, R4, R8
-        STR R26, R0, #29, @2
-        CONST R0, #1
-        STR R26, R0, #31, @2
-        CONST R0, #0
-        LDR R0, R0, #3, @1
-        ADD R27, R27, R0
-        CONST R0, #1
-        SUB R28, R28, R0
-        CONST R0, #0
-        CMP R28, R0
+        STR R26, R19, #31, @2
+        ADD R27, R27, R22
+        SUB R28, R28, R20
+        CMP R28, R21
         BRn LOOP
         RET
 """
     return L
+
+
+def uv_entry(us, vs):
+    """a triangle-list entry's words 0..11: u0, u1 - u0, u2 - u0 and the same of v in FP32-18, as the host prepares
+    them once for a model"""
+    o = []
+    for a in (us, vs):
+        f = [i2f(u16(x)) for x in a]
+        for x in (f[0], fsub(f[1], f[0]), fsub(f[2], f[0])):
+            o += [x & 0xFFFF, x >> 16]
+    return o
 
 
 def model_tri(xs, ys, ds, us, vs):
@@ -460,20 +316,16 @@ def model_tri(xs, ys, ds, us, vs):
     fdx1 = i2f(x1 - x0); fdy1 = i2f(y1 - y0); fdx2 = i2f(x2 - x0); fdy2 = i2f(y2 - y0)
     area = fsub(fmul(fdx1, fdy2), fmul(fdy1, fdx2))
     neg = area >> 31
-    nz = 1 if area & 0xFFFFFFFF else 0
     ex, ey = [x0, x1, x2], [y0, y1, y2]
+    rec = {9 + i: u16(ex[i]) | (u16(ey[i]) << 16) for i in range(3)}
+    mn, mx = min(ey), max(ey)
+    yw = u16(mn) | (u16(mx) << 16)
+    # band_ctl: the lines (none: never drawn), the edges the other way round if the area is negative
+    by0 = max(0, (mn - 8) >> 4) & ~1
+    by1 = min(H - 1, (mx + 8) >> 4)
+    cull = by0 > by1
     if neg:
         ex[1], ex[2] = ex[2], ex[1]; ey[1], ey[2] = ey[2], ey[1]
-    rec = {}
-    for i in range(3):
-        rec[9 + i] = u16(ex[i]) | (u16(ey[i]) << 16)
-        j = (i + 1) % 3
-        rec[12 + i] = u16(ey[i] - ey[j]) | (u16(ex[j] - ex[i]) << 16)
-    mn, mx = min(ey), max(ey)
-    by0 = max(0, ((mn + 16376) >> 4) - 1024) & ~1
-    by1 = min(H - 1, ((mx + 16376) >> 4) - 1023)
-    cull = (not nz) or by0 > by1
-    yw = 0x3FF if cull else (by0 | (by1 << 16))
     r16 = fmul(frcp(area), F16)
     p1, p2, p3, p4 = fmul(fdy2, r16), fmul(fdy1, r16), fmul(fdx1, r16), fmul(fdx2, r16)
     ox = fmul(i2f(8 - x0), F1_16); oy = fmul(i2f(8 - y0), F1_16)
@@ -486,7 +338,7 @@ def model_tri(xs, ys, ds, us, vs):
         org = fadd(fadd(a0, fmul(dadx, ox)), fmul(dady, oy))
         planes.append((org, dadx, dady))
         rec[3 * k], rec[1 + 3 * k], rec[2 + 3 * k] = org, dadx, dady
-    rec[15] = min(ds)            # (bits 15:0; the high half is the kernel's marker)
+    rec[15] = u16(min(ds) - 32768) | (neg << 31)     # (the other bits of the high half: anything)
     draw = None
     if not cull:
         # what the hardware draws: box and edges as band_ctl computes them (= host setup())
@@ -552,14 +404,14 @@ def build_mmd(env):
     S = [[16 * W, 0, 0, 0], [0, 16 * H, 0, 0], [0, 0, 16384, 0], [0, 0, 0, 1]]
     M = V.matmul(S, V.matmul(Pm, Vm))
     m = [V.f18(M[r][c]) for c in range(4) for r in range(4)]
-    offs = [V.f18(8 * W), V.f18(8 * H), V.f18(16384)]
+    offs = [V.f18(8 * W), V.f18(8 * H), V.f18(-16384)]
     global mmd_input
     mmd_input = (pts, uvs, m, offs)          # for run_frame.py
     verts = []
     for (px, py, pz) in pts:
         acc, rw = V.model_vertex(V.f18(px), V.f18(py), V.f18(pz), m)
         o = [V.f2i(V.fadd(V.fmul(acc[k], rw), offs[k])) for k in range(3)]
-        verts.append((o[0], o[1], o[2]))
+        verts.append((o[0], o[1], (o[2] + 32768) & 0xFFFF))
     tl = []
     for (a, b, c) in faces:
         us = [min(32767, int(round(uvs[i][0] * 128 * 256))) for i in (a, b, c)]
@@ -605,7 +457,7 @@ def check(out, env, recs, ytab, draws, tex, tlog, clear, konly):
         g = {int(t.split(":")[0]): int(t.split(":")[1], 16) for t in got[j] if t[0] != "y"}
         gy = int([t for t in got[j] if t[0] == "y"][0].split(":")[1], 16)
         for k, w in recs[j].items():
-            if (g[k] & 0xFFFF if k == 15 else g[k]) != w:
+            if (g[k] & 0x8000FFFF if k == 15 else g[k]) != w:
                 bad += 1
                 if bad <= 8:
                     print(f"  tri {j} word {k}: got {g[k]:08x} want {w:08x}")
@@ -642,7 +494,7 @@ def main():
     assert VBASE + 3 * len(verts) <= 32768, "too many vertices for region 0 (32K words; NTRI <= 3640)"
     mem = [0] * (VBASE + 3 * len(verts) + 8)
     for v, (x, y, d) in enumerate(verts):
-        mem[VBASE + 3 * v: VBASE + 3 * v + 3] = [u16(x), u16(y), d & 0xFFFF]
+        mem[VBASE + 3 * v: VBASE + 3 * v + 3] = [u16(x), u16(y), u16(d - 32768)]
     blk = TL0 + 16 * CHUNK
     assert blk % 16 == 0
     mem1 = []
@@ -659,10 +511,10 @@ def main():
         for j in range(iters * thr):
             gid = L * CHUNK + j
             idx, us, vs = tl[gid] if j < nL else ([0, 0, 0], [0] * 3, [0] * 3)
-            ent = [VBASE + 3 * i for i in idx] + [u16(w) for p in zip(us, vs) for w in p]
-            b[TL0 + 16 * j: TL0 + 16 * j + 9] = ent
+            ent = uv_entry(us, vs) + [VBASE + 3 * i for i in idx]
+            b[TL0 + 16 * j: TL0 + 16 * j + 15] = ent
             if L == 0 and j < 128:      # region 2 slots as the DMA fills them (for sim/quick, no DMA there)
-                mem2[32 * j: 32 * j + 9] = ent
+                mem2[32 * j: 32 * j + 15] = ent
             if j < nL:
                 xs = [s16(verts[i][0]) for i in idx]; ys = [s16(verts[i][1]) for i in idx]
                 ds = [verts[i][2] & 0xFFFF for i in idx]

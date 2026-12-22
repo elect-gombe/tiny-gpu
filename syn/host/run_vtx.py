@@ -211,7 +211,7 @@ def main():
              [-math.sin(a), 0, math.cos(a), rng.uniform(-1, 1)], [0, 0, 0, 1]]
         M = matmul(PV, B)
         mats.append([f18(M[r][c]) for c in range(4) for r in range(4)])   # column-major
-    offs = [f18(8 * W), f18(8 * H), f18(16384)]
+    offs = [f18(8 * W), f18(8 * H), f18(-16384)]      # depth: z * 16384 + 16384 - 32768
     vin = 16
     vout = vin + 7 * NP                 # kernel(): records at vin (7 words); kernel_f: slots (mem1)
     mat0 = (vout + 3 * NP + 31) // 32 * 32

@@ -21,7 +21,7 @@
 // > SM = 1: region 2 is a shared memory (4K words, no cache, no misses) of 128 slots of 32 words
 //   for a stream of records (the setup kernel): a DMA fills slot j % 128 with the 16 words of
 //   SDRAM base1 + 8 + 8 j (triangle-list entry j: words 0..15), the kernel reads them, writes its
-//   record into the same slot and finally word 31 = 1; the DMA then writes the slot's 32 words to
+//   record into the same slot and finally word 31 = any odd number; the DMA then writes the slot's 32 words to
 //   SDRAM base2 + 16 j, in order of j, and clears word 31. A load from a slot the DMA has not
 //   filled yet waits. Kernels address slot j as (j % 256) * 32 (A[12] = j's bit 7, not stored):
 //   a load of j >= out_p + 128 (the slot still holds j - 128) then waits too. j counts from 0 at inv; the DMA fills at most 128 slots ahead of the oldest
@@ -237,10 +237,10 @@ module dmem_sd #(
             case (ds)
                 D_POLL: begin sb_i <= {out_p[6:0], 4'd15}; ds <= D_W; end   // word 31 of the oldest slot
                 D_W: ds <= D_CHK;
-                D_CHK: if (out_p != in_p && sb_hi == 16'd1) begin
+                D_CHK: if (out_p != in_p && sb_hi[0]) begin
                     n_req <= 1'b1; n_we <= 1'b1; n_addr <= base2 + {4'd0, out_p, 4'd0}; n_nb <= 6'd2;
                     dk <= 4'd0; sb_i <= {out_p[6:0], 4'd0}; ds <= D_OUT;
-                end else if (out_p != in_p && sb_hi == 16'd2) begin
+                end else if (out_p != in_p && sb_hi[1]) begin
                     sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;      // released, nothing to write out
                 end else if (run && !fill_n[7]) begin
                     n_req <= 1'b1; n_we <= 1'b0; n_addr <= base1 + 21'd8 + {5'd0, in_p, 3'd0}; n_nb <= 6'd1;
