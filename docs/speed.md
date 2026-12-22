@@ -977,5 +977,38 @@ MMD render, 1,448,241 cycles (4,784 triangles, 30 bands of 8 lines, 7,778 triang
 - 3,074 of the 7,778 triangle-bands (40%) hold no covered quad: fetched and set up for nothing.
 - Bands 10 and 11 take 20% of the time (283,408 cycles).
 
-Not built, from these numbers only: 32-word y bursts tested as they arrive would need about 43 cycles for
+(Built in §19.) From these numbers only: 32-word y bursts tested as they arrive would need about 43 cycles for
 32 triangles instead of about 94, roughly 230,000 cycles (16% of the render).
+
+## 19. The renderer's front end: y walk beside the drawing, record prefetch, early Z (2026-12-22)
+
+| step | MMD render | 400 tris render | MMD setup | LUT4 |
+|---|---|---|---|---|
+| §18 | 1,448,880 | | 412,800 | 9,954 |
+| y table walked beside the drawing | 1,114,224 | 191,472 | 412,800 | 10,032 |
+| next record read while the scanner has the last one | 1,066,272 | 185,856 | 412,800 | |
+| early Z in the scanner, MIN / MAX | **866,976 (-40%)** | 175,488 | 417,552 | **10,146** |
+
+Setup + render: 1,861,680 -> 1,284,528 (-31%). 400 tris setup 45,840 -> 46,272, vertex 19,536 (same). DFF 5,680, BSRAM 43
+(same). After routing clk_gpu 129.27 MHz, clk_pix 200.44 MHz. All pixels, records and vertices match, quick 4/4 PASS,
+run_raster (5 and 400 triangles) 0 mismatches. Not run on the board.
+
+- **y walk** (band_ctl.sv): an SDRAM client of its own reads the y table 32 triangles a burst (ABASE must be 32-word
+  aligned), tests each word as it comes and queues the hits (16 entries, LUT RAM shared with the submit phase's y words).
+  It goes on into the next band. A hit that finds the queue full is read again later.
+- **Record prefetch**: with ATTR = 0 a record goes to the constant memory and band_ctl's own registers, so the next one is
+  asked for while the shadow registers are being written. The constant memory's word counter is now reset per record: a
+  record dropped for an empty x box used to leave it in the middle.
+- **Early Z** (raster.sv, ATTR = 0): record word 15 bits 15:0 hold the least depth of the three vertices (a host submit
+  writes 0: off). A covered quad first reads the Z banks (one cycle, when the ROP does not) and is dropped if the least
+  depth is not nearer than any covered pixel's Z. 9,349 of the MMD's 30,918 quads never reach a warp. The ROP still tests.
+  It relies on the shader's Z not coming out below the least vertex depth by rounding: true for every pixel of the scenes
+  mmd, many, floor and bigfloor, not proven for long slivers.
+- **MIN / MAX rd, rs, rt** (group 0, sub-ops 10, 11; signed): the setup kernel went from 216 to 202 instructions with the
+  least depth added. With the 4-instruction form the scheduler ran out of integer registers and silently left the kernel
+  in its written order (MMD setup 548,016); it now keeps more registers free and tries again. Setup latencies 9 / 5 / 34.
+
+Not taken:
+- x, y as FP numbers from the launcher (saves the shader's two FCVT): +158 LUT, render -1.1% alone and +0.9% with early Z.
+- A Z test inside the shader: the Z chain is as long as u's and v's, a kill saves only a few cycles.
+- 4 warps: 400 tris render -1% (-6% with the FP preload), but the MMD setup kernel hangs with 4 warps (not looked into).
