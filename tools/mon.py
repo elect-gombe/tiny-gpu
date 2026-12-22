@@ -7,7 +7,7 @@ for l in sys.stdin:
         v = [int(x) for x in l.split()[2:]]
         R[v[0]] = v[1:]
 print(f"{'':34}{'vertex':>10}{'setup':>10}{'render':>10}")
-c = [R[0], R[1], R[3]]
+c = [r if r[0] else [1] + [0] * 15 for r in (R[0], R[1], R[3])]
 print(f"{'cycles':34}" + "".join(f"{x[0]:10,}" for x in c) + f"   (between kernels {R[2][0]:,})")
 for name, k, f in (("issue slot", 1, 1), ("FP lanes", 2, 2), ("LSU asks", 4, 1), ("data memory busy", 5, 1), ("  answers a lane", 6, 1),
                    ("  waits for SDRAM (misses)", 7, 1), ("SDRAM busy", 8, 1), ("  data words", 9, 1), ("  owner: raster unit", 11, 1),

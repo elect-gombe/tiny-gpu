@@ -20,9 +20,14 @@ import asm, sbann, sched
 RR = S.RR
 
 PV, PS = 0x0BF000, 0x0BF400          # programs (1024-aligned)
+HS = 0x0BFC00                        # the setup launches' headers (8 SDRAM words each)
 MATS = 0x0A0000                      # region 0 of the vertex kernel: the matrix; VM = 0: then the vertices
-VOUT0 = 32                           # VM = 0: vertex v's output at region 0 word 32 + 3 v
-VL, TL = 0x100000, 0x120000          # vertex lists, triangle lists (region 1: 16 header words, 16 words an entry)
+MAT0 = 32                            # the matrix at region 0 word 32: not in the cache lines of region 1's header
+VOUT0 = 64                           # VM = 0: vertex v's output at region 0 word 64 + 3 v
+VL, TL = 0x100018, 0x120018          # vertex lists, triangle lists (region 1: 16 header words, 16 words an entry; the
+                                     # entries 32-word aligned in SDRAM: the DMA then reads 4 at a time)
+HB = 62 * 16                         # the setup kernel's header: region 0 word 992, cache line 62; the y table's lines are
+                                     # 0 .. 61 (at most 496 triangles a launch), written without a fill (region 3's upper half)
 LL = 0x0BF800                        # launch list
 
 
@@ -57,13 +62,14 @@ def plan(tris, nv, ring, vb, chunk):
 def shape(n):
     """threads, iterations (at most 4: dmem_sd's 128 slots) for n entries"""
     it = 4 if n > 96 else 2 if n > 32 else 1
-    return 4 * -(-n // (4 * it)), it
+    thr = 4 * -(-n // (4 * it))
+    return (thr + 7) & ~7 if it == 1 else thr, it         # whole lines of the y table
 
 
 def main():
     env = os.environ
     vm = int(env.get("VM", "1")); listm = int(env.get("LISTM", "1")); ring = 1024 if vm else 0
-    vb = int(env.get("VB", "1008")); chunk = S.CHUNK
+    vb = int(env.get("VB", "1008")); chunk = min(496, S.CHUNK)
     verts, tl, tex, tlog = S.build_scene(dict(env, SCENE="mmd"))
     pts, uvs, m, offs = S.mmd_input
     nv, n = len(verts), len(tl)
@@ -74,12 +80,12 @@ def main():
         for i in range(len(words) // 2):
             mem[sd + i] = (words[2 * i] & 0xFFFF) | ((words[2 * i + 1] & 0xFFFF) << 16)
     half = lambda x: [x & 0xFFFF, x >> 16]
-    put(MATS, [h for x in m for h in half(x)])
+    put(MATS + MAT0 // 2, [h for x in m for h in half(x)])
     if not vm:
         assert VOUT0 + 3 * (nv + 1008) <= 0x8000
     vaddr = lambda v: (0x8000 + 4 * (v % ring)) if vm else (VOUT0 + 3 * v)
     st = 4 if vm else 3
-    vl, tr = VL, TL
+    vl, tr, hs = VL, TL, HS
     desc = []
     for (k, a, c) in L:
         thr, it = shape(c)
@@ -90,16 +96,17 @@ def main():
             h[6:12] = [w for o in offs for w in half(o)]
             for j in range(thr * it):
                 p = pts[a + j] if j < c else pts[nv - 1]
-                h += [w for x in p for w in half(V.f18(x))] + [0] + [0] * 9      # its matrix: region 0 word 0
+                h += [w for x in p for w in half(V.f18(x))] + [MAT0] + [0] * 9
             put(vl, h)
-            desc.append([0, thr, MATS, vl, 0, 0, PV, 0]); vl += len(h) // 2
+            desc.append([0, thr, MATS, vl, 0, 0, PV, 0]); vl += (len(h) // 2 + 31) & ~31
         else:
-            h = [it, thr, 4 * it, 4] + [0] * 12
+            put(hs, [it, thr, 4 * it, 4])
+            h = [0] * 16
             for j in range(thr * it):
                 idx, us, vs = tl[a + j] if j < c else ([tl[a][0][0]] * 3, [0] * 3, [0] * 3)
                 h += S.uv_entry(us, vs) + [vaddr(i) for i in idx] + [0]
             put(tr, h)
-            desc.append([0, thr, MATS, tr, S.RBASE + 16 * a, S.ABASE + a, PS, 0]); tr += len(h) // 2
+            desc.append([0, thr, hs - HB // 2, tr, S.RBASE + 16 * a, S.ABASE + a - 0x4000, PS, 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
     assert vl <= TL and tr <= 0x180000
     desc[-1][0] = 1
     for i, d in enumerate(desc):
@@ -107,7 +114,7 @@ def main():
             mem[LL + 8 * i + j] = w
     out = env.get("OUT", os.path.join(S.ROOT, "syn", "build", "host_frame"))
     os.makedirs(out, exist_ok=True)
-    for base, src, lat, nm in ((PV, V.kernel_f(st), (6, 4, 20), "kvtx.s"), (PS, S.kernel_f(), (9, 5, 34), "kset.s")):
+    for base, src, lat, nm in ((PV, V.kernel_f(st), (6, 4, 20), "kvtx.s"), (PS, S.kernel_f(0x4000, "#{}", HB), (9, 5, 34), "kset.s")):
         words, src, _ = sched.for_env(asm.assemble(src), src, env, lat)
         open(os.path.join(out, nm), "w").write(src)
         for i, w in enumerate(sbann.for_env(words, env)):

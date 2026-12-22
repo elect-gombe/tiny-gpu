@@ -18,6 +18,9 @@
 // > Addresses are 18 bits: A[17:16] (the LDR / STR region field) = 0 is the split above; 1, 2, 3
 //   are full 64K-word windows at base1, base2, base3 (A[15:0] / 2). Don't use region 0's
 //   upper half and region 1 in the same kernel (the same SDRAM word in two cache lines).
+// > Region 3's upper half (A[17:15] = 7) is for arrays a kernel writes in full: a store that misses takes the line
+//   without reading it from SDRAM. Every word of such a line must be written before it is replaced or flushed (no
+//   other address the kernel uses may have the same A[9:4]).
 // > SM = 1: region 2 is a shared memory (4K words, no cache, no misses) of 128 slots of 32 words
 //   for a stream of records (the setup kernel): a DMA fills slot j % 128 with the 16 words of
 //   SDRAM base1 + 8 + 8 j (triangle-list entry j: words 0..15), the kernel reads them, writes its
@@ -104,7 +107,8 @@ module dmem_sd #(
     (* ram_style = "distributed" *) reg [9:0] tag [0:63];      // {dirty, valid, A[17:10]}
     wire [9:0] te = tag[idx];
     wire vm_sel = VM && A[17:15] == 3'd1;    // the vertex memory (below): always a hit
-    wire hit = vm_sel || (te[8] && (te[7:0] == A[17:10]));
+    wire nofill = op_w && (A[17:15] == 3'd7) && !(te[8] && te[9]);     // a store that takes the line without reading it
+    wire hit = vm_sel || nofill || (te[8] && (te[7:0] == A[17:10]));
     wire sm_sel = SM && A[17:16] == 2'd2;      // region 2: the shared memory (below)
     wire go_new, early, fast_go, pick_w;        // ERD (below)
     wire [17:0] nA;
@@ -222,51 +226,71 @@ module dmem_sd #(
     always @(posedge clk)
         qv <= ERD && go_new && !(st == S_LOOK && op_w);
     assign early = ERD && (st == S_LOOK) && qv && !op_w && (sm_sel ? pa_ready : hit);
-    localparam D_POLL = 3'd0, D_W = 3'd1, D_CHK = 3'd2, D_OUT = 3'd3, D_CLR = 3'd4, D_IN = 3'd5, D_INE = 3'd6;
+    // The DMA reads 4 list entries a request (SDRAM row bursts) when they are 32-word aligned and there is room, else 1; it writes
+    // 2 records a request when both are finished and the first is an even one, else 1.
+    localparam D_POLL = 3'd0, D_W = 3'd1, D_CHK = 3'd2, D_OUT = 3'd3, D_CLR = 3'd4, D_IN = 3'd5, D_W2 = 3'd6, D_CHK2 = 3'd7;
     reg [2:0] ds;
-    reg [3:0] dk;
+    reg [4:0] dk;
+    reg two;                            // the write-out has two records
+    reg [6:0] in_w; reg in_inc;         // slot being filled; in_p counts it a cycle after its last word was given to port b
     wire mk_set = sa_we && A[4:0] == 5'd31;
+    wire [20:0] in_a = base1 + 21'd8 + {5'd0, in_p, 3'd0};
+    wire in4 = (in_a[4:3] == 2'd0) && !(&fill_n[6:2]);          // (fill_n < 124)
     always @(posedge clk) begin
-        sb_we_lo <= 1'b0; sb_we_hi <= 1'b0;
+        sb_we_lo <= 1'b0; sb_we_hi <= 1'b0; in_inc <= 1'b0;
         if (reset || inv) begin
-            in_p <= 13'd0; out_p <= 13'd0; mk <= 8'd0; ds <= D_POLL; n_req <= 1'b0; n_we <= 1'b0;
+            in_p <= 13'd0; out_p <= 13'd0; mk <= 8'd0; ds <= D_POLL; n_req <= 1'b0; n_we <= 1'b0; in_w <= 7'd0;
             run <= !reset;
         end else if (SM) begin
             if (flush) run <= 1'b0;
             mk <= mk + {7'd0, mk_set} - {7'd0, ds == D_CLR};
+            if (in_inc) in_p <= in_p + 13'd1;
             case (ds)
                 D_POLL: begin sb_i <= {out_p[6:0], 4'd15}; ds <= D_W; end   // word 31 of the oldest slot
                 D_W: ds <= D_CHK;
-                D_CHK: if (out_p != in_p && sb_hi[0]) begin
-                    n_req <= 1'b1; n_we <= 1'b1; n_addr <= base2 + {4'd0, out_p, 4'd0}; n_nb <= 6'd2;
-                    dk <= 4'd0; sb_i <= {out_p[6:0], 4'd0}; ds <= D_OUT;
-                end else if (out_p != in_p && sb_hi[1]) begin
-                    sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;      // released, nothing to write out
-                end else if (run && !fill_n[7]) begin
-                    n_req <= 1'b1; n_we <= 1'b0; n_addr <= base1 + 21'd8 + {5'd0, in_p, 3'd0}; n_nb <= 6'd1;
-                    dk <= 4'd0; ds <= D_IN;
-                end else ds <= D_POLL;
+                D_CHK: begin
+                    two <= 1'b0; dk <= 5'd0;
+                    if (out_p != in_p && sb_hi[0]) begin
+                        sb_i <= {out_p[6:1], 1'b1, 4'd15};
+                        ds <= D_W2;
+                    end else if (out_p != in_p && sb_hi[1]) begin
+                        sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;      // released, nothing to write out
+                    end else if (run && !fill_n[7]) begin
+                        n_req <= 1'b1; n_we <= 1'b0; n_addr <= in_a; n_nb <= in4 ? 6'd4 : 6'd1;
+                        ds <= D_IN;
+                    end else ds <= D_POLL;
+                end
+                D_W2: ds <= D_CHK2;
+                D_CHK2: begin                    // the record after it too?
+                    n_req <= 1'b1; n_we <= 1'b1; n_addr <= base2 + {4'd0, out_p, 4'd0};
+                    if (!out_p[0] && sb_hi[0] && fill_n[12:1] != 12'd0) begin two <= 1'b1; n_nb <= 6'd4; end
+                    else n_nb <= 6'd2;
+                    sb_i <= {out_p[6:0], 4'd0}; ds <= D_OUT;
+                end
                 D_OUT: begin                     // like the cache's write-back: word dk the cycle after wr_next
                     if (n_ack) n_req <= 1'b0;
-                    if (n_wr_next) begin dk <= dk + 4'd1; sb_i <= {out_p[6:0], dk + 4'd1}; end
+                    if (n_wr_next) begin dk <= dk + 5'd1; sb_i <= {out_p[6:1], out_p[0] ^ (two && (dk + 5'd1) >> 4 == 5'd1), dk[3:0] + 4'd1}; end
                     if (n_done) begin
                         sb_i <= {out_p[6:0], 4'd15}; sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;
                     end
                 end
-                D_CLR: begin out_p <= out_p + 13'd1; ds <= D_POLL; end
+                D_CLR: begin
+                    out_p <= out_p + 13'd1; two <= 1'b0;
+                    if (two) begin sb_i <= {out_p[6:1], 1'b1, 4'd15}; sb_we_hi <= 1'b1; end       // the second one next
+                    else ds <= D_POLL;
+                end
                 D_IN: begin
                     if (n_ack) n_req <= 1'b0;
                     if (n_rd_valid) begin
-                        sb_i <= {in_p[6:0], dk}; sb_d <= m_rdata; sb_we_lo <= 1'b1; sb_we_hi <= 1'b1; dk <= dk + 4'd1;
+                        sb_i <= {in_w, 1'b0, dk[2:0]}; sb_d <= m_rdata; sb_we_lo <= 1'b1; sb_we_hi <= 1'b1; dk <= dk + 5'd1;
+                        if (dk[2:0] == 3'd7) begin in_w <= in_w + 7'd1; in_inc <= 1'b1; end
                     end
-                    if (n_done) ds <= D_INE;     // the last word is written this cycle
+                    if (n_done) ds <= D_POLL;
                 end
-                D_INE: begin in_p <= in_p + 13'd1; ds <= D_POLL; end
-                default: ds <= D_POLL;
             endcase
         end
     end
-    assign busy = fbusy || (SM && (mk != 8'd0 || ds == D_OUT || ds == D_CLR || ds == D_IN || ds == D_INE));
+    assign busy = fbusy || (SM && (mk != 8'd0 || ds == D_OUT || ds == D_CLR || ds == D_IN || ds == D_W2 || ds == D_CHK2));
 
 `ifdef TINYGPU_STATS
     // trace: port a (gpu) writes / answered reads of the shared memory, port b (DMA) writes, DMA state

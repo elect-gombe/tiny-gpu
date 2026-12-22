@@ -183,7 +183,7 @@ def kernel():
     return L
 
 
-def kernel_f():
+def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
     """The FPRF setup kernel, by hand (bit-exact with kernel()), for dmem_sd's shared memory
     (region 2, SM = 1): block b takes triangles 4 (b iters + it) + threadIdx (header words 2, 3:
     4 iters, 4), so the blocks in flight work on nearby triangles; triangle j's slot is
@@ -191,13 +191,15 @@ def kernel_f():
     record goes into words 0..23, 30 (the least depth of the three, for the raster unit's early Z) and 31 (odd: done,
     the DMA writes it out; bit 15: the sign of the area). Every load first (slot, vertices: x, y, depth), every
     record store last; the planes stay in F registers. Constants of the loop: R20 1, R21 0, R22 4, R23 255,
-    R24 5, R25 8, F30 16, F31 1/16."""
+    R24 5, R25 8, F30 16, F31 1/16.
+    ybit = 0x4000: the y table at region 3 word 0x8000 (dmem_sd: stores without a fill); hdr: where the header is."""
     hi = lambda v: v >> 16
     L = f"""
         CONST R21, #0
-        LDR R28, R21, #0, @1
-        LDR R1, R21, #2, @1
-        LDR R22, R21, #3, @1
+        CONST R2, #{hb}
+        LDR R28, R2, {hdr.format(0)}
+        LDR R1, R2, {hdr.format(2)}
+        LDR R22, R2, {hdr.format(3)}
         CONST R20, #1
         CONST R23, #255
         CONST R24, #5
@@ -206,6 +208,8 @@ def kernel_f():
         CONST.F F31, #{hi(F1_16)}
         MUL R27, %blockIdx, R1
         ADD R27, R27, %threadIdx
+        {'CONST R0, #%d' % ybit if ybit else ''}
+        {'ADD R27, R27, R0' if ybit else ''}
     LOOP:
         AND R26, R27, R23
         SHL R26, R26, R24
