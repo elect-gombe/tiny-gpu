@@ -282,11 +282,16 @@ module band_ctl #(
     wire signed [15:0] e_A = (e_ya + ~e_yb + 16'(!t_neg)) ^ {16{t_neg}};
     wire signed [15:0] e_B = (e_xb + ~e_xa + 16'(!t_neg)) ^ {16{t_neg}};
     wire signed [16:0] e_dx = $signed({3'b000, bx0_c, 4'b1000}) - e_xa;
-    wire signed [16:0] e_dy = $signed({3'b000, new_by0, 4'b1000}) - e_ya;
+    // (timing: new_by0 is ready a cycle before R_WR, e_dy is made in ph 0 for ph 1)
+    reg [CB-1:0] nby0_q; reg signed [16:0] e_dy;
+    always @(posedge clk) begin
+        nby0_q <= new_by0;
+        e_dy <= $signed({3'b000, nby0_q, 4'b1000}) - e_ya;
+    end
     wire signed [15:0] e_cf = (ph == 2'd0) ? e_A : e_B;
     wire signed [32:0] e_prod = e_cf * (ph == 2'd0 ? e_dx : e_dy);
     wire e_tl = (e_A > 0) || (e_A == 0 && e_B > 0);
-    wire [31:0] e_val = eacc + e_prod[31:0] - {31'd0, !e_tl};
+    wire [31:0] e_val = eacc + e_prod[31:0];                 // (eacc holds the - !e_tl already)
     wire cap_base = (rs == R_FETCH) && c_rd_valid[1] && (ATTR ? (fk >= 5'd2 && fk <= 5'd7) : (fk >= 5'd9 && fk <= 5'd11));
     wire cap_step = ATTR && (rs == R_FETCH) && c_rd_valid[1] && ((fk >= 5'd12 && fk <= 5'd14) || (fk >= 5'd19 && fk <= 5'd21));
     wire wr_shift = (rs == R_WR) && (wk != 4'd1) && (ATTR || ph == 2'd2);
@@ -589,7 +594,7 @@ module band_ctl #(
                         hw_addr <= 5'd2; hw_data <= {m_rdata[31:28], 2'b00, bx1_c, {(16-CB){1'b0}}, bx0_c}; wk <= 4'd2;
                     end else begin
                         case (ph)
-                            2'd0: begin hw_addr <= 5'd6 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; eacc <= e_prod[31:0]; end
+                            2'd0: begin hw_addr <= 5'd6 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; eacc <= e_prod[31:0] - {31'd0, !e_tl}; end
                             2'd1: begin hw_addr <= 5'd3 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], e_val[EW+3:4]}; end
                             default: begin hw_addr <= 5'd9 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; end
                         endcase

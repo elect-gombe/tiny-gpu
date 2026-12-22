@@ -179,27 +179,28 @@ module frcp #(
     wire e_max = fmt_t ? (e == 8'hFF) : (e == 8'd31);
     wire [17:0] m = {1'b1, fr};
     wire [27:0] p = m * r0;                                  // 2^-27
+    wire signed [28:0] d = $signed({1'b0, 28'h8000000}) - $signed({1'b0, p});
 
     reg q_fmt, q_s, q_nan, q_inf, q_zero;
     reg [7:0] q_e;
     reg [9:0] q_r0;
-    reg [27:0] q_p;
+    reg signed [17:0] q_d;
     always @(posedge clk) begin
-        q_fmt <= fmt_t; q_s <= s; q_e <= e; q_r0 <= r0; q_p <= p;
+        q_fmt <= fmt_t; q_s <= s; q_e <= e; q_r0 <= r0; q_d <= d[20:3];
         q_nan <= e_max && !f_zero;
         q_inf <= e_max && f_zero;                             // 1 / inf = 0
         q_zero <= e_zero;                                     // 1 / 0 = inf
     end
 
     // ---- stage 2
-    wire signed [28:0] d = $signed({1'b0, 28'h8000000}) - $signed({1'b0, q_p});   // 2^-27
-    wire signed [17:0] dp = d[20:3];                         // 2^-24, |d| < 2^20
+    wire signed [17:0] dp = q_d;                             // 2^-24, |d| < 2^20
     wire signed [28:0] rd = $signed({1'b0, q_r0}) * dp;     // 2^-34
-    wire [34:0] r1 = {1'b0, q_r0, 24'b0} + {{6{rd[28]}}, rd};
+    // the rounding half is added in the same sum: q_r0's low 24 bits are free
+    wire [34:0] r1 = {1'b0, q_r0, q_fmt ? 24'h008000 : 24'h400000} + {{6{rd[28]}}, rd};
     wire [9:0] bias2 = q_fmt ? 10'd253 : 10'd29;             // 2 * bias - 1
     wire signed [10:0] eo0 = $signed({1'b0, bias2}) - $signed({3'b0, q_e});
-    wire [18:0] sig32 = {1'b0, r1[33:16]} + r1[15];
-    wire [11:0] sig16 = {1'b0, r1[33:23]} + r1[22];
+    wire [18:0] sig32 = r1[34:16];
+    wire [11:0] sig16 = r1[34:23];
     wire c32 = sig32[18], c16 = sig16[11];
     wire signed [10:0] eo = eo0 + (q_fmt ? c32 : c16);
     wire [16:0] fr32 = c32 ? sig32[17:1] : sig32[16:0];

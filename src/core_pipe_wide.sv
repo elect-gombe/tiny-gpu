@@ -371,6 +371,7 @@ module core_pipe_wide #(
 
     // Pipeline registers
     reg s1_valid; reg [WB-1:0] s1_w; reg [IW-1:0] s1_ins; reg [PB-1:0] s1_pc;
+    reg op_shl, op_shr;                // decoded in READ (timing: they pick the multiplier's operand)
     reg s2_valid; reg [WB-1:0] s2_w; reg [IW-1:0] s2_ins; reg [PB-1:0] s2_pc;
     // SB = 2: the READ / EXEC instruction's integer-result write, decoded at issue (timing)
     reg s1_hw, s1_hf, s1_cmp, s2_hw, s2_hf, s2_cmp;
@@ -660,8 +661,6 @@ module core_pipe_wide #(
     endfunction
     // One multiplier per lane serves MUL (low half), MULHU (high half) and, with MSHIFT, the
     // shifts: rs << n = low half of rs * 2^n, rs >> n = high half of rs * 2^(16 - n).
-    wire op_shl = LOGIC && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_SHL);
-    wire op_shr = LOGIC && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_SHR);
     reg [D:0] mb [T-1:0];
     reg [2*D:0] prod [T-1:0];
     always @(*) begin
@@ -749,7 +748,7 @@ module core_pipe_wide #(
             // ---- READ -> EXEC
             s2_valid <= s1_valid;
             s2_w <= s1_w;
-            s2_ins <= s1_ins;
+            s2_ins <= s1_ins;            op_shl <= LOGIC && (s1_ins[31:28] == OP_NOP) && (s1_ins[11:8] == SUB_SHL);            op_shr <= LOGIC && (s1_ins[31:28] == OP_NOP) && (s1_ins[11:8] == SUB_SHR);
             s2_hw <= s1_hw; s2_hf <= s1_hf; s2_cmp <= s1_cmp;
             s2_pc <= s1_pc;
             for (int l = 0; l < T; l = l + 1) begin

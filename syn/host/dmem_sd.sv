@@ -168,7 +168,9 @@ module dmem_sd #(
         for (int j = 1; j <= CH; j = j + 1) begin
             automatic int c = (last + j) % CH;
             // rr / wr high: that channel was answered last cycle and its valid drops this cycle
-            if (!pick && (rv[c] || wv[c]) && !rr[c] && !wr[c] && !(FAST && ans[c])) begin pick = 1'b1; pc = c[CB-1:0]; end
+            // (answered assumes a hit: after a miss the choice is not used; so it does not wait for the tag, timing)
+            if (!pick && (rv[c] || wv[c]) && !(st == S_LOOK && op_w ? ans[c] : (st == S_RD || st == S_LOOK) && (same_a[c] || ans[c])) &&
+                !(FAST && ans[c])) begin pick = 1'b1; pc = c[CB-1:0]; end
         end
     end
     wire lone_rd = (st == S_RD || early) && ((same_a & ~ans) == '0);       // no other channel shares this read
