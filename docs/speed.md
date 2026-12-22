@@ -334,7 +334,7 @@ no-fill for overwritten lines.
 | ADD / SUB / MUL / DIV / CMP | 12:0 unused | |
 | LDR / STR | region 12:11, offset #k 10:5 | bits 4:0 unused |
 | FP ops | .32 (FP32-18 pair) 12, FCVT kind / FRCP 11:10, FMA 11 + constant k 10:7 | FCVT kind 0 int16->float, 1 float->int16, 2 the other format, 3 FRCP |
-| 0 group | sub-op 11:8 (1 TEX, 2 EMIT, 3 AND, 4 OR, 5 SHL, 6 SHR, 7 CSCALE, 8 MULHU, 9 LDC) | EMIT.R 12; LDC word k 17:14, high half 13, bit 12 unused; sub-ops 10..15 free |
+| 0 group | sub-op 11:8 (1 TEX, 2 EMIT, 3 AND, 4 OR, 5 SHL, 6 SHR, 7 CSCALE, 8 MULHU, 9 LDC, 10 MIN, 11 MAX) | EMIT.R 12; LDC word k 17:14, high half 13, bit 12 unused; sub-ops 12..15 free |
 
 New instructions go into the 0 group or into unused bits of existing ones.
 

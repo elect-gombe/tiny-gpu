@@ -9,6 +9,7 @@ host used to send over SPI as 21 register writes:
     words 0..8   z, u, v planes (a0 at pixel (0, 0), d/dx, d/dy) in FP32-18 for the shader
     words 9..11  {ya, xa} of edge i's first vertex (counter-clockwise order)
     words 12..14 {B, A} with A = ya - yb, B = xb - xa (1/16 px)
+    word 15      {used by the kernel, least vertex depth (0: no early Z)}
     (band_ctl computes the x box and the edge start values itself)
   y table word {by1, by0} at ABASE + id; a culled triangle (zero area, or nothing on screen in
     y) gets {0, 0x3FF}, so no band takes it.
@@ -129,6 +130,17 @@ def kernel():
         STR R23, R0, #28, @2
         SUB R0, R4, R8
         STR R23, R0, #29, @2
+        CONST R25, #32768
+        LDR R0, R1, #2
+        ADD R0, R0, R25
+        LDR R6, R2, #2
+        ADD R6, R6, R25
+        MIN R0, R0, R6
+        LDR R6, R3, #2
+        ADD R6, R6, R25
+        MIN R0, R0, R6
+        ADD R0, R0, R25
+        STR R23, R0, #30, @2
         CONST R0, #1
         STR R23, R0, #31, @2
         CONST R6, #15
@@ -251,7 +263,7 @@ def kernel_f():
     (region 2, SM = 1): block b takes triangles 4 (b iters + it) + threadIdx (header words 2, 3:
     4 iters, 4), so the blocks in flight work on nearby triangles; triangle j's slot is
     (j % 256) * 32 (bit 12: j bit 7, see dmem_sd): words 0..8 hold its triangle-list entry (filled by the DMA), the record goes into
-    words 0..29 and word 31 = 1 marks it done (the DMA writes it out). Every load first (slot,
+    words 0..30 (30: the least depth of the three, for the raster unit's early Z) and word 31 = 1 marks it done (the DMA writes it out). Every load first (slot,
     vertices: x, y, depth), every record store last; the planes stay in F registers."""
     hi = lambda v: v >> 16
     tl = lambda k: TL0 + 3 + k           # u0 v0 u1 v1 u2 v2 in the triangle list
@@ -313,22 +325,10 @@ def kernel_f():
         ADD R7, R7, R0
         SUB R9, R9, R0
         CONST R20, #15
-        SUB R0, R5, R7
-        SHR R25, R0, R20
-        MUL R0, R0, R25
-        ADD R22, R7, R0
-        SUB R0, R22, R9
-        SHR R25, R0, R20
-        MUL R0, R0, R25
-        ADD R22, R9, R0
-        SUB R0, R5, R7
-        SHR R25, R0, R20
-        MUL R0, R0, R25
-        SUB R21, R5, R0
-        SUB R0, R21, R9
-        SHR R25, R0, R20
-        MUL R0, R0, R25
-        SUB R21, R21, R0
+        MIN R22, R5, R7
+        MIN R22, R22, R9
+        MAX R21, R5, R7
+        MAX R21, R21, R9
         CONST R0, #16376
         ADD R22, R22, R0
         ADD R21, R21, R0
@@ -339,17 +339,13 @@ def kernel_f():
         SUB R22, R22, R0
         CONST R0, #1023
         SUB R21, R21, R0
-        SHR R25, R22, R20
-        MUL R25, R25, R22
-        SUB R22, R22, R25
+        CONST R0, #0
+        MAX R22, R22, R0
         CONST R0, #1
         SHR R22, R22, R0
         SHL R22, R22, R0
         CONST R0, #{H - 1}
-        SUB R25, R21, R0
-        SHR R23, R25, R20
-        MUL R25, R25, R23
-        ADD R21, R0, R25
+        MIN R21, R21, R0
         SUB R0, R21, R22
         SHR R0, R0, R20
         CONST R23, #1
@@ -386,7 +382,7 @@ def kernel_f():
     def plane(base, a, b, c):
         o = ""
         for n, (dst, src) in enumerate(((a, base[0]), (6, base[1]), (8, base[2]))):
-            o += f"        FCVT.32 F{dst}, R{src}, 0\n" if base[3] else f"        ADD R0, R{src}, R26\n        FCVT.32 F{dst}, R0, 0\n"
+            o += f"        FCVT.32 F{dst}, R{src}, 0\n" if base[3] else f"        ADD R{src}, R{src}, R26\n        FCVT.32 F{dst}, R{src}, 0\n"
             if n:
                 o += f"        FSUB.32 F{dst}, F{dst}, F{a}\n"
         return o + f"""        FMUL.32 F{b}, F6, F16
@@ -400,12 +396,19 @@ def kernel_f():
         FMUL.32 F6, F{c}, F20
         FADD.32 F{a}, F{a}, F6
 """
-    L += plane((10, 11, 12, 0), 26, 27, 28) + plane((13, 15, 17, 1), 29, 30, 31) + plane((14, 16, 18, 1), 4, 22, 24)
+    L += plane((10, 11, 12, 0), 26, 27, 28)
+    # the least depth, for the raster unit's early Z (depth - 32768 is a signed number)
+    L += """        MIN R10, R10, R11
+        MIN R10, R10, R12
+        ADD R10, R10, R26
+"""
+    L += plane((13, 15, 17, 1), 29, 30, 31) + plane((14, 16, 18, 1), 4, 22, 24)
     L += """        CONST R0, #255
         AND R26, R27, R0
         CONST R0, #5
         SHL R26, R26, R0
         STR.F R26, F26, #0, @2
+        STR R26, R10, #30, @2
         STR.F R26, F27, #2, @2
         STR.F R26, F28, #4, @2
         STR.F R26, F29, #6, @2
@@ -479,6 +482,7 @@ def model_tri(xs, ys, ds, us, vs):
         org = fadd(fadd(a0, fmul(dadx, ox)), fmul(dady, oy))
         planes.append((org, dadx, dady))
         rec[3 * k], rec[1 + 3 * k], rec[2 + 3 * k] = org, dadx, dady
+    rec[15] = min(ds)            # (bits 15:0; the high half is the kernel's marker)
     draw = None
     if not cull:
         # what the hardware draws: box and edges as band_ctl computes them (= host setup())
@@ -605,7 +609,7 @@ def main():
     open(os.path.join(out, "kset.s"), "w").write(src)
     import sbann
     import sched
-    words, src, _ = sched.for_env(asm.assemble(src), src, env)
+    words, src, _ = sched.for_env(asm.assemble(src), src, env, (9, 5, 34))
     open(os.path.join(out, "kset.s"), "w").write(src)
     words = sbann.for_env(words, env)
     print(f"SETUP tris={n} drawn={len(draws)} threads={thr} launches={nl} iters={iters_all} KERNEL {len(words)} instructions")
@@ -653,7 +657,7 @@ def main():
         g = {int(t.split(":")[0]): int(t.split(":")[1], 16) for t in got[j] if t[0] != "y"}
         gy = int([t for t in got[j] if t[0] == "y"][0].split(":")[1], 16)
         for k, w in recs[j].items():
-            if g[k] != w:
+            if (g[k] & 0xFFFF if k == 15 else g[k]) != w:
                 bad += 1
                 if bad <= 8:
                     print(f"  tri {j} word {k}: got {g[k]:08x} want {w:08x}")

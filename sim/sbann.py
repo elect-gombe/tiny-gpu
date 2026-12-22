@@ -67,7 +67,7 @@ def _info(w, fr=False):
             kind, reads, writes = "tex", {I(rs), I(rt)}, {I(rd)}
         elif sub == 2:
             reads = {I(rs), I(rt)}
-        elif 3 <= sub <= 8:
+        elif 3 <= sub <= 8 or sub in (10, 11):
             kind, reads, writes = "int", {I(rs), I(rt)}, {I(rd)}
         elif sub == 9:
             kind, reads, writes = "int", {I(rs)}, {F(rd) if (fr and f32) else I(rd)}

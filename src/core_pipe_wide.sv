@@ -27,6 +27,7 @@
 //   LOGIC = 1 adds 3 AND, 4 OR, 5 SHL rd, rs, rt (by rt[3:0]), 6 SHR (logical),
 //   7 CSCALE rd, rs, rt: each RGB565 channel of rs times rt[5:0] / 32 (rt = 0..32),
 //   8 MULHU rd, rs, rt: high half of the unsigned product rs * rt.
+//   10 MIN, 11 MAX rd, rs, rt: signed 16-bit.
 //   EMIT with ins[12] set (EMIT.R) also ends the warp, like a RET after it. RET and EMIT.R
 //   mark the warp done as they issue.
 //   Fragment warps get their inputs written into their registers before they start
@@ -182,7 +183,7 @@ module core_pipe_wide #(
         is_fp = HAS_FP && (ins[31:28] >= OP_FADD) && (ins[31:28] <= OP_FCVT);
     endfunction
     localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6,
-               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8, SUB_LDC = 4'd9;
+               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8, SUB_LDC = 4'd9, SUB_MIN = 4'd10, SUB_MAX = 4'd11;
     // the warp is finished once this issues: RET, or EMIT with ins[12] set (EMIT.R)
     function automatic is_last(input [IW-1:0] ins);
         is_last = (ins[31:28] == OP_RET) || (RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT) && ins[12]);
@@ -194,7 +195,7 @@ module core_pipe_wide #(
         is_emit = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT);
     endfunction
     function automatic is_logic(input [IW-1:0] ins);
-        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_MULHU);
+        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (((ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_MULHU)) || ins[11:8] == SUB_MIN || ins[11:8] == SUB_MAX);
     endfunction
 
     // Scoreboard (SB = 1): what an instruction reads and writes
@@ -674,8 +675,9 @@ module core_pipe_wide #(
     // The integer result, per lane: the adder, the product's low / high half, AND / OR, or a word all
     // lanes share (CONST, LDC). An op that writes no register may give anything here.
     wire s2_nop = (s2_op == OP_NOP);
-    wire s2_sub = (s2_op == OP_SUB);
-    wire s2_add = (s2_op == OP_ADD) || s2_sub;
+    wire s2_mm = LOGIC && s2_nop && (s2_ins[11:9] == SUB_MIN[3:1]);           // MIN, MAX (ins[8]): rs - rt decides
+    wire s2_sub = (s2_op == OP_SUB) || s2_mm;
+    wire s2_add = (s2_op == OP_ADD) || (s2_op == OP_SUB);
     wire s2_and = LOGIC && s2_nop && (s2_ins[11:8] == SUB_AND), s2_or = LOGIC && s2_nop && (s2_ins[11:8] == SUB_OR);
     wire s2_lsh = LOGIC && s2_nop && ((s2_ins[11:8] == SUB_SHL) || (s2_ins[11:8] == SUB_SHR));
     wire s2_mul = (s2_op == OP_MUL) || (LOGIC && s2_nop && (s2_ins[11:8] == SUB_MULHU)) || s2_lsh;
@@ -687,7 +689,9 @@ module core_pipe_wide #(
         wire [D-1:0] as;
         addsub #(.W(D)) u_as (.a(s2_rs[gl]), .b(s2_rt[gl]), .sub(s2_sub), .y(as));
         wire [D-1:0] pr = s2_mhi ? prod[gl][2*D-1:D] : prod[gl][D-1:0];
-        wire [D-1:0] lg = (s2_rs[gl] & s2_rt[gl] & {D{s2_and}}) | ((s2_rs[gl] | s2_rt[gl]) & {D{s2_or}});
+        wire lt = (s2_rs[gl][D-1] ^ s2_rt[gl][D-1]) ? s2_rs[gl][D-1] : as[D-1];
+        wire tks = s2_mm && (lt != s2_ins[8]), tkt = s2_mm && (lt == s2_ins[8]);
+        wire [D-1:0] lg = (s2_rs[gl] & {D{tks}}) | (s2_rt[gl] & {D{tkt}}) | (s2_rs[gl] & s2_rt[gl] & {D{s2_and}}) | ((s2_rs[gl] | s2_rt[gl]) & {D{s2_or}});
         wire [D-1:0] sh = (LOGIC && !MSHIFT && s2_lsh) ? (s2_mhi ? (s2_rs[gl] >> s2_rt[gl][3:0]) : (s2_rs[gl] << s2_rt[gl][3:0])) : {D{1'b0}};
         wire [D-1:0] ot = (HAS_DIV && s2_op == OP_DIV) ? s2_rs[gl] / s2_rt[gl] :
                           (LOGIC && CSCALE && s2_nop && s2_ins[11:8] == SUB_CSCALE) ? cscale(s2_rs[gl], s2_rt[gl][5:0]) : {D{1'b0}};
@@ -1064,7 +1068,7 @@ module core_pipe_wide #(
         wire ld_i = ld_any && !ml_f[mw] && !wb_i && !fp_iw && !tx_go;
         wire ld_f = ld_any && ml_f[mw] && !wb_f2 && !fp_fw;
         wire pl_any = RASTER && (|preload_we);
-        wire pl_go = pl_any && !wb_i && !fp_iw && !tx_go && !ld_i;
+        wire pl_go = pl_any && preload_ok;
         reg [WB-1:0] pl_w;
         always @(*) begin pl_w = 0; for (int w = 0; w < WARPS; w = w + 1) if (preload_we[w]) pl_w = w[WB-1:0]; end
         assign tr_ready = !wb_i && !fp_iw;

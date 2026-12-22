@@ -358,15 +358,23 @@ module raster #(
     wire last_x = ({1'b0, qx} + 2 > {1'b0, bx1});
     wire last_x2 = ({1'b0, qx} + 4 > {1'b0, bx1});
     wire last_y = ({1'b0, qy} + 2 > {1'b0, by1});
-    wire quad_valid = scanning && !prime && (|covq);
+    // early Z (EZ): a covered quad reads the Z buffer first; if no covered pixel can be nearer than
+    // what is there, even at the triangle's least depth, it is dropped (the ROP's test stays: the
+    // quads in the warps have not written yet, so what is read may only be too far)
+    localparam EZ = BAND && !ATTR && PP && ZS;
+    wire q_hid;                        // the quad is hidden (EZ: known a cycle after it came)
+    wire q_known;
+    wire quad_cov = scanning && !prime && (|covq);
+    wire quad_valid = quad_cov && q_known && !q_hid;
     wire quad_take;                    // launcher takes the quad this cycle
-    wire advance = scanning && !prime && (!(|covq) || quad_take);
+    wire advance = scanning && !prime && (!(|covq) || (q_known && q_hid) || quad_take);
     // this quad empty and the next one too: step over both (or end the row)
     wire skip2 = (QSKIP != 0) && !(|covq) && !last_x && !(|covn);
     wire row_end = last_x || dead_c || (skip2 && (dead_n || last_x2));
     wire scan_last = advance && row_end && last_y;
     wire tri_load = tri_pend && (!scanning || scan_last);
     wire tri_go;                       // BAND: band_ctl loaded a triangle
+    wire [15:0] b_zmin;                // BAND, ATTR = 0: its least depth
     wire rec_start;                    // BAND: ... starts to read the next one's constants
     // ---- constant memory (ATTR = 0)
     reg [2:0] pslot;                   // slot the next triangle's constants go to
@@ -599,12 +607,35 @@ module raster #(
         assign r_addr = {oy[YB-1:1], ox[XB-1:1]};
     end
 
-    // W stage
     reg [T-1:0] w_mask;
+    wire [15:0] z_rd [0:3];
+    // the Z banks' read port: the ROP's quad, else (EZ) the scanner's
+    wire [ZBA-1:0] zr_addr;
+    wire [T-1:0] q_far;
+    if (EZ) begin : ezg
+        reg [15:0] h_zmin, s_zmin;     // of the triangle waiting, being scanned
+        reg zq_v;                      // the banks' outputs belong to the scanner's quad
+        always @(posedge clk) begin
+            if (tri_go) h_zmin <= b_zmin;
+            if (tri_load) s_zmin <= h_zmin;
+            // (a read in a cycle that writes may meet the same word: not used)
+            zq_v <= quad_cov && !advance && !emit_valid && !(|w_mask);
+        end
+        assign zr_addr = emit_valid ? r_addr[ZBA-1:0] : {qy[YB-1:1], qx[8:1]};
+        for (genvar b = 0; b < T; b = b + 1) begin : ezb
+            assign q_far[b] = s_zmin >= z_rd[b];
+        end
+        assign q_known = zq_v;
+        assign q_hid = &(~covq | q_far);
+    end else begin : noez
+        assign zr_addr = r_addr[ZBA-1:0]; assign q_far = '0;
+        assign q_known = 1'b1; assign q_hid = 1'b0;
+    end
+
+    // W stage
     reg [BA-1:0] w_addr;
     reg [15:0] w_z [0:3];
     reg [15:0] w_color [0:3];
-    wire [15:0] z_rd [0:3];
     reg [3:0] lw_valid;                        // last cycle's writes, for a read of the same quad
     reg [BA-1:0] lw_addr;
     reg [15:0] lw_z [0:3];
@@ -647,7 +678,7 @@ module raster #(
             wire [ZBA-1:0] zwa = ZSE ? (zc_step ? zc_addr : w_addr[ZBA-1:0]) : wa[ZBA-1:0];
             wire zclr = ZSE ? zc_step : clr_step;
             always @(posedge clk) begin
-                zr <= zbuf[r_addr[ZBA-1:0]];
+                zr <= zbuf[zr_addr];
                 if (zwe) zbuf[zwa] <= zclr ? 16'hFFFF : w_z[gb];
                 if (we) cbuf[wa] <= clr_step ? clear_color : w_color[gb];
             end
@@ -740,7 +771,7 @@ module raster #(
             .bin_busy(bin_busy), .render_busy(render_busy),
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
-            .cur_id(cur_id), .rec_start(rec_start), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
+            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(zclr_go), .zclr_busy(zclearing),
@@ -751,7 +782,7 @@ module raster #(
     end else begin : noband
         assign bin_busy = 1'b0; assign render_busy = 1'b0;
         assign hw_we = 1'b0; assign hw_addr = 5'd0; assign hw_data = 32'd0;
-        assign cur_id = 16'd0; assign tri_go = 1'b0; assign rec_start = 1'b0; assign band_y0 = '0; assign band_set = 1'b0;
+        assign cur_id = 16'd0; assign tri_go = 1'b0; assign rec_start = 1'b0; assign b_zmin = 16'd0; assign band_y0 = '0; assign band_set = 1'b0;
         assign fl_set = 1'b0; assign fl_line = '0; assign fl_k = 8'd0;
         assign clr_go = 1'b0; assign clr_set = 1'b0; assign zclr_go = 1'b0;
         always @(*) begin a_req[1] = 1'b0; a_we[1] = 1'b0; a_addr[1] = 21'd0; a_nb[1] = 6'd1; a_wdata[1] = 32'd0; end

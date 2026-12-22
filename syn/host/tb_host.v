@@ -265,7 +265,7 @@ module tb;
                 sys.\gpu_instance.cores[0].wide.core_instance.n_rfcol );
             vf = $fopen("drec.txt", "w");
             for (j = 0; j < KRECN; j = j + 1) begin
-                for (q = 0; q < 15; q = q + 1)
+                for (q = 0; q < 16; q = q + 1)
                     $fwrite(vf, "%0d:%h ", q, mem.mem[KREC + 16 * j + q]);
                 $fdisplay(vf, "y:%h", mem.mem[KY + j]);
             end

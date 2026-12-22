@@ -17,8 +17,8 @@
 //
 // ATTR = 0 (vertex-form edges, 16-word records at RBASE + id * 16): words 0..8 are the
 // triangle's constants (to the constant memory), words 9..11 hold {ya, xa} (12.4) of edge i's
-// first vertex, words 12..14 {B, A}, word 15 {by1, by0} (host submit only; the render takes the
-// y range from the y table) (A = ya - yb, B = xb - xa in 1/16 px); the edge's start value at
+// first vertex, words 12..14 {B, A}, word 15 bits 15:0 the least vertex depth (early Z in
+// raster.sv; a host submit writes 0: none) (the y range is in the y table only) (A = ya - yb, B = xb - xa in 1/16 px); the edge's start value at
 // the band is computed here, e = A (cx - xa) + B (cy - ya) - (top-left ? 0 : 1) at the pixel
 // centre (bx0, first row), and its steps A * 16, B * 16. A GPU program can then write records
 // and the y table straight to SDRAM (no 32-bit integer math) and set the count (CMD bit 4:
@@ -67,6 +67,7 @@ module band_ctl #(
     output reg [4:0] hw_addr,
     output reg [31:0] hw_data,
     output reg [15:0] cur_id,                    // id of the triangle in the shadow registers
+    output reg [15:0] zmin,                      // ATTR = 0: of the triangle tri_go announces
     output wire rec_start,                       // a record's words 0.. come next
     output reg tri_go,                           // like the host's CMD draw
     input wire tri_pend,
@@ -146,7 +147,7 @@ module band_ctl #(
     reg c3_req;
     reg [31:0] c3_yw;                            // the y table word to send
     reg c3_y, c3_id, c3_0;                       // send that, the id, zeros (else rec_word)
-    wire [31:0] c3_wd = c3_y ? c3_yw : (ATTR && c3_id) ? {16'd0, next_id} : (ATTR && c3_0) ? 32'd0 : rec_word;
+    wire [31:0] c3_wd = c3_y ? c3_yw : (ATTR && c3_id) ? {16'd0, next_id} : c3_0 ? 32'd0 : rec_word;
     assign rec_re = c_wr_next[3];
     reg ywr;                                     // client 3 is writing the y table burst
     reg [2:0] yk;
@@ -272,6 +273,7 @@ module band_ctl #(
     wire cap_base = (rs == R_FETCH) && c_rd_valid[1] && (ATTR ? (fk >= 5'd2 && fk <= 5'd7) : (fk >= 5'd9 && fk <= 5'd11));
     wire cap_step = (rs == R_FETCH) && c_rd_valid[1] && (ATTR ? ((fk >= 5'd12 && fk <= 5'd14) || (fk >= 5'd19 && fk <= 5'd21)) : (fk >= 5'd12 && fk <= 5'd14));
     wire wr_shift = (rs == R_WR) && (wk != 4'd1) && (ATTR || ph == 2'd2);
+    always @(posedge clk) if (!ATTR && rs == R_FETCH && c_rd_valid[1] && fk == 5'd15) zmin <= m_rdata[15:0];
     // !ATTR: the x box from the three vertices (t_base x halves): R_CHK registers min / max,
     // R_BX the clipped box (skipped if empty), like the host's bx0 = max(0, (min - 8) // 16) & ~1,
     // bx1 = min(W - 1, (max - 8) // 16 + 1)

@@ -49,7 +49,7 @@ def fields(w):
     if op == 0xE:
         k = (w >> 10) & 3
         return [(RD, INT if k in (1, 2) else FLT, 1), (RS, INT if k == 0 else FLT, 0)]
-    if op == 0 and 3 <= sub <= 8:
+    if op == 0 and (3 <= sub <= 8 or sub in (10, 11)):
         return [(RD, INT, 1), (RS, INT, 0), (RT, INT, 0)]
     if op == 0 and sub == 9:
         return [(RD, f, 1), (RS, INT, 0)]
@@ -355,7 +355,7 @@ class _Prog:
             for i, w in enumerate(self.ws[k]):
                 r, d = regs(w)
                 op, sub = w >> 28, (w >> 8) & 15
-                pure = op in (3, 4, 5, 9, 0xA, 0xB, 0xC, 0xE) or (op == 0 and 3 <= sub <= 9)
+                pure = op in (3, 4, 5, 9, 0xA, 0xB, 0xC, 0xE) or (op == 0 and 3 <= sub <= 11)
                 if pure and not (r & wr) and not (d & (rd | wr)) and \
                    not any(d & lin[o] for p in pred for o in self.succ(p) if o != k):
                     q = self.copy()
@@ -389,6 +389,9 @@ def schedule(words, env=os.environ, lat=(9, 4, 30), entry=0, bias=0):
         _check(w)
     g = _Prog(words, entry)
     best = g.plan(P)
+    while best is None and P["RES"] < 14:            # out of registers: keep more of them free
+        P["RES"] += 1
+        best = g.plan(P)
     if best is None:
         return list(words), list(range(len(words))), entry
     for _ in range(P["HOIST"]):

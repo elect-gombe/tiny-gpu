@@ -5,7 +5,7 @@ BRnzp nzp[27:25] (n=bit 27, z=bit 26, p=bit 25) target: bits 7:0 in [7:0], bits 
 R29 = %blockIdx, R30 = %blockDim, R31 = %threadIdx.
 LDR / STR: optional #k (address offset 0..63, ins[10:5]) and @r (data region, ins[12:11]).
 Opcode 0 group (sub-op ins[11:8]): TEX rd, rs, rt (1), EMIT rs, rt (2),
-AND / OR / SHL / SHR rd, rs, rt (3..6), CSCALE rd, rs, rt (7), MULHU rd, rs, rt (8);
+AND / OR / SHL / SHR rd, rs, rt (3..6), CSCALE rd, rs, rt (7), MULHU rd, rs, rt (8), MIN / MAX rd, rs, rt (10, 11; signed);
 FP: FADD / FSUB / FMUL rd, rs, rt, FCMP rs, rt, FCVT rd, rs, kind (0 int16 -> float,
 1 float -> int16, 2 -> the other format), FRCP rd, rs; add .32 for FP32-18 (register pairs).
 EMITR rs, rt = EMIT that also ends the warp.
@@ -15,7 +15,7 @@ import re, sys
 
 OPS = {"NOP": 0, "BR": 1, "CMP": 2, "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6,
        "LDR": 7, "STR": 8, "CONST": 9, "RET": 15}
-GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8, "LDC": 9}
+GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8, "LDC": 9, "MIN": 10, "MAX": 11}
 FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FRCP": 0xE, "FMA": 0xC}
 SPECIAL = {"%blockidx": 29, "%blockdim": 30, "%threadidx": 31}
 

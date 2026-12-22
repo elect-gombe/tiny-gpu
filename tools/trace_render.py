@@ -52,7 +52,7 @@ def main():
             if f["prime"]: c = "scanner: load"
             elif not f["quad_valid"]: c = "scanner: empty quad"
             elif f["quad_take"]: c = "scanner: quad taken"
-            elif run == 3 and not f["pl_busy"]: c = "quad waits: all warps busy"
+            elif run == len(st) and not f["pl_busy"]: c = "quad waits: all warps busy"
             else: c = "quad waits: preload"
         elif f["tri_pend"]: c = "scanner: load"
         elif rs == "BAND":
