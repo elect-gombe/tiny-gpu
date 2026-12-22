@@ -1108,3 +1108,8 @@ clk_gpu 126.47 MHz (the y walk's new pointer logic is the longest path; 146 befo
   LSU 60 / 78 / 0%, SDRAM 53 / 64 / 43%.
 
 Not taken: a fixed order of the triangles in the list. Reversed it was 11% fewer quads from the front, but 47% more from one side.
+
+**A 126 MHz clock (estimate).** The board's PLL already makes 126 MHz and halves it for clk_gpu and the SDRAM. With the SDRAM controller at
+cycle counts for 126 MHz (CL 3, tRP and tRCD 3, tRFC 9, refresh every 1,400) the same frame takes 1,098,480 cycles (+1.8%), 8.7 ms, 0
+mismatches. Open: the SDRAM die's limits (its AC timings are not in the FPGA's data sheet), the read capture with the
+inverted clock, and routing with 126 MHz as the target (126.47 MHz with 63 as the target leaves no margin).
