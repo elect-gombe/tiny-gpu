@@ -1001,7 +1001,7 @@ run_raster (5 and 400 triangles) 0 mismatches. Not run on the board.
   record dropped for an empty x box used to leave it in the middle.
 - **Early Z** (raster.sv, ATTR = 0): record word 15 bits 15:0 hold the least depth of the three vertices (a host submit
   writes 0: off). A covered quad first reads the Z banks (one cycle, when the ROP does not) and is dropped if the least
-  depth is not nearer than any covered pixel's Z. 9,349 of the MMD's 30,918 quads never reach a warp. The ROP still tests.
+  depth is not nearer than any covered pixel's Z. 9,552 of the MMD's 30,918 quads never reach a warp. The ROP still tests.
   It relies on the shader's Z not coming out below the least vertex depth by rounding: true for every pixel of the scenes
   mmd, many, floor and bigfloor, not proven for long slivers.
 - **MIN / MAX rd, rs, rt** (group 0, sub-ops 10, 11; signed): the setup kernel went from 216 to 202 instructions with the
