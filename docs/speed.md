@@ -880,3 +880,12 @@ slower (render 1,480,992 to 1,523,760). Setup moves by about 5% with small chang
 so differences of this size between settings are partly luck.
 Known and older than this: SHADER=gtexcf (constants kept while R0 == R1) has 41 to 43 wrong pixels in
 the MMD scene, with or without scheduling and with the old sbann; gtexf, the default, has none.
+
+### 16h. Fraction bits 5:0 of FP32-18 (F26 = 1)
+
+FP32-18 ignores the low 6 bits of the FP32 layout and writes them as 0. The F file now stores 26
+bits, and the FP unit's operands and the FMA constant have these bits tied to 0. Same cycles and
+results in every sim; packs to 13,822 LUT4 (-24), 6,687 DFF (-36), 43 BSRAM (the same: a block is
+36 bits wide). Little is left to gain: the FP lanes do not read these bits, and the muxes in
+READ / the LSU / the integer write port carry 16-bit integers on the same wires. LDR.F + STR.F no longer
+copies words that are not FP32-18 values bit for bit. Not placed.

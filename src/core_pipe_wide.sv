@@ -80,6 +80,7 @@ module core_pipe_wide #(
     parameter RF_BRAM_RT = 0,      // rt read port in BSRAM for warps 0 .. RF_BRAM_RT-1
     parameter FP16 = 1,            // 0: no FP16 format: every FP instruction is FP32-18 (.32 or not)
     parameter IPF = 1,             // ICACHE, SB: fetch pc + 1 into a second buffer while ibuf waits to issue
+    parameter F26 = 1,             // FPRF without FP16: the F file and the FP operands drop fraction bits 5:0
     parameter ISSP = 1,            // issue in kernels: 1 the same warp while it can, then the next (the warps drift apart:
                                    // one loads while another computes); 0, and fragment warps: round robin
     parameter MPW = 1,             // SHLSU, SB = 2: a warp's memory ops overlap too (sbann waits for its loads)
@@ -162,6 +163,8 @@ module core_pipe_wide #(
     localparam WB = (WARPS > 1) ? $clog2(WARPS) : 1;
     localparam D = DATA_MEM_DATA_BITS;
     localparam IW = PROGRAM_MEM_DATA_BITS;
+    localparam FLO = (F26 && FPRF && FP32 && !FP16) ? 6 : 0;
+    localparam [15:0] FMSK = 16'hFFFF << FLO;
     localparam HAS_FP = (FP_LANES > 0) && (D == 16);
     localparam FPP = HAS_FP ? T / FP_LANES : 1;     // passes per FP instruction
 
@@ -774,8 +777,8 @@ module core_pipe_wide #(
             wire [31:0] a [T-1:0];
             wire [31:0] b [T-1:0];
             for (gl = 0; gl < T; gl = gl + 1) begin : opnd
-                assign a[gl] = src32 ? {s2_rs_hi[gl], s2_rs[gl]} : {16'd0, s2_rs[gl]};
-                assign b[gl] = src32 ? {s2_rt_hi[gl], s2_rt[gl]} : {16'd0, s2_rt[gl]};
+                assign a[gl] = src32 ? {s2_rs_hi[gl], s2_rs[gl] & FMSK} : {16'd0, s2_rs[gl]};
+                assign b[gl] = FLO != 0 ? {s2_rt_hi[gl], s2_rt[gl] & FMSK} : src32 ? {s2_rt_hi[gl], s2_rt[gl]} : {16'd0, s2_rt[gl]};
             end
             // FRCP table index of each thread's rs, from READ (fp_exec reads its table a cycle early)
             wire [6:0] ridx [T-1:0];
@@ -787,7 +790,7 @@ module core_pipe_wide #(
                 .clk(clk), .reset(reset),
                 .start_p(s2_valid && s2_is_fp), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
-                .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(c_q), .ridx_e(ridx),
+                .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(c_q & {16'hFFFF, FMSK}), .ridx_e(ridx),
                 .done(fp_done), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
                 .done_wide(fp_done_wide), .res(fp_res), .done_nzp(fp_done_nzp));
         end else begin : nofpu
@@ -1088,10 +1091,14 @@ module core_pipe_wide #(
                 .clk(clk), .we(ien), .wa({iw_w, iw_r}), .wd(iwd), .rd_early_en(issue_fire),
                 .ra1_early({issue_w, ibuf[issue_w][22:18]}), .ra2_early({issue_w, ibuf[issue_w][17:13]}),
                 .rd1(i_rs[gl]), .rd2(i_rt[gl]));
-            rf_shared #(.WIDTH(32), .AB(AB)) frf (
-                .clk(clk), .we(fen), .wa({fw_w, fw_r}), .wd(fwd), .rd_early_en(issue_fire),
+            // F26: FP32-18 ignores fraction bits 5:0 and writes them as 0: not stored, read as 0
+            rf_shared #(.WIDTH(32 - FLO), .AB(AB)) frf (
+                .clk(clk), .we(fen), .wa({fw_w, fw_r}), .wd(fwd[31:FLO]), .rd_early_en(issue_fire),
                 .ra1_early({issue_w, ibuf[issue_w][22:18]}), .ra2_early({issue_w, ibuf[issue_w][17:13]}),
-                .rd1(f_rs[gl]), .rd2(f_rt[gl]));
+                .rd1(f_rs[gl][31:FLO]), .rd2(f_rt[gl][31:FLO]));
+            if (FLO != 0) begin : lo
+                assign f_rs[gl][FLO-1:0] = '0; assign f_rt[gl][FLO-1:0] = '0;
+            end
             for (gw = 0; gw < WARPS; gw = gw + 1) begin : rv
                 assign rf_rs[gw * T + gl] = i_rs[gl];
                 assign rf_rt[gw * T + gl] = i_rt[gl];
