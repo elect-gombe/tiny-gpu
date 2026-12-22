@@ -48,6 +48,7 @@ module raster #(
     parameter ZS = 1,              // with BAND and PP: one Z buffer (half the Z BSRAMs), cleared before each band
     parameter TCTS = 2,            // with TEXC: log2 texture tile side (2: 4 x 4, 3: 8 x 8)
     parameter TCWAYS = 1,          // with TEXC: cache ways
+    parameter TEXUP = 1,           // TEXC: 0 no texture upload through TEXDATA (the host writes the texture to SDRAM)
     parameter SUBMIT = 1,          // BAND: 0 no host triangle submit (a GPU program writes the records)
     parameter ATTR = 1             // 1: z / u / v interpolated here and preloaded; 0: the shader computes
                                    // them from the triangle's constants: preload R1 their base (LDC), R2 x, R3 y
@@ -104,6 +105,9 @@ module raster #(
     input wire [31:0] m_rdata,
     input wire m_done,
     output wire reg_ready,          // the host may write a register this cycle
+
+    // TEXC: outside raster mode the texture cache's data memory serves as dmem_sd's vertex memory
+    input wire vm_we, input wire [11:0] vm_a, input wire [15:0] vm_d, output wire [15:0] vm_q,
 
     // EMIT holding register of the core
     input wire emit_pre,                       // EMIT in EXEC: latch its quad's origin and coverage
@@ -246,6 +250,7 @@ module raster #(
             assign tr_d[l] = '0;
         end
         assign tc_busy = 1'b0;
+        assign vm_q = 16'd0;
         assign reg_ready = 1'b1;
         always @(*) begin
             a_req[0] = 1'b0; a_we[0] = 1'b0; a_addr[0] = 21'd0; a_nb[0] = 6'd1; a_wdata[0] = 32'd0;
@@ -255,12 +260,10 @@ module raster #(
         // ---- texture upload: TEXDATA writes two texels (one SDRAM word); 8 words make a
         //      burst to up_addr (the host sends the texture in the cache's tile order).
         //      Two 8-word chunks in LUT RAM, so the host rarely waits.
-        (* ram_style = "block", no_rw_check *) reg [31:0] ubuf [0:15];
         reg [3:0] u_wp;                // next word to write
         reg [3:0] u_rp;                // next word to send
         reg [1:0] u_full;              // chunks ready to send
-        always @(posedge clk) if (tex_we) ubuf[u_wp] <= reg_wdata;
-        assign reg_ready = (u_full != 2'd2);
+        assign reg_ready = !TEXUP || (u_full != 2'd2);
         // ---- the cache
         wire c_req, c_busy; wire [20:0] c_addr; wire [5:0] c_nb;
         (* keep *) wire [31:0] n_look, n_fill;
@@ -270,8 +273,8 @@ module raster #(
             .busy(c_busy), .q_valid(tq_valid), .q_w(tq_w), .q_rd(tq_rd), .q_a(tq_a), .q_pop(tq_pop),
             .r_valid(tr_valid), .r_ready(tr_ready), .r_w(tr_w), .r_rd(tr_rd), .r_d(tr_d),
             .m_req(c_req), .m_addr(c_addr), .m_nb(c_nb), .m_ack(a_ack[0]), .m_rd_valid(a_rd_valid[0]), .m_rdata(m_rdata),
-            .m_done(a_done[0]), .n_look(n_look), .n_fill(n_fill));
-        reg [31:0] u_wd;
+            .m_done(a_done[0]), .vm_sel(!mode), .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q), .n_look(n_look), .n_fill(n_fill));
+        wire [31:0] u_wd;
         always @(*) begin
             a_req[0] = c_req; a_we[0] = 1'b0; a_addr[0] = c_addr; a_nb[0] = c_nb; a_wdata[0] = 32'd0;
             a_req[2] = (u_full != 2'd0) && !u_busy; a_we[2] = 1'b1; a_addr[2] = up_addr; a_nb[2] = 6'd1; a_wdata[2] = u_wd;
@@ -279,7 +282,7 @@ module raster #(
         wire u_chunk = tex_we && u_wp[2:0] == 3'd7;          // this write fills a chunk
         wire u_sent = a_done[2];
         always @(posedge clk) begin
-            if (reset) begin
+            if (reset || !TEXUP) begin
                 u_wp <= 4'd0; u_rp <= 4'd0; u_full <= 2'd0; up_addr <= 21'd0; u_busy <= 1'b0;
             end else begin
                 if (a_ack[2]) u_busy <= 1'b1;
@@ -290,7 +293,17 @@ module raster #(
                 if (a_wr_next[2]) u_rp <= u_rp + 4'd1;
             end
         end
-        always @(posedge clk) if (a_wr_next[2]) u_wd <= ubuf[u_rp];
+        if (TEXUP) begin : up
+            (* ram_style = "block", no_rw_check *) reg [31:0] ubuf [0:15];
+            reg [31:0] wd;
+            always @(posedge clk) begin
+                if (tex_we) ubuf[u_wp] <= reg_wdata;
+                if (a_wr_next[2]) wd <= ubuf[u_rp];
+            end
+            assign u_wd = wd;
+        end else begin : noup
+            assign u_wd = 32'd0;
+        end
         assign tc_busy = c_busy || u_busy || (u_full != 2'd0);
     end endgenerate
 

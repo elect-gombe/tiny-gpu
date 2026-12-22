@@ -1,13 +1,15 @@
 `default_nettype none
 `timescale 1ns/1ns
 
-// FRCP's 128-entry seed table as a block ROM with a registered read (q one cycle after a).
-// fp_exec uses it when the FP lanes have no spare first stage (IREG = 0, FPIPE = 1): the core
+// FRCP's 128-entry seed table as a block ROM with registered reads (q one cycle after a), one for two FP
+// lanes. With FPIPE = 2 it is read in frcp's extra first stage (TABREG = 1). fp_exec also uses it when the FP lanes have no spare first stage (IREG = 0, FPIPE = 1): the core
 // gives the table index a cycle early (from READ), so frcp still takes 2 cycles.
 module frcp_tab (
     input  wire clk,
     input  wire [6:0] a,
-    output reg  [9:0] q
+    output reg  [9:0] q,
+    input  wire [6:0] b,           // second port (another lane)
+    output reg  [9:0] qb
 );
     (* rom_style = "block" *) reg [9:0] tab [0:127];
     initial begin
@@ -140,5 +142,5 @@ module frcp_tab (
         tab[126] = 10'd515;
         tab[127] = 10'd513;
     end
-    always @(posedge clk) q <= tab[a];
+    always @(posedge clk) begin q <= tab[a]; qb <= tab[b]; end
 endmodule

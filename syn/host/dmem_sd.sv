@@ -29,12 +29,18 @@
 //   busy stays high while a finished record waits to be written out. Word 31 = 2 instead
 //   releases the slot without writing it out (the vertex kernel: it only reads its slot).
 //   Up to 8191 slots a kernel (j: 13 bits).
+// > VM = 1: region 0's upper half (A[17:15] = 1) is the vertex memory instead: 1024 vertices of 4 words (x, y,
+//   depth, one free), vertex v at 0x8000 + 4 v, v modulo 1024 (A[11:0] counts): a ring. It is the texture cache's
+//   data memory, idle while kernels run (vm_*), so it costs no BSRAM. No misses, never cleared: it stays from
+//   kernel to kernel, and the setup kernel reads what the vertex kernel wrote without SDRAM. The host launches
+//   the two in turn and never lets the vertex kernel pass a vertex that is still needed by 1024.
 // > A read also answers every other channel waiting for the same address (all lanes loading
 //   one matrix element or header word cost one access).
 module dmem_sd #(
     parameter CH = 4,
     parameter FAST = 1,
     parameter SM = 1,
+    parameter VM = 1,                       // 1: the vertex memory (vm_*)
     parameter ERD = 1                       // the memories are read with the address being picked, so a load
                                             // answers in S_LOOK (no S_RD) when that read is good
 ) (
@@ -77,7 +83,9 @@ module dmem_sd #(
     input wire n_wr_next,
     output wire [31:0] n_wdata,
     input wire n_rd_valid,
-    input wire n_done
+    input wire n_done,
+    // VM: the vertex memory, 4096 x 16, read data a cycle after the address
+    output wire vm_we, output wire [11:0] vm_a, output wire [15:0] vm_d, input wire [15:0] vm_q
 );
     localparam CB = (CH > 1) ? $clog2(CH) : 1;
     localparam S_IDLE = 3'd0, S_LOOK = 3'd1, S_RD = 3'd2, S_FILL = 3'd3, S_WB = 3'd4, S_ACK = 3'd5, S_FL = 3'd6;
@@ -95,7 +103,8 @@ module dmem_sd #(
     wire [5:0] idx = A[9:4];
     (* ram_style = "distributed" *) reg [9:0] tag [0:63];      // {dirty, valid, A[17:10]}
     wire [9:0] te = tag[idx];
-    wire hit = te[8] && (te[7:0] == A[17:10]);
+    wire vm_sel = VM && A[17:15] == 3'd1;    // the vertex memory (below): always a hit
+    wire hit = vm_sel || (te[8] && (te[7:0] == A[17:10]));
     wire sm_sel = SM && A[17:16] == 2'd2;      // region 2: the shared memory (below)
     wire go_new, early, fast_go, pick_w;        // ERD (below)
     wire [17:0] nA;
@@ -110,7 +119,7 @@ module dmem_sd #(
     assign nA = (ERD && go_new) ? (rv[pc_w] ? ra[pc_w] : wa[pc_w]) : A;
     wire [8:0] raddr = (st == S_WB) ? {idx, k} : {nA[9:4], nA[3:1]};
     wire fill_we = (st == S_FILL) && m_rd_valid;
-    wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel;
+    wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel && !vm_sel;
     // one tag write port, always line idx: a fill, a store hit, the sweep (S_FL, after its write-back too)
     wire t_fill = (st == S_FILL) && m_done;
     wire t_clr = (st == S_FL) && !(te[9] && te[8] && !drop && !drop1);
@@ -167,11 +176,15 @@ module dmem_sd #(
     (* ram_style = "block", no_rw_check *) reg [15:0] sm_lo [0:2047];
     (* ram_style = "block", no_rw_check *) reg [15:0] sm_hi [0:2047];
     reg [15:0] sq_lo, sq_hi, sb_lo, sb_hi;
-    assign rdat = sm_sel ? (A[0] ? sq_hi : sq_lo) : (A[0] ? q[31:16] : q[15:0]);
+    assign rdat = sm_sel ? (A[0] ? sq_hi : sq_lo) : vm_sel ? vm_q : (A[0] ? q[31:16] : q[15:0]);
     assign rdat_hi = sm_sel ? sq_hi : q[31:16];
     wire sa_we = (st == S_LOOK) && sm_sel && op_w;
     reg [10:0] sb_i; reg sb_we_lo, sb_we_hi; reg [31:0] sb_d;
-    wire [10:0] sa_i = sa_we ? A[11:1] : nA[11:1];     // one address a port: a store's cycle reads A
+    // one address a port (the shared memory's port a, the vertex memory): a store's cycle has A
+    wire [11:0] sa_a = (st == S_LOOK && op_w) ? A[11:0] : nA[11:0];
+    wire [10:0] sa_i = sa_a[11:1];
+    assign vm_we = (st == S_LOOK) && vm_sel && op_w;
+    assign vm_a = sa_a; assign vm_d = D;
     always @(posedge clk) begin
         if (sa_we && !A[0]) sm_lo[sa_i] <= D;
         sq_lo <= sm_lo[sa_i];

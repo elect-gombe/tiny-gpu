@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""A whole MMD frame on band_host_system: vertex kernel, setup kernel, band render, checked bit-exactly.
+
+The geometry is a sequence of launches (vertex batches and triangle batches), each a descriptor of 8 SDRAM words:
+  0 bit 0: the last one, 1 thread count, 2..5 base .. base3, 6 program base, 7 unused
+LISTM=1: the GPU runs the list itself (CTRL A = 7), LISTM=0: the host sets and starts every launch over SPI.
+
+VM=0: the vertex kernel writes x, y, depth to SDRAM and the setup kernel reads them back.
+VM=1: they stay in dmem_sd's vertex memory (the texture cache's), a ring of 1024 vertices. A batch of vertices is followed by the
+triangles that have all their vertices; the next batch stops short of the oldest vertex a later triangle needs.
+
+Usage: python3 syn/host/run_frame.py [VM=1] [LISTM=1] [KONLY=1] [VB=1008] [CHUNK=512] [SHADER=gtexf] [OUT=dir]
+"""
+import os, subprocess, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import run_setup as S
+import run_vtx as V
+import asm, sbann, sched
+RR = S.RR
+
+PV, PS = 0x0BF000, 0x0BF400          # programs (1024-aligned)
+MATS = 0x0A0000                      # region 0 of the vertex kernel: the matrix; VM = 0: then the vertices
+VOUT0 = 32                           # VM = 0: vertex v's output at region 0 word 32 + 3 v
+VL, TL = 0x100000, 0x120000          # vertex lists, triangle lists (region 1: 16 header words, 16 words an entry)
+LL = 0x0BF800                        # launch list
+
+
+def plan(tris, nv, ring, vb, chunk):
+    """-> launches ("v", first, count) / ("t", first, count) in order"""
+    n = len(tris)
+    if not ring:
+        return [("v", a, min(vb, nv - a)) for a in range(0, nv, vb)] + [("t", a, min(chunk, n - a)) for a in range(0, n, chunk)]
+    low = [0] * n + [nv]             # the oldest vertex triangles i.. need
+    for i in range(n - 1, -1, -1):
+        low[i] = min(low[i + 1], min(tris[i]))
+    out, made, t = [], 0, 0
+    while t < n:
+        m = min(nv, made + vb, (low[t] + ring) & ~15)      # batches of 16 (the last one may pad)
+        if m == nv and -(-nv // 16) * 16 > low[t] + ring:
+            m = (nv - 1) & ~15
+        assert m > made or made == nv, "the vertices of one triangle are too far apart for the ring"
+        if m > made:
+            out.append(("v", made, m - made)); made = m
+        e = t
+        while e < n and max(tris[e]) < made:
+            e += 1
+        if e < n:
+            e &= ~7                  # base3 (the y table) steps by 8 words
+        assert e > t or made < nv
+        while t < e:
+            c = min(chunk, e - t)
+            out.append(("t", t, c)); t += c
+    return out
+
+
+def shape(n):
+    """threads, iterations (at most 4: dmem_sd's 128 slots) for n entries"""
+    it = 4 if n > 96 else 2 if n > 32 else 1
+    return 4 * -(-n // (4 * it)), it
+
+
+def main():
+    env = os.environ
+    vm = int(env.get("VM", "1")); listm = int(env.get("LISTM", "1")); ring = 1024 if vm else 0
+    vb = int(env.get("VB", "1008")); chunk = S.CHUNK
+    verts, tl, tex, tlog = S.build_scene(dict(env, SCENE="mmd"))
+    pts, uvs, m, offs = S.mmd_input
+    nv, n = len(verts), len(tl)
+    L = plan([t[0] for t in tl], nv, ring, vb, chunk)
+    mem = {}
+    def put(sd, words):              # 16-bit words from SDRAM word address sd
+        words = list(words) + [0] * (len(words) & 1)
+        for i in range(len(words) // 2):
+            mem[sd + i] = (words[2 * i] & 0xFFFF) | ((words[2 * i + 1] & 0xFFFF) << 16)
+    half = lambda x: [x & 0xFFFF, x >> 16]
+    put(MATS, [h for x in m for h in half(x)])
+    if not vm:
+        assert VOUT0 + 3 * (nv + 1008) <= 0x8000
+    vaddr = lambda v: (0x8000 + 4 * (v % ring)) if vm else (VOUT0 + 3 * v)
+    st = 4 if vm else 3
+    vl, tr = VL, TL
+    desc = []
+    for (k, a, c) in L:
+        thr, it = shape(c)
+        assert thr <= 252
+        if k == "v":
+            h = [0] * 16
+            h[0], h[4], h[5], h[12] = it, vaddr(a), 4 * it, 4 * st
+            h[6:12] = [w for o in offs for w in half(o)]
+            for j in range(thr * it):
+                p = pts[a + j] if j < c else pts[nv - 1]
+                h += [w for x in p for w in half(V.f18(x))] + [0] + [0] * 9      # its matrix: region 0 word 0
+            put(vl, h)
+            desc.append([0, thr, MATS, vl, 0, 0, PV, 0]); vl += len(h) // 2
+        else:
+            h = [it, thr, 4 * it, 4] + [0] * 12
+            for j in range(thr * it):
+                idx, us, vs = tl[a + j] if j < c else ([tl[a][0][0]] * 3, [0] * 3, [0] * 3)
+                h += [vaddr(i) for i in idx] + [w for p in zip(us, vs) for w in p] + [0] * 7
+            put(tr, h)
+            desc.append([0, thr, MATS, tr, S.RBASE + 16 * a, S.ABASE + a, PS, 0]); tr += len(h) // 2
+    assert vl <= TL and tr <= 0x180000
+    desc[-1][0] = 1
+    for i, d in enumerate(desc):
+        for j, w in enumerate(d):
+            mem[LL + 8 * i + j] = w
+    out = env.get("OUT", os.path.join(S.ROOT, "syn", "build", "host_frame"))
+    os.makedirs(out, exist_ok=True)
+    for base, src, lat, nm in ((PV, V.kernel_f(st), (6, 4, 20), "kvtx.s"), (PS, S.kernel_f(), (9, 5, 34), "kset.s")):
+        words, src, _ = sched.for_env(asm.assemble(src), src, env, lat)
+        open(os.path.join(out, nm), "w").write(src)
+        for i, w in enumerate(sbann.for_env(words, env)):
+            mem[base + i] = w
+        for i in range(len(words), len(words) + 8):
+            mem[base + i] = 0
+    with open(os.path.join(out, "frame.hex"), "w") as f:
+        last = None
+        for a in sorted(mem):
+            if last is None or a != last + 1:
+                f.write(f"@{a:x}\n")
+            f.write(f"{mem[a]:08x}\n"); last = a
+    print(f"FRAME vertices={nv} triangles={n} VM={vm} LISTM={listm} launches={len(L)} (vertices {sum(k == 'v' for k, _, _ in L)}, triangles {sum(k == 't' for k, _, _ in L)})")
+    recs, ytab, draws = [], [], []
+    for (idx, us, vs) in tl:
+        r, yw, d = S.model_tri([S.s16(verts[i][0]) for i in idx], [S.s16(verts[i][1]) for i in idx], [verts[i][2] & 0xFFFF for i in idx], us, vs)
+        recs.append(r); ytab.append(yw)
+        if d:
+            draws.append(d)
+    clear = S.render_files(out, env, tex, tlog, n)
+    if env.get("NOSIM"):
+        return 0
+    konly = int(env.get("KONLY", "0"))
+    xp = (f"-P tb.KREC={S.RBASE} -P tb.KRECN={n} -P tb.KY={S.ABASE} -P tb.KONLY={konly} -P tb.LISTM={listm} -P tb.LLIST={LL} " + env.get("XPX", ""))
+    for x in ("drec.txt", "fb.hex"):
+        if os.path.exists(os.path.join(out, x)):
+            os.remove(os.path.join(out, x))
+    r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="4", ATTR="0", XP=xp, VM=str(vm)), capture_output=True, text=True)
+    print(r.stdout.strip()); print(r.stderr.strip()[-2000:])
+    return S.check(out, env, recs, ytab, draws, tex, tlog, clear, konly)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

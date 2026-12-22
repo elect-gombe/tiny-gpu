@@ -27,6 +27,7 @@ module band_host_system #(
     parameter FP_IREG = 1,
     parameter FP_FPIPE = 2,
     parameter SB = 0,
+    parameter VM = 1,               // dmem_sd's vertex memory in the texture cache's data memory
     parameter SBX = 0,
     parameter FP16 = 1,
     parameter FPRF = 0,
@@ -60,16 +61,18 @@ module band_host_system #(
     wire hm_go, hm_we; wire [20:0] hm_addr;
     wire ctl_reset, ctl_start, dcr_we, g_done; wire [7:0] dcr_d; wire [20:0] dbase, dbase1, dbase2, dbase3;
     reg hm_busy;
+    wire l_req, l_ack, l_we, l_end, l_busy; wire [17:0] l_addr; wire [31:0] m_rdata;
     // the cache is dropped when a kernel starts and written back when it is done: the host sees
     // done (status bit 5) only after that
     reg start_d, done_d; wire dm_busy;
     always @(posedge clk) begin start_d <= ctl_start; done_d <= g_done; end
     wire h_done = done_d && !dm_busy;
     spi_host host (.clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
-        .status({2'b00, h_done, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
+        .status({2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
-        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase));
+        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
+        .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .k_done(h_done), .l_busy(l_busy));
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
 
@@ -79,6 +82,7 @@ module band_host_system #(
     wire [31:0] p_data_a [0:0];
     reg pf_req, pf_busy;
     reg [6:0] pf_line;
+    reg pf_l;                           // the read is the launch list's (the GPU is in reset then)
 
     // compute data memory: SDRAM words dbase + A / 2 through a small cache (dmem_sd.sv)
     wire [DCH-1:0] d_rvalid, d_wvalid, d_rready, d_wready;
@@ -96,12 +100,13 @@ module band_host_system #(
     wire [5:0] s_nb [5:0];
     wire [31:0] s_wdata [5:0];
     wire m_req, m_we, m_ack, m_wr_next, m_rd_valid, m_done;
-    wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata, m_rdata;
+    wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata;
     sd_arb #(.N(6)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
         .c_wdata(s_wdata), .c_ack(s_ack), .c_wr_next(s_wr_next), .c_rd_valid(s_rd_valid), .c_done(s_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
-    dmem_sd #(.CH(DCH)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
+    wire vm_we; wire [11:0] vm_a; wire [15:0] vm_d, vm_q;
+    dmem_sd #(.CH(DCH), .VM(VM)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
         .flush(g_done && !done_d), .busy(dm_busy), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .ww(d_wwide), .wd_hi(d_wdata_hi),
@@ -109,17 +114,20 @@ module band_host_system #(
         .m_wdata(s_wdata[3]), .m_rd_valid(s_rd_valid[3]), .m_rdata(m_rdata), .m_done(s_done[3]),
         // its shared memory's DMA (region 2: setup records), last in line
         .n_req(s_req[5]), .n_we(s_we[5]), .n_addr(s_addr[5]), .n_nb(s_nb[5]), .n_ack(s_ack[5]),
-        .n_wr_next(s_wr_next[5]), .n_wdata(s_wdata[5]), .n_rd_valid(s_rd_valid[5]), .n_done(s_done[5]));
+        .n_wr_next(s_wr_next[5]), .n_wdata(s_wdata[5]), .n_rd_valid(s_rd_valid[5]), .n_done(s_done[5]),
+        .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q));
     assign s_nb[3] = 6'd1;
     always @(posedge clk) begin
         if (btn_reset) begin pf_req <= 1'b0; pf_busy <= 1'b0; end
         else begin
-            if (p_valid && !pf_busy) begin pf_req <= 1'b1; pf_busy <= 1'b1; pf_line <= p_addr[0][9:3]; end
+            if (l_req && !pf_busy) begin pf_req <= 1'b1; pf_busy <= 1'b1; pf_l <= 1'b1; end
+            else if (p_valid && !pf_busy) begin pf_l <= 1'b0; pf_req <= 1'b1; pf_busy <= 1'b1; pf_line <= p_addr[0][9:3]; end
             if (s_ack[4]) pf_req <= 1'b0;
             if (s_done[4]) pf_busy <= 1'b0;
         end
     end
-    assign s_req[4] = pf_req; assign s_we[4] = 1'b0; assign s_addr[4] = {pbase[12:2], pf_line, 3'b000};
+    assign s_req[4] = pf_req; assign s_we[4] = 1'b0; assign s_addr[4] = pf_l ? {l_addr, 3'b000} : {pbase[12:2], pf_line, 3'b000};
+    assign l_ack = l_req && !pf_busy; assign l_we = pf_l && s_rd_valid[4]; assign l_end = pf_l && s_done[4];
     assign s_nb[4] = 6'd1; assign s_wdata[4] = 32'd0;
     wire p_ready = s_rd_valid[4];
     assign p_data_a[0] = m_rdata;
@@ -168,7 +176,7 @@ module band_host_system #(
 
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
-        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .TEXUP(0), .FMA(FMA), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(256), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
@@ -187,6 +195,7 @@ module band_host_system #(
         .fb_clk(clk), .fb_raddr('0), .fb_rdata(), .reg_ready(reg_ready),
         .gfx_req(s_req[1]), .gfx_we(s_we[1]), .gfx_addr(s_addr[1]), .gfx_nb(s_nb[1]), .gfx_ack(s_ack[1]),
         .gfx_wr_next(s_wr_next[1]), .gfx_wdata(s_wdata[1]), .gfx_rd_valid(s_rd_valid[1]), .gfx_rdata(m_rdata),
-        .gfx_done(s_done[1])
+        .gfx_done(s_done[1]),
+        .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q)
     );
 endmodule

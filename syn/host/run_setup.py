@@ -38,6 +38,8 @@ sys.path.insert(0, os.path.join(ROOT, "sim", "raster"))
 import check as C
 import frcp_model as R
 import asm
+import sbann
+import sched
 import run_raster as RR
 
 W, H = 320, 240
@@ -551,6 +553,8 @@ def build_mmd(env):
     M = V.matmul(S, V.matmul(Pm, Vm))
     m = [V.f18(M[r][c]) for c in range(4) for r in range(4)]
     offs = [V.f18(8 * W), V.f18(8 * H), V.f18(16384)]
+    global mmd_input
+    mmd_input = (pts, uvs, m, offs)          # for run_frame.py
     verts = []
     for (px, py, pz) in pts:
         acc, rw = V.model_vertex(V.f18(px), V.f18(py), V.f18(pz), m)
@@ -566,6 +570,67 @@ def build_mmd(env):
     tex = [t256[(2 * y) * 256 + 2 * x] for y in range(128) for x in range(128)]
     print(f"MMD vertices={len(verts)} faces={len(faces)}")
     return verts, tl, tex, 7
+
+
+def render_files(out, env, tex, tlog, n):
+    """prog.hex and cmds.txt for the render of n triangles; -> clear colour"""
+    # the render: shader, texture, bases, the count from the kernel, render
+    RR.gen_shaders()
+    shader = env.get("SHADER", "gtex")
+    prog, labels = asm.assemble(RR.SHADERS[shader], want_labels=True)
+    prog, _, entry = sched.for_env(prog, RR.SHADERS[shader], env, RR.SHADER_LAT, labels.get("main", 0), RR.SHADER_BIAS)
+    prog = sbann.for_env(prog, env)
+    with open(os.path.join(out, "prog.hex"), "w") as f:
+        f.write("".join(f"{w:08x}\n" for w in prog))
+    clear = RR.rgb565(16, 16, 24)
+    base = 0x180000
+    cmds = [f"00 {1 | (3 << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
+    cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
+    cmds += [f"18 {entry:x}"]
+    cmds += [f"1c 0", f"1d {RBASE:x}", "1e c0000", f"1f {ABASE:x}", f"17 {clear:x}", "i", "c 0"]
+    cmds += ["01 4", "i", f"01 {(n << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
+    with open(os.path.join(out, "cmds.txt"), "w") as f:
+        f.write("\n".join(cmds) + "\n")
+    return clear
+
+
+def check(out, env, recs, ytab, draws, tex, tlog, clear, konly):
+    """the records, the y table and the frame of a simulation against the model"""
+    n = len(recs)
+    shader = env.get("SHADER", "gtex")
+    # records and y table as the kernel wrote them
+    got = [l.split() for l in open(os.path.join(out, "drec.txt")).read().splitlines()]
+    bad = 0
+    for j in range(n):
+        g = {int(t.split(":")[0]): int(t.split(":")[1], 16) for t in got[j] if t[0] != "y"}
+        gy = int([t for t in got[j] if t[0] == "y"][0].split(":")[1], 16)
+        for k, w in recs[j].items():
+            if (g[k] & 0xFFFF if k == 15 else g[k]) != w:
+                bad += 1
+                if bad <= 8:
+                    print(f"  tri {j} word {k}: got {g[k]:08x} want {w:08x}")
+        if gy != ytab[j]:
+            bad += 1
+            if bad <= 8:
+                print(f"  tri {j} y: got {gy:08x} want {ytab[j]:08x}")
+    print(f"CHECK records={n} word_mismatches={bad}")
+    if konly:
+        return 1 if bad else 0
+    fb = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]
+    RR.TEXLW = RR.TEXLH = tlog
+    ref = RR.model(draws, tex, shader, clear)
+    badp = sum(1 for a, b in zip(fb, ref) if a != b)
+    print(f"CHECK pixels={len(fb)} drawn={sum(1 for a in fb if a != clear)} mismatches={badp}")
+    try:
+        from PIL import Image
+        for nm, px in (("gpu.png", fb), ("model.png", ref)):
+            im = Image.new("RGB", (W, H))
+            im.putdata([(((c >> 11) & 31) * 255 // 31, ((c >> 5) & 63) * 255 // 63, (c & 31) * 255 // 31) for c in px])
+            im.resize((W * 2, H * 2), Image.NEAREST).save(os.path.join(out, nm))
+    except ImportError:
+        pass
+    return 1 if (bad or badp) else 0
+
 
 
 def main():
@@ -610,8 +675,6 @@ def main():
     os.makedirs(out, exist_ok=True)
     src = kernel_f() if env.get("FPRF") == "1" else kernel()
     open(os.path.join(out, "kset.s"), "w").write(src)
-    import sbann
-    import sched
     words, src, _ = sched.for_env(asm.assemble(src), src, env, (9, 5, 34))
     open(os.path.join(out, "kset.s"), "w").write(src)
     words = sbann.for_env(words, env)
@@ -624,23 +687,7 @@ def main():
             mm.append(0)
         with open(os.path.join(out, name), "w") as fh:
             fh.write("".join(f"{mm[2 * i] | (mm[2 * i + 1] << 16):08x}\n" for i in range(len(mm) // 2)))
-    # the render: shader, texture, bases, the count from the kernel, render
-    RR.gen_shaders()
-    shader = env.get("SHADER", "gtex")
-    prog, labels = asm.assemble(RR.SHADERS[shader], want_labels=True)
-    prog, _, entry = sched.for_env(prog, RR.SHADERS[shader], env, RR.SHADER_LAT, labels.get("main", 0), RR.SHADER_BIAS)
-    prog = sbann.for_env(prog, env)
-    with open(os.path.join(out, "prog.hex"), "w") as f:
-        f.write("".join(f"{w:08x}\n" for w in prog))
-    clear = RR.rgb565(16, 16, 24)
-    base = 0x180000
-    cmds = [f"00 {1 | (3 << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
-    cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
-    cmds += [f"18 {entry:x}"]
-    cmds += [f"1c 0", f"1d {RBASE:x}", "1e c0000", f"1f {ABASE:x}", f"17 {clear:x}", "i", "c 0"]
-    cmds += ["01 4", "i", f"01 {(n << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
-    with open(os.path.join(out, "cmds.txt"), "w") as f:
-        f.write("\n".join(cmds) + "\n")
+    clear = render_files(out, env, tex, tlog, n)
     if env.get("NOSIM"):
         return 0
     konly = int(env.get("KONLY", "0"))
@@ -653,38 +700,7 @@ def main():
     r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="3", ATTR="0", XP=xp),
                        capture_output=True, text=True)
     print(r.stdout.strip()); print(r.stderr.strip()[-2000:])
-    # records and y table as the kernel wrote them
-    got = [l.split() for l in open(os.path.join(out, "drec.txt")).read().splitlines()]
-    bad = 0
-    for j in range(n):
-        g = {int(t.split(":")[0]): int(t.split(":")[1], 16) for t in got[j] if t[0] != "y"}
-        gy = int([t for t in got[j] if t[0] == "y"][0].split(":")[1], 16)
-        for k, w in recs[j].items():
-            if (g[k] & 0xFFFF if k == 15 else g[k]) != w:
-                bad += 1
-                if bad <= 8:
-                    print(f"  tri {j} word {k}: got {g[k]:08x} want {w:08x}")
-        if gy != ytab[j]:
-            bad += 1
-            if bad <= 8:
-                print(f"  tri {j} y: got {gy:08x} want {ytab[j]:08x}")
-    print(f"CHECK records={n} word_mismatches={bad}")
-    if konly:
-        return 1 if bad else 0
-    fb = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]
-    RR.TEXLW = RR.TEXLH = tlog
-    ref = RR.model(draws, tex, shader, clear)
-    badp = sum(1 for a, b in zip(fb, ref) if a != b)
-    print(f"CHECK pixels={len(fb)} drawn={sum(1 for a in fb if a != clear)} mismatches={badp}")
-    try:
-        from PIL import Image
-        for nm, px in (("gpu.png", fb), ("model.png", ref)):
-            im = Image.new("RGB", (W, H))
-            im.putdata([(((c >> 11) & 31) * 255 // 31, ((c >> 5) & 63) * 255 // 63, (c & 31) * 255 // 31) for c in px])
-            im.resize((W * 2, H * 2), Image.NEAREST).save(os.path.join(out, nm))
-    except ImportError:
-        pass
-    return 1 if (bad or badp) else 0
+    return check(out, env, recs, ytab, draws, tex, tlog, clear, konly)
 
 
 if __name__ == "__main__":

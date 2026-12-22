@@ -99,18 +99,19 @@ def kernel():
     return "\n".join(L) + "\n"
 
 
-def kernel_f():
+def kernel_f(stride=3):
     """the vertex kernel for FPRF (F0..F31, LDR.F): the same FP ops in the same order (bit-exact).
     Positions F0..F2, accumulators F3..F6, offsets F7..F9 (loaded once), the 16 matrix words
     F10..F25, products F26..F31 in turn. The vertex record comes from dmem_sd's shared memory
     (region 2): block b takes vertices 4 (b iters + it) + threadIdx (header word 5: 4 iters),
     vertex j's record is in slot (j % 256) * 32 (bit 12: j bit 7; filled by the DMA), and word 31 = 2 gives the
-    slot back once it is read."""
+    slot back once it is read. The header (words 0..13) is in region 1, before the vertex list, so a launch
+    only moves base1; stride: output words a vertex (4 for dmem_sd's vertex memory)."""
     L = ["CONST R25, #1", "CONST R24, #0",
-         "LDR R1, R24", "LDR R2, R24, #5", "LDR R4, R24, #12", "LDR R3, R24, #4",
-         "LDR.F F7, R24, #6", "LDR.F F8, R24, #8", "LDR.F F9, R24, #10",
+         "LDR R1, R24, #0, @1", "LDR R2, R24, #5, @1", "LDR R4, R24, #12, @1", "LDR R3, R24, #4, @1",
+         "LDR.F F7, R24, #6, @1", "LDR.F F8, R24, #8, @1", "LDR.F F9, R24, #10, @1",
          "MUL R6, %blockIdx, R2", "ADD R6, R6, %threadIdx",
-         "CONST R26, #3", "MUL R27, R6, R26", "ADD R3, R3, R27",
+         f"CONST R26, #{stride}", "MUL R27, R6, R26", "ADD R3, R3, R27",
          "CONST R2, #4", "CONST R7, #2",
          "LOOP:",
          "CONST R0, #255", "AND R0, R6, R0", "CONST R26, #5", "SHL R0, R0, R26",
@@ -226,6 +227,7 @@ def main():
     for b, m in enumerate(mats):
         for k, x in enumerate(m):
             mem[mat0 + 32 * b + 2 * k], mem[mat0 + 32 * b + 2 * k + 1] = x & 0xFFFF, x >> 16
+    mem1[0:14] = mem[0:14]              # kernel_f reads the header there
     verts = []
     for v in range(NP):
         px, py, pz = pts[v] if v < N else pts[0]

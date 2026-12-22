@@ -18,6 +18,9 @@
 // > A miss loads the tile of the first missing lane (one SDRAM request), then the request looks
 //   up again; lanes that already hit keep their texel, so tiles that evict each other cannot
 //   loop. Requests wait in NS slots (the core keeps NS credits).
+// > vm_sel = 1 (the raster unit is off: compute kernels run): the data memory is a 4096-word memory of the data
+//   memory's (dmem_sd's vertex memory), one read or write a cycle on port A. The GPU reset before a kernel has
+//   cleared every line, and none is filled without a TEX, so the shaders never see what a kernel left there.
 // > inval clears every line; the host starts it by writing the texture registers.
 module tex_cache #(
     parameter WB = 2,
@@ -55,6 +58,9 @@ module tex_cache #(
     input wire m_rd_valid,
     input wire [31:0] m_rdata,
     input wire m_done,
+
+    input wire vm_sel, input wire vm_we, input wire [11:0] vm_a, input wire [15:0] vm_d,
+    output wire [15:0] vm_q,           // a cycle after vm_a
 
     (* keep *) output reg [31:0] n_look,   // statistics: look-ups, fills
     (* keep *) output reg [31:0] n_fill
@@ -121,7 +127,8 @@ module tex_cache #(
     reg [11:0] da_a, da_b;
     reg [D-1:0] dq_a, dq_b;
     reg [D-1:0] dw_a, dw_b;
-    reg dwe;
+    reg dwe, dwe_a;
+    assign vm_q = dq_a;
     reg [SB-1:0] ta [0:3];
     reg [TWB-1:0] tq0, tq1, tq2, tq3;      // the block RAMs' output registers
     wire [TWB-1:0] tq [0:3];
@@ -130,7 +137,7 @@ module tex_cache #(
     reg [SB-1:0] tw_a;
     reg twe;
     always @(posedge clk) begin
-        if (dwe) dmem[da_a] <= dw_a;
+        if (dwe_a) dmem[da_a] <= dw_a;
         dq_a <= dmem[da_a];
     end
     always @(posedge clk) begin
@@ -245,7 +252,9 @@ module tex_cache #(
             da_a = a_valid ? dad(w_a[a_s][2], 1'b0) : stall ? dad(w_a[b_s][2], 1'b0) : dad(st_a[0], 1'b0);
             da_b = a_valid ? dad(w_a[a_s][3], 1'b0) : stall ? dad(w_a[b_s][3], 1'b0) : dad(st_a[1], 1'b0);
         end
-        dw_a = m_rdata[15:0];
+        dw_a = vm_sel ? vm_d : m_rdata[15:0];
+        dwe_a = vm_sel ? vm_we : dwe;
+        if (vm_sel) da_a = vm_a;
         dw_b = m_rdata[31:16];
         for (int l = 0; l < T; l = l + 1) ta[l] = set_of(st_a[l]);
         twe = clearing || (filling && m_done);

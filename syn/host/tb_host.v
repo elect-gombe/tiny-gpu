@@ -15,6 +15,7 @@ module tb;
                                        //    records -> drec.txt, then the normal replay of cmds.txt
     parameter integer KREC = 0, KRECN = 0, KY = 0;    // TEST 3: record base, count, y table base
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
+    parameter integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
     parameter integer SIMT = 400000000;   // ns until TIMEOUT
     parameter integer LAUNCHT = 0, TRACE = 0, TRC0 = 0, TRC1 = 2000000000;   // trace.txt for cycles TRC0..TRC1 (TRACE = 1; 2: while the band renderer runs, with R / T lines)   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
@@ -275,6 +276,42 @@ module tb;
         end
     endtask
 
+    // ---- TEST = 4 (run_frame.py): vertices and setup as launches in turn. frame.hex: the SDRAM contents (programs,
+    // lists, launch descriptors at LLIST). LISTM = 1: the GPU runs the launch list, 0: the host starts every one
+    task ftest;
+        integer j, q, n; reg [20:0] a0; reg [31:0] w1;
+        begin
+            $readmemh("frame.hex", mem.mem);
+            frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+            t0 = cycles; n = 0;
+            if (LISTM) begin
+                frame_begin(8'h07, 24'd7); word(LLIST); frame_end;
+                status; while (!st[5]) status;
+            end else begin
+                a0 = LLIST; w1 = 0;
+                while (!w1[0]) begin
+                    w1 = mem.mem[a0];
+                    frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+                    for (j = 2; j < 7; j = j + 1) begin frame_begin(8'h07, 24'(j)); word(mem.mem[a0 + j]); frame_end; end
+                    frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
+                    frame_begin(8'h07, 24'd1); word(mem.mem[a0 + 1]); frame_end;
+                    frame_begin(8'h07, 24'd0); word(32'd2); frame_end;
+                    status; while (!st[5]) status;
+                    a0 = a0 + 8;
+                end
+            end
+            $display("KERNEL done cycles=%0d (vertices + setup, incl. SPI)", cycles - t0);
+            $display("KERNEL dmem accesses=%0d misses=%0d writebacks=%0d busy=%0d fill_cycles=%0d wb_cycles=%0d farthest slot=%0d", sys.\dmem.n_acc , sys.\dmem.n_miss ,
+                sys.\dmem.n_wb , sys.\dmem.n_busy , sys.\dmem.n_cfill , sys.\dmem.n_cwb , sys.\dmem.n_ahead );
+            vf = $fopen("drec.txt", "w");
+            for (j = 0; j < KRECN; j = j + 1) begin
+                for (q = 0; q < 16; q = q + 1) $fwrite(vf, "%0d:%h ", q, mem.mem[KREC + 16 * j + q]);
+                $fdisplay(vf, "y:%h", mem.mem[KY + j]);
+            end
+            $fclose(vf);
+        end
+    endtask
+
     initial begin
         for (i = 0; i < 1024; i = i + 1) prog[i] = UNSET;
         $readmemh("prog.hex", prog);
@@ -283,6 +320,7 @@ module tb;
         if (TEST == 1) begin ktest; $finish; end
         if (TEST == 2) begin vtest; $finish; end
         if (TEST == 3) begin stest; if (KONLY) $finish; end
+        if (TEST == 4) begin ftest; if (KONLY) $finish; end
         // shader: hold the GPU in reset, write the program, release
         frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
         loadprog(0);

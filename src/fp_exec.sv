@@ -129,8 +129,21 @@ module fp_exec #(
     wire [1:0] f_sub = mmain ? 2'd0 : f_sub0;
     wire [31:0] f_out [NFP-1:0];
     wire [2:0] f_nzp [NFP-1:0];
+    // FRCP's table: one block ROM with two ports for every two lanes
+    localparam TABR = (RCP != 0) && (FPIPE >= 2 || TABX);
+    wire [6:0] rt_a [NFP-1:0]; wire [9:0] rt_q [NFP-1:0];
     genvar g;
     generate
+        for (g = 0; g < NFP; g = g + 2) begin : rtab
+            if (TABR && g + 1 < NFP) begin : two
+                frcp_tab u_tab (.clk(clk), .a(rt_a[g]), .q(rt_q[g]), .b(rt_a[g + 1]), .qb(rt_q[g + 1]));
+            end else if (TABR) begin : one
+                frcp_tab u_tab (.clk(clk), .a(rt_a[g]), .q(rt_q[g]), .b(7'd0), .qb());
+            end else begin : none
+                assign rt_q[g] = 10'd0;
+                if (g + 1 < NFP) assign rt_q[g + 1] = 10'd0;
+            end
+        end
         for (g = 0; g < NFP; g = g + 1) begin : lane
             // pass 0 only comes with start: outside a start the buffered pass (>= 1) is fed
             // (with pass = 0 nobody uses the lane's result, so its input does not matter)
@@ -166,15 +179,12 @@ module fp_exec #(
                 always @(posedge clk) begin
                     is_rcp <= {is_rcp[FPIPE-1:0], (f_op == 4'hE) && (f_sub == 2'd3)};
                 end
-                wire [9:0] r0x;
-                if (TABX) begin : tabx
-                    frcp_tab u_tab (.clk(clk), .a(start ? ridx_q[NFP + g] : ridx_e[g]), .q(r0x));
-                end else begin : notabx
-                    assign r0x = 10'd0;
-                end
-                frcp #(.TABREG(FPIPE >= 2), .TABIN(TABX)) u_rcp (.clk(clk), .fmt((f_fmt || ONLY32) && (HAS32 != 0)), .x(a), .r0_in(r0x), .y(r_out));
+                wire rfmt = (f_fmt || ONLY32) && (HAS32 != 0);
+                assign rt_a[g] = TABX ? (start ? ridx_q[NFP + g] : ridx_e[g]) : (rfmt ? a[22:16] : a[9:3]);
+                frcp #(.TABREG(FPIPE >= 2), .TABIN(TABX)) u_rcp (.clk(clk), .fmt(rfmt), .x(a), .r0_in(rt_q[g]), .y(r_out));
                 assign f_out[g] = is_rcp[FPIPE] ? r_out : a_out;
             end else begin : norcp
+                assign rt_a[g] = 7'd0;
                 assign f_out[g] = a_out;
             end
         end

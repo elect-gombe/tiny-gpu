@@ -50,6 +50,7 @@ module gpu #(
     parameter FPRF = 0,
     parameter WRD = 0,                       // data_mem_read_data_hi: the odd word of an even address (core_pipe_wide)
     parameter FMA = 0,                       // with FP_LANES, RASTER, ATTR = 0: FMA with a triangle constant
+    parameter TEXUP = 1,                     // TEXC: 0 no texture upload through the raster registers
     parameter SUBMIT = 1,                    // BAND: 0 no host triangle submit (records from a GPU program)
     parameter ATTR = 1                       // with RASTER: 1 the scanner interpolates z / u / v; 0 the shader
                                              // computes them from triangle constants (LDC)
@@ -104,7 +105,13 @@ module gpu #(
     output wire [31:0] gfx_wdata,
     input wire gfx_rd_valid,
     input wire [31:0] gfx_rdata,
-    input wire gfx_done
+    input wire gfx_done,
+
+    // TEXC: the texture cache's data memory for the host's data memory while kernels run (raster.sv vm_*)
+    input wire vm_we = 1'b0,
+    input wire [11:0] vm_a = 12'd0,
+    input wire [15:0] vm_d = 16'd0,
+    output wire [15:0] vm_q
 );
     // Control
     wire [7:0] thread_count;
@@ -335,7 +342,7 @@ module gpu #(
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
-                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .SUBMIT(SUBMIT)) raster_instance (
+                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .SUBMIT(SUBMIT)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
@@ -349,6 +356,7 @@ module gpu #(
                     .m_req(gfx_req), .m_we(gfx_we), .m_addr(gfx_addr), .m_nb(gfx_nb), .m_ack(gfx_ack),
                     .m_wr_next(gfx_wr_next), .m_wdata(gfx_wdata), .m_rd_valid(gfx_rd_valid),
                     .m_rdata(gfx_rdata), .m_done(gfx_done), .reg_ready(reg_ready),
+                    .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q),
                     .emit_pre(r_emit_pre), .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
@@ -382,6 +390,7 @@ module gpu #(
                     assign raster_busy = 1'b0;
                     assign fb_rdata = 16'd0;
                     assign reg_ready = 1'b1;
+                    assign vm_q = 16'd0;
                     assign gfx_req = 1'b0;
                     assign gfx_we = 1'b0;
                     assign gfx_addr = 21'd0;
