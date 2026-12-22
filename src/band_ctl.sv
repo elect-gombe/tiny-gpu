@@ -7,9 +7,10 @@
 //
 // There are no bins, no active lists and no scanner carry: at the start of every band the
 // renderer walks all submitted triangles (ids 0..next_id-1) and keeps those whose bbox y
-// range overlaps the band. The y ranges come from a y table in SDRAM at ABASE (one word
-// {by1, by0} per triangle, written in 8-word bursts while submitting), read 8 triangles a
-// burst; only a hit's record is fetched.  The record of a hit is loaded into the scanner's shadow
+// range overlaps the band. The y ranges come from a y table in SDRAM at ABASE (32-word aligned;
+// one word {by1, by0} per triangle, written in 8-word bursts while submitting). The walker reads
+// it 32 triangles a burst beside the drawing, tests each word as it comes, and queues the hits
+// (HQ of them; it goes on into the next band meanwhile); only a hit's record is fetched.  The record of a hit is loaded into the scanner's shadow
 // registers, with its E/A start values advanced (multiplied by the dy to the band start)
 // and its y bounds clipped to the band.  This trades the bin/active-list/carry bookkeeping
 // for one bbox-y test per (triangle, band).
@@ -105,30 +106,30 @@ module band_ctl #(
     localparam FWB = FB_W / 16;                  // bursts per line
 
     // ------------------------------------------------------------------
-    // SDRAM clients: 0 unused (old carry write), 1 record fetch, 2 write-out, 3 record write
+    // SDRAM clients: 0 unused (old carry write), 1 record fetch, 2 write-out, 3 record write, 4 y table walk
     // ------------------------------------------------------------------
-    reg [3:0] c_req, c_we;
-    reg [20:0] c_addr [3:0];
-    reg [5:0] c_nb [3:0];
-    reg [31:0] c_wdata [3:0];
-    wire [3:0] c_ack, c_wr_next, c_rd_valid, c_done;
-    // client 0 (the old carry writer) is gone: only clients 1..3 exist
-    wire [2:0] a_req, a_we, a_ack, a_wr_next, a_rd_valid, a_done;
-    wire [20:0] a_addr [2:0];
-    wire [5:0] a_nb [2:0];
-    wire [31:0] a_wdata [2:0];
-    assign a_req = c_req[3:1];
-    assign a_we = c_we[3:1];
-    for (genvar ak = 0; ak < 3; ak = ak + 1) begin : amap
+    reg [4:0] c_req, c_we;
+    reg [20:0] c_addr [4:0];
+    reg [5:0] c_nb [4:0];
+    reg [31:0] c_wdata [4:0];
+    wire [4:0] c_ack, c_wr_next, c_rd_valid, c_done;
+    // client 0 (the old carry writer) is gone: only clients 1..4 exist
+    wire [3:0] a_req, a_we, a_ack, a_wr_next, a_rd_valid, a_done;
+    wire [20:0] a_addr [3:0];
+    wire [5:0] a_nb [3:0];
+    wire [31:0] a_wdata [3:0];
+    assign a_req = c_req[4:1];
+    assign a_we = c_we[4:1];
+    for (genvar ak = 0; ak < 4; ak = ak + 1) begin : amap
         assign a_addr[ak] = c_addr[ak + 1];
         assign a_nb[ak] = c_nb[ak + 1];
         assign a_wdata[ak] = c_wdata[ak + 1];
     end
-    assign c_ack[0] = 1'b0; assign c_ack[3:1] = a_ack;
-    assign c_wr_next[0] = 1'b0; assign c_wr_next[3:1] = a_wr_next;
-    assign c_rd_valid[0] = 1'b0; assign c_rd_valid[3:1] = a_rd_valid;
-    assign c_done[0] = 1'b0; assign c_done[3:1] = a_done;
-    sd_arb #(.N(3)) arb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
+    assign c_ack[0] = 1'b0; assign c_ack[4:1] = a_ack;
+    assign c_wr_next[0] = 1'b0; assign c_wr_next[4:1] = a_wr_next;
+    assign c_rd_valid[0] = 1'b0; assign c_rd_valid[4:1] = a_rd_valid;
+    assign c_done[0] = 1'b0; assign c_done[4:1] = a_done;
+    sd_arb #(.N(4)) arb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
         .c_wdata(a_wdata), .c_ack(a_ack), .c_wr_next(a_wr_next), .c_rd_valid(a_rd_valid), .c_done(a_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
@@ -152,6 +153,10 @@ module band_ctl #(
     reg kset;                                    // next_id came from cmd_count: no y flush
     assign bin_busy = (bs != B_IDLE) || ywr;
 
+    // y table walk (client 4): wtri is the next triangle to test, for band wband
+    reg y_req, ybusy, yend, wrun;
+    reg [15:0] wtri;
+
     // write-out (client 2)
     reg fl_busy, fl_req;
     reg [CB-1:0] fl_y0;
@@ -171,6 +176,9 @@ module band_ctl #(
         c_addr[3] = ywr ? (a_base + {next_id[15:3], 3'b000}) : (r_base + (ATTR ? {next_id, 5'd0} : {1'b0, next_id, 4'd0}));
         c_nb[3] = ywr ? 6'd1 : (ATTR ? 6'd3 : 6'd2);
         c_wdata[3] = c3_wd;
+        // 4: the y table walk: up to the end of a 32-word chunk
+        c_req[4] = y_req; c_we[4] = 1'b0; c_addr[4] = a_base + {5'd0, wtri[15:3], 3'b000};
+        c_nb[4] = 6'd4 - {4'd0, wtri[4:3]}; c_wdata[4] = 32'd0;
     end
 
     // 1: record fetch
@@ -206,13 +214,21 @@ module band_ctl #(
     // ------------------------------------------------------------------
     localparam R_IDLE = 4'd0, R_CLR = 4'd1, R_BAND = 4'd2, R_FETCH = 4'd3,
                R_CHK = 4'd4, R_WR = 4'd5, R_END = 4'd6, R_NEXT = 4'd7, R_DONE = 4'd8,
-               R_WAITNOPP = 4'd9, R_YF = 4'd10, R_BX = 4'd11, R_ZW = 4'd12;
+               R_WAITNOPP = 4'd9, R_BX = 4'd11, R_ZW = 4'd12;
     localparam ZSE = ZS && PP;                  // R_NEXT goes through a Z clear (R_ZW)
     localparam [3:0] R_GO = ZSE ? R_ZW : R_NEXT;
     reg [3:0] rs;
     reg [NBB-1:0] band;
     reg go_render;
-    reg [15:0] cur_tri;                         // record id being examined this band
+    localparam HQB = 4;                         // log2 entries of the hit queue
+    // hit queue: {id, by1, by0}; id = next_id ends a band. While submitting, the same memory
+    // collects the y words of ids next_id & ~7 .. (written out as a burst)
+    reg [16+2*CB-1:0] hq [0:(1 << HQB)-1];
+    reg [HQB:0] hq_w, hq_r;
+    wire [HQB:0] hq_n = hq_w - hq_r;
+    wire hq_any = hq_w != hq_r;
+    wire hq_full = hq_n[HQB];
+    wire hq_pop;
     reg [4:0] fk;                              // record word (fetch)
     reg [3:0] wk;                              // word 1..7 (corrected fields to write back); !ATTR: 1, then 3 per edge
 
@@ -220,20 +236,16 @@ module band_ctl #(
     // at the box start) and their y steps (words 12..14, 19..21) go into two 6-word shift
     // registers in the order R_WR writes them back, so one multiply-add serves all six words.
     wire [CB-1:0] t_by0, t_by1;                  // the current triangle's y range (y table)
-    // one 8-entry buffer of y words: while submitting it collects the y words of ids
-    // next_id & ~7 .. (written out as a burst), while rendering it holds a burst read back
-    reg [2*CB-1:0] ybr [0:7];
-    reg yv;
-    reg [12:0] ybase;
     localparam NW = ATTR ? 6 : 3;                // corrected start values: E0..E2 (and Z U V)
     reg [31:0] t_base [0:NW-1];
     reg [31:0] t_step [0:NW-1];
 
     wire [CB:0] band_last = {1'b0, band_y0} + (1 << BHB) - 1;
-    wire rec_hit = ({1'b0, t_by0} <= band_last) && ({1'b0, t_by1} >= band_y0);
-    wire [2*CB-1:0] ye = ybr[ywr ? yk : cur_tri[2:0]];
+    wire [16+2*CB-1:0] he = hq[ywr ? {{(HQB-3){1'b0}}, yk} : hq_r[HQB-1:0]];
+    wire [2*CB-1:0] ye = he[2*CB-1:0];
+    wire [15:0] cur_tri = he[16+2*CB-1:2*CB];    // the hit being drawn (or the end mark)
+    wire hq_end = cur_tri == next_id;
     assign t_by0 = ye[CB-1:0]; assign t_by1 = ye[2*CB-1:CB];
-    wire y_hit = ({1'b0, ye[CB-1:0]} <= band_last) && ({1'b0, ye[2*CB-1:CB]} >= band_y0);
     wire [CB-1:0] shift = (band_y0 > t_by0) ? (band_y0 - t_by0) : {CB{1'b0}};
     wire [CB-1:0] new_by0 = (band_y0 > t_by0) ? band_y0 : t_by0;
     wire [CB-1:0] new_by1 = ({1'b0, t_by1} > band_last) ? band_last[CB-1:0] : t_by1;
@@ -299,11 +311,60 @@ module band_ctl #(
         // the record's y word goes to the y table buffer a cycle after it was read
         yb_rec <= SUBMIT && !reset && !ywr && bs == B_REC && c_wr_next[3] && rk == (ATTR ? 5'd1 : 5'd15);
     end
-    wire yb_we = (rs == R_YF && c_rd_valid[1]) || yb_rec;
-    wire [2:0] yb_wa = (rs == R_YF) ? fk[2:0] : next_id[2:0];
-    wire [31:0] yb_wd = (rs == R_YF) ? m_rdata : rec_word;
-    always @(posedge clk) if (yb_we) ybr[yb_wa] <= {yb_wd[16+CB-1:16], yb_wd[CB-1:0]};
+    // ---- the walk: a word a cycle from the burst, registered, then tested. Words before wtri are
+    // skipped; a hit that finds the queue full stops wtri, so the burst holding it is read again
+    reg [CB-1:0] wy0;                            // first line of the walk's band
+    reg [NBB-1:0] wband;
+    reg yq_v;
+    reg [2*CB-1:0] yq;                           // the word
+    reg [4:0] rid, yq_id;                        // low id bits of the word arriving, of yq
+    wire [CB:0] wy1 = {1'b0, wy0} + (1 << BHB) - 1;
+    wire yq_t = yq_v && yq_id == wtri[4:0] && wtri != next_id;
+    wire yq_hit = ({1'b0, yq[CB-1:0]} <= wy1) && ({1'b0, yq[2*CB-1:CB]} >= {1'b0, wy0});
+    wire w_end = wrun && !ybusy && wtri == next_id;                 // this band's walk is over
+    wire hq_push = !hq_full && ((yq_t && yq_hit) || w_end);
+    always @(posedge clk) begin
+        yq_v <= ybusy && c_rd_valid[4];
+        yq <= {m_rdata[16+CB-1:16], m_rdata[CB-1:0]};
+        yq_id <= rid;
+        if (reset || (rs == R_IDLE && !go_render)) begin
+            y_req <= 1'b0; ybusy <= 1'b0; yend <= 1'b0; wrun <= 1'b0;
+            wtri <= 16'd0; wband <= 0; wy0 <= 0;
+        end else begin
+            if (go_render) wrun <= 1'b1;
+            if (c_ack[4]) y_req <= 1'b0;
+            if (c_rd_valid[4]) rid <= rid + 5'd1;
+            yend <= c_done[4];
+            if (yend) ybusy <= 1'b0;             // (the last word was tested a cycle ago)
+            if (yq_t && !(yq_hit && hq_full)) wtri <= wtri + 16'd1;
+            if (wrun && !ybusy) begin
+                if (wtri != next_id) begin
+                    if (hq_n <= (1 << (HQB - 1))) begin
+                        y_req <= 1'b1; ybusy <= 1'b1; rid <= {wtri[4:3], 3'b000};
+                    end
+                end else if (!hq_full) begin
+                    wtri <= 16'd0;
+                    wband <= wband + 1'b1; wy0 <= wy0 + BH;
+                    if ({1'b0, wband} == NB - 1) wrun <= 1'b0;
+                end
+            end
+        end
+    end
+    always @(posedge clk) begin
+        if (reset || (rs == R_IDLE && !go_render)) begin hq_w <= 0; hq_r <= 0; end
+        else begin
+            if (hq_push) hq_w <= hq_w + 1'b1;
+            if (hq_pop) hq_r <= hq_r + 1'b1;
+        end
+    end
+    wire hq_we = hq_push || yb_rec;
+    wire [HQB-1:0] hq_wa = yb_rec ? {{(HQB-3){1'b0}}, next_id[2:0]} : hq_w[HQB-1:0];
+    wire [2*CB-1:0] hq_wy = yb_rec ? {rec_word[16+CB-1:16], rec_word[CB-1:0]} : yq;
+    always @(posedge clk) if (hq_we) hq[hq_wa] <= {wtri, hq_wy};
 
+    // the queue's head is given back with its last word, or when its end mark is used
+    assign hq_pop = (rs == R_BX && x_empty) || (rs == R_END && !fl_busy) ||
+                    (rs == R_WR && (ATTR ? wk == 4'd7 : (wk[3:1] == 3'd1 && ph == 2'd2 && ek == 2'd2)));
     assign render_busy = (rs != R_IDLE) || go_render;
 
     always @(posedge clk) begin
@@ -316,8 +377,8 @@ module band_ctl #(
             c3_req <= 1'b0; c2_req <= 1'b0; fl_req <= 1'b0; fl_busy <= 1'b0; fl_clr <= 1'b0;
             band_set <= 1'b0; band <= 0; band_y0 <= 0;
             n_tri_bands <= 0; n_carry <= 0;    // statistics: counted only with TINYGPU_STATS (simulation)
-            rk <= 5'd0; fk <= 5'd0; wk <= 4'd0; cur_tri <= 16'd0; ph <= 2'd0;
-            ywr <= 1'b0; y_flush <= 1'b0; yv <= 1'b0; kset <= 1'b0;
+            rk <= 5'd0; fk <= 5'd0; wk <= 4'd0; ph <= 2'd0;
+            ywr <= 1'b0; y_flush <= 1'b0; kset <= 1'b0;
         end else begin
             // ---------------- submit phase: one record per cmd_bin ----------------
             case (bs)
@@ -382,8 +443,6 @@ module band_ctl #(
                 end
             end
             if (rs == R_FETCH && c_done[1]) rs <= R_CHK;
-            if (rs == R_YF && c_rd_valid[1]) fk <= fk + 5'd1;
-            if (rs == R_YF && c_done[1]) begin yv <= 1'b1; ybase <= cur_tri[15:3]; rs <= R_BAND; end
 
             case (rs)
                 R_IDLE: if (go_render) begin
@@ -396,25 +455,10 @@ module band_ctl #(
                     if (PP && !clr_set) begin clr_go <= 1'b1; clr_set <= 1'b1; end
                     else begin rs <= R_GO; zclr_go <= ZSE; end
                 end
-                R_NEXT: begin
-                    cur_tri <= 16'd0;
-                    yv <= 1'b0;
-                    rs <= R_BAND;
-                end
-                R_BAND: begin
-                    if (cur_tri == next_id) begin
+                R_NEXT: rs <= R_BAND;
+                R_BAND: if (hq_any) begin
+                    if (hq_end) begin
                         if (!tri_pend && !tri_go && pipe_idle) rs <= R_END;
-                    end else if (!yv || ybase != cur_tri[15:3]) begin
-                        // the y table burst holding cur_tri
-                        if (!c2_req) begin
-                            fk <= 5'd0;
-                            c2_req <= 1'b1;
-                            c2_addr <= a_base + {5'd0, cur_tri[15:3], 3'b000};
-                            c2_nb <= 6'd1;
-                            rs <= R_YF;
-                        end
-                    end else if (!y_hit) begin
-                        cur_tri <= cur_tri + 16'd1;
                     end else if (!c2_req && !tri_pend && !tri_go) begin
                         fk <= 5'd0;
                         c2_req <= 1'b1;
@@ -424,12 +468,11 @@ module band_ctl #(
                     end
                 end
                 R_FETCH: ;                       // streamed above
-                R_YF: ;
                 R_CHK: begin
                     wk <= 4'd1; ph <= 2'd0; rs <= ATTR ? R_WR : R_BX;   // a hit (the y table said so)
                 end
                 R_BX: begin
-                    if (x_empty) begin cur_tri <= cur_tri + 16'd1; rs <= R_BAND; end
+                    if (x_empty) rs <= R_BAND;
                     else rs <= R_WR;
                 end
                 R_WR: if (ATTR) begin
@@ -442,7 +485,6 @@ module band_ctl #(
 `ifdef TINYGPU_STATS
                         n_tri_bands <= n_tri_bands + 1;
 `endif
-                        cur_tri <= cur_tri + 16'd1;
                         rs <= R_BAND;
                     end else wk <= wk + 4'd1;
                 end else begin
@@ -469,7 +511,6 @@ module band_ctl #(
 `ifdef TINYGPU_STATS
                             n_tri_bands <= n_tri_bands + 1;
 `endif
-                            cur_tri <= cur_tri + 16'd1;
                             rs <= R_BAND;
                         end
                     end
