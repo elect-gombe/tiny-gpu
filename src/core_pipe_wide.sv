@@ -345,19 +345,28 @@ module core_pipe_wide #(
 
     reg [WB-1:0] last_issue;
     reg issue_fire;
+    reg [WARPS-1:0] iss_rdy;
+    function automatic [WB-1:0] winc(input [WB-1:0] w);        // the next warp
+        winc = (w == WB'(WARPS - 1)) ? '0 : w + 1'b1;
+    endfunction
+    // the warp looked at first: the last one again (ISSP), or the one after it
+    wire [WB-1:0] iss_first = (ISSP && !r_mode) ? last_issue : winc(last_issue);
     reg [WB-1:0] issue_w;
     always @(*) begin
         issue_fire = 1'b0;
         issue_w = last_issue;
-        for (int k = 1; k <= WARPS; k = k + 1) begin
-            automatic int w = (last_issue + k - ((ISSP && !r_mode) ? 1 : 0)) % WARPS;
-            if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) && !(is_fp(ibuf[w]) && !is_fmul(ibuf[w]) && mul_recent) &&
+        // (s, k are constants of the loops: a small table, no modulo of a signal)
+        for (int w = 0; w < WARPS; w = w + 1)
+            iss_rdy[w] = can_issue[w] && !(is_fp(ibuf[w]) && fp_recent) && !(is_fp(ibuf[w]) && !is_fmul(ibuf[w]) && mul_recent) &&
                 !(is_tex(ibuf[w]) && (tex_pending || (TEXC && tex_credit == 2'd0))) && !(is_emit(ibuf[w]) && !emit_ok) &&
-                !(SHLSU && is_mem(ibuf[w]) && mem_claim)) begin
-                issue_fire = 1'b1;
-                issue_w = w[WB-1:0];
-            end
-        end
+                !(SHLSU && is_mem(ibuf[w]) && mem_claim);
+        for (int s = 0; s < WARPS; s = s + 1)
+            if (iss_first == s[WB-1:0])
+                for (int k = 0; k < WARPS; k = k + 1)
+                    if (iss_rdy[(s + k) % WARPS] && !issue_fire) begin
+                        issue_fire = 1'b1;
+                        issue_w = WB'((s + k) % WARPS);
+                    end
     end
 
     // Pipeline registers
@@ -927,13 +936,13 @@ module core_pipe_wide #(
     always @(*) begin
         ic_req = 1'b0;
         ic_w = ic_last;
-        for (int k = 1; k <= WARPS; k = k + 1) begin
-            automatic int w = (ic_last + k) % WARPS;
-            if (ICACHE && ic_want[w] && !ic_req && !ic_sweeping) begin
-                ic_req = 1'b1;
-                ic_w = w[WB-1:0];
-            end
-        end
+        for (int s = 0; s < WARPS; s = s + 1)
+            if (ic_last == s[WB-1:0])
+                for (int k = 1; k <= WARPS; k = k + 1)
+                    if (ICACHE && ic_want[(s + k) % WARPS] && !ic_req && !ic_sweeping) begin
+                        ic_req = 1'b1;
+                        ic_w = WB'((s + k) % WARPS);
+                    end
     end
     wire [PB-1:0] ic_pc = ic_tgt[ic_w];
 
