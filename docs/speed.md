@@ -916,3 +916,27 @@ FP + integer dual issue, counted: cycles that issue while another warp has an in
 ready (F-file against integer-file reads): vertex 1,815 of 17,838 (10 %), setup 2,613 of 40,657 (6 %), last
 MMD launch 4,586 of 57,861 (8 %). Pairs inside one warp are not counted. The LSU has two memory ops waiting
 in 65 to 70 % of the cycles, so it is the first limit.
+
+### 17a. A wider or non-blocking data cache, estimated (simulation-only models, not built)
+
+Cycles with models of dmem_sd (DMEM=file syn/host/sim.sh ...); every finished run has 0 mismatches:
+
+| model | vertex | 400-tri setup | MMD setup |
+|---|---|---|---|
+| now | 19,536 | 45,840 | 412,800 |
+| 2 banks by A[0] | 18,960 | 48,720 | 425,040 |
+| 2 banks by A[5]^A[1] | 18,672 | 41,808 | 416,112 |
+| hits of the same memory op served during a miss | 18,960 | 45,840 | 409,920 |
+| ... and of the next op (LSU) | deadlock | 51,744 | not finished |
+| 2 banks (A[5]^A[1]) + hits during a miss, both kinds in the LSU too | 18,384 | 41,952 | 417,264 |
+| ideal: any number of hit addresses a cycle, hits during a miss | 18,672 | 40,800 | 408,480 |
+| DMA batches (up to 4 slots a read, 2 records a write) | 19,248 | 46,992 | 407,472 |
+| batches + 2 banks | 19,824 | 42,096 | 400,992 |
+| batches + 2 banks + hits during a miss | 19,248 | 42,528 | 394,800 |
+| batches + ideal | 18,672 | 41,520 | 393,792 |
+
+(The deadlock: a younger load waits in the cache for a slot that the DMA only fills after the older op is done.)
+In the last row the kernel runs about 367,000 cycles in the 5 launches: 254,208 issue an instruction (69 %),
+the cache waits on SDRAM in about 82,000 and on an unfilled slot in 45,000. So the MMD setup is bound by the
+single issue slot plus SDRAM waits, not by cache hits: 17's "the LSU is the first limit" overstated it.
+Setup is 22 % of setup + render (412,800 of 1,861,680); the best row saves 1.0 % of that sum.
