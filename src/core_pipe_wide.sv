@@ -79,6 +79,7 @@ module core_pipe_wide #(
     parameter RF_BRAM_RS = 0,      // 1: rs read port of every register file in BSRAM (regfile_pair_bram.sv)
     parameter RF_BRAM_RT = 0,      // rt read port in BSRAM for warps 0 .. RF_BRAM_RT-1
     parameter FP16 = 1,            // 0: no FP16 format: every FP instruction is FP32-18 (.32 or not)
+    parameter IPF = 1,             // ICACHE, SB: fetch pc + 1 into a second buffer while ibuf waits to issue
     parameter MEMQ = 1,            // SHLSU: 1: EXEC asks the data memory directly (a cycle before the LSU)
     parameter WRD = 0,             // 1 (FPRF, SHLSU): the data memory also answers the odd word of an even
                                    // address (data_mem_read_data_hi): LDR.F at an even address is one access
@@ -285,6 +286,8 @@ module core_pipe_wide #(
     reg [IW-1:0] ibuf [WARPS-1:0];
     reg [PB-1:0]  ibuf_pc [WARPS-1:0];
     reg [WARPS-1:0] ibuf_valid;
+    reg [IW-1:0] nbuf [WARPS-1:0];                  // IPF: the instruction after ibuf
+    reg [WARPS-1:0] nbuf_valid;
     reg [WARPS-1:0] fetching;
     reg [PB-1:0]  fetch_pc [WARPS-1:0];
     reg [WARPS-1:0] pf_valid;                       // per-warp fetchers (ICACHE=0)
@@ -842,7 +845,10 @@ module core_pipe_wide #(
     localparam TB = PB - IB;
     localparam TBW = (TB > 0) ? TB : 1;       // tag bits stored (256 lines: a constant 0, always equal)
 
+    localparam PF = IPF && ICACHE && SB;
     wire [WARPS-1:0] ic_want;
+    wire [PB-1:0] ic_tgt [WARPS-1:0];
+    reg  [WARPS-1:0] ic_pfd;           // IPF: deliver into nbuf
     reg  ic_req;
     reg  [WB-1:0] ic_w;
     reg  [WB-1:0] ic_last;
@@ -853,7 +859,11 @@ module core_pipe_wide #(
 
     generate
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : icw
-            assign ic_want[gw] = running[gw] && !retiring[gw] && !ibuf_valid[gw] && !fetching[gw];
+            // IPF: also while ibuf holds a non-branch at pc and nothing is after it yet
+            wire pf_ok = PF && ibuf_pc[gw] == pc[gw] && !nbuf_valid[gw] && !sb_br[gw] &&
+                         ibuf[gw][31:28] != OP_BR && !is_last(ibuf[gw]);
+            assign ic_want[gw] = running[gw] && !retiring[gw] && (!ibuf_valid[gw] || pf_ok) && !fetching[gw];
+            assign ic_tgt[gw] = ibuf_valid[gw] ? pc[gw] + PB'(1) : fetch_target[gw];
         end
     endgenerate
 
@@ -872,7 +882,7 @@ module core_pipe_wide #(
             end
         end
     end
-    wire [PB-1:0] ic_pc = fetch_target[ic_w];
+    wire [PB-1:0] ic_pc = ic_tgt[ic_w];
 
     // storage: {valid, tag, instruction} per line (one BSRAM), read one cycle after the request.
     // After reset a sweep clears every line (ICACHE_LINES cycles, no lookups meanwhile).
@@ -910,10 +920,16 @@ module core_pipe_wide #(
             else tgt_eq = (p == pc[w]);
         end else tgt_eq = (p == next_target[w]);
     endfunction
+    // IPF: p is the word after ibuf, which stays (no issue this cycle)
+    function automatic pf_eq(input [WB-1:0] w, input [PB-1:0] p);
+        pf_eq = PF && ibuf_valid[w] && !(issue_fire && issue_w == w) && !sb_br[w] && !nbuf_valid[w] &&
+                ibuf_pc[w] == pc[w] && p == pc[w] + PB'(1);
+    endfunction
 
     always @(*) begin
         ic_release = {WARPS{1'b0}};
         ic_deliver = {WARPS{1'b0}};
+        ic_pfd = {WARPS{1'b0}};
         ic_word = ic_rdata[IW-1:0];
         ic_word_pc = lk_pc;
         if (lk_valid) begin
@@ -921,13 +937,17 @@ module core_pipe_wide #(
             if (lk_hit) begin
                 ic_release[lk_w] = 1'b1;
                 ic_deliver[lk_w] = tgt_eq(lk_w, lk_pc);
+                ic_pfd[lk_w] = pf_eq(lk_w, lk_pc);
             end else if (miss_busy || program_mem_read_ready[0]) begin
                 ic_release[lk_w] = 1'b1;
             end
         end
         if (fill_done) begin
+            // one word a cycle: a hit of another warp this cycle is dropped (it looks up again)
+            ic_deliver = {WARPS{1'b0}}; ic_pfd = {WARPS{1'b0}};
             ic_release[miss_w] = 1'b1;
             ic_deliver[miss_w] = tgt_eq(miss_w, miss_pc);
+            ic_pfd[miss_w] = pf_eq(miss_w, miss_pc);
             ic_word = program_mem_read_data[0];
             ic_word_pc = miss_pc;
         end
@@ -1118,6 +1138,7 @@ module core_pipe_wide #(
                     retiring[gw] <= 1'b0;
                     done[gw] <= 1'b0;
                     ibuf_valid[gw] <= 1'b0;
+                    nbuf_valid[gw] <= 1'b0;
                     ibuf[gw] <= {IW{1'b0}};
                     ibuf_pc[gw] <= '0;
                     fetching[gw] <= 1'b0;
@@ -1134,7 +1155,9 @@ module core_pipe_wide #(
                     sb_mem[gw] <= 1'b0; sb_tex[gw] <= 1'b0; sb_rsv[gw] <= '0; sb_fpc[gw] <= 3'd0;
                 end else begin
                     // drop a buffered word that no longer matches the PC
-                    if (ibuf_valid[gw] && !(SB ? sb_br[gw] : inflight[gw]) && ibuf_pc[gw] != pc[gw]) ibuf_valid[gw] <= 1'b0;
+                    if (ibuf_valid[gw] && !(SB ? sb_br[gw] : inflight[gw]) && ibuf_pc[gw] != pc[gw]) begin
+                        ibuf_valid[gw] <= 1'b0; nbuf_valid[gw] <= 1'b0;
+                    end
 
                     // ---- fetcher (one per warp, used when ICACHE = 0)
                     if (!ICACHE) begin
@@ -1163,6 +1186,9 @@ module core_pipe_wide #(
                             ibuf[gw] <= ic_word;
                             ibuf_pc[gw] <= ic_word_pc;
                             ibuf_valid[gw] <= 1'b1;
+                        end else if (ic_pfd[gw]) begin
+                            nbuf[gw] <= ic_word;
+                            nbuf_valid[gw] <= 1'b1;
                         end
                     end
 
@@ -1170,7 +1196,10 @@ module core_pipe_wide #(
                     // RET / EMIT.R finish the warp as they issue: nothing after them needs it,
                     // and they don't write back (EMIT.R still reaches the ROP from EXEC)
                     if (issue_fire && issue_w == gw) begin
-                        ibuf_valid[gw] <= 1'b0;
+                        // IPF: the next word moves up (nbuf), or arrives this cycle (ic_deliver, pc + 1)
+                        if (PF && nbuf_valid[gw]) begin
+                            ibuf[gw] <= nbuf[gw]; ibuf_pc[gw] <= pc[gw] + PB'(1); nbuf_valid[gw] <= 1'b0;
+                        end else if (!(PF && ic_deliver[gw])) ibuf_valid[gw] <= 1'b0;
                         if (is_last(ibuf[gw])) begin
                             retiring[gw] <= 1'b1;
                             done[gw] <= 1'b1;

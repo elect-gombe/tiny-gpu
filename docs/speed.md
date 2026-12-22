@@ -734,3 +734,23 @@ limit the cycles); `tools/trace2perfetto.py trace.txt out.json kernel.s` makes a
 (warp states, each issued instruction with its source line, dmem / DMA FSMs, shared-memory
 accesses, in_p / out_p / mem_claim counters). Vertex N=500 warp-cycles from it: mem_claim 29.5%,
 fetch 21.3%, fp_wait 13.0%, mem_wait 12.3%, issue 10.3%, other warp issued 8.7%.
+
+### 16a. Instruction prefetch (IPF = 1)
+
+The trace showed every issue followed by exactly 2 fetch cycles (ibuf holds one instruction,
+refilled after issue), so a warp issued at most every 3rd cycle. IPF fetches pc + 1 into nbuf
+while ibuf waits (not past a branch or RET); at issue nbuf moves up, or a word arriving that
+cycle stays in ibuf. Also fixed: an icache hit of one warp in the cycle a refill delivers
+another warp's missed word got the refill's word (ic_word is shared): the hit is now dropped and
+looked up again (also changed the quick reference's cycles slightly).
+
+| | before | IPF |
+|---|---|---|
+| vertex N=500 | 32,640 | 31,920 (-2.2%; fetch warp-cycles 19,780 -> 2,458) |
+| 400 tris setup | 69,456 | 66,288 (-4.6%) |
+| MMD setup | 641,040 | 626,640 (-2.2%) |
+| MMD render (MARK 100 -> 1) | 1,561,056 | 1,463,856 (-6.2%) |
+
+0 mismatches; quick vtxf / setupf / gtexf / gtexcf PASS. nw4 (wide stores + IPF, -nowidelut)
+packs to 13,797 LUT4 (+354 over nw3), 43 BSRAM; not placed. In the vertex kernel the freed
+cycles mostly became memory and FP waits: one memory op at a time stays the limit there.
