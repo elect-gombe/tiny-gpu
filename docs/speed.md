@@ -879,7 +879,7 @@ the first instruction there waited for everything in flight.
 slower (render 1,480,992 to 1,523,760). Setup moves by about 5% with small changes of the settings,
 so differences of this size between settings are partly luck.
 Known and older than this: SHADER=gtexcf (constants kept while R0 == R1) has 41 to 43 wrong pixels in
-the MMD scene, with or without scheduling and with the old sbann; gtexf, the default, has none.
+the MMD scene, with or without scheduling and with the old sbann; gtexf, the default, has none (why: §20).
 
 ### 16h. Fraction bits 5:0 of FP32-18 (F26 = 1)
 
@@ -1003,7 +1003,7 @@ run_raster (5 and 400 triangles) 0 mismatches. Not run on the board.
   writes 0: off). A covered quad first reads the Z banks (one cycle, when the ROP does not) and is dropped if the least
   depth is not nearer than any covered pixel's Z. 9,552 of the MMD's 30,918 quads never reach a warp. The ROP still tests.
   It relies on the shader's Z not coming out below the least vertex depth by rounding: true for every pixel of the scenes
-  mmd, many, floor and bigfloor, not proven for long slivers.
+  mmd, many, floor and bigfloor; random triangles: §20.
 - **MIN / MAX rd, rs, rt** (group 0, sub-ops 10, 11; signed): the setup kernel went from 216 to 202 instructions with the
   least depth added. With the 4-instruction form the scheduler ran out of integer registers and silently left the kernel
   in its written order (MMD setup 548,016); it now keeps more registers free and tries again. Setup latencies 9 / 5 / 34.
@@ -1012,3 +1012,23 @@ Not taken:
 - x, y as FP numbers from the launcher (saves the shader's two FCVT): +158 LUT, render -1.1% alone and +0.9% with early Z.
 - A Z test inside the shader: the Z chain is as long as u's and v's, a kill saves only a few cycles.
 - 4 warps: 400 tris render -1% (-6% with the FP preload), but the MMD setup kernel hangs with 4 warps (not looked into).
+
+## 20. Constant slots, gtexcf's wrong pixels, early Z on slivers (2026-12-22)
+
+- **A slot could be overwritten while a warp still used it** (raster.sv, fixed). The constants go round 8 slots and
+  nothing looked at the warps: when enough triangles without a quad to draw follow one another, the slot of a triangle a
+  warp still draws is written again. Now the next record is asked for only when no warp holds its slot (`slot_ok`).
+  Scene `slots` with shader `gslow` (gtexf that waits about 1,000 cycles before it reads its constants): 46 overwrites
+  and 48 wrong pixels before, 0 and 0 after. With gtexf it never happened (MMD, 400 tris, slots: 0 overwrites without
+  the fix), so cycles are the same: MMD render 866,976, 400 tris 175,488. LUT4 10,146 -> 10,150, DFF 5,680 -> 5,690.
+  Not routed again. A simulation check (TINYGPU_STATS) prints an ERROR line if it ever happens.
+- **SHADER=gtexcf** (183 wrong pixels in the MMD scene now): it keeps its constants while R1, the slot's address, is the
+  same, but the slot may hold another triangle by then. With a generation number in R1's free bits (trial, not kept) 1
+  wrong pixel is left, a depth tie (next point). Not worth fixing: 909,888 cycles against gtexf's 866,976. Use gtexf.
+- **Depth ties**: the ROP takes quads in the order the warps finish, so of two triangles with the same Z at a pixel either
+  may win; the model takes the first. 197 of the MMD's 26,643 drawn pixels have a tie of different colours in front.
+  gtexf happened to match the model on all of them; that is not guaranteed.
+- **Early Z**: exact model of random triangles, shader Z against the least vertex depth. Small, thin (1 to 6 px) and sliver
+  (0.1 to 1.5 px wide, 20 to 300 px long) ones, about 4,500 with 447,000 pixels: never below. Large ones reaching far off the
+  screen (1,972): never. Needles 300 to 1,800 px long with almost no area: 14 of 66,918 pixels, by up to 992 of 65,536.
+- syn/host/sim.sh dropped the lines with ERROR from the simulator's output (it kept only "rror"); fixed.

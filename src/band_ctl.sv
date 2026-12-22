@@ -69,6 +69,7 @@ module band_ctl #(
     output reg [15:0] cur_id,                    // id of the triangle in the shadow registers
     output reg [15:0] zmin,                      // ATTR = 0: of the triangle tri_go announces
     output wire rec_start,                       // a record's words 0.. come next
+    input wire slot_ok,                          // ATTR = 0: the constant slot they go to is free
     output reg tri_go,                           // like the host's CMD draw
     input wire tri_pend,
     input wire pipe_idle,                        // scanner, warps and ROP have nothing left
@@ -466,7 +467,7 @@ module band_ctl #(
                     if (hq_end) begin
                         if (!tri_pend && !tri_go && pipe_idle) rs <= R_END;
                     end else if (rf_ahead) rs <= R_FETCH;       // asked for in R_WR
-                    else if (!c2_req && (!ATTR || (!tri_pend && !tri_go))) begin
+                    else if (!c2_req && slot_ok && (!ATTR || (!tri_pend && !tri_go))) begin
                         // (ATTR = 0: the record goes to the constant memory and t_*, so it may come
                         // while the shadow registers still wait for the scanner)
                         fk <= 5'd0; c2_req <= 1'b1; rs <= R_FETCH;
@@ -501,7 +502,7 @@ module band_ctl #(
                     hw_we <= 1'b1;
                     // the next record's request (its first word comes 10 or more cycles later, after
                     // the last write here)
-                    if (wk == 4'd2 && ph == 2'd2 && ek == 2'd0 && hq_any && !hq_end) begin
+                    if (wk == 4'd2 && ph == 2'd2 && ek == 2'd0 && hq_any && !hq_end && slot_ok) begin
                         fk <= 5'd0; c2_req <= 1'b1; rf_ahead <= 1'b1;
                     end
                     if (wk == 4'd1) begin

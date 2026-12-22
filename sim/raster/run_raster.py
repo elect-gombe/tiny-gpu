@@ -434,7 +434,12 @@ SHADER_BIAS = 24             # ... and the weight of the written order
 
 def gen_shaders():
     SHADERS["gtexf"] = _gtexf_src(False)
+    # gtexcf (and gtexc, gtexcs): R1 is the slot (one of 8) of the constants, so R1 == R0 can also be
+    # another triangle in the same slot: right only while a warp never sits out 8 triangles
     SHADERS["gtexcf"] = _gtexf_src(True)
+    # gtexf with a wait of about 1000 cycles before it reads its constants (test of the slots' reuse)
+    SHADERS["gslow"] = SHADERS["gtexf"].replace("main:\n", "main:\n        CONST R20, 0\n        CONST R21, 1\n"
+        "        CONST R22, 100\n    wait:\n        ADD R20, R20, R21\n        CMP R20, R22\n        BRn wait\n")
     SHADERS["gtexcs"] = _gtexcs_src(True)
     SHADERS["gtexs"] = _gtexcs_src(False)
     SHADERS["gtexc"] = _gtexc_src()
@@ -470,7 +475,7 @@ def gen_attrs(gp, px, py):
 
 
 def shade_model(name, texel, z):
-    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexcf"):
+    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexcf", "gslow"):
         return texel
     if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
@@ -574,7 +579,19 @@ def scene_floor():
     return [(a, b, c), (a, c, d)]
 
 
-SCENES = {"scene": scene_basic, "many": scene_many, "floor": scene_floor}
+def scene_slots():
+    """runs of 24 triangles without a pixel (slivers between the pixel centres, so they pass the box
+    test) after each small textured one: constant slots go round while a warp still draws"""
+    tris = []
+    for g in range(12):
+        x = 6 + 9 * g; y = 40.0
+        tris.append(((x, y, 0.5, 0.5, 0.5), (x + 6, y, 0.5, 31.5, 0.5), (x, y + 5, 0.5, 0.5, 31.5)))
+        for k in range(24):
+            tris.append(((x + 0.55, y + 0.55, 0.3, 32.5, 32.5), (x + 0.8, y + 0.55, 0.3, 63.5, 32.5), (x + 0.55, y + 0.8, 0.3, 32.5, 63.5)))
+    return tris
+
+
+SCENES = {"scene": scene_basic, "many": scene_many, "floor": scene_floor, "slots": scene_slots}
 W_SCENES = {"floor"}            # vertices carry the view depth w instead of z
 
 

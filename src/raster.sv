@@ -375,6 +375,7 @@ module raster #(
     wire tri_load = tri_pend && (!scanning || scan_last);
     wire tri_go;                       // BAND: band_ctl loaded a triangle
     wire [15:0] b_zmin;                // BAND, ATTR = 0: its least depth
+    wire slot_ok;                      // BAND: no warp holds the constant slot the next record goes to
     wire rec_start;                    // BAND: ... starts to read the next one's constants
     // ---- constant memory (ATTR = 0)
     reg [2:0] pslot;                   // slot the next triangle's constants go to
@@ -495,6 +496,41 @@ module raster #(
     end
     wire accept = quad_valid && free_any && (!pl_busy || pl_end);
     assign quad_take = accept;
+    // A warp may read its triangle's constants until it is done, while triangles without a quad to
+    // draw (empty in the band, hidden) go by and take slots: the next record is not asked for while
+    // a warp still holds the slot it goes to. (pslot moves on a cycle after tri_go, and the request
+    // may come before that: both slots are looked at. New quads are of older slots than these.)
+    generate if (!ATTR && BAND) begin : slotg
+        reg [2:0] wt_slot [WARPS-1:0];
+        wire [2:0] pslot1 = pslot + 3'd1;
+        reg held, wr_held;
+        reg slot_ok_r;
+        always @(*) begin
+            held = 1'b0; wr_held = 1'b0;
+            for (int w = 0; w < WARPS; w = w + 1)
+                if (running[w] || (pl_busy && pl_w == w)) begin
+                    if (wt_slot[w] == pslot || wt_slot[w] == pslot1) held = 1'b1;
+                    if (wt_slot[w] == pslot) wr_held = 1'b1;
+                end
+        end
+        always @(posedge clk) begin
+            if (accept) wt_slot[free_w] <= s_slot;
+            slot_ok_r <= !held;
+        end
+        assign slot_ok = slot_ok_r;
+`ifdef TINYGPU_STATS
+        // (a warp that is done reads no more)
+        reg [31:0] n_over;
+        always @(posedge clk)
+            if (reset) n_over <= 32'd0;
+            else if (cd_we && ck == 4'd0 && wr_held) begin
+                n_over <= n_over + 32'd1;
+                $display("ERROR raster: constants of slot %0d written while a warp holds it (%0d)", pslot, n_over);
+            end
+`endif
+    end else begin : noslotg
+        assign slot_ok = 1'b1;
+    end endgenerate
 
     always @(*) begin
         preload_we = {WARPS{1'b0}};
@@ -771,7 +807,7 @@ module raster #(
             .bin_busy(bin_busy), .render_busy(render_busy),
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
-            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
+            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .slot_ok(slot_ok), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(zclr_go), .zclr_busy(zclearing),
