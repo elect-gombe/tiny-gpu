@@ -754,3 +754,10 @@ looked up again (also changed the quick reference's cycles slightly).
 0 mismatches; quick vtxf / setupf / gtexf / gtexcf PASS. nw4 (wide stores + IPF, -nowidelut)
 packs to 13,797 LUT4 (+354 over nw3), 43 BSRAM; not placed. In the vertex kernel the freed
 cycles mostly became memory and FP waits: one memory op at a time stays the limit there.
+
+### 16b. Early memory issue again (MEMF = 1)
+
+The early issue (the next memory op issues in the cycle the last one is done with) had given
+MMD record mismatches; the cause was the shared-memory slot alias (j + 128 read slot j, fixed
+in §16), which faster loads hit. Back in, 0 mismatches, quick PASS:
+vertex 31,920 -> 29,904 (-6.3%), 400 tris 66,288 -> 65,136, MMD setup 626,640 -> 609,792.

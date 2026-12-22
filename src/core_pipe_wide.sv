@@ -80,6 +80,7 @@ module core_pipe_wide #(
     parameter RF_BRAM_RT = 0,      // rt read port in BSRAM for warps 0 .. RF_BRAM_RT-1
     parameter FP16 = 1,            // 0: no FP16 format: every FP instruction is FP32-18 (.32 or not)
     parameter IPF = 1,             // ICACHE, SB: fetch pc + 1 into a second buffer while ibuf waits to issue
+    parameter MEMF = 1,            // SHLSU: the next memory op issues in the cycle the last one is done with
     parameter MEMQ = 1,            // SHLSU: 1: EXEC asks the data memory directly (a cycle before the LSU)
     parameter WRD = 0,             // 1 (FPRF, SHLSU): the data memory also answers the odd word of an even
                                    // address (data_mem_read_data_hi): LDR.F at an even address is one access
@@ -317,6 +318,7 @@ module core_pipe_wide #(
     reg tex_pending;                   // a TEX issued in the last cycle (TEX issues every 2 cycles at most)
     reg [1:0] tex_credit;              // TEXC: free request slots in the cache (3)
     reg mem_claim;                     // SHLSU: a memory op is between issue and completion
+    wire mem_free;                     // SHLSU: ... and is done with this cycle (the next may issue now)
     function automatic is_mem(input [IW-1:0] ins);
         is_mem = (ins[31:28] == OP_LDR) || (ins[31:28] == OP_STR);
     endfunction
@@ -331,7 +333,7 @@ module core_pipe_wide #(
             automatic int w = (last_issue + k) % WARPS;
             if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) && !(is_fp(ibuf[w]) && !is_fmul(ibuf[w]) && mul_recent) &&
                 !(is_tex(ibuf[w]) && (tex_pending || (TEXC && tex_credit == 2'd0))) && !(is_emit(ibuf[w]) && !emit_ok) &&
-                !(SHLSU && is_mem(ibuf[w]) && mem_claim)) begin
+                !(SHLSU && is_mem(ibuf[w]) && mem_claim && !mem_free)) begin
                 issue_fire = 1'b1;
                 issue_w = w[WB-1:0];
             end
@@ -460,12 +462,13 @@ module core_pipe_wide #(
         reg [D-1:0] mu_out_hi [T-1:0];
         wire mu_fin = mu_busy && (&(mu_done | ~mu_en));
         wire mu_take = mu_fin && mem_take[mu_w];
+        assign mem_free = MEMF && mu_take;
         always @(posedge clk) begin
             if (reset) begin
                 mu_busy <= 1'b0; mu_rv <= '0; mu_wv <= '0; mu_done <= '0; mem_claim <= 1'b0; mu_again <= '0;
             end else begin
-                if (issue_fire && is_mem(ibuf[issue_w])) mem_claim <= 1'b1;
                 if (mu_take) begin mu_busy <= 1'b0; mem_claim <= 1'b0; end
+                if (issue_fire && is_mem(ibuf[issue_w])) mem_claim <= 1'b1;   // (also in mu_take's cycle)
                 if (s2_valid && is_mem(s2_ins)) begin
                     mu_busy <= 1'b1;
                     mu_w <= s2_w;
@@ -548,6 +551,7 @@ module core_pipe_wide #(
         end
         // one LSU per thread per warp (lsu.sv; core_state carries REQUEST / UPDATE pulses)
         always @(posedge clk) mem_claim <= 1'b0;
+        assign mem_free = 1'b0;
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wlsu
             wire [T-1:0] lane_done;
             assign mem_complete[gw] = mem_busy[gw] && !mem_kick[gw] && (&lane_done);
