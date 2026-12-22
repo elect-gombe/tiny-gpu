@@ -7,6 +7,7 @@ module quick_top #(
     parameter SB = 0, parameter FP_IREG = 1, parameter FP_FPIPE = 2, parameter FMA = 0,
     parameter RF_BRAM_RS = 1, parameter RF_BRAM_RT = 1, parameter FP16 = 1, parameter FPRF = 0, parameter ICFILL = 0
 ) (
+    input wire r_mode,
     input wire clk, input wire reset,
     input wire [2:0] warp_reset, input wire [2:0] start, output wire [2:0] done,
     input wire [23:0] block_id,                 // 8 bits per warp
@@ -57,7 +58,7 @@ module quick_top #(
         .RASTER(1), .LOGIC(1), .RCP(1), .SHLSU(1), .MSHIFT(1), .TEX_AB(12), .TEXC(1), .CSCALE(0), .FMA(FMA),
         .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .SB(SB), .FP16(FP16), .FPRF(FPRF), .ICFILL(ICFILL)
     ) core (
-        .clk(clk), .reset(reset), .warp_reset(warp_reset), .reset_pc(rpc), .start(start), .done(done),
+        .clk(clk), .reset(reset), .r_mode(r_mode), .warp_reset(warp_reset), .reset_pc(rpc), .start(start), .done(done),
         .block_id(bid), .thread_count(tcnt),
         .program_mem_read_valid(pv), .program_mem_read_address(pa), .program_mem_read_ready(pr), .program_mem_read_data(pd),
         .data_mem_read_valid(rv), .data_mem_read_address(ra), .data_mem_read_ready(rr), .data_mem_read_data(rd),

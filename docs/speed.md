@@ -806,3 +806,24 @@ addresses) and 4,354 cycles of line fills + write-backs (19%; most fills are sto
 output). The rest is FADD chains waiting for each other (8 cycles each).
 
 Packed: 13,929 LUT4, 6,702 DFF (16c: 13,940 / 6,702).
+
+Placement of the 16c build (lsupipe) at 63 MHz: clk_gpu 73.83 MHz, clk_pix 193.80 MHz. Critical path
+(13.55 ns): the LSU request through dmem_sd's pick, the BSRAM address and the slot-ready compare (qv).
+
+### 16e. Kernel warps drift apart (ISSP = 1)
+
+The three warps ran in step (spread of the same instruction over the warps: 14 to 81 cycles
+median, a loop pass is about 530), so all loaded together, then all computed together. Round-robin
+issue hands each ready warp one instruction in turn. ISSP = 1 keeps issuing from the same warp
+while it can, then takes the next: the spread grows to about 450 cycles, and cycles with every
+warp waiting for memory / FP drop from 26.1% / 15.7% to 18.1% / 5.0%.
+
+| | round robin | same warp first | kernels only (r_mode = 0) |
+|---|---|---|---|
+| vertex N=500 | 24,576 | 21,984 | **21,984 (-10.5%)** |
+| 400 tris setup | 54,768 | 54,048 | **54,048 (-1.3%)** |
+| MMD setup | 528,432 | 525,264 | **525,264 (-0.6%)** |
+| MMD render (MARK 100 -> 1) | 1,463,856 | 1,498,848 (+2.4%) | **1,463,856** |
+
+Fixed priority (lowest warp first) gave 21,696 / 54,624: not taken, the last warp can starve.
+0 mismatches, quick PASS; packs to 13,974 LUT4 (+45 over 16d), 6,702 DFF.

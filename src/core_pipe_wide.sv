@@ -80,6 +80,8 @@ module core_pipe_wide #(
     parameter RF_BRAM_RT = 0,      // rt read port in BSRAM for warps 0 .. RF_BRAM_RT-1
     parameter FP16 = 1,            // 0: no FP16 format: every FP instruction is FP32-18 (.32 or not)
     parameter IPF = 1,             // ICACHE, SB: fetch pc + 1 into a second buffer while ibuf waits to issue
+    parameter ISSP = 1,            // issue in kernels: 1 the same warp while it can, then the next (the warps drift apart:
+                                   // one loads while another computes); 0, and fragment warps: round robin
     parameter MPW = 1,             // SHLSU, SB = 2: a warp's memory ops overlap too (sbann waits for its loads)
     parameter MEMQ = 1,            // SHLSU: 1: EXEC asks the data memory directly (a cycle before the LSU)
     parameter WRD = 0,             // 1 (FPRF, SHLSU): the data memory also answers the odd word of an even
@@ -95,6 +97,7 @@ module core_pipe_wide #(
 ) (
     input wire clk,
     input wire reset,
+    input wire r_mode,                                     // fragment warps run (ISSP)
     input wire [WARPS-1:0] warp_reset,
     input wire [9:0] reset_pc [WARPS-1:0],                 // PC a warp starts at after reset
 
@@ -335,7 +338,7 @@ module core_pipe_wide #(
         issue_fire = 1'b0;
         issue_w = last_issue;
         for (int k = 1; k <= WARPS; k = k + 1) begin
-            automatic int w = (last_issue + k) % WARPS;
+            automatic int w = (last_issue + k - ((ISSP && !r_mode) ? 1 : 0)) % WARPS;
             if (can_issue[w] && !issue_fire && !(is_fp(ibuf[w]) && fp_recent) && !(is_fp(ibuf[w]) && !is_fmul(ibuf[w]) && mul_recent) &&
                 !(is_tex(ibuf[w]) && (tex_pending || (TEXC && tex_credit == 2'd0))) && !(is_emit(ibuf[w]) && !emit_ok) &&
                 !(SHLSU && is_mem(ibuf[w]) && mem_claim)) begin

@@ -458,6 +458,7 @@ module gpu #(
                 ) core_instance (
                     .clk(clk),
                     .reset(reset),
+                    .r_mode(r_mode),
                     .warp_reset(warp_reset),
                     .reset_pc(warp_reset_pc),
                     .start(warp_start),

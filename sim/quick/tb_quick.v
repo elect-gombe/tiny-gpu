@@ -42,7 +42,7 @@ module tb;
     wire emit_valid; wire [1:0] emit_w; wire [63:0] emit_color, emit_z;
     wire [6:0] c_raddr; reg [31:0] c_q = 0;
 
-    quick_top dut (.clk(clk), .reset(reset), .warp_reset(warp_reset), .start(start), .done(done), .block_id(block_id),
+    quick_top dut (.r_mode(MODE == 2), .clk(clk), .reset(reset), .warp_reset(warp_reset), .start(start), .done(done), .block_id(block_id),
         .p_valid(p_valid), .p_addr(p_addr), .p_ready(p_ready), .p_data(p_data),
         .d_rv(d_rv), .d_ra(d_ra), .d_rr(d_rr), .d_rd(d_rd), .d_wv(d_wv), .d_wa(d_wa), .d_wd(d_wd), .d_wr(d_wr),
         .pl_we(pl_we), .pl_ra(pl_ra), .pl_d(pl_d),
