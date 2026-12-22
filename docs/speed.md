@@ -1,7 +1,7 @@
 # Speeding up the PR #9 host build (branch `speed`, on top of `lut-reduce`)
 
 > **All clock frequencies (Fmax) in this file up to §22 are too high and must not be used** (found 2026-12-23, §23): nextpnr 0.11.1 has no
-> timing for LUT1, LUT2 and LUT3, so it left out every path through them. The build of §22 (+ §23) reaches 47.95 MHz, not 126. Cycle
+> timing for LUT1, LUT2 and LUT3, so it left out every path through them. The build of §22 (+ §23) reaches 47.95 MHz, not 126; §24 brings it to 65.12 MHz with a corrected tool. Cycle
 > counts, LUT / BSRAM counts and the pixel checks are not affected; times in ms hold only if the clock is reached.
 
 Starting point: PR #9 (lut-reduce, 89a2a49): WARPS=3, T=4, FP_LANES=2, regfile rs ports
@@ -1137,4 +1137,25 @@ it is far away for now.
 - sdram_ctrl takes a request for another bank while the last row still closes (also with HALF = 0: 1,078,752 -> 1,073,568).
 - The launch descriptor tells the DMA how many entries the list has (word 1 bits 28:16): it no longer reads up to 128 past the end.
 - HALF = 1: band_ctl asks for the next record earlier.
+
+## 24. 63 MHz with a timing analysis that sees all LUTs (2026-12-23)
+
+OSS CAD Suite 2026-12-22 (nextpnr 0.11.1-224-ga3fdf752): 25 LUT2, LUT3 or LUT4 in a row are all 54 to 56 MHz now. syn/exp_pnr.sh uses it if it is
+in ../oss-cad-suite-dl/oss-cad-suite (or `OSS=`), else the old one with lut4ize.py; it writes report.json with every endpoint's arrival.
+
+| build | change | LUT4 | clk_gpu |
+|---|---|---|---|
+| k63 | §23 as it was, area mapping | 10,798 | 45.74 MHz |
+| m5 | synth_gowin's own delay-driven mapping, wide LUTs (synth.sh's default again) | 12,050 | 51.71 |
+| n1 | the warp choice was `(last + k) % 3` on 32 bits: small constant tables; dispatch gives out one block a cycle | 12,477 | 59.89 |
+| n2 | dmem picks the next request without the tag result; edge start values, FRCP rounding, shift decode a step earlier | 12,158 | 63.75 |
+| n3 | edge start values through a register, FP / memory / TEX class of the issued instruction from a one-hot | 12,288 (59%) | **65.12** |
+
+n3: DFF 5,794, BSRAM 42, MULT18X18 20, clk_pix 68.93 MHz (25.2 needed). Cycles: MMD vertices + setup 405,456, render 670,704, sum 1,076,160
+(17.1 ms at 63 MHz); 90 degrees 961,392, 180 1,085,520; all checks 0 mismatches. The area mapping (`LUTOPT=1 SYNOPT=-nowidelut`) is about 1,300 LUT4
+smaller and too slow.
+
+**Not covered:** nextpnr has no timing for the multipliers. A rough estimate on the netlist (scratch script, 4.5 ns assumed for a MULT18X18, the
+real figure is not in the data sheet) has its worst such path a little longer than the worst path without a multiplier, so it may
+or may not fit 15.9 ns. The SDRAM and SPI pins are not constrained. Not run on the board.
 

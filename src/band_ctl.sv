@@ -595,8 +595,9 @@ module band_ctl #(
                     end else begin
                         case (ph)
                             2'd0: begin hw_addr <= 5'd6 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; eacc <= e_prod[31:0] - {31'd0, !e_tl}; end
-                            2'd1: begin hw_addr <= 5'd3 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], e_val[EW+3:4]}; end
-                            default: begin hw_addr <= 5'd9 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; end
+                            // (B in ph 1, the start value in ph 2 from the register: timing)
+                            2'd1: begin hw_addr <= 5'd9 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; eacc <= e_val; end
+                            default: begin hw_addr <= 5'd3 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], eacc[EW+3:4]}; end
                         endcase
                         ph <= (ph == 2'd2) ? 2'd0 : ph + 2'd1;
                         if (ph == 2'd2) ek <= ek + 2'd1;

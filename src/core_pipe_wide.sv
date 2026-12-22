@@ -345,7 +345,13 @@ module core_pipe_wide #(
 
     reg [WB-1:0] last_issue;
     reg issue_fire;
-    reg [WARPS-1:0] iss_rdy;
+    reg [WARPS-1:0] iss_rdy, iss_oh;   // iss_oh: the warp that issues, one bit a warp
+    wire [WARPS-1:0] ib_mem, ib_fp, ib_fmul, ib_tex;
+    generate for (gw = 0; gw < WARPS; gw = gw + 1) begin : ibcls
+        assign ib_mem[gw] = is_mem(ibuf[gw]); assign ib_fp[gw] = is_fp(ibuf[gw]); assign ib_fmul[gw] = is_fmul(ibuf[gw]);
+        assign ib_tex[gw] = is_tex(ibuf[gw]);
+    end endgenerate
+    wire iss_mem = |(iss_oh & ib_mem), iss_fp = |(iss_oh & ib_fp), iss_fmul = |(iss_oh & ib_fmul), iss_tex = |(iss_oh & ib_tex);
     function automatic [WB-1:0] winc(input [WB-1:0] w);        // the next warp
         winc = (w == WB'(WARPS - 1)) ? '0 : w + 1'b1;
     endfunction
@@ -353,7 +359,7 @@ module core_pipe_wide #(
     wire [WB-1:0] iss_first = (ISSP && !r_mode) ? last_issue : winc(last_issue);
     reg [WB-1:0] issue_w;
     always @(*) begin
-        issue_fire = 1'b0;
+        issue_fire = 1'b0; iss_oh = '0;
         issue_w = last_issue;
         // (s, k are constants of the loops: a small table, no modulo of a signal)
         for (int w = 0; w < WARPS; w = w + 1)
@@ -366,6 +372,7 @@ module core_pipe_wide #(
                     if (iss_rdy[(s + k) % WARPS] && !issue_fire) begin
                         issue_fire = 1'b1;
                         issue_w = WB'((s + k) % WARPS);
+                        iss_oh[(s + k) % WARPS] = 1'b1;
                     end
     end
 
@@ -517,7 +524,7 @@ module core_pipe_wide #(
             if (reset) begin
                 p_v <= 1'b0; q_v <= 1'b0; r_v <= 1'b0; mu_cnt <= '0; q_en <= '0; q_again <= '0;
             end else begin
-                mu_cnt <= mu_cnt + 2'(issue_fire && is_mem(ibuf[issue_w])) - 2'(q_end);
+                mu_cnt <= mu_cnt + 2'(iss_mem) - 2'(q_end);
                 // R
                 if (q_end) begin r_v <= 1'b1; mu_w <= q_w; r_rd <= q_rd; r_two <= q_two; r_ld <= q_ld; end
                 else if (mem_take[mu_w]) r_v <= 1'b0;
@@ -735,8 +742,8 @@ module core_pipe_wide #(
                                       | ((issue_fire && w_fp(ibuf[issue_w]) && !fp_i(ibuf[issue_w])) ?
                                          RSVN'(1) << ((is_fmul(ibuf[issue_w]) ? L_FPM : L_FP) - 1) : '0);   // FMA: 2 late
             end
-            fp_hist <= {fp_hist[FPP-1:0], issue_fire && is_fp(ibuf[issue_w])};
-            mul_hist <= {mul_hist[1:0], issue_fire && is_fmul(ibuf[issue_w])};
+            fp_hist <= {fp_hist[FPP-1:0], iss_fp};
+            mul_hist <= {mul_hist[1:0], iss_fmul};
             if (issue_fire) begin
                 last_issue <= issue_w;
                 s1_w <= issue_w;
@@ -873,7 +880,7 @@ module core_pipe_wide #(
             tex_credit <= 2'd3;
         end else begin
             t2_valid <= tex_now && !TEXC;
-            tex_credit <= tex_credit - ((TEXC && issue_fire && is_tex(ibuf[issue_w])) ? 2'd1 : 2'd0)
+            tex_credit <= tex_credit - ((TEXC && iss_tex) ? 2'd1 : 2'd0)
                                      + ((TEXC && tq_pop) ? 2'd1 : 2'd0);
             t2_w <= s2_w;
             t2_rd <= s2_ins[27:23];
@@ -883,7 +890,7 @@ module core_pipe_wide #(
             tex_done_b <= t2_valid; tex_w_b <= t2_w; tex_rd_b <= t2_rd;
 
             // a TEX does not issue in the cycle after another one
-            tex_pending <= issue_fire && is_tex(ibuf[issue_w]);
+            tex_pending <= iss_tex;
 
             // EMIT: one quad to the ROP, the cycle after EXEC
             emit_valid <= s2_valid && s2_is_emit;
