@@ -957,6 +957,9 @@ module core_pipe_wide #(
     reg [PB-1:0] miss_pc;
     reg miss_valid;
     reg [2:0] fill_k;                  // ICFILL: the word of the 8-word refill now arriving
+    // (a line written while it was looked up is looked up again, not fetched again: with a fast program
+    // memory the warps could go on fetching one word for ever while others waited for theirs)
+    wire miss_go = lk_valid && !lk_hit && !lk_bad && !miss_busy && !program_mem_read_ready[0];
     wire fill_wr = miss_busy && program_mem_read_ready[0];
     wire fill_done = fill_wr && (!ICFILL || fill_k == miss_pc[2:0]);   // the missed word
     wire fill_end = fill_wr && (!ICFILL || fill_k == 3'd7);
@@ -993,7 +996,7 @@ module core_pipe_wide #(
                 ic_release[lk_w] = 1'b1;
                 ic_deliver[lk_w] = tgt_eq(lk_w, lk_pc);
                 ic_pfd[lk_w] = pf_eq(lk_w, lk_pc);
-            end else if (miss_busy || program_mem_read_ready[0]) begin
+            end else if (lk_bad || miss_busy || program_mem_read_ready[0]) begin
                 ic_release[lk_w] = 1'b1;
             end
         end
@@ -1017,13 +1020,13 @@ module core_pipe_wide #(
                 lk_w <= ic_w;
                 lk_pc <= ic_pc;
             end
-            if (lk_valid && !lk_hit && !miss_busy && !program_mem_read_ready[0]) begin
+            if (miss_go) begin
                 miss_busy <= 1'b1;
                 miss_valid <= 1'b1;
                 miss_w <= lk_w;
                 miss_pc <= lk_pc;
             end
-            if (lk_valid && !lk_hit && !miss_busy && !program_mem_read_ready[0]) fill_k <= 3'd0;
+            if (miss_go) fill_k <= 3'd0;
             else if (fill_wr) fill_k <= fill_k + 3'd1;
             if (fill_end) begin
                 miss_busy <= 1'b0;

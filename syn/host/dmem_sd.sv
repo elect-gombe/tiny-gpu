@@ -267,6 +267,17 @@ module dmem_sd #(
         tr_ds <= ds; tr_st <= st; tr_in <= in_p; tr_out <= out_p;
     end
     (* keep *) reg [31:0] n_acc, n_miss, n_wb, n_busy;
+    // how far ahead of the oldest record not written out a load of region 2 was (128 or more waits, and
+    // while it waits no other access gets through: if the oldest record needs one, this never ends)
+    (* keep *) reg [7:0] n_ahead; reg [14:0] n_stuck;
+    always @(posedge clk)
+        if (reset) begin n_ahead <= 8'd0; n_stuck <= 15'd0; end
+        else if (st == S_LOOK && sm_sel && !op_w) begin
+            if (a_rel > n_ahead) n_ahead <= a_rel;
+            n_stuck <= &n_stuck ? n_stuck : n_stuck + 15'd1;
+            if (n_stuck == 15'd20000)
+                $display("ERROR dmem_sd: deadlock, a load of slot %0d waits, the oldest record not written out is %0d", A[12:5], out_p);
+        end else n_stuck <= 15'd0;
     // misses by region (A[17:16]) and kind, cycles waiting on SDRAM (fill / write-back)
     (* keep *) reg [31:0] n_ml0, n_ml1, n_ml2, n_ml3, n_ms0, n_ms1, n_ms2, n_ms3, n_cfill, n_cwb;
     always @(posedge clk) begin

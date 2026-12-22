@@ -200,6 +200,7 @@ module tb;
             $display("KERNEL done cycles=%0d (incl. SPI polls) prog=%0d", cycles - t0, np);
             $display("KERNEL dmem accesses=%0d misses=%0d writebacks=%0d busy=%0d", sys.\dmem.n_acc , sys.\dmem.n_miss ,
                 sys.\dmem.n_wb , sys.\dmem.n_busy );
+            $display("KERNEL dmem farthest slot read ahead of the oldest record=%0d (128: waits)", sys.\dmem.n_ahead );
             $display("KERNEL dmem load misses r0..3=%0d %0d %0d %0d store misses=%0d %0d %0d %0d fill_cycles=%0d wb_cycles=%0d",
                 sys.\dmem.n_ml0 , sys.\dmem.n_ml1 , sys.\dmem.n_ml2 , sys.\dmem.n_ml3 , sys.\dmem.n_ms0 , sys.\dmem.n_ms1 ,
                 sys.\dmem.n_ms2 , sys.\dmem.n_ms3 , sys.\dmem.n_cfill , sys.\dmem.n_cwb );
@@ -248,6 +249,7 @@ module tb;
             $display("KERNEL done cycles=%0d (incl. SPI polls) prog=%0d launches=%0d", cycles - t0, np, KL);
             $display("KERNEL dmem accesses=%0d misses=%0d writebacks=%0d busy=%0d", sys.\dmem.n_acc , sys.\dmem.n_miss ,
                 sys.\dmem.n_wb , sys.\dmem.n_busy );
+            $display("KERNEL dmem farthest slot read ahead of the oldest record=%0d (128: waits)", sys.\dmem.n_ahead );
             $display("KERNEL dmem load misses r0..3=%0d %0d %0d %0d store misses=%0d %0d %0d %0d fill_cycles=%0d wb_cycles=%0d",
                 sys.\dmem.n_ml0 , sys.\dmem.n_ml1 , sys.\dmem.n_ml2 , sys.\dmem.n_ml3 , sys.\dmem.n_ms0 , sys.\dmem.n_ms1 ,
                 sys.\dmem.n_ms2 , sys.\dmem.n_ms3 , sys.\dmem.n_cfill , sys.\dmem.n_cwb );
@@ -367,4 +369,6 @@ module tb;
         if (sys.g_done && !kg_d) $display("KERNEL gpu done t=%0d cyc=%0d iss=%0d fetch=%0d op=%0d fpw=%0d memw=%0d oth=%0d lost=%0d lw=%0d lmem=%0d", cycles, sys.\gpu_instance.cores[0].wide.core_instance.n_cyc , sys.\gpu_instance.cores[0].wide.core_instance.n_iss , sys.\gpu_instance.cores[0].wide.core_instance.n_fetch , sys.\gpu_instance.cores[0].wide.core_instance.n_op , sys.\gpu_instance.cores[0].wide.core_instance.n_fpw , sys.\gpu_instance.cores[0].wide.core_instance.n_memw , sys.\gpu_instance.cores[0].wide.core_instance.n_oth , sys.\gpu_instance.cores[0].wide.core_instance.n_lost , sys.\gpu_instance.cores[0].wide.core_instance.n_lw , sys.\gpu_instance.cores[0].wide.core_instance.n_lmem );
         if (sys.h_done && !kh_d) $display("KERNEL host done t=%0d", cycles);
     end
+    // dmem_sd printed its deadlock error: stop (a run killed from outside loses its output)
+    always @(posedge clk) if (sys.\dmem.n_stuck == 15'd20005) $finish;
 endmodule

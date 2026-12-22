@@ -19,7 +19,7 @@ Data (16-bit words; LDR / STR rs, #k, @r: region r, offset k):
   region 0 (base):  3 v: x, y, depth of vertex v (the vertex kernel's output layout)
   region 1 (base1): 0 iters, 1 thread count; 16 + 9 j: word addresses of the 3 vertices (3 v),
                     u0 v0 u1 v1 u2 v2
-  Up to 1024 triangles a launch (the triangle list's window); the host moves base1 / base2 / base3 per launch.
+  512 triangles a launch (CHUNK); the host moves base1 / base2 / base3 per launch.
   region 2 (base2 = RBASE): records, 32 data words each
   region 3 (base3 = ABASE): the y table, 2 data words each
 The planes use the triangle's own vertex order and signed area (they do not depend on the
@@ -45,7 +45,9 @@ RBASE, ABASE = 0x40000, 0xE0000
 DBASE, DBASE1 = 0x0A0008, 0x0B0000
 VBASE = 0
 TL0 = 16
-CHUNK = 1024
+# triangles a launch. A block does CHUNK / 128 iterations of 4 triangles, and the warps' blocks must stay
+# within dmem_sd's 128 slots, or a load waits for a slot that only a blocked warp can free (docs/speed.md 21)
+CHUNK = int(os.environ.get("CHUNK", "512"))
 LBLK = 1 << 14        # SDRAM words between launches' triangle-list blocks (dmem_sd's DMA needs base1, base2 on 2^14)
 
 
@@ -572,6 +574,7 @@ def main():
     verts, tl, tex, tlog = build_scene(env)
     n = len(tl)
     nl = -(-n // CHUNK)
+    assert VBASE + 3 * len(verts) <= 32768, "too many vertices for region 0 (32K words; NTRI <= 3640)"
     mem = [0] * (VBASE + 3 * len(verts) + 8)
     for v, (x, y, d) in enumerate(verts):
         mem[VBASE + 3 * v: VBASE + 3 * v + 3] = [u16(x), u16(y), d & 0xFFFF]

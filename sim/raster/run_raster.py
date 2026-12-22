@@ -625,6 +625,8 @@ def main():
     TEXLW = TEXLH = int(env.get("TEXLOG", "6"))
     scene = env.get("SCENE", "scene")
     shader = env.get("SHADER", "tex")
+    assert bool(GEN) == shader.startswith("g"), "shaders g* read a constant block: they need GEN=1, the others GEN=0"
+    assert BAND or not GEN, "GEN=1 needs BAND=1: only band_ctl turns the vertex-form edges into the scanner's"
     warps = int(env.get("WARPS", "4"))
     fpl = int(env.get("FP_LANES", "2"))
     logic = int(env.get("LOGIC", "1"))
@@ -752,8 +754,11 @@ def main():
                     f"read_slang -j 1 {'-D TINYGPU_STATS ' if env.get('STATS') else ''}--top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")
+    if os.path.exists(os.path.join(out, "fb.hex")):      # no stale result after a hang
+        os.remove(os.path.join(out, "fb.hex"))
     extra = [os.path.join(srcdir, "sdram_ctrl.sv"),os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if (texc or BAND) else []
-    subprocess.run([os.path.join(ROOT, "sim", "vcc"), "-g2012"] + (["-DRFSTATS"] if env.get("STATS") else []) + ["-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
+    subprocess.run([os.path.join(ROOT, "sim", "vcc"), "-g2012"] + (["-DRFSTATS"] if env.get("STATS") else []) +
+                   (["-DTB_SD"] if texc or BAND else []) + (["-DTB_TEXC"] if texc else []) + (["-DTB_BAND"] if BAND else []) + ["-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
                     "-P", f"tb.BAND={BAND}", "-P", f"tb.FBW={W}", "-P", f"tb.NPIX={W * H}", "-o", simbin,
                     os.path.join(HERE, "tb_raster.v"), net] + extra, check=True)
     r = subprocess.run([os.path.join(ROOT, "sim", "vrun"), simbin], cwd=out, capture_output=True, text=True)

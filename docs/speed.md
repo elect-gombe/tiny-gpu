@@ -1011,7 +1011,7 @@ run_raster (5 and 400 triangles) 0 mismatches. Not run on the board.
 Not taken:
 - x, y as FP numbers from the launcher (saves the shader's two FCVT): +158 LUT, render -1.1% alone and +0.9% with early Z.
 - A Z test inside the shader: the Z chain is as long as u's and v's, a kill saves only a few cycles.
-- 4 warps: 400 tris render -1% (-6% with the FP preload), but the MMD setup kernel hangs with 4 warps (not looked into).
+- 4 warps: 400 tris render -1% (-6% with the FP preload), but the MMD setup kernel hangs with 4 warps (fixed, §21).
 
 ## 20. Constant slots, gtexcf's wrong pixels, early Z on slivers (2026-12-22)
 
@@ -1032,3 +1032,36 @@ Not taken:
   (0.1 to 1.5 px wide, 20 to 300 px long) ones, about 4,500 with 447,000 pixels: never below. Large ones reaching far off the
   screen (1,972): never. Needles 300 to 1,800 px long with almost no area: 14 of 66,918 pixels, by up to 992 of 65,536.
 - syn/host/sim.sh dropped the lines with ERROR from the simulator's output (it kept only "rror"); fixed.
+
+## 21. Two hangs: the setup kernel's slots, the instruction cache (2026-12-22)
+
+**Setup kernel, dmem_sd's 128 slots.** A load of a slot 128 or more ahead of the oldest record not written out waits in
+dmem_sd's lookup, and with it every later access of the one shared LSU. If the oldest record still needs an access, that is a
+deadlock. A block does CHUNK / 128 iterations of 4 triangles; with CHUNK = 1024 (8 iterations) two blocks taken while a third
+was in its last iteration were enough: MMD with 4 warps stopped with triangle 28 open and a load of 162. CHUNK is 512 now:
+
+| MMD setup | farthest slot read ahead of the oldest record | cycles |
+|---|---|---|
+| 3 warps, CHUNK 1024 (before) | **130: it waited, and got out by luck** | 417,552 |
+| 3 warps, CHUNK 512 | 69 | 419,232 (+0.4%) |
+| 4 warps, CHUNK 1024 | deadlock | - |
+| 4 warps, CHUNK 512 | 101 | 420,672 |
+| 5 warps, CHUNK 512 | 131 (waits) | 449,040 |
+
+It is a margin, not a guarantee: a host must use 512 triangles a launch (or fewer) with this kernel, and more than 4 warps need
+a smaller CHUNK. The vertex kernel stays at 19 (N=500) and 35 (N=1000). tb_host prints the distance after every run, and a
+load that waits 20,000 cycles ends the run with an ERROR line. 4 warps, MMD render: 858,192 (-1.0%).
+
+**Instruction cache (core_pipe_wide.sv).** A lookup in the cycle its line is written cannot use what it read (`lk_bad`). It
+counted as a miss and fetched the same word again; with a fast program memory and 4 warps in step this went on for ever (all
+warps at pc 2 and 3 of the fog shader), while the other warps' misses found the refill unit busy. Such a lookup is now only
+repeated. run_raster's fog, fog_ops and persp hung and pass now (SB = 0 and 2; persp also with BAND). The board's setup never
+showed it; its cycles are the same (MMD render 866,976, 400 tris 46,272 + 175,488, vertex 19,536).
+
+**run_raster.py.** Builds again without BAND / TEXC (Verilator rejects names of parts that are not built: `ifdefs in
+tb_raster.v); refuses GEN=1 without BAND=1 (only band_ctl has the vertex-form edges) and g* shaders without GEN=1, which
+hung; deletes the last run's fb.hex first. run_setup.py refuses scenes with more vertices than region 0 holds (NTRI > 3640
+gave wrong records).
+
+All pixels, records and vertices match, quick 4/4 PASS. LUT4 10,151, DFF 5,690, BSRAM 43; after routing clk_gpu 146.41 MHz,
+clk_pix 191.35 MHz (63 and 25.2 needed), with §20's change in it. Not run on the board.
