@@ -6,9 +6,9 @@
 //   reads and writes it with MEMRD / MEMWR (8 SDRAM words = 16 data words per burst).
 // > A line is one 8-word SDRAM burst (data words A[15:4]); index A[9:4], tag A[15:10].
 // > Stores only write the cache (dirty line); a dirty line goes back to SDRAM when it is
-//   replaced, and flush (pulse it when the gpu is done) writes back every dirty line, busy
-//   until then: report done to the host only when busy is low. inv drops every line (the
-//   host may have changed the data): pulse it when a kernel starts.
+//   replaced, and flush (pulse it when the gpu is done) writes back every dirty line and clears
+//   the cache, busy until then: report done to the host only when busy is low. inv drops what an
+//   aborted kernel left (the host may have changed the data): pulse it when a kernel starts.
 // > Latency: read / store hit 4 cycles from valid to ready, miss + one SDRAM burst (+ one more
 //   if the old line is dirty). Ready goes straight back to idle (the next pick skips the
 //   channel being answered, whose valid drops a cycle later): 3 cycles a store hit, 4 a load hit.
@@ -80,21 +80,22 @@ module dmem_sd #(
     input wire n_done
 );
     localparam CB = (CH > 1) ? $clog2(CH) : 1;
-    localparam S_IDLE = 3'd0, S_LOOK = 3'd1, S_RD = 3'd2, S_FILL = 3'd3, S_WB = 3'd4, S_ACK = 3'd5, S_FL = 3'd6, S_FL2 = 3'd7;
+    localparam S_IDLE = 3'd0, S_LOOK = 3'd1, S_RD = 3'd2, S_FILL = 3'd3, S_WB = 3'd4, S_ACK = 3'd5, S_FL = 3'd6;
     reg [2:0] st;
     reg [CB-1:0] cur, last;
     reg op_w;
     reg [17:0] A, A_save;
     reg [15:0] D, Dh; reg op_ww;
     reg evict;                         // S_WB writes back the old line of a miss (then fill A_save)
-    reg [6:0] fi;                      // flush scan
+    reg drop1;                         // the line was just written back: clear it
+    reg drop, used;                    // the sweep only clears (no write-back); a line was filled since the last sweep
     reg [2:0] k;
     wire [15:0] rdat, rdat_hi;
 
     wire [5:0] idx = A[9:4];
-    reg [63:0] valid, dirty;
-    (* ram_style = "distributed" *) reg [7:0] tag [0:63];
-    wire hit = valid[idx] && (tag[idx] == A[17:10]);
+    (* ram_style = "distributed" *) reg [9:0] tag [0:63];      // {dirty, valid, A[17:10]}
+    wire [9:0] te = tag[idx];
+    wire hit = te[8] && (te[7:0] == A[17:10]);
     wire sm_sel = SM && A[17:16] == 2'd2;      // region 2: the shared memory (below)
     wire go_new, early, fast_go, pick_w;        // ERD (below)
     wire [17:0] nA;
@@ -110,6 +111,10 @@ module dmem_sd #(
     wire [8:0] raddr = (st == S_WB) ? {idx, k} : {nA[9:4], nA[3:1]};
     wire fill_we = (st == S_FILL) && m_rd_valid;
     wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel;
+    // one tag write port, always line idx: a fill, a store hit, the sweep (S_FL, after its write-back too)
+    wire t_fill = (st == S_FILL) && m_done;
+    wire t_clr = (st == S_FL) && !(te[9] && te[8] && !drop && !drop1);
+    always @(posedge clk) if (t_fill || hw_we || t_clr) tag[idx] <= {hw_we, !t_clr, A[17:10]};
     always @(posedge clk) begin
         if (fill_we) m[{idx, k}] <= m_rdata;
         if (hw_we && !A[0]) m[{idx, A[3:1]}][15:0] <= D;
@@ -283,14 +288,15 @@ module dmem_sd #(
 `endif
     always @(posedge clk) begin
         if (reset) begin
-            st <= S_IDLE; last <= '0; m_req <= 1'b0; m_we <= 1'b0; valid <= '0;
-            dirty <= '0; fbusy <= 1'b0; evict <= 1'b0;
+            st <= S_IDLE; last <= '0; m_req <= 1'b0; m_we <= 1'b0;
+            fbusy <= 1'b1; drop <= 1'b1; used <= 1'b0; evict <= 1'b0; drop1 <= 1'b0;     // the tags are cleared first (64 cycles)
         end else begin
-            if (inv) begin valid <= '0; dirty <= '0; end
+            // (nothing to drop at inv if the last kernel's flush ran: it leaves no valid line)
+            if (inv && used) begin fbusy <= 1'b1; drop <= 1'b1; end
             if (flush) fbusy <= 1'b1;
             case (st)
                 S_IDLE: if (fbusy) begin
-                    fi <= 7'd0; st <= S_FL;
+                    A[9:4] <= 6'd0; st <= S_FL;
                 end else if (pick) begin
                     cur <= pc; last <= pc;
                     op_w <= !rv[pc];
@@ -305,12 +311,12 @@ module dmem_sd #(
                         // shared memory: a store is done now, a load once its slot is filled
                         if (op_w) st <= S_IDLE;
                         else if (sm_ready) st <= S_RD;
-                    end else if (!hit && valid[idx] && dirty[idx]) begin
+                    end else if (!hit && te[8] && te[9]) begin
                         // write the old line back first
-                        A_save <= A; A <= {tag[idx], idx, 4'd0}; evict <= 1'b1;
+                        A_save <= A; A[17:10] <= te[7:0]; evict <= 1'b1;
                         m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
                     end else if (!hit) begin m_req <= 1'b1; m_we <= 1'b0; st <= S_FILL; end
-                    else if (op_w) begin dirty[idx] <= 1'b1; st <= S_IDLE; end
+                    else if (op_w) st <= S_IDLE;
                     else st <= S_RD;
                     if (fast_go) begin          // next request now (after the store hit above)
                         cur <= pc; last <= pc; op_w <= !rv[pc]; A <= rv[pc] ? ra[pc] : wa[pc]; D <= wd[pc]; Dh <= wd_hi[pc]; op_ww <= !rv[pc] && ww[pc]; st <= S_LOOK;
@@ -326,8 +332,7 @@ module dmem_sd #(
                     if (m_ack) m_req <= 1'b0;
                     if (m_rd_valid) k <= k + 3'd1;
                     if (m_done) begin
-                        valid[idx] <= 1'b1;
-                        tag[idx] <= A[17:10];
+                        used <= 1'b1;
                         st <= S_LOOK;
                     end
                 end
@@ -335,26 +340,21 @@ module dmem_sd #(
                     if (m_ack) m_req <= 1'b0;
                     if (m_wr_next) k <= k + 3'd1;
                     if (m_done) begin
-                        dirty[idx] <= 1'b0;
                         if (evict) begin
                             evict <= 1'b0; A <= A_save; k <= 3'd0;
                             m_req <= 1'b1; m_we <= 1'b0; st <= S_FILL;
-                        end else st <= S_FL;
+                        end else begin drop1 <= 1'b1; st <= S_FL; end
                     end
                 end
-                S_FL: begin                // flush: write back every dirty line, then idle
-                    k <= 3'd0;
-                    if (fi[6]) begin fbusy <= 1'b0; st <= S_IDLE; end
-                    else begin
-                        fi <= fi + 7'd1;
-                        if (valid[fi[5:0]] && dirty[fi[5:0]]) begin
-                            A <= {8'd0, fi[5:0], 4'd0}; st <= S_FL2;     // idx = fi, then its tag
-                        end
+                S_FL: begin                // sweep: write back each dirty line (unless drop), clear its tag
+                    k <= 3'd0; drop1 <= 1'b0;
+                    if (!t_clr) begin
+                        A[17:10] <= te[7:0];
+                        m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
+                    end else begin
+                        A[9:4] <= A[9:4] + 6'd1;
+                        if (idx == 6'd63) begin fbusy <= 1'b0; drop <= 1'b0; used <= 1'b0; st <= S_IDLE; end
                     end
-                end
-                S_FL2: begin
-                    A[17:10] <= tag[idx];
-                    m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
                 end
                 default: st <= S_IDLE;
             endcase

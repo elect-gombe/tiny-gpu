@@ -58,8 +58,9 @@ module band_ctl #(
     output wire render_busy,
 
     // the raster unit's record copy (word 0 is supplied here, padded words are 0)
-    input wire [31:0] rec_word,
+    input wire [31:0] rec_word,                  // the word at rec_addr of the last rec_re cycle
     output wire [4:0] rec_addr,                  // record word being serialised (rk)
+    output wire rec_re,
     input wire [CB-1:0] h_by0,                   // unused (kept for the old interface)
     output reg hw_we,                            // write h register hw_addr (render phase)
     output reg [4:0] hw_addr,
@@ -141,7 +142,10 @@ module band_ctl #(
     reg [4:0] rk;
     assign rec_addr = rk;
     reg c3_req;
-    reg [31:0] c3_wd;
+    reg [31:0] c3_yw;                            // the y table word to send
+    reg c3_y, c3_id, c3_0;                       // send that, the id, zeros (else rec_word)
+    wire [31:0] c3_wd = c3_y ? c3_yw : (ATTR && c3_id) ? {16'd0, next_id} : (ATTR && c3_0) ? 32'd0 : rec_word;
+    assign rec_re = c_wr_next[3];
     reg ywr;                                     // client 3 is writing the y table burst
     reg [2:0] yk;
     reg y_flush;                                 // render waits for the last (partial) y burst
@@ -285,12 +289,16 @@ module band_ctl #(
         end
     end
 
+    reg yb_rec;
     always @(posedge clk) begin
-        if (c_wr_next[3]) c3_wd <= ywr ? {{(16-CB){1'b0}}, ye[2*CB-1:CB], {(16-CB){1'b0}}, ye[CB-1:0]} :
-                                  !ATTR ? rec_word : (rk == 5'd0) ? {16'd0, next_id} :
-                                  ((rk == 5'd15 || rk == 5'd22 || rk == 5'd23) ? 32'd0 : rec_word);
+        if (c_wr_next[3]) begin
+            c3_y <= ywr; c3_id <= (rk == 5'd0); c3_0 <= (rk == 5'd15 || rk == 5'd22 || rk == 5'd23);
+            c3_yw <= {{(16-CB){1'b0}}, ye[2*CB-1:CB], {(16-CB){1'b0}}, ye[CB-1:0]};
+        end
+        // the record's y word goes to the y table buffer a cycle after it was read
+        yb_rec <= SUBMIT && !reset && !ywr && bs == B_REC && c_wr_next[3] && rk == (ATTR ? 5'd1 : 5'd15);
     end
-    wire yb_we = (rs == R_YF && c_rd_valid[1]) || (SUBMIT && !ywr && bs == B_REC && c_wr_next[3] && rk == (ATTR ? 5'd1 : 5'd15));
+    wire yb_we = (rs == R_YF && c_rd_valid[1]) || yb_rec;
     wire [2:0] yb_wa = (rs == R_YF) ? fk[2:0] : next_id[2:0];
     wire [31:0] yb_wd = (rs == R_YF) ? m_rdata : rec_word;
     always @(posedge clk) if (yb_we) ybr[yb_wa] <= {yb_wd[16+CB-1:16], yb_wd[CB-1:0]};

@@ -234,7 +234,7 @@ def main():
     with open(os.path.join(work, 'vec.hex'), 'w') as fh:
         for op, f, sub, a, b in vecs:
             fh.write('%01x%01x%01x%08x%08x\n' % (op, f, sub, a, b))
-    src = os.path.join(ROOT, 'src', 'fpu32r.sv' if cfg['top'] == 'alu32f' else 'fpu16.sv')
+    src = os.path.join(ROOT, 'src', 'addsub.sv') + ' ' + os.path.join(ROOT, 'src', 'fpu32r.sv' if cfg['top'] == 'alu32f' else 'fpu16.sv')
     net = os.path.join(work, 'dut.v')
     g = ' '.join('-G %s=%d' % kv for kv in cfg['P'].items())
     subprocess.run(['yowasp-yosys', '-q', '-p', 'read_slang -j 1 --top %s %s %s; hierarchy -top %s; proc; flatten; '

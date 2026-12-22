@@ -116,14 +116,16 @@ module tex_cache #(
     // memories
     // ------------------------------------------------------------------
     (* no_rw_check *) reg [D-1:0] dmem [0:4095];
-    (* no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
-    (* no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
+    (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
+    (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
     reg [11:0] da_a, da_b;
     reg [D-1:0] dq_a, dq_b;
     reg [D-1:0] dw_a, dw_b;
     reg dwe;
     reg [SB-1:0] ta [0:3];
-    reg [TWB-1:0] tq [0:3];
+    reg [TWB-1:0] tq0, tq1, tq2, tq3;      // the block RAMs' output registers
+    wire [TWB-1:0] tq [0:3];
+    assign tq[0] = tq0; assign tq[1] = tq1; assign tq[2] = tq2; assign tq[3] = tq3;
     reg [TWB-1:0] tw_d;
     reg [SB-1:0] tw_a;
     reg twe;
@@ -139,14 +141,14 @@ module tex_cache #(
     wire [SB-1:0] t1a = twe ? tw_a : ta[2];
     always @(posedge clk) begin
         if (twe) tag0[t0a] <= tw_d;
-        tq[0] <= tag0[t0a];
+        tq0 <= tag0[t0a];
     end
-    always @(posedge clk) tq[1] <= tag0[ta[1]];
+    always @(posedge clk) tq1 <= tag0[ta[1]];
     always @(posedge clk) begin
         if (twe) tag1[t1a] <= tw_d;
-        tq[2] <= tag1[t1a];
+        tq2 <= tag1[t1a];
     end
-    always @(posedge clk) tq[3] <= tag1[ta[3]];
+    always @(posedge clk) tq3 <= tag1[ta[3]];
 
     // ------------------------------------------------------------------
     // look-up pipeline

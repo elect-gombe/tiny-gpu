@@ -83,7 +83,7 @@ def kernel():
                 L += [f"FMUL.32 R22, R20, R{p[c]}", f"FADD.32 R{acc[r]}, R{acc[r]}, R22"]
             else:
                 L += [f"FADD.32 R{acc[r]}, R{acc[r]}, R20"]
-    L += ["FRCP.32 R18, R18", "CONST R24, #5"]
+    L += ["FRCP.32 R18, R18", "CONST R24, #6"]
     for k in range(3):
         a = acc[k]
         L += [f"FMUL.32 R{a}, R{a}, R18",
@@ -103,12 +103,12 @@ def kernel_f():
     """the vertex kernel for FPRF (F0..F31, LDR.F): the same FP ops in the same order (bit-exact).
     Positions F0..F2, accumulators F3..F6, offsets F7..F9 (loaded once), the 16 matrix words
     F10..F25, products F26..F31 in turn. The vertex record comes from dmem_sd's shared memory
-    (region 2): block b takes vertices 4 (b iters + it) + threadIdx (header word 11: 4 iters),
+    (region 2): block b takes vertices 4 (b iters + it) + threadIdx (header word 5: 4 iters),
     vertex j's record is in slot (j % 256) * 32 (bit 12: j bit 7; filled by the DMA), and word 31 = 2 gives the
     slot back once it is read."""
     L = ["CONST R25, #1", "CONST R24, #0",
-         "LDR R1, R24", "LDR R2, R24, #11", "LDR R4, R24, #12", "LDR R3, R24, #4",
-         "LDR.F F7, R24, #5", "LDR.F F8, R24, #7", "LDR.F F9, R24, #9",
+         "LDR R1, R24", "LDR R2, R24, #5", "LDR R4, R24, #12", "LDR R3, R24, #4",
+         "LDR.F F7, R24, #6", "LDR.F F8, R24, #8", "LDR.F F9, R24, #10",
          "MUL R6, %blockIdx, R2", "ADD R6, R6, %threadIdx",
          "CONST R26, #3", "MUL R27, R6, R26", "ADD R3, R3, R27",
          "CONST R2, #4", "CONST R7, #2",
@@ -219,9 +219,10 @@ def main():
     mem1 = [0] * (16 + 16 * NP)         # region 1: the DMA reads record j at word 16 + 16 j
     mem2 = [0] * (32 * 128)             # the shared memory as the DMA fills it (sim/quick only)
     mem[0:5] = [iters, 7 * THR, 3 * THR, vin, vout]
-    mem[11:14] = [4 * iters, 12, THR]
+    mem[5] = 4 * iters                  # the offsets at 6..11 (LDR.F: even addresses)
+    mem[12:14] = [12, THR]
     for k, o in enumerate(offs):
-        mem[5 + 2 * k], mem[6 + 2 * k] = o & 0xFFFF, o >> 16
+        mem[6 + 2 * k], mem[7 + 2 * k] = o & 0xFFFF, o >> 16
     for b, m in enumerate(mats):
         for k, x in enumerate(m):
             mem[mat0 + 32 * b + 2 * k], mem[mat0 + 32 * b + 2 * k + 1] = x & 0xFFFF, x >> 16

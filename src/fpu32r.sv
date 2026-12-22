@@ -68,9 +68,11 @@ module alu32f #(
     function automatic u_nan(input [31:0] x, input f);
         u_nan = f ? (x[30:23] == 8'hFF && x[22:0] != 0) : (x[14:10] == 5'h1F && x[9:0] != 0);
     endfunction
-    // ordering key of the magnitude (zero = 0)
-    function automatic [9+SW-1:0] key(input [31:0] x, input f);
-        key = u_zero(x, f) ? '0 : {u_e(x, f)[8:0], u_sig(x, f)};
+    // ordering key of the magnitude
+    // (a zero / subnormal's exponent is below any other's; two of those: see f_eq0, f_lt0, and the
+    // adder takes both as 0, whichever is xx)
+    function automatic [9+SW-2:0] key(input [31:0] x, input f);
+        key = {u_e(x, f)[8:0], u_sig(x, f)[SW-2:0]};
     endfunction
 
     function automatic [4:0] lzc16(input [15:0] x);
@@ -93,7 +95,7 @@ module alu32f #(
 
     // ---- adder (also carries the conversions)
     wire bsub = (op == OP_FSUB);
-    wire [9+SW-1:0] ka = key(rs, f32), kb = key(rt, f32);
+    wire [9+SW-2:0] ka = key(rs, f32), kb = key(rt, f32);
     wire swap = kb > ka;
     wire [31:0] xx = swap ? rt : rs, yy = swap ? rs : rt;
     wire sx = u_s(xx, f32) ^ (swap & bsub);
@@ -109,9 +111,11 @@ module alu32f #(
     // ---- compares (from the original operands, before the split)
     wire [2:0] fcmp_a;
     wire za0 = u_zero(rs, f32), zb0 = u_zero(rt, f32);
-    wire f_eq0 = (za0 && zb0) || (u_s(rs, f32) == u_s(rt, f32) && ka == kb);
-    wire f_lt0 = (u_s(rs, f32) != u_s(rt, f32)) ? (u_s(rs, f32) && !(za0 && zb0)) :
-                 (u_s(rs, f32) ? (ka > kb) : (ka < kb));
+    wire k_eq = (ka == kb);
+    wire f_eq0 = (za0 && zb0) || (u_s(rs, f32) == u_s(rt, f32) && k_eq);
+    // swap = |rs| < |rt|
+    wire f_lt0 = !(za0 && zb0) && ((u_s(rs, f32) != u_s(rt, f32)) ? u_s(rs, f32) :
+                                   (u_s(rs, f32) ? (!swap && !k_eq) : swap));
     assign fcmp_a = (u_nan(rs, f32) || u_nan(rt, f32)) ? 3'b000 : {!f_eq0 && !f_lt0, f_eq0, f_lt0};
 
     // ------------------------------------------------------------------
@@ -196,7 +200,7 @@ module alu32f #(
         else if (e >= 15) f2i = u_s(rs_b, f32_b) ? 16'h8000 : 16'h7FFF;
         else begin
             a = v[SW+15:MW];
-            f2i = u_s(rs_b, f32_b) ? -a : a;
+            f2i = (a ^ {16{u_s(rs_b, f32_b)}}) + 16'(u_s(rs_b, f32_b));
         end
     end
 
@@ -230,15 +234,19 @@ module alu32f #(
     end
 
     // what goes into the adder's second stage
+    // I2F (ONLY32: int16 -> float is the only conversion here): the adder's normalizer does it.
+    // |x| = x or 2^16 - x, 4 zero bits below, so bit AW-1 stands for 2^16.
+    localparam I2F = ONLY32 && HAS32;
+    wire [AW-1:0] iv = {1'b0, rs_b[15:0], {(AW-17){1'b0}}};
     wire        p_cvt = is_cvtf_b;
-    wire        p_s   = p_cvt ? c_s : sx_b;
-    wire [9:0]  p_e   = p_cvt ? c_e : ex_b;
-    wire [AW-1:0] p_mx = p_cvt ? (c_zero ? '0 : c_n) : mx_al;
-    wire [AW-1:0] p_my = p_cvt ? '0 : my_al;
-    wire        p_sub = p_cvt ? 1'b0 : (sx_b ^ sy_b);
-    wire        p_nan = p_cvt ? c_nan : an_b;
-    wire        p_inf = p_cvt ? c_inf : ai_b;
-    wire        p_zs  = p_cvt ? c_s : (sx_b & sy_b);          // sign of an exact zero
+    wire        p_s   = p_cvt ? (I2F ? rs_b[15] : c_s) : sx_b;
+    wire [9:0]  p_e   = p_cvt ? (I2F ? 10'(BIAS + 16) : c_e) : ex_b;
+    wire [AW-1:0] p_mx = p_cvt ? (I2F ? (rs_b[15] ? {1'b1, {(AW-1){1'b0}}} : iv) : c_zero ? '0 : c_n) : mx_al;
+    wire [AW-1:0] p_my = p_cvt ? ((I2F && rs_b[15]) ? iv : '0) : my_al;
+    wire        p_sub = p_cvt ? (I2F && rs_b[15]) : (sx_b ^ sy_b);
+    wire        p_nan = p_cvt ? (!I2F && c_nan) : an_b;
+    wire        p_inf = p_cvt ? (!I2F && c_inf) : ai_b;
+    wire        p_zs  = p_cvt ? (!I2F && c_s) : (sx_b & sy_b);          // sign of an exact zero
     wire        o_fmt = (op_b == OP_FCVT && sub_b == 2'd2 && !ONLY32) ? !f32_b : f32_b;
 
     // ------------------------------------------------------------------
@@ -295,7 +303,8 @@ module alu32f #(
     // a cancelling subtraction with exponent difference <= 1, where sum[1:0] = 0: then
     // n = {sum[AW-3:2] << (lz - 2), 4'b0}, and the power of two is the leading-one position
     // of sum, reversed. lz = 0, 1 shift by hand.
-    wire [AW:0] a_sum = q_sub ? ({1'b0, q_mx} - {1'b0, q_my}) : ({1'b0, q_mx} + {1'b0, q_my});
+    wire [AW:0] a_sum;
+    addsub #(.W(AW + 1)) u_sum (.a({1'b0, q_mx}), .b({1'b0, q_my}), .sub(q_sub), .y(a_sum));
     reg [AW-4:0] nm_oh;
     always @(*) begin
         reg seen;

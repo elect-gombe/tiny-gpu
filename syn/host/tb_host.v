@@ -17,7 +17,7 @@ module tb;
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
     parameter integer SIMT = 400000000;   // ns until TIMEOUT
-    parameter integer TRACE = 0, TRC0 = 0, TRC1 = 2000000000;   // trace.txt for cycles TRC0..TRC1 (TRACE = 1)   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
+    parameter integer LAUNCHT = 0, TRACE = 0, TRC0 = 0, TRC1 = 2000000000;   // trace.txt for cycles TRC0..TRC1 (TRACE = 1)   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
     localparam [20:0] DBASE1 = 21'h100000;  // region 1 (data words 0x8000..), CTRL A = 3; 2^14-aligned for dmem_sd's DMA
     localparam [31:0] UNSET = 32'hDEADBEEF;   // unused program words (Verilator has no x)
@@ -335,5 +335,13 @@ module tb;
         $display("TIMEOUT dmem ds=%0d in_p=%0d out_p=%0d mk=%0d run=%0d fbusy=%0d st=%0d", sys.\dmem.ds , sys.\dmem.in_p ,
             sys.\dmem.out_p , sys.\dmem.mk , sys.\dmem.run , sys.\dmem.fbusy , sys.\dmem.st );
         $finish;
+    end
+    // when a kernel starts, is done, and is reported done (after the write-back)
+    reg ks_d = 0, kg_d = 0, kh_d = 0;
+    always @(posedge clk) if (LAUNCHT != 0) begin
+        ks_d <= sys.ctl_start; kg_d <= sys.g_done; kh_d <= sys.h_done;
+        if (sys.ctl_start && !ks_d) $display("KERNEL start t=%0d", cycles);
+        if (sys.g_done && !kg_d) $display("KERNEL gpu done t=%0d cyc=%0d iss=%0d fetch=%0d op=%0d fpw=%0d memw=%0d oth=%0d lost=%0d lw=%0d lmem=%0d", cycles, sys.\gpu_instance.cores[0].wide.core_instance.n_cyc , sys.\gpu_instance.cores[0].wide.core_instance.n_iss , sys.\gpu_instance.cores[0].wide.core_instance.n_fetch , sys.\gpu_instance.cores[0].wide.core_instance.n_op , sys.\gpu_instance.cores[0].wide.core_instance.n_fpw , sys.\gpu_instance.cores[0].wide.core_instance.n_memw , sys.\gpu_instance.cores[0].wide.core_instance.n_oth , sys.\gpu_instance.cores[0].wide.core_instance.n_lost , sys.\gpu_instance.cores[0].wide.core_instance.n_lw , sys.\gpu_instance.cores[0].wide.core_instance.n_lmem );
+        if (sys.h_done && !kh_d) $display("KERNEL host done t=%0d", cycles);
     end
 endmodule

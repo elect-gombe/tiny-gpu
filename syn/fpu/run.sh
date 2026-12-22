@@ -5,7 +5,7 @@ set -e
 NAME=$1; G=$2
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$ROOT/syn/fpu/build; mkdir -p "$OUT"
-SRC="$ROOT/src/fpu16.sv $ROOT/src/fpu32r.sv $ROOT/syn/fpu/alu_top.sv"
+SRC="$ROOT/src/fpu16.sv $ROOT/src/addsub.sv $ROOT/src/fpu32r.sv $ROOT/syn/fpu/alu_top.sv"
 yowasp-yosys -q -l $OUT/syn_$NAME.log -p "read_slang -j 1 --top alu_top $G $SRC; hierarchy -top alu_top; proc; synth_gowin -top alu_top -family gw2a -json $OUT/top_$NAME.json; tee -q -o $OUT/stat_$NAME.txt stat"
 yowasp-nextpnr-himbaechel-gowin --json $OUT/top_$NAME.json --device GW2AR-LV18QN88C8/I7 --vopt family=GW2A-18C --vopt cst=$ROOT/syn/tangnano20k.cst --freq 27 --seed 1 > $OUT/pnr_$NAME.log 2>&1 || true
 F=$(grep -E "Max frequency for clock" $OUT/pnr_$NAME.log | tail -1 | sed -E 's/.*: ([0-9.]+) MHz.*/\1/')

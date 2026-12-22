@@ -255,7 +255,7 @@ module raster #(
         // ---- texture upload: TEXDATA writes two texels (one SDRAM word); 8 words make a
         //      burst to up_addr (the host sends the texture in the cache's tile order).
         //      Two 8-word chunks in LUT RAM, so the host rarely waits.
-        reg [31:0] ubuf [0:15];
+        (* ram_style = "block", no_rw_check *) reg [31:0] ubuf [0:15];
         reg [3:0] u_wp;                // next word to write
         reg [3:0] u_rp;                // next word to send
         reg [1:0] u_full;              // chunks ready to send
@@ -699,9 +699,11 @@ module raster #(
         // Record-order copy of the shadow registers, written by the host alongside they
         // write h_*: band_ctl serialises rec_mem[rk] instead of a 24:1 mux over h_*.
         // Words 0, 15, 22, 23 are never read (band_ctl supplies id / zero).
-        (* ram_style = "distributed" *) reg [31:0] rec_mem [0:31];
+        (* ram_style = "block", no_rw_check *) reg [31:0] rec_mem [0:31];
         wire [4:0] rec_addr;
-        wire [31:0] rec_word = rec_mem[rec_addr];
+        wire rec_re;                               // rec_word <= word rec_addr
+        reg [31:0] rec_word;
+        always @(posedge clk) if (rec_re) rec_word <= rec_mem[rec_addr];
         always @(posedge clk) if (reg_we) begin
             case (reg_addr)
                 5'd2: if (ATTR) rec_mem[8] <= {{(16-CB){1'b0}}, reg_wdata[16+CB-1:16], {(16-CB){1'b0}}, reg_wdata[CB-1:0]};
@@ -726,7 +728,7 @@ module raster #(
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
             .bin_busy(bin_busy), .render_busy(render_busy),
-            .rec_word(rec_word), .rec_addr(rec_addr),
+            .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
             .cur_id(cur_id), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
