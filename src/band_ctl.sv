@@ -37,7 +37,7 @@ module band_ctl #(
     parameter FB_H = 240,
     parameter PP = 1,
     parameter ZS = 1,               // with PP: one Z buffer (only the drawn band needs Z), cleared before each band
-    parameter EW = 28,
+    parameter EW = 28,              // edge value bits (ATTR = 0: in units of 16, see hw_data)
     parameter SUBMIT = 1,           // 0: no host submit (records come from a GPU program, CMD bit 4)
     parameter ATTR = 1              // 0: no Z U V words; record words 16..31 are the triangle's
                                     // constants (CDATA, register 12), 4 bursts a record
@@ -253,7 +253,8 @@ module band_ctl #(
     wire signed [15:0] e_A = t_step[0][15:0], e_B = t_step[0][31:16];
     wire signed [16:0] e_dx = $signed({3'b000, bx0_c, 4'b1000}) - e_xa;
     wire signed [16:0] e_dy = $signed({3'b000, new_by0, 4'b1000}) - e_ya;
-    wire signed [32:0] e_prod = (ph == 2'd0 ? e_A : e_B) * (ph == 2'd0 ? e_dx : e_dy);
+    wire signed [15:0] e_cf = (ph == 2'd0) ? e_A : e_B;
+    wire signed [32:0] e_prod = e_cf * (ph == 2'd0 ? e_dx : e_dy);
     wire e_tl = (e_A > 0) || (e_A == 0 && e_B > 0);
     wire [31:0] e_val = eacc + e_prod[31:0] - {31'd0, !e_tl};
     wire cap_base = (rs == R_FETCH) && c_rd_valid[1] && (ATTR ? (fk >= 5'd2 && fk <= 5'd7) : (fk >= 5'd9 && fk <= 5'd11));
@@ -445,17 +446,20 @@ module band_ctl #(
                         rs <= R_BAND;
                     end else wk <= wk + 4'd1;
                 end else begin
-                    // vertex-form edges: by, then per edge A * 16 (and A (cx - xa)), e, B * 16
+                    // vertex-form edges: by, then per edge A (and A (cx - xa)), e, B. The scanner's
+                    // steps are A * 16 and B * 16, so e's low 4 bits never change and only its
+                    // sign counts: the scanner gets e >> 4 (rounded down) and the steps A, B.
+                    // (hw_data bits the registers do not have: m_rdata's, to save the mux)
                     hw_we <= 1'b1;
                     if (wk == 4'd1) begin
-                        hw_addr <= 5'd25; hw_data <= ybw; wk <= 4'd0; ek <= 2'd0;
+                        hw_addr <= 5'd25; hw_data <= {m_rdata[31:28], ybw[27:0]}; wk <= 4'd0; ek <= 2'd0;
                     end else if (wk == 4'd0) begin
-                        hw_addr <= 5'd2; hw_data <= {{(16-CB){1'b0}}, bx1_c, {(16-CB){1'b0}}, bx0_c}; wk <= 4'd2;
+                        hw_addr <= 5'd2; hw_data <= {m_rdata[31:28], 2'b00, bx1_c, {(16-CB){1'b0}}, bx0_c}; wk <= 4'd2;
                     end else begin
                         case (ph)
-                            2'd0: begin hw_addr <= 5'd6 + {3'd0, ek}; hw_data <= {{12{e_A[15]}}, e_A, 4'b0000}; eacc <= e_prod[31:0]; end
-                            2'd1: begin hw_addr <= 5'd3 + {3'd0, ek}; hw_data <= e_val; end
-                            default: begin hw_addr <= 5'd9 + {3'd0, ek}; hw_data <= {{12{e_B[15]}}, e_B, 4'b0000}; end
+                            2'd0: begin hw_addr <= 5'd6 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; eacc <= e_prod[31:0]; end
+                            2'd1: begin hw_addr <= 5'd3 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], e_val[EW+3:4]}; end
+                            default: begin hw_addr <= 5'd9 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; end
                         endcase
                         ph <= (ph == 2'd2) ? 2'd0 : ph + 2'd1;
                         if (ph == 2'd2) ek <= ek + 2'd1;

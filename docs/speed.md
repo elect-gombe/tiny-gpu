@@ -889,3 +889,30 @@ results in every sim; packs to 13,822 LUT4 (-24), 6,687 DFF (-36), 43 BSRAM (the
 36 bits wide). Little is left to gain: the FP lanes do not read these bits, and the muxes in
 READ / the LSU / the integer write port carry 16-bit integers on the same wires. LDR.F + STR.F no longer
 copies words that are not FP32-18 values bit for bit. Not placed.
+
+## 17. LUT reduction: 13,822 -> 9,954 packed LUT4 (2026-12-22)
+
+| step | packed LUT4 | DFF | clk_gpu (routed) |
+|---|---|---|---|
+| 16h (f26) | 13,822 | 6,687 | not placed (qvcut: 83.17 MHz) |
+| synth.sh maps for area; adders / compares up to 11 bits in LUTs | 12,563 | 6,687 | 129.87 |
+| ALU result select, one add / subtract chain (addsub.sv, syn/tg_map.v), fpu32r int -> float and compare | 11,707 | 6,660 | - |
+| block RAM packing, tags / buffers in block RAM, no ibuf_pc, even LDR.F / STR.F, dmem_sd tags | 10,282 | 6,111 | 155.26 |
+| no read-during-write bypass on the band buffers, icache; scanner row start, edge values without their 4 constant bits | **9,954** | 5,564 | **147.67** |
+
+43 BSRAM throughout. Cycles, before -> after: vertex 19,680 -> 19,536, 400-triangle setup 45,408 -> 45,840,
+MMD setup 409,632 -> 412,800, MMD render 1,449,888 -> 1,448,880. All 0 mismatches; quick PASS; raster scenes
+0 mismatches; fp_exec's LUT netlist from the new mapping passes check_exec.py (GATES=1 ONLY32=1, 80,000 lanes).
+
+- LDR.F / STR.F addresses must now be even (simulation prints SB_ERROR otherwise); the vertex kernel's
+  header moved: word 5 = 4 iters, words 6..11 = the three offsets.
+- The setup's +0.8 % is the refill: the missed word is looked up again instead of bypassing the cache.
+- Dropping a taken branch's stale words one cycle earlier made the MMD setup 5 % slower (the warps drift
+  apart less and queue at the LSU), so that cycle is kept (ib_old).
+- Not taken: MEMQ = 0 (9,789 LUT4, vertex +4.4 %, setup +0.6 %, measured before the last step),
+  SUBMIT = 0 (-29), aligned band_ctl bases (-34), no P stage in the LSU (setup +23 %, MMD setup +32 %).
+
+FP + integer dual issue, counted: cycles that issue while another warp has an instruction of the other kind
+ready (F-file against integer-file reads): vertex 1,815 of 17,838 (10 %), setup 2,613 of 40,657 (6 %), last
+MMD launch 4,586 of 57,861 (8 %). Pairs inside one warp are not counted. The LSU has two memory ops waiting
+in 65 to 70 % of the cycles, so it is the first limit.

@@ -446,7 +446,7 @@ module core_pipe_wide #(
                                    !(is_last(in) && !sb_empty) && !(!OVM && is_mem(in) && sb_mem[gw]) && !(is_tex(in) && sb_tex[gw]);
                 assign fetch_target[gw] = sb_br[gw] ? pc[gw] + PB'(1) : pc[gw];
                 assign can_issue[gw] = running[gw] && sb_ok[gw] && ibuf_valid[gw] && ib_pc[gw];
-                assign next_target[gw] = (s3_valid && s3_w == gw && s3_br) ? s3_next_pc :
+                assign next_target[gw] = (s3_valid && s3_w == gw && s3_br && s3_tk) ? s3_next_pc :
                                          ((issue_fire && issue_w == gw) || sb_br[gw]) ? pc[gw] + PB'(1) : pc[gw];
             end else begin : nsb
                 wire [IW-1:0] in = ibuf[gw];
@@ -765,7 +765,8 @@ module core_pipe_wide #(
             s3_ret <= (s2_op == OP_RET);
             s3_br <= (s2_op == OP_BR);
             s3_tk <= s2_taken;
-            s3_next_pc <= s2_taken ? br_tgt(s2_ins) : s2_pc + PB'(1);
+            // SB: only a taken branch uses it (pc still holds the branch's own address)
+            s3_next_pc <= (SB || s2_taken) ? br_tgt(s2_ins) : s2_pc + PB'(1);
             for (int l = 0; l < T; l = l + 1) s3_val[l] <= alu[l];
             s3_ne <= !s2_eq;
             s3_f <= wb_f(s2_ins);
@@ -934,7 +935,8 @@ module core_pipe_wide #(
 
     // storage: {valid, tag, instruction} per line (one BSRAM), read one cycle after the request.
     // After reset a sweep clears every line (ICACHE_LINES cycles, no lookups meanwhile).
-    reg [TBW+IW:0] ic_mem [0:ICACHE_LINES-1];
+    (* no_rw_check *) reg [TBW+IW:0] ic_mem [0:ICACHE_LINES-1];
+    reg lk_bad;                        // the line was being written while it was read: no hit
     reg [TBW+IW:0] ic_rdata;
 
     // lookup stage
@@ -943,7 +945,7 @@ module core_pipe_wide #(
     reg [PB-1:0] lk_pc;
     wire [IW-1:0] ic_word = ic_rdata[IW-1:0];
     wire [PB-1:0] ic_word_pc = lk_pc;
-    wire lk_hit = lk_valid && ic_rdata[TBW+IW] && (ic_rdata[TBW+IW-1:IW] == TBW'(lk_pc >> IB));
+    wire lk_hit = lk_valid && !lk_bad && ic_rdata[TBW+IW] && (ic_rdata[TBW+IW-1:IW] == TBW'(lk_pc >> IB));
 
     // refill (one miss at a time)
     reg miss_busy;
@@ -958,6 +960,7 @@ module core_pipe_wide #(
 
     always @(posedge clk) begin
         if (ic_req) ic_rdata <= ic_mem[ic_pc[IB-1:0]];
+        lk_bad <= fill_wr && (fill_pc[IB-1:0] == ic_pc[IB-1:0]);
         if (ic_sweeping) ic_mem[ic_sw[IB-1:0]] <= '0;
         else if (fill_wr) ic_mem[fill_pc[IB-1:0]] <= {1'b1, TBW'(miss_pc >> IB), program_mem_read_data[0]};
     end
@@ -965,7 +968,7 @@ module core_pipe_wide #(
     // p == next_target[w], with the late issue decision only choosing between compares (timing)
     function automatic tgt_eq(input [WB-1:0] w, input [PB-1:0] p);
         if (SB) begin
-            if (s3_valid && s3_w == w && s3_br) tgt_eq = (p == s3_next_pc);
+            if (s3_valid && s3_w == w && s3_br && s3_tk) tgt_eq = (p == s3_next_pc);
             else if ((issue_fire && issue_w == w) || sb_br[w]) tgt_eq = (p == pc[w] + PB'(1));
             else tgt_eq = (p == pc[w]);
         end else tgt_eq = (p == next_target[w]);
@@ -1317,7 +1320,7 @@ module core_pipe_wide #(
                             inflight[gw] <= 1'b0;
                             pc[gw] <= s3_next_pc;
                         end else if (s3_br) begin
-                            pc[gw] <= s3_next_pc;
+                            pc[gw] <= s3_tk ? s3_next_pc : pc[gw] + PB'(1);
                             sb_br[gw] <= 1'b0;
                         end
                         if (s3_ret) done[gw] <= 1'b1;

@@ -300,9 +300,10 @@ module raster #(
     reg scanning;
     reg [CB-1:0] qx, qy;
     reg signed [EW-1:0] ec [0:2];      // edge values at the current quad's first pixel
-    reg signed [EW-1:0] er [0:2];      // ... at the first quad of the current row
+    reg signed [EW-1:0] er [0:2];      // ... at the first quad of the next row (loaded: of the first row)
+    reg prime;                         // the cycle after a load: ec <= er, er steps on
     reg [31:0] ac [0:2];
-    reg [31:0] ar [0:2];
+    reg [31:0] ar [0:2];               // like er
 
     // lane values
     wire signed [EW-1:0] el [0:T-1][0:2];
@@ -357,9 +358,9 @@ module raster #(
     wire last_x = ({1'b0, qx} + 2 > {1'b0, bx1});
     wire last_x2 = ({1'b0, qx} + 4 > {1'b0, bx1});
     wire last_y = ({1'b0, qy} + 2 > {1'b0, by1});
-    wire quad_valid = scanning && (|covq);
+    wire quad_valid = scanning && !prime && (|covq);
     wire quad_take;                    // launcher takes the quad this cycle
-    wire advance = scanning && (!(|covq) || quad_take);
+    wire advance = scanning && !prime && (!(|covq) || quad_take);
     // this quad empty and the next one too: step over both (or end the row)
     wire skip2 = (QSKIP != 0) && !(|covq) && !last_x && !(|covn);
     wire row_end = last_x || dead_c || (skip2 && (dead_n || last_x2));
@@ -383,7 +384,7 @@ module raster #(
         end
     end
     generate if (!ATTR) begin : cmemg
-        (* ram_style = "block" *) reg [31:0] cmem [0:127];
+        (* ram_style = "block", no_rw_check *) reg [31:0] cmem [0:127];     // (never the slot being written)
         always @(posedge clk) begin
             if (cd_we) cmem[{pslot, ck}] <= rw_wdata;
             c_q <= cmem[c_raddr];
@@ -396,7 +397,7 @@ module raster #(
 
     always @(posedge clk) begin
         if (reset) begin
-            scanning <= 1'b0;
+            scanning <= 1'b0; prime <= 1'b0;
             tri_pend <= 1'b0;
         end else begin
             if ((!BAND && reg_we && reg_addr == 5'd1 && reg_wdata[0]) || (BAND && tri_go)) tri_pend <= 1'b1;
@@ -410,8 +411,14 @@ module raster #(
                 for (int i = 0; i < 3; i = i + 1) begin
                     edx[i] <= h_edx[i]; edy[i] <= h_edy[i];
                     adx[i] <= h_adx[i]; ady[i] <= h_ady[i];
-                    ec[i] <= h_e0[i]; er[i] <= h_e0[i];
-                    ac[i] <= h_a0[i]; ar[i] <= h_a0[i];
+                    er[i] <= h_e0[i]; ar[i] <= h_a0[i];
+                end
+                prime <= 1'b1;
+            end else if (prime) begin
+                prime <= 1'b0;
+                for (int i = 0; i < 3; i = i + 1) begin
+                    er[i] <= er[i] + (edy[i] <<< 1); ec[i] <= er[i];
+                    ar[i] <= ar[i] + (ady[i] << 1); ac[i] <= ar[i];
                 end
             end else if (advance) begin
                 if (!row_end) begin
@@ -425,9 +432,9 @@ module raster #(
                     qy <= qy + 2;
                     for (int i = 0; i < 3; i = i + 1) begin
                         er[i] <= er[i] + (edy[i] <<< 1);
-                        ec[i] <= er[i] + (edy[i] <<< 1);
+                        ec[i] <= er[i];
                         ar[i] <= ar[i] + (ady[i] << 1);
-                        ac[i] <= ar[i] + (ady[i] << 1);
+                        ac[i] <= ar[i];
                     end
                 end else begin
                     scanning <= 1'b0;
@@ -623,8 +630,10 @@ module raster #(
     genvar gb;
     generate
         for (gb = 0; gb < 4; gb = gb + 1) begin : bank
-            reg [15:0] zbuf [0:ZBN-1];
-            reg [15:0] cbuf [0:BN-1];
+            // no_rw_check: a Z read that meets the write of the same quad takes lw_z instead (z_old);
+            // the colour read port reads the band buffer that is not drawn or cleared
+            (* no_rw_check *) reg [15:0] zbuf [0:ZBN-1];
+            (* no_rw_check *) reg [15:0] cbuf [0:BN-1];
             reg [15:0] zr, fr;
             assign z_rd[gb] = zr;
             assign f_rd[gb] = fr;

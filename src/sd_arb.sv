@@ -34,6 +34,7 @@ module sd_arb #(
     localparam OB = (N > 1) ? $clog2(N) : 1;
     reg busy, reqing;
     reg [OB-1:0] own;
+    reg [N-1:0] oh;                   // own, one bit a client
     reg pick_any;
     reg [OB-1:0] pick;
     always @(*) begin
@@ -42,21 +43,23 @@ module sd_arb #(
     end
     always @(*) begin
         m_req = reqing;
-        m_we = c_we[own];
-        m_addr = c_addr[own];
-        m_nb = c_nb[own];
-        m_wdata = c_wdata[own];
-        c_ack = '0; c_wr_next = '0; c_rd_valid = '0; c_done = '0;
-        c_ack[own] = busy && m_ack;
-        c_wr_next[own] = busy && m_wr_next;
-        c_rd_valid[own] = busy && m_rd_valid;
-        c_done[own] = busy && m_done;
+        // AND-OR selection (a LUT4 takes two clients)
+        m_we = |(c_we & oh); m_addr = '0; m_nb = '0; m_wdata = '0;
+        for (int k = 0; k < N; k = k + 1) begin
+            m_addr = m_addr | (c_addr[k] & {21{oh[k]}});
+            m_nb = m_nb | (c_nb[k] & {6{oh[k]}});
+            m_wdata = m_wdata | (c_wdata[k] & {32{oh[k]}});
+        end
+        c_ack = oh & {N{busy && m_ack}};
+        c_wr_next = oh & {N{busy && m_wr_next}};
+        c_rd_valid = oh & {N{busy && m_rd_valid}};
+        c_done = oh & {N{busy && m_done}};
     end
     always @(posedge clk) begin
         if (reset) begin
-            busy <= 1'b0; reqing <= 1'b0; own <= 0;
+            busy <= 1'b0; reqing <= 1'b0; own <= 0; oh <= N'(1);
         end else begin
-            if (!busy && pick_any) begin busy <= 1'b1; reqing <= 1'b1; own <= pick; end
+            if (!busy && pick_any) begin busy <= 1'b1; reqing <= 1'b1; own <= pick; oh <= N'(1) << pick; end
             if (m_ack) reqing <= 1'b0;
             if (busy && m_done) busy <= 1'b0;
         end
