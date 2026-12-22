@@ -17,7 +17,7 @@ module tb;
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
     parameter integer SIMT = 400000000;   // ns until TIMEOUT
-    parameter integer LAUNCHT = 0, TRACE = 0, TRC0 = 0, TRC1 = 2000000000;   // trace.txt for cycles TRC0..TRC1 (TRACE = 1)   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
+    parameter integer LAUNCHT = 0, TRACE = 0, TRC0 = 0, TRC1 = 2000000000;   // trace.txt for cycles TRC0..TRC1 (TRACE = 1; 2: while the band renderer runs, with R / T lines)   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
     localparam [20:0] DBASE1 = 21'h100000;  // region 1 (data words 0x8000..), CTRL A = 3; 2^14-aligned for dmem_sd's DMA
     localparam [31:0] UNSET = 32'hDEADBEEF;   // unused program words (Verilator has no x)
@@ -99,11 +99,34 @@ module tb;
     integer cycles = 0;
     always @(posedge clk) cycles = cycles + 1;
     integer tf = 0;
-    always @(posedge clk) if (TRACE && cycles >= TRC0 && cycles < TRC1) begin
+    wire rbusy = sys.\gpu_instance.cores[0].rast.raster_instance.render_busy ;
+    always @(posedge clk) if (TRACE && cycles >= TRC0 && cycles < TRC1 && (TRACE != 2 || rbusy)) begin
         if (tf == 0) tf = $fopen("trace.txt", "w");
         // C cycle warp-states issued warp opcode pc mem_claim dmem-state dma-state in_p out_p
         $fdisplay(tf, "C %0d %h %0d %0d %h %0d %0d %0d %0d %0d %0d", cycles, sys.\gpu_instance.cores[0].wide.core_instance.tc_st , sys.\gpu_instance.cores[0].wide.core_instance.tc_iss , sys.\gpu_instance.cores[0].wide.core_instance.tc_w ,
             sys.\gpu_instance.cores[0].wide.core_instance.tc_op , sys.\gpu_instance.cores[0].wide.core_instance.tc_pc , sys.\gpu_instance.cores[0].wide.core_instance.tc_mc , sys.\dmem.tr_st , sys.\dmem.tr_ds , sys.\dmem.tr_in , sys.\dmem.tr_out );
+        if (TRACE == 2) begin
+            // R cycle band-state band triangle warps-running quad-x quad-y coverage flags sdram(busy owner) raster-owner band-owner, owners one-hot, ROP mask, Z pass
+            // flags: scanning prime quad_valid quad_take pl_busy tri_pend fl_busy fl_clr clearing zclearing emit_valid filling m_req a_valid q_valid r_valid
+            $fdisplay(tf, "R %0d %0d %0d %0d %b %0d %0d %b %b %0d %b %b %b %b %b", cycles, sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.rs , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.band , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.cur_tri , sys.\gpu_instance.cores[0].rast.raster_instance.running , sys.\gpu_instance.cores[0].rast.raster_instance.qx , sys.\gpu_instance.cores[0].rast.raster_instance.qy , sys.\gpu_instance.cores[0].rast.raster_instance.covq ,
+                {sys.\gpu_instance.cores[0].rast.raster_instance.scanning ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.prime ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.quad_valid ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.quad_take ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.pl_busy ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.tri_pend ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.fl_busy ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.fl_clr ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.clearing ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.zclearing ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.emit_valid ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.filling ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.m_req ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.a_valid ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.q_valid ,
+                 sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.r_valid },
+                sys.\arb.busy , sys.\arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.w_mask , sys.\gpu_instance.cores[0].rast.raster_instance.w_pass );
+        end
         if (sys.\dmem.tr_aw ) $fdisplay(tf, "AW %0d %h %h", cycles, sys.\dmem.tr_aa , sys.\dmem.tr_ad );
         if (sys.\dmem.tr_ar ) $fdisplay(tf, "AR %0d %h %h", cycles, sys.\dmem.tr_aa , sys.\dmem.tr_ad );
         if (sys.\dmem.tr_bw ) $fdisplay(tf, "BW %0d %h %h %0d", cycles, sys.\dmem.tr_bi , sys.\dmem.tr_bd , sys.\dmem.tr_bwe );
@@ -312,10 +335,10 @@ module tb;
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.go_render ,
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.kset , st);
     always @(posedge clk) if (cycles % 50000 == 1 && cycles > 900000)
-        $display("DBG2 arb=%b/%0d/%b/%b barb=%b/%0d/%b sarb=%b/%0d/%b dmem st=%0d mreq=%b sdc req=%b nb=%0d", sys.\arb.busy , sys.\arb.own , sys.\arb.reqing , sys.\arb.c_req ,
-            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.own ,
+        $display("DBG2 arb=%b/%0d/%b/%b barb=%b/%0d/%b sarb=%b/%0d/%b dmem st=%0d mreq=%b sdc req=%b nb=%0d", sys.\arb.busy , sys.\arb.oh , sys.\arb.reqing , sys.\arb.c_req ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.oh ,
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.c_req ,
-            sys.\gpu_instance.cores[0].rast.raster_instance.sarb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.own ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.sarb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.oh ,
             sys.\gpu_instance.cores[0].rast.raster_instance.sarb.c_req , sys.\dmem.st , sys.\dmem.m_req , sys.\sdc.req , sys.\sdc.nb );
 `endif
 `ifdef DBGSB

@@ -940,3 +940,42 @@ In the last row the kernel runs about 367,000 cycles in the 5 launches: 254,208 
 the cache waits on SDRAM in about 82,000 and on an unfilled slot in 45,000. So the MMD setup is bound by the
 single issue slot plus SDRAM waits, not by cache hits: 17's "the LSU is the first limit" overstated it.
 Setup is 22 % of setup + render (412,800 of 1,861,680); the best row saves 1.0 % of that sum.
+
+## 18. Traces of the current version, and of the renderer (sim only, 2026-12-22)
+
+`XPX="-P tb.TRACE=2"` on run_setup.py traces the band renderer (warps, band_ctl, scanner, SDRAM owner,
+ROP); `tools/trace_render.py trace.txt shader.s` prints where the cycles go, `tools/trace2perfetto.py`
+draws both kinds (`--coarse 1`: a whole frame without the instructions). Shader gtexf, FMA = 1; all runs
+0 mismatches. The Perfetto files are in elect-gombe/mmd-idf, branch profiles, profiling/2026-12-22/tiny-gpu.
+
+| kernels, first to last issue | vertex N=500 | 400 tris setup | MMD setup |
+|---|---|---|---|
+| cycles (without the host's polls and gaps) | 17,838 | 40,657 | 385,337 |
+| issue slot used | 54.7% | 66.1% | 66.0% |
+| FP lanes used | 48.0% | 39.7% | 39.8% |
+| nothing issued, all 3 warps wait for the LSU | 20.7% | 8.2% | 12.4% |
+| nothing issued, 2 wait for the LSU, the third for its next instruction | 2.7% | 17.3% | 13.0% |
+
+MMD render, 1,448,241 cycles (4,784 triangles, 30 bands of 8 lines, 7,778 triangle-bands, 30,918 quads):
+
+| the scanner in each cycle | cycles | | of these no warp runs |
+|---|---|---|---|
+| has a quad, no free warp / preload port | 714,005 | 49.3% | 0 |
+| no triangle: reads the y table | 298,601 | 20.6% | 289,560 |
+| no triangle: tests y ranges | 124,174 | 8.6% | 120,270 |
+| no triangle: fetches the record | 109,586 | 7.6% | 57,074 |
+| no triangle: computes the edges | 60,420 | 4.2% | 34,516 |
+| scans (load, empty quad, quad taken) | 102,480 | 7.1% | 13,757 |
+| rest (Z clear, last quads, first / last band) | 38,975 | 2.7% | 37,745 |
+
+- Every band walks the y table of all triangles: 143,520 tests for 7,778 hits (5.4%). A burst of 8 takes
+  19.4 cycles, then 8 cycles of tests; nothing overlaps. 28% of the render is this walk with the warps idle.
+- While quads wait, the FP lanes are 82.5% busy: 11 FP instructions, 2 cycles each, 22 cycles a quad.
+  The shader is FP-bound there; the issue slot is at 62%.
+- 15,210 of the 30,918 quads (49%) have no pixel that passes Z: shaded and textured for nothing.
+- Texture fills (4%) and SDRAM (63% free) are not limits. Write-out never holds up the next band.
+- 3,074 of the 7,778 triangle-bands (40%) hold no covered quad: fetched and set up for nothing.
+- Bands 10 and 11 take 20% of the time (283,408 cycles).
+
+Not built, from these numbers only: 32-word y bursts tested as they arrive would need about 43 cycles for
+32 triangles instead of about 94, roughly 230,000 cycles (16% of the render).
