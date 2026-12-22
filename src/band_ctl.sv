@@ -347,10 +347,27 @@ module band_ctl #(
     reg yq_ne;                                   // not empty
     reg [4:0] rid, yq_id;                        // low id bits of the word arriving, of yq
     wire [CB:0] wy1 = {1'b0, wy0} + (1 << BHB) - 1;
+    // The first band's walk reads the whole table and notes the first and last band of every 32 triangles
+    // (cs: one block RAM); the later ones skip the chunks that do not reach their band. (More than 16384
+    // triangles: no skipping.)
+    (* ram_style = "block", no_rw_check *) reg [2*NBB-1:0] cs [0:511];
+    reg [2*NBB-1:0] cs_q;                        // of the chunk wtri was in a cycle ago
+    reg [NBB-1:0] cs_lo, cs_hi;                  // so far
+    reg cs_we; reg [8:0] cs_wa; reg [2*NBB-1:0] cs_wd;
+    reg sk_v;                                    // cs_q belongs to wtri
+    wire sk_chk = (wband != 0) && (wtri[4:0] == 5'd0) && (next_id[15:14] == 2'd0);
+    wire sk_out = (cs_q[NBB-1:0] > wband) || (cs_q[2*NBB-1:NBB] < wband);
     wire yq_t = yq_v && yq_id == wtri[4:0] && wtri != next_id;
     wire yq_hit = yq_ne && ({1'b0, yq[CB-1:0]} <= wy1) && ({1'b0, yq[2*CB-1:CB]} >= {1'b0, wy0});
     wire w_end = wrun && !ybusy && wtri == next_id;                 // this band's walk is over
     wire hq_push = !hq_full && ((yq_t && yq_hit) || w_end);
+    wire [NBB-1:0] yb0 = NBB'(yq[CB-1:0] >> BHB), yb1 = NBB'(yq[2*CB-1:CB] >> BHB);
+    wire [NBB-1:0] yl = (yq_ne && yb0 < cs_lo) ? yb0 : cs_lo, yh = (yq_ne && yb1 > cs_hi) ? yb1 : cs_hi;
+    always @(posedge clk) begin
+        cs_wa <= wtri[13:5]; cs_wd <= {yh, yl};
+        if (cs_we) cs[cs_wa] <= cs_wd;
+        cs_q <= cs[wtri[13:5]];
+    end
     always @(posedge clk) begin
         yq_v <= ybusy && c_rd_valid[4];
         yq <= {y1_n[CB-1:0], y0_n[CB-1:0]};
@@ -363,11 +380,21 @@ module band_ctl #(
             if (go_render) wrun <= 1'b1;
             if (c_ack[4]) y_req <= 1'b0;
             if (c_rd_valid[4]) rid <= rid + 5'd1;
+            cs_we <= 1'b0;
             yend <= c_done[4];
             if (yend) ybusy <= 1'b0;             // (the last word was tested a cycle ago)
-            if (yq_t && !(yq_hit && hq_full)) wtri <= wtri + 16'd1;
+            if (yq_t && !(yq_hit && hq_full)) begin
+                wtri <= wtri + 16'd1;
+                cs_we <= (wband == 0) && ((&wtri[4:0]) || wtri + 16'd1 == next_id);
+                if (&wtri[4:0]) begin cs_lo <= '1; cs_hi <= '0; end
+                else begin cs_lo <= yl; cs_hi <= yh; end
+            end
+            if (go_render) begin cs_lo <= '1; cs_hi <= '0; end
+            sk_v <= wrun && !ybusy && !sk_v && sk_chk && wtri != next_id;
             if (wrun && !ybusy) begin
-                if (wtri != next_id) begin
+                if (wtri != next_id && sk_chk && !(sk_v && !sk_out)) begin
+                    if (sk_v) wtri <= (wtri[15:5] == next_id[15:5]) ? next_id : {wtri[15:5] + 11'd1, 5'd0};
+                end else if (wtri != next_id) begin
                     if (hq_n <= (1 << (HQB - 1))) begin
                         y_req <= 1'b1; ybusy <= 1'b1; rid <= {wtri[4:3], 3'b000};
                     end
