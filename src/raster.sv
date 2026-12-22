@@ -367,6 +367,7 @@ module raster #(
     wire scan_last = advance && row_end && last_y;
     wire tri_load = tri_pend && (!scanning || scan_last);
     wire tri_go;                       // BAND: band_ctl loaded a triangle
+    wire rec_start;                    // BAND: ... starts to read the next one's constants
     // ---- constant memory (ATTR = 0)
     reg [2:0] pslot;                   // slot the next triangle's constants go to
     reg [3:0] ck;                      // its next word
@@ -380,7 +381,7 @@ module raster #(
         end else begin
             if (cd_we) ck <= ck + 4'd1;
             if (draw_cmd) begin pend_slot <= pslot; pslot <= pslot + 3'd1; ck <= 4'd0; end
-            if (bin_cmd) ck <= 4'd0;
+            if (bin_cmd || rec_start) ck <= 4'd0;
         end
     end
     generate if (!ATTR) begin : cmemg
@@ -739,7 +740,7 @@ module raster #(
             .bin_busy(bin_busy), .render_busy(render_busy),
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
-            .cur_id(cur_id), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
+            .cur_id(cur_id), .rec_start(rec_start), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(zclr_go), .zclr_busy(zclearing),
@@ -750,7 +751,7 @@ module raster #(
     end else begin : noband
         assign bin_busy = 1'b0; assign render_busy = 1'b0;
         assign hw_we = 1'b0; assign hw_addr = 5'd0; assign hw_data = 32'd0;
-        assign cur_id = 16'd0; assign tri_go = 1'b0; assign band_y0 = '0; assign band_set = 1'b0;
+        assign cur_id = 16'd0; assign tri_go = 1'b0; assign rec_start = 1'b0; assign band_y0 = '0; assign band_set = 1'b0;
         assign fl_set = 1'b0; assign fl_line = '0; assign fl_k = 8'd0;
         assign clr_go = 1'b0; assign clr_set = 1'b0; assign zclr_go = 1'b0;
         always @(*) begin a_req[1] = 1'b0; a_we[1] = 1'b0; a_addr[1] = 21'd0; a_nb[1] = 6'd1; a_wdata[1] = 32'd0; end

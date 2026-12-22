@@ -17,7 +17,7 @@ def main():
     asm = [l for l in asm if l and not l.endswith(":")]
     lim, idle, rsc, sd, wst, ev, nrun, perband = (Counter() for _ in range(8))
     wait = defaultdict(Counter); cnt = Counter(); pend = None; n = 0; st = iss = None
-    pb = None; tq0 = 1; phi = defaultdict(Counter)
+    tq0 = 1; phi = defaultdict(Counter)
     for line in open(sys.argv[1]):
         t = line.split()
         if t[0] == "C":
@@ -56,11 +56,9 @@ def main():
             else: c = "quad waits: preload"
         elif f["tri_pend"]: c = "scanner: load"
         elif rs == "BAND":
-            tri = t[4]
-            c = "no triangle: y range test" if tri != pb else "no triangle: waits for the last quads"
+            c = "no triangle: band's last quads, or y walk"
         elif rs == "END": c = "no triangle: waits for the write-out" if f["fl_busy"] else "no triangle: Z clear"
         else: c = "no triangle: " + CTL.get(rs, rs)
-        pb = t[4]
         lim[c] += 1
         phi[c]["issue"] += iss; phi[c]["fp"] += fp
         if run == 0 and not f["pl_busy"]: idle[c] += 1

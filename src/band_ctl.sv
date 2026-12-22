@@ -67,6 +67,7 @@ module band_ctl #(
     output reg [4:0] hw_addr,
     output reg [31:0] hw_data,
     output reg [15:0] cur_id,                    // id of the triangle in the shadow registers
+    output wire rec_start,                       // a record's words 0.. come next
     output reg tri_go,                           // like the host's CMD draw
     input wire tri_pend,
     input wire pipe_idle,                        // scanner, warps and ROP have nothing left
@@ -182,11 +183,11 @@ module band_ctl #(
     end
 
     // 1: record fetch
+    wire [15:0] cur_tri;                         // id at the head of the hit queue
     reg c2_req;
-    reg [20:0] c2_addr;
-    reg [5:0] c2_nb;
+    reg rf_ahead;                                // the queue head's record is asked for already
     always @(*) begin
-        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = c2_addr; c_nb[1] = c2_nb; c_wdata[1] = 32'd0;
+        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = r_base + (ATTR ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0}); c_nb[1] = ATTR ? 6'd3 : 6'd2; c_wdata[1] = 32'd0;
     end
 
     // record word -> shadow register (address 0: none)
@@ -235,7 +236,7 @@ module band_ctl #(
     // fields captured from the current record. The start values (words 2..7: E0..E2, Z U V
     // at the box start) and their y steps (words 12..14, 19..21) go into two 6-word shift
     // registers in the order R_WR writes them back, so one multiply-add serves all six words.
-    wire [CB-1:0] t_by0, t_by1;                  // the current triangle's y range (y table)
+    reg [CB-1:0] t_by0, t_by1;                   // the current triangle's y range (taken in R_CHK)
     localparam NW = ATTR ? 6 : 3;                // corrected start values: E0..E2 (and Z U V)
     reg [31:0] t_base [0:NW-1];
     reg [31:0] t_step [0:NW-1];
@@ -243,9 +244,8 @@ module band_ctl #(
     wire [CB:0] band_last = {1'b0, band_y0} + (1 << BHB) - 1;
     wire [16+2*CB-1:0] he = hq[ywr ? {{(HQB-3){1'b0}}, yk} : hq_r[HQB-1:0]];
     wire [2*CB-1:0] ye = he[2*CB-1:0];
-    wire [15:0] cur_tri = he[16+2*CB-1:2*CB];    // the hit being drawn (or the end mark)
+    assign cur_tri = he[16+2*CB-1:2*CB];    // the hit being drawn (or the end mark)
     wire hq_end = cur_tri == next_id;
-    assign t_by0 = ye[CB-1:0]; assign t_by1 = ye[2*CB-1:CB];
     wire [CB-1:0] shift = (band_y0 > t_by0) ? (band_y0 - t_by0) : {CB{1'b0}};
     wire [CB-1:0] new_by0 = (band_y0 > t_by0) ? band_y0 : t_by0;
     wire [CB-1:0] new_by1 = ({1'b0, t_by1} > band_last) ? band_last[CB-1:0] : t_by1;
@@ -362,9 +362,12 @@ module band_ctl #(
     wire [2*CB-1:0] hq_wy = yb_rec ? {rec_word[16+CB-1:16], rec_word[CB-1:0]} : yq;
     always @(posedge clk) if (hq_we) hq[hq_wa] <= {wtri, hq_wy};
 
-    // the queue's head is given back with its last word, or when its end mark is used
-    assign hq_pop = (rs == R_BX && x_empty) || (rs == R_END && !fl_busy) ||
-                    (rs == R_WR && (ATTR ? wk == 4'd7 : (wk[3:1] == 3'd1 && ph == 2'd2 && ek == 2'd2)));
+    // the queue's head is given back once its record is here, or when its end mark is used
+    assign hq_pop = (rs == R_CHK) || (rs == R_END && !fl_busy);
+    assign rec_start = c_ack[1];
+`ifdef TINYGPU_STATS
+    always @(posedge clk) if (!reset && c_rd_valid[1] && rs != R_FETCH) $display("ERROR band_ctl: record word outside R_FETCH");
+`endif
     assign render_busy = (rs != R_IDLE) || go_render;
 
     always @(posedge clk) begin
@@ -378,7 +381,7 @@ module band_ctl #(
             band_set <= 1'b0; band <= 0; band_y0 <= 0;
             n_tri_bands <= 0; n_carry <= 0;    // statistics: counted only with TINYGPU_STATS (simulation)
             rk <= 5'd0; fk <= 5'd0; wk <= 4'd0; ph <= 2'd0;
-            ywr <= 1'b0; y_flush <= 1'b0; kset <= 1'b0;
+            ywr <= 1'b0; y_flush <= 1'b0; kset <= 1'b0; rf_ahead <= 1'b0;
         end else begin
             // ---------------- submit phase: one record per cmd_bin ----------------
             case (bs)
@@ -442,6 +445,7 @@ module band_ctl #(
                     hw_we <= 1'b1; hw_addr <= wreg(fk); hw_data <= m_rdata;
                 end
             end
+            if (rs == R_FETCH) rf_ahead <= 1'b0;
             if (rs == R_FETCH && c_done[1]) rs <= R_CHK;
 
             case (rs)
@@ -459,21 +463,21 @@ module band_ctl #(
                 R_BAND: if (hq_any) begin
                     if (hq_end) begin
                         if (!tri_pend && !tri_go && pipe_idle) rs <= R_END;
-                    end else if (!c2_req && !tri_pend && !tri_go) begin
-                        fk <= 5'd0;
-                        c2_req <= 1'b1;
-                        c2_addr <= r_base + (ATTR ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0});
-                        c2_nb <= ATTR ? 6'd3 : 6'd2;
-                        rs <= R_FETCH;
+                    end else if (rf_ahead) rs <= R_FETCH;       // asked for in R_WR
+                    else if (!c2_req && (!ATTR || (!tri_pend && !tri_go))) begin
+                        // (ATTR = 0: the record goes to the constant memory and t_*, so it may come
+                        // while the shadow registers still wait for the scanner)
+                        fk <= 5'd0; c2_req <= 1'b1; rs <= R_FETCH;
                     end
                 end
                 R_FETCH: ;                       // streamed above
                 R_CHK: begin
+                    t_by0 <= ye[CB-1:0]; t_by1 <= ye[2*CB-1:CB];    // the queue moves on
                     wk <= 4'd1; ph <= 2'd0; rs <= ATTR ? R_WR : R_BX;   // a hit (the y table said so)
                 end
                 R_BX: begin
                     if (x_empty) rs <= R_BAND;
-                    else rs <= R_WR;
+                    else if (!tri_pend && !tri_go) rs <= R_WR;
                 end
                 R_WR: if (ATTR) begin
                     hw_we <= 1'b1;
@@ -493,6 +497,11 @@ module band_ctl #(
                     // sign counts: the scanner gets e >> 4 (rounded down) and the steps A, B.
                     // (hw_data bits the registers do not have: m_rdata's, to save the mux)
                     hw_we <= 1'b1;
+                    // the next record's request (its first word comes 10 or more cycles later, after
+                    // the last write here)
+                    if (wk == 4'd2 && ph == 2'd2 && ek == 2'd0 && hq_any && !hq_end) begin
+                        fk <= 5'd0; c2_req <= 1'b1; rf_ahead <= 1'b1;
+                    end
                     if (wk == 4'd1) begin
                         hw_addr <= 5'd25; hw_data <= {m_rdata[31:28], ybw[27:0]}; wk <= 4'd0; ek <= 2'd0;
                     end else if (wk == 4'd0) begin
