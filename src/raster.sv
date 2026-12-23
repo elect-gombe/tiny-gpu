@@ -911,6 +911,37 @@ module raster #(
     // ------------------------------------------------------------------
     wire pipe_idle = !(QFE && qf_any) && !tri_pend && !scanning && !pl_busy && !(|running) && !emit_valid && !(|w_mask);
     wire render_busy;
+`ifdef TINYGPU_QSTATS
+    // Simulation only (run_frame.py STATS=1): how full the quads are. qs_h: covered pixels of the quads the scanner drops (early Z),
+    // qs_a: of those a warp takes, qs_w: written ones, by covered pixels (5 x) and pixels that pass the Z test
+    reg [31:0] qs_h [0:4], qs_a [0:4], qs_w [0:24]; reg [31:0] qs_cyc, qs_run, qs_all; reg qs_rb;
+    function automatic [2:0] qs_n(input [3:0] m); qs_n = {2'd0, m[0]} + {2'd0, m[1]} + {2'd0, m[2]} + {2'd0, m[3]}; endfunction
+    wire [3:0] qs_am = qh[2*CB +: 4];
+    always @(posedge clk) begin
+        qs_rb <= render_busy && !reset;
+        if (reset || (render_busy && !qs_rb)) begin
+            for (int i = 0; i < 5; i = i + 1) begin qs_h[i] <= 0; qs_a[i] <= 0; end
+            for (int i = 0; i < 25; i = i + 1) qs_w[i] <= 0;
+            qs_cyc <= 1; qs_run <= 0; qs_all <= 0;
+        end else if (render_busy) begin
+            qs_cyc <= qs_cyc + 1;
+            if (|running) qs_run <= qs_run + 1;
+            if (&running) qs_all <= qs_all + 1;
+            if (quad_cov && q_known && q_hid) qs_h[qs_n(covq)] <= qs_h[qs_n(covq)] + 1;
+            if (accept) qs_a[qs_n(qs_am)] <= qs_a[qs_n(qs_am)] + 1;
+            if (|w_mask) qs_w[5'd5 * qs_n(w_mask) + qs_n(w_pass)] <= qs_w[5'd5 * qs_n(w_mask) + qs_n(w_pass)] + 1;
+        end
+        if (qs_rb && !render_busy) begin
+            $display("QUAD cycles %0d %0d %0d", qs_cyc, qs_run, qs_all);
+            $display("QUAD hidden %0d %0d %0d %0d", qs_h[1], qs_h[2], qs_h[3], qs_h[4]);
+            $display("QUAD warp %0d %0d %0d %0d", qs_a[1], qs_a[2], qs_a[3], qs_a[4]);
+            $display("QUAD z1 %0d %0d", qs_w[5], qs_w[6]);
+            $display("QUAD z2 %0d %0d %0d", qs_w[10], qs_w[11], qs_w[12]);
+            $display("QUAD z3 %0d %0d %0d %0d", qs_w[15], qs_w[16], qs_w[17], qs_w[18]);
+            $display("QUAD z4 %0d %0d %0d %0d %0d", qs_w[20], qs_w[21], qs_w[22], qs_w[23], qs_w[24]);
+        end
+    end
+`endif
     generate if (BAND) begin : bandc
         // Record-order copy of the shadow registers, written by the host alongside they
         // write h_*: band_ctl serialises rec_mem[rk] instead of a 24:1 mux over h_*.

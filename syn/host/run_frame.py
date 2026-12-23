@@ -9,7 +9,7 @@ VM=0: the vertex kernel writes x, y, depth to SDRAM and the setup kernel reads t
 VM=1: they stay in dmem_sd's vertex memory (the texture cache's), a ring of 1024 vertices. A batch of vertices is followed by the
 triangles that have all their vertices; the next batch stops short of the oldest vertex a later triangle needs.
 
-Usage: python3 syn/host/run_frame.py [VM=1] [LISTM=1] [KONLY=1] [VB=1008] [CHUNK=512] [SHADER=gtexf] [OUT=dir]
+Usage: python3 syn/host/run_frame.py [VM=1] [LISTM=1] [KONLY=1] [VB=1008] [CHUNK=512] [SHADER=gtexf] [OUT=dir] [STATS=1: how full the 2 x 2 quads are]
 """
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +64,42 @@ def shape(n, mx=4):
     it = mx if n > 96 else 2 if n > 32 else 1
     thr = 4 * -(-n // (4 * it))
     return (thr + 7) & ~7 if it == 1 else thr, it         # whole lines of the y table
+
+
+def quad_model(draws):
+    """covered quads of all triangles by covered pixels, from the edge functions alone (a band's border does not cut a quad)"""
+    h = [0] * 5
+    for d in draws:
+        bx0, bx1, by0, by1 = d["box"]
+        for y in range(by0, by1 + 1, 2):
+            for x in range(bx0, bx1 + 1, 2):
+                h[sum(all(e + a * (px - bx0) + b * (py - by0) >= 0 for (e, a, b) in d["edges"])
+                      for py in (y, y + 1) if py <= by1 for px in (x, x + 1) if px <= bx1)] += 1
+    return h
+
+
+def quad_report(log, draws, mhz=63):
+    """STATS=1: the raster unit's quad counters; 1 if they contradict each other or the model"""
+    q = {l.split()[1]: [int(x) for x in l.split()[2:]] for l in log.split("\n") if l.startswith("QUAD ")}
+    cyc, run, full = q["cycles"]
+    hid, wp = [0] + q["hidden"], [0] + q["warp"]
+    z = [[0] * 5] + [q[f"z{c}"] + [0] * (4 - c) for c in (1, 2, 3, 4)]        # [covered][passed]
+    ps = [sum(z[c][p] for c in range(5)) for p in range(5)]
+    al = [a + b for a, b in zip(hid, wp)]
+    px = lambda h: sum(i * n for i, n in enumerate(h))
+    nq, cov, pas = sum(wp), px(wp), px(ps)
+    print(f"QUADS {'':28}" + "".join(f"{i:>12} px" for i in range(5)) + f"{'quads':>10}{'pixels':>10}")
+    for nm, h, lo in (("covered, all", al, 1), ("  dropped by early Z", hid, 1), ("  to a warp: covered", wp, 1), ("  to a warp: pass the Z test", ps, 0)):
+        print(f"  {nm:32}" + "".join(f"{h[i]:8,} {100 * h[i] / max(1, sum(h)):5.1f}%" if i >= lo else " " * 15 for i in range(5)) + f"{sum(h):10,}{px(h):10,}")
+    print(f"  lanes of the {nq:,} quads: {4 * nq:,}; not covered {100 - 25 * cov / nq:.1f}%, covered but behind {25 * (cov - pas) / nq:.1f}%, written {25 * pas / nq:.1f}%")
+    for nm, c in (("whole drawing", cyc), ("a warp runs", run)):
+        print(f"  {nm:14}{c:8,} cycles: quads {nq / c:.4f}, lanes {4 * nq / c:.3f}, covered {cov / c:.3f}, written {pas / c:.3f} a cycle"
+              f" = lanes {4 * nq / c * mhz:.1f}, covered {cov / c * mhz:.1f}, written {pas / c * mhz:.1f} M/s at {mhz} MHz")
+    print(f"  all warps run {full:8,} cycles")
+    m = quad_model(draws)
+    bad = al[1:] != m[1:] or [sum(z[c]) for c in range(5)] != wp
+    print(f"  against the edge functions' own count {m[1:]}, and quads in = quads out: {'ERROR differ' if bad else 'same'}")
+    return int(bad)
 
 
 def main():
@@ -152,7 +188,8 @@ def main():
             os.remove(os.path.join(out, x))
     r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="4", ATTR="0", XP=xp, VM=str(vm)), capture_output=True, text=True)
     print(r.stdout.strip()); print(r.stderr.strip()[-2000:])
-    return S.check(out, env, recs, ytab, draws, tex, tlog, clear, konly)
+    bad = quad_report(r.stdout, draws) if env.get("STATS") and not konly else 0
+    return S.check(out, env, recs, ytab, draws, tex, tlog, clear, konly) or bad
 
 
 if __name__ == "__main__":
