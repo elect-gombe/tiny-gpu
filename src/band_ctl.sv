@@ -34,6 +34,7 @@
 module band_ctl #(
     parameter CB = 10,              // coordinate bits
     parameter BHB = 3,              // log2 band height
+    parameter H12 = 0,              // 1: 12 lines instead (BHB = 3)
     parameter FB_W = 320,
     parameter FB_H = 240,
     parameter PP = 1,
@@ -86,7 +87,7 @@ module band_ctl #(
 
     // band buffers: write-out read port (data a cycle after the address) and clear
     output reg fl_set,
-    output reg [BHB-1:0] fl_line,
+    output reg [(H12 ? 4 : BHB)-1:0] fl_line,
     output reg [7:0] fl_k,
     input wire [31:0] fl_rdata,
     output reg clr_go,
@@ -110,7 +111,7 @@ module band_ctl #(
     (* keep *) output reg [31:0] n_tri_bands,    // statistics: triangle-band loads
     (* keep *) output reg [31:0] n_carry         // statistics: always 0 now
 );
-    localparam BH = 1 << BHB;
+    localparam BH = H12 ? 12 : 1 << BHB;
     localparam NB = (FB_H + BH - 1) / BH;
     localparam NBB = $clog2(NB + 1);
     localparam FWB = FB_W / 16;                  // bursts per line
@@ -258,7 +259,7 @@ module band_ctl #(
     reg [31:0] t_base [0:NW-1];
     reg [31:0] t_step [0:NW-1];
 
-    wire [CB:0] band_last = {1'b0, band_y0} + (1 << BHB) - 1;
+    wire [CB:0] band_last = {1'b0, band_y0} + BH - 1;
     wire sc_take = !sel_v && sc_v && !sc_mv;
     wire [HEB-1:0] he = hq[ywr ? {{(HQB-3){1'b0}}, yk} : sc_take ? sc_b : sc_mv ? hq_r[HQB-1:0] : sc_i[HQB-1:0]];
     wire [2*CB-1:0] ye = sel[2*CB-1:0];
@@ -391,7 +392,7 @@ module band_ctl #(
     reg [3:0] yq_z;
     reg yq_ne;                                   // not empty
     reg [4:0] rid, yq_id;                        // low id bits of the word arriving, of yq
-    wire [CB:0] wy1 = {1'b0, wy0} + (1 << BHB) - 1;
+    wire [CB:0] wy1 = {1'b0, wy0} + BH - 1;
     // The first band's walk reads the whole table and notes the first and last band of every 32 triangles
     // (cs: one block RAM); the later ones skip the chunks that do not reach their band. (More than 16384
     // triangles: no skipping.)
@@ -406,7 +407,15 @@ module band_ctl #(
     wire yq_hit = yq_ne && ({1'b0, yq[CB-1:0]} <= wy1) && ({1'b0, yq[2*CB-1:CB]} >= {1'b0, wy0});
     wire w_end = wrun && !ybusy && wtri == next_id;                 // this band's walk is over
     wire hq_push = !hq_full && ((yq_t && yq_hit) || w_end);
-    wire [NBB-1:0] yb0 = NBB'(yq[CB-1:0] >> BHB), yb1 = NBB'(yq[2*CB-1:CB] >> BHB);
+    // a line's band. 12 lines: y / 4 (0 .. 63) / 3
+    function automatic [NBB-1:0] bandof(input [CB-1:0] y);
+        if (!H12) bandof = NBB'(y >> BHB);
+        else begin
+            bandof = '0;
+            for (int i = 1; i < NB; i = i + 1) if (y[7:2] >= 6'(3 * i)) bandof = NBB'(i);
+        end
+    endfunction
+    wire [NBB-1:0] yb0 = bandof(yq[CB-1:0]), yb1 = bandof(yq[2*CB-1:CB]);
     wire [NBB-1:0] yl = (yq_ne && yb0 < cs_lo) ? yb0 : cs_lo, yh = (yq_ne && yb1 > cs_hi) ? yb1 : cs_hi;
     always @(posedge clk) begin
         cs_wa <= wtri[13:5]; cs_wd <= {yh, yl};

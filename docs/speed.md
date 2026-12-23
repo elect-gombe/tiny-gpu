@@ -1405,3 +1405,16 @@ d2: **63.57 MHz, 0 violations**, Logic 14,541 (71%), registers 5,921, BSRAM 43 o
 
 `sim/check.sh` 19 of 19, 0 mismatches. Six pixels of the image changed against c2, all where triangles have the same depth and the order of drawing decides.
 
+## 33. Bands of 12 lines in the same block RAMs (2026-12-23)
+
+A bank had 256 columns a row and used 160. Packed (word = 160 r + x / 2), the 1,024 words of 8 lines hold 12 lines (960 words): 20 bands instead of 30, no more BSRAM
+(`BANDS12`, raster.sv; 16 lines would need twice as many). Triangles in bands: 6,301 -> 5,375.
+
+| build | drawing | sum | Logic | BSRAM | clk_gpu | worst slack |
+|---|---|---|---|---|---|---|
+| d2 | 383,712 | 713,856 | 14,541 | 43 | 63.57 MHz | 0.14 ns |
+| **e1** | 373,056 | **703,200** | 14,531 | 43 | **63.01, 0 violations** | 0.003 |
+
+With the display's reads: 0 degrees 729,696 cycles (86.3 frames/s), 90 692,976 (90.9), 180 740,352 (85.1), 270 666,048 (94.6). All checks 0 mismatches.
+The slack is gone again; the tightest path (a load's address to the vertex memory) is not part of this change, so that is the placement's luck.
+
