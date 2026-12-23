@@ -9,10 +9,10 @@ for l in sys.stdin:
         v = [int(x) for x in l.split()[2:]]
         R[v[0]] = v[1:]
 print(f"{'':34}{'vertex':>10}{'setup':>10}{'render':>10}")
-c = [r if r[0] else [1] + [0] * 59 for r in (R[0], R[1], R[3])]
+c = [r if r[0] else [1] + [0] * 69 for r in (R[0], R[1], R[3])]
 print(f"{'cycles':34}" + "".join(f"{x[0]:10,}" for x in c) + f"   (between kernels {R[2][0]:,})")
-c = [x + [0] * (60 - len(x)) + [x[1] - x[2] - x[3]] for x in c]
-for name, k, f in (("issue slot", 1, 1), ("FP lanes", 2, FPD), ("integer lanes, branches, TEX", 60, 1), ("LSU asks", 4, 1), ("data memory busy", 5, 1), ("  answers a lane", 6, 1),
+c = [x + [0] * (70 - len(x)) + [x[1] - x[2] - x[3]] for x in c]
+for name, k, f in (("issue slot", 1, 1), ("FP lanes", 2, FPD), ("integer lanes, branches, TEX", 70, 1), ("LSU asks", 4, 1), ("data memory busy", 5, 1), ("  answers a lane", 6, 1),
                    ("  waits for SDRAM (misses)", 7, 1), ("SDRAM busy", 8, 1), ("  data words", 9, 1), ("  owner: raster unit", 11, 1),
                    ("  owner: data memory's misses", 13, 1), ("  owner: instructions", 14, 1), ("  owner: slot DMA", 15, 1), ("raster: walks quads", 16, 1), ("  loads a quad", 17, 1),
                    ("  texture cache looks up", 18, 1), ("  writes pixels", 19, 1)):
@@ -27,6 +27,7 @@ for i, n in enumerate(("starts a triangle", "steps past an empty quad", "waits f
 for i, n in enumerate(("no triangle known yet", "band's end: pixels still drawn", "no free constant slot", "asks", "SDRAM: first word", "SDRAM: words",
                        "edge values", "next band, Z clear", "end")):
     print(f"    {n:30}{100 * r[51 + i] / r[0]:9.1f}%")
+print("  the same, only while no warp runs: " + "  ".join(f"{100 * r[60 + i] / r[0]:.1f}" for i in range(10)))
 print("drawing: warps running at once: " + "  ".join(f"{i}: {100 * r[30 + i] / r[0]:.1f}%" for i in range(5)))
 print(f"\n{'a warp slot (all 4), per cent':34}{'vertex':>10}{'setup':>10}{'render':>10}")
 for i, n in enumerate(W):
