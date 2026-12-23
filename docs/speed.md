@@ -1320,3 +1320,25 @@ All checks 0 mismatches.
 tools/mon.py counted two cycles an FP instruction, right for 2 FP lanes only: with 4 lanes its "FP lanes" line was twice too high. Now (`FPL=`): vertices 36%, setup 29%,
 drawing 32%.
 
+## 29. 80 frames a second: an edge a cycle, a quad queue, faster instruction fetch (2026-12-23)
+
+| change | vertices + setup | drawing | sum | clk_gpu |
+|---|---|---|---|---|
+| l1 (section 28) | 339,792 | 489,120 | 828,912 | 63.32 MHz |
+| the edge unit takes 6 cycles a triangle instead of 13 (one more multiplier, its own way into the shadow registers); two records asked for ahead | 339,792 | 482,928 | 822,720 | |
+| m1: covered quads wait in a queue of 4 for a warp (8 or 16 give nothing more) | 339,792 | 448,368 | 788,160 | 63.79 |
+| a warp that is done is reset for one cycle and fetches its next run's first instructions while it waits | 339,792 | 435,264 | 775,056 | |
+| **h2**: a warp may fetch every cycle: the word after the one being looked up is asked for when no warp needs a look-up | 330,144 | 435,120 | **765,264** | **63.05, 0 violations** |
+
+h2: Logic 14,911 (72%), registers 6,518, BSRAM 45 of 46, DSP 20 of 24, CLS 86%. Routing took over 20 minutes instead of a few: the chip is getting full.
+With the display's reads:
+
+| angle | cycles | ms | frames/s |
+|---|---|---|---|
+| 0 | 789,168 | 12.53 | 79.8 |
+| 90 | 769,440 | 12.21 | 81.9 |
+| 180 | 809,760 | 12.85 | 77.8 |
+| 270 | 746,256 | 11.85 | 84.4 |
+
+All checks 0 mismatches.
+

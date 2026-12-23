@@ -31,6 +31,7 @@
 //   24 ENTRY  PC where a warp starts from its second quad on (the first starts at 0), so a
 //             shader can load its constants once per warp; registers stay between quads
 module raster #(
+    parameter QF = 4,              // quads waiting for a warp (ATTR = 0; a power of two; 0: none)
     parameter FPIN = 0,            // 1 (ATTR = 0, FPRF core): x, y also as FP32 to F0, F1; a second read port on the constants (one BSRAM)
     parameter WARPS = 4,
     parameter T = 4,
@@ -176,6 +177,7 @@ module raster #(
 
     // BAND: while rendering, band_ctl loads triangles into the shadow registers through the
     // same decode (hw_*); the host only writes them while binning
+    wire box_we, eg_we; wire [4*CB-1:0] box; wire [1:0] eg_i; wire [15:0] eg_a, eg_b; wire [EW-1:0] eg_e;
     wire hw_we; wire [4:0] hw_addr; wire [31:0] hw_data;
     wire rw_we = reg_we || hw_we;
     wire [4:0] rw_addr = hw_we ? hw_addr : reg_addr;
@@ -222,8 +224,14 @@ module raster #(
                 default: ;
             endcase
         end
+        if (box_we) {h_by1, h_by0, h_bx1, h_bx0} <= box;
+        if (eg_we) begin
+            h_e0[eg_i] <= eg_e; h_edx[eg_i] <= {{(EW-16){eg_a[15]}}, eg_a}; h_edy[eg_i] <= {{(EW-16){eg_b[15]}}, eg_b};
+        end
     end
 
+    // ATTR = 0, BAND: band_ctl's edge unit writes them
+    // (the last write wins over the case above; the host does not write while it renders)
     wire tex_we = reg_we && reg_addr == 5'd22;
     wire tc_busy;
 
@@ -403,19 +411,20 @@ module raster #(
     reg [2:0] pend_slot, s_slot, b_slot;
     // BAND: pslot is the slot of the record being read; it moves on when that record is here, and the number goes along with the
     // triangle: n_slot, t_slot (band_ctl's n_* and t_*), pend_slot, s_slot
-    reg [2:0] n_slot, t_slot;
+    reg [2:0] n_slot, t_slot; reg take_d;       // (n_slot: the next record taken has it)
     wire bc_we, rec_got, rec_take; wire [3:0] bc_k; wire [31:0] bc_d;
     wire cd_we = !ATTR && rw_we && rw_addr == 5'd12;
     wire draw_cmd = (!BAND && reg_we && reg_addr == 5'd1 && reg_wdata[0]) || (BAND && tri_go);
     wire bin_cmd = BAND && reg_we && reg_addr == 5'd1 && reg_wdata[0];
     always @(posedge clk) begin
         if (reset) begin
-            pslot <= 3'd0; ck <= 4'd0;
+            pslot <= 3'd0; ck <= 4'd0; n_slot <= 3'd0; take_d <= 1'b0;
         end else begin
             if (cd_we) ck <= ck + 4'd1;
             if (BAND) begin
-                if (rec_got) begin n_slot <= pslot; pslot <= pslot + 3'd1; end
-                if (rec_take) t_slot <= rec_got ? pslot : n_slot;
+                if (rec_got) pslot <= pslot + 3'd1;
+                take_d <= rec_take;
+                if (take_d) begin t_slot <= n_slot; n_slot <= n_slot + 3'd1; end
                 if (draw_cmd) pend_slot <= t_slot;
             end else if (draw_cmd) begin pend_slot <= pslot; pslot <= pslot + 3'd1; ck <= 4'd0; end
             if (bin_cmd || rec_start) ck <= 4'd0;
@@ -536,31 +545,56 @@ module raster #(
                 free_any = 1'b1; free_w = w[WB-1:0];
             end
     end
-    wire accept = quad_valid && free_any && (!pl_busy || pl_end);
-    assign quad_take = accept;
+    // QF: covered quads wait in a queue for a warp, so the scanner goes on while all are busy and the warps have work while it
+    // looks for the next one
+    localparam QE = 4 + 3 + 2 * CB;
+    wire qf_any; wire [QE-1:0] qh;
+    wire [2:0] qh_slot = qh[QE-1 -: 3];
+    wire accept = qf_any && free_any && (!pl_busy || pl_end);
+    localparam QFE = QF != 0 && !ATTR;
+    generate if (QFE) begin : qfg
+        reg [QE-1:0] qf [0:QF-1];
+        reg [$clog2(QF):0] qw, qr;
+        wire full = qw == (qr ^ {1'b1, {$clog2(QF){1'b0}}});
+        assign qf_any = qw != qr;
+        assign qh = qf[qr[$clog2(QF)-1:0]];
+        assign quad_take = quad_valid && !full;
+        always @(posedge clk) begin
+            if (reset) begin qw <= '0; qr <= '0; end
+            else begin
+                if (quad_take) qw <= qw + 1'b1;
+                if (accept) qr <= qr + 1'b1;
+            end
+            if (quad_take) qf[qw[$clog2(QF)-1:0]] <= {s_slot, covq, qy, qx};
+        end
+    end else begin : noqf
+        assign qf_any = quad_valid; assign qh = {s_slot, covq, qy, qx}; assign quad_take = accept;
+    end endgenerate
     // A warp may read its triangle's constants until it is done, while triangles without a quad to
     // draw (empty in the band, hidden) go by and take slots: the next record is not asked for while
     // a warp still holds the slot it goes to. (pslot moves on a cycle after tri_go, and the request
     // may come before that: both slots are looked at. New quads are of older slots than these.)
     generate if (!ATTR && BAND) begin : slotg
         reg [2:0] wt_slot [WARPS-1:0];
-        wire [2:0] pslot1 = pslot + 3'd1;
+        // (up to two records ahead, and pslot may still have to move on: three slots)
+        wire [2:0] pslot1 = pslot + 3'd1, pslot2 = pslot + 3'd2;
         reg held, wr_held;
         reg slot_ok_r;
         always @(*) begin
             held = 1'b0; wr_held = 1'b0;
             for (int w = 0; w < WARPS; w = w + 1)
                 if (running[w] || (pl_busy && pl_w == w)) begin
-                    if (wt_slot[w] == pslot || wt_slot[w] == pslot1) held = 1'b1;
+                    if (wt_slot[w] == pslot || wt_slot[w] == pslot1 || wt_slot[w] == pslot2) held = 1'b1;
                     if (wt_slot[w] == pslot) wr_held = 1'b1;
                 end
             // (a triangle being drawn or waiting to be: records whose x box is empty go past it)
-            if (scanning && (s_slot == pslot || s_slot == pslot1)) held = 1'b1;
-            if (tri_pend && (pend_slot == pslot || pend_slot == pslot1)) held = 1'b1;
+            if (scanning && (s_slot == pslot || s_slot == pslot1 || s_slot == pslot2)) held = 1'b1;
+            if (tri_pend && (pend_slot == pslot || pend_slot == pslot1 || pend_slot == pslot2)) held = 1'b1;
+            if (qf_any && (qh_slot == pslot || qh_slot == pslot1 || qh_slot == pslot2)) held = 1'b1;     // (the oldest quad waiting)
             if (scanning && s_slot == pslot || tri_pend && pend_slot == pslot) wr_held = 1'b1;
         end
         always @(posedge clk) begin
-            if (accept) wt_slot[free_w] <= s_slot;
+            if (accept) wt_slot[free_w] <= qh_slot;
             slot_ok_r <= !held;
         end
         assign slot_ok = slot_ok_r;
@@ -632,7 +666,7 @@ module raster #(
 
     always @(posedge clk) begin
         if (accept) begin
-            b_x <= qx; b_y <= qy; b_mask <= covq; b_slot <= s_slot;
+            b_x <= qh[CB-1:0]; b_y <= qh[2*CB-1:CB]; b_mask <= qh[2*CB +: 4]; b_slot <= qh_slot;
             for (int l = 0; l < T; l = l + 1) begin
                 b_z[l] <= al[l][0][31:16];
                 b_u[l] <= al[l][1][23:8];
@@ -648,6 +682,10 @@ module raster #(
             pl_k <= 3'd0;
         end else begin
             if (pl_busy && preload_ok) pl_k <= pl_k + 3'd1;
+            // a warp that has run is reset for one cycle only, so that it fetches its next run's first instructions while it waits
+            // (not before its first run: the program may not be there yet)
+            for (int w = 0; w < WARPS; w = w + 1)
+                if (warp_reset[w] && warm[w] && !running[w]) warp_reset[w] <= 1'b0;
             if (pl_end) begin
                 pl_busy <= 1'b0;
                 running[pl_w] <= 1'b1;
@@ -834,7 +872,7 @@ module raster #(
     // ------------------------------------------------------------------
     // BAND: binning, band order, write-out
     // ------------------------------------------------------------------
-    wire pipe_idle = !tri_pend && !scanning && !pl_busy && !(|running) && !emit_valid && !(|w_mask);
+    wire pipe_idle = !(QFE && qf_any) && !tri_pend && !scanning && !pl_busy && !(|running) && !emit_valid && !(|w_mask);
     wire render_busy;
     generate if (BAND) begin : bandc
         // Record-order copy of the shadow registers, written by the host alongside they
@@ -871,7 +909,7 @@ module raster #(
             .bin_busy(bin_busy), .render_busy(render_busy),
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
-            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .bc_we(bc_we), .bc_k(bc_k), .bc_d(bc_d), .rec_got(rec_got), .rec_take(rec_take), .slot_ok(slot_ok), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
+            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .bc_we(bc_we), .bc_k(bc_k), .bc_d(bc_d), .rec_got(rec_got), .rec_take(rec_take), .box_we(box_we), .box(box), .eg_we(eg_we), .eg_i(eg_i), .eg_a(eg_a), .eg_b(eg_b), .eg_e(eg_e), .slot_ok(slot_ok), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(zclr_go), .zclr_busy(zclearing),
@@ -883,11 +921,12 @@ module raster #(
         assign bin_busy = 1'b0; assign render_busy = 1'b0;
         assign hw_we = 1'b0; assign hw_addr = 5'd0; assign hw_data = 32'd0;
         assign bc_we = 1'b0; assign bc_k = 4'd0; assign bc_d = 32'd0; assign rec_got = 1'b0; assign rec_take = 1'b0;
+        assign box_we = 1'b0; assign box = '0; assign eg_we = 1'b0; assign eg_i = 2'd0; assign eg_a = 16'd0; assign eg_b = 16'd0; assign eg_e = '0;
         assign cur_id = 16'd0; assign tri_go = 1'b0; assign rec_start = 1'b0; assign b_zmin = 16'd0; assign band_y0 = '0; assign band_set = 1'b0;
         assign fl_set = 1'b0; assign fl_line = '0; assign fl_k = 8'd0;
         assign clr_go = 1'b0; assign clr_set = 1'b0; assign zclr_go = 1'b0;
         always @(*) begin a_req[1] = 1'b0; a_we[1] = 1'b0; a_addr[1] = 21'd0; a_nb[1] = 6'd1; a_wdata[1] = 32'd0; end
     end endgenerate
 
-    assign busy = tc_busy || scan_busy || scanning || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go || render_busy;
+    assign busy = (QFE && qf_any) || tc_busy || scan_busy || scanning || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go || render_busy;
 endmodule

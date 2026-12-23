@@ -25,12 +25,12 @@ rgen      GEN=1 SHADER=gtex BAND=1 SCENE=many $R
 T
 }
 # rvtx, rsetup, rframe0 ...: the same on the board top from the sources (scan-out running)
-# nvtx, nsetup, nframe0 ...: the same on the netlist NET (default syn/build/gowin_l1); an hour or more, so only when named
+# nvtx, nsetup, nframe0 ...: the same on the netlist NET (default syn/build/gowin_h2); an hour or more, so only when named
 D=$PWD/syn/build/check; mkdir -p "$D"
 if [ "$1" = -one ]; then                                      # (one test, called below)
     n=$2; net=
     case $n in rv*|rs*|rfr*) net=NET=rtl; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#r}" '$1 == n');;
-        n*) net="NET=${NET:-$PWD/syn/build/gowin_l1/prj/impl/pnr/prj.vo}"; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#n}" '$1 == n');;
+        n*) net="NET=${NET:-$PWD/syn/build/gowin_h2/prj/impl/pnr/prj.vo}"; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#n}" '$1 == n');;
         *) set -- $(list | awk -v n="$n" '$1 == n');; esac
     [ $# -gt 1 ] || { echo "BAD $n: no such test"; exit 0; }
     shift; t0=$(date +%s)

@@ -941,11 +941,16 @@ module core_pipe_wide #(
             wire pf_ok = PF && ib_pc[gw] && !nbuf_valid[gw] && !sb_br[gw] &&
                          ibuf[gw][31:28] != OP_BR && !is_last(ibuf[gw]);
             assign sb_mem[gw] = (sb_mc[gw] != 2'd0); assign sb_ld[gw] = (sb_lc[gw] != 2'd0);
-            assign ic_want[gw] = running[gw] && !retiring[gw] && (!ibuf_valid[gw] || pf_ok) && !fetching[gw];
+            // (raster mode: a warp out of reset and not started yet fetches its first two instructions already)
+            assign ic_want[gw] = (running[gw] || (RASTER && r_mode && !warp_reset[gw] && !done[gw])) && !retiring[gw] && (!ibuf_valid[gw] || pf_ok) && !fetching[gw];
             assign ic_tgt[gw] = ibuf_valid[gw] ? pc[gw] + PB'(1) : fetch_target[gw];
         end
     endgenerate
 
+    reg lk_valid;
+    reg [WB-1:0] lk_w;
+    reg [PB-1:0] lk_pc;
+    reg miss_busy;
     reg [IB:0] ic_sw;                  // sweep line counter, done at ICACHE_LINES
     wire ic_sweeping = ICACHE && !ic_sw[IB];
 
@@ -961,7 +966,12 @@ module core_pipe_wide #(
                         ic_w = WB'((s + k) % WARPS);
                     end
     end
-    wire [PB-1:0] ic_pc = ic_tgt[ic_w];
+    // (the word after the one now looked up, for the same warp, when no warp asks: so a warp that issues every cycle is
+    // fed every cycle. If that lookup misses or there is no room the word is dropped: a delivery compares addresses)
+    wire ic_spec = PF && lk_valid && !(|ic_want) && !ic_sweeping && running[lk_w] && !retiring[lk_w] && !nbuf_valid[lk_w] && !miss_busy;
+    wire [PB-1:0] ic_pc = (|ic_want) ? ic_tgt[ic_w] : lk_pc + PB'(1);
+    wire ic_go = ic_req || ic_spec;
+    wire [WB-1:0] ic_gw = (|ic_want) ? ic_w : lk_w;
 
     // storage: {valid, tag, instruction} per line (one BSRAM), read one cycle after the request.
     // After reset a sweep clears every line (ICACHE_LINES cycles, no lookups meanwhile).
@@ -970,15 +980,11 @@ module core_pipe_wide #(
     reg [TBW+IW:0] ic_rdata;
 
     // lookup stage
-    reg lk_valid;
-    reg [WB-1:0] lk_w;
-    reg [PB-1:0] lk_pc;
     wire [IW-1:0] ic_word = ic_rdata[IW-1:0];
     wire [PB-1:0] ic_word_pc = lk_pc;
     wire lk_hit = lk_valid && !lk_bad && ic_rdata[TBW+IW] && (ic_rdata[TBW+IW-1:IW] == TBW'(lk_pc >> IB));
 
     // refill (one miss at a time)
-    reg miss_busy;
     reg [WB-1:0] miss_w;
     reg [PB-1:0] miss_pc;
     reg miss_valid;
@@ -992,7 +998,7 @@ module core_pipe_wide #(
     wire [PB-1:0] fill_pc = ICFILL ? {miss_pc[PB-1:3], fill_k} : miss_pc;
 
     always @(posedge clk) begin
-        if (ic_req) ic_rdata <= ic_mem[ic_pc[IB-1:0]];
+        if (ic_go) ic_rdata <= ic_mem[ic_pc[IB-1:0]];
         lk_bad <= fill_wr && (fill_pc[IB-1:0] == ic_pc[IB-1:0]);
         if (ic_sweeping) ic_mem[ic_sw[IB-1:0]] <= '0;
         else if (fill_wr) ic_mem[fill_pc[IB-1:0]] <= {1'b1, TBW'(miss_pc >> IB), program_mem_read_data[0]};
@@ -1009,7 +1015,7 @@ module core_pipe_wide #(
     // IPF: p is the word after ibuf, which stays (no issue this cycle)
     function automatic pf_eq(input [WB-1:0] w, input [PB-1:0] p);
         pf_eq = PF && ibuf_valid[w] && !(issue_fire && issue_w == w) && !sb_br[w] && !nbuf_valid[w] &&
-                ib_pc[w] && p == pc[w] + PB'(1);
+                ib_pc[w] && p == pc[w] + PB'(1) && ibuf[w][31:28] != OP_BR && !is_last(ibuf[w]);
     endfunction
 
     always @(*) begin
@@ -1040,10 +1046,10 @@ module core_pipe_wide #(
             miss_pc <= '0;
         end else begin
             if (ic_sweeping) ic_sw <= ic_sw + 1'b1;
-            lk_valid <= ic_req;
-            if (ic_req) begin
-                ic_last <= ic_w;
-                lk_w <= ic_w;
+            lk_valid <= ic_go;
+            if (ic_req) ic_last <= ic_w;
+            if (ic_go) begin
+                lk_w <= ic_gw;
                 lk_pc <= ic_pc;
             end
             if (miss_go) begin
@@ -1274,8 +1280,8 @@ module core_pipe_wide #(
                         end
                     end else begin
                         // ---- instruction cache side (ICACHE = 1)
-                        if (ic_req && ic_w == gw) fetching[gw] <= 1'b1;
                         if (ic_release[gw]) fetching[gw] <= 1'b0;
+                        if (ic_go && ic_gw == gw) fetching[gw] <= 1'b1;
                         if (ic_deliver[gw]) begin
                             ibuf[gw] <= ic_word;
                             ibuf_pc[gw] <= ic_word_pc;

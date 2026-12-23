@@ -73,6 +73,9 @@ module band_ctl #(
     // ATTR = 0: a record's constants (words 0 .. 8), its end (word 12), the edge unit takes it: raster.sv moves its slot numbers
     output reg bc_we, output reg [3:0] bc_k, output reg [31:0] bc_d,
     output reg rec_got, output wire rec_take,
+    // ATTR = 0: the drawn box and an edge a cycle, straight to the shadow registers
+    output wire box_we, output wire [4*CB-1:0] box,
+    output wire eg_we, output wire [1:0] eg_i, output wire [15:0] eg_a, output wire [15:0] eg_b, output wire [EW-1:0] eg_e,
     input wire slot_ok,                          // ATTR = 0: the constant slot they go to is free
     output reg tri_go,                           // like the host's CMD draw
     input wire tri_pend,
@@ -274,7 +277,7 @@ module band_ctl #(
     wire [31:0] ybw = {{(16-CB){1'b0}}, new_by1, {(16-CB){1'b0}}, new_by0};
     wire [31:0] adj_w = (wk == 4'd1) ? ybw : adj_v;
     // !ATTR: t_base = {ya, xa} per edge, t_step = {B, A}; edge k is written in wk = 2 + 3k + ph
-    reg [CB-1:0] bx0_c;
+    reg [CB-1:0] bx0_c, bx1_c;
     reg [1:0] ph, ek;
     reg signed [31:0] eacc;
     wire signed [15:0] e_xa = t_base[0][15:0], e_ya = t_base[0][31:16];
@@ -285,46 +288,58 @@ module band_ctl #(
     wire signed [15:0] e_A = (e_ya + ~e_yb + 16'(!t_neg)) ^ {16{t_neg}};
     wire signed [15:0] e_B = (e_xb + ~e_xa + 16'(!t_neg)) ^ {16{t_neg}};
     wire signed [16:0] e_dx = $signed({3'b000, bx0_c, 4'b1000}) - e_xa;
-    // (timing: new_by0 is ready a cycle before R_WR, e_dy is made in ph 0 for ph 1)
-    reg [CB-1:0] nby0_q; reg signed [16:0] e_dy;
-    always @(posedge clk) begin
-        nby0_q <= new_by0;
-        e_dy <= $signed({3'b000, nby0_q, 4'b1000}) - e_ya;
-    end
-    wire signed [15:0] e_cf = (ph == 2'd0) ? e_A : e_B;
-    wire signed [32:0] e_prod = e_cf * (ph == 2'd0 ? e_dx : e_dy);
-    wire e_tl = (e_A > 0) || (e_A == 0 && e_B > 0);
-    wire [31:0] e_val = eacc + e_prod[31:0];                 // (eacc holds the - !e_tl already)
-    wire cap_base = ATTR && (rs == R_FETCH) && c_rd_valid[1] && (fk >= 5'd2 && fk <= 5'd7);
-    wire cap_step = ATTR && (rs == R_FETCH) && c_rd_valid[1] && ((fk >= 5'd12 && fk <= 5'd14) || (fk >= 5'd19 && fk <= 5'd21));
-    wire wr_shift = (rs == R_WR) && (wk != 4'd1) && (ATTR || ph == 2'd2);
+    reg [CB-1:0] nby0_q;
+    always @(posedge clk) nby0_q <= new_by0;
     // ATTR = 0: records come on their own (16 words each, so fk counts on over them all): the constants go straight to the constant
     // memory, the vertices wait in n_* until the edge unit (R_BAND .. R_WR) takes them; the next record is asked for then.
-    reg f_busy, nx_v;                            // a record is on its way / waits in n_*
-    reg [31:0] n_base [0:2]; reg n_neg; reg [15:0] n_zmin; reg [CB-1:0] n_by0, n_by1; reg [15:0] n_id;
+    // Two records may be on their way or waiting (n_*, a queue of two): the second one's words follow the first one's.
+    reg [1:0] nf, nc;                            // asked for and not here yet; waiting
+    reg n_aw, n_cw, n_ct;                        // entry: next request's, next words', next to be taken
+    reg [31:0] n_base [0:1][0:2]; reg [1:0] n_neg; reg [15:0] n_zmin [0:1]; reg [CB-1:0] n_by0 [0:1], n_by1 [0:1];
     wire f_w = !ATTR && c_rd_valid[1];
-    assign rec_take = !ATTR && (rs == R_BAND) && nx_v;
-    wire f_go = !ATTR && render_busy && hq_any && !hq_end && !f_busy && !nx_v && !c2_req && slot_ok;
+    wire f_end = f_w && fk[3:0] == 4'd12;
+    assign rec_take = !ATTR && (rs == R_BAND) && (nc != 2'd0);
+    wire f_go = !ATTR && render_busy && hq_any && !hq_end && ({1'b0, nf} + {1'b0, nc} < 3'd2) && !c2_req && slot_ok;
+    reg take_d; reg [15:0] t_zmin;
     always @(posedge clk) begin
         bc_we <= f_w && (fk[3:0] <= 4'd8); bc_k <= fk[3:0]; bc_d <= m_rdata;
-        rec_got <= 1'b0;
-        if (reset || ATTR || rs == R_IDLE) begin f_busy <= 1'b0; nx_v <= 1'b0; end
+        rec_got <= f_end;
+        take_d <= rec_take;
+        if (reset || ATTR || rs == R_IDLE) begin nf <= 2'd0; nc <= 2'd0; n_aw <= 1'b0; n_cw <= 1'b0; n_ct <= 1'b0; end
         else begin
-            if (rec_take) nx_v <= 1'b0;
-            if (f_go) f_busy <= 1'b1;
-            if (c2_req && c_ack[1]) begin n_by0 <= ye[CB-1:0]; n_by1 <= ye[2*CB-1:CB]; n_id <= cur_tri; end
-            if (f_w && fk[3:0] >= 4'd9 && fk[3:0] <= 4'd11) begin n_base[0] <= n_base[1]; n_base[1] <= n_base[2]; n_base[2] <= m_rdata; end
-            if (f_w && fk[3:0] == 4'd12) begin
-                n_neg <= m_rdata[31]; n_zmin <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
-                f_busy <= 1'b0; nx_v <= 1'b1; rec_got <= 1'b1;
+            nf <= nf + {1'b0, f_go} - {1'b0, f_end};
+            nc <= nc + {1'b0, f_end} - {1'b0, rec_take};
+            if (c2_req && c_ack[1]) begin n_by0[n_aw] <= ye[CB-1:0]; n_by1[n_aw] <= ye[2*CB-1:CB]; n_aw <= !n_aw; end
+            if (f_w && fk[3:0] >= 4'd9 && fk[3:0] <= 4'd11) n_base[n_cw][fk[1:0] - 2'd1] <= m_rdata;
+            if (f_end) begin
+                n_neg[n_cw] <= m_rdata[31]; n_zmin[n_cw] <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
+                n_cw <= !n_cw;
             end
+            if (rec_take) n_ct <= !n_ct;
         end
-        if (rec_take) begin t_neg <= n_neg; zmin <= n_zmin; end
+        if (rec_take) begin t_neg <= n_neg[n_ct]; t_zmin <= n_zmin[n_ct]; end
+        if (take_d) zmin <= t_zmin;              // (the last triangle's tri_go still needs the old one in take_d's cycle)
     end
+    // the edge unit: an edge a cycle. R_WR: A, B and the distances (p1); then the products (p2); then the sum goes out with A and B
+    reg p1_v, p2_v; reg [1:0] p1_i, p2_i; reg signed [15:0] p1_a, p1_b, p2_a, p2_b; reg signed [16:0] p1_dx, p1_dy; reg p1_tl, p2_tl;
+    reg signed [32:0] p2_pa, p2_pb;
+    wire signed [16:0] f_dy = $signed({3'b000, nby0_q, 4'b1000}) - e_ya;
+    wire [32:0] p2_e = p2_pa + p2_pb - {32'd0, !p2_tl};
+    assign eg_we = p2_v; assign eg_i = p2_i; assign eg_a = p2_a; assign eg_b = p2_b; assign eg_e = p2_e[EW+3:4];
+    assign box_we = !ATTR && (rs == R_WR) && ek == 2'd0;
+    assign box = {new_by1, new_by0, bx1_c, bx0_c};
+    always @(posedge clk) begin
+        p1_v <= !reset && !ATTR && (rs == R_WR); p1_i <= ek;
+        p1_a <= e_A; p1_b <= e_B; p1_dx <= e_dx; p1_dy <= f_dy; p1_tl <= (e_A > 0) || (e_A == 0 && e_B > 0);
+        p2_v <= !reset && p1_v; p2_i <= p1_i; p2_a <= p1_a; p2_b <= p1_b; p2_tl <= p1_tl;
+        p2_pa <= p1_a * p1_dx; p2_pb <= p1_b * p1_dy;
+    end
+    wire cap_base = ATTR && (rs == R_FETCH) && c_rd_valid[1] && (fk >= 5'd2 && fk <= 5'd7);
+    wire cap_step = ATTR && (rs == R_FETCH) && c_rd_valid[1] && ((fk >= 5'd12 && fk <= 5'd14) || (fk >= 5'd19 && fk <= 5'd21));
+    wire wr_shift = (rs == R_WR) && (!ATTR || wk != 4'd1);
     // !ATTR: the x box from the three vertices (t_base x halves): R_CHK registers min / max,
     // R_BX the clipped box (skipped if empty), like the host's bx0 = max(0, (min - 8) // 16) & ~1,
     // bx1 = min(W - 1, (max - 8) // 16 + 1)
-    reg [CB-1:0] bx1_c;
     reg signed [15:0] xmn, xmx;
     wire signed [15:0] vx0 = t_base[0][15:0], vx1 = t_base[1][15:0], vx2 = t_base[NW-1][15:0];
     wire signed [15:0] mn01 = (vx0 < vx1) ? vx0 : vx1, mx01 = (vx0 < vx1) ? vx1 : vx0;
@@ -345,7 +360,7 @@ module band_ctl #(
             for (int k = 0; k < NW - 1; k = k + 1) t_base[k] <= t_base[k + 1];
             t_base[NW-1] <= ATTR ? m_rdata : t_base[0];     // (ATTR = 0: round, edge 2 ends at vertex 0)
         end
-        if (rec_take) for (int k = 0; k < 3; k = k + 1) t_base[k] <= n_base[k];
+        if (rec_take) for (int k = 0; k < 3; k = k + 1) t_base[k] <= n_base[n_ct][k];
         if (cap_step || wr_shift) begin
             for (int k = 0; k < NW - 1; k = k + 1) t_step[k] <= t_step[k + 1];
             t_step[NW-1] <= m_rdata;
@@ -481,7 +496,7 @@ module band_ctl #(
     assign render_busy = (rs != R_IDLE) || go_render;
 
     always @(posedge clk) begin
-        tri_go <= 1'b0;
+        tri_go <= !ATTR && p1_v && p1_i == 2'd2;
         hw_we <= 1'b0;
         clr_go <= 1'b0;
         zclr_go <= 1'b0;
@@ -576,8 +591,8 @@ module band_ctl #(
                 end
                 R_NEXT: rs <= R_BAND;
                 R_BAND: if (rec_take) begin
-                    t_by0 <= n_by0; t_by1 <= n_by1; cur_id <= n_id; rs <= R_CHK;
-                end else if (hq_any && !(!ATTR && (f_busy || nx_v))) begin
+                    t_by0 <= n_by0[n_ct]; t_by1 <= n_by1[n_ct]; rs <= R_CHK;
+                end else if (hq_any && !(!ATTR && (nf != 2'd0 || nc != 2'd0 || p1_v))) begin
                     if (hq_end) begin
                         if (!tri_pend && !tri_go && pipe_idle) rs <= R_END;
                     end else if (!ATTR) ;                       // f_go
@@ -591,7 +606,7 @@ module band_ctl #(
                 R_FETCH: ;                       // streamed above
                 R_CHK: begin
                     if (ATTR) begin t_by0 <= ye[CB-1:0]; t_by1 <= ye[2*CB-1:CB]; end    // the queue moves on
-                    wk <= 4'd1; ph <= 2'd0; rs <= ATTR ? R_WR : R_BX;   // a hit (the y table said so)
+                    wk <= 4'd1; ph <= 2'd0; ek <= 2'd0; rs <= ATTR ? R_WR : R_BX;   // a hit (the y table said so)
                 end
                 R_BX: begin
                     if (x_empty) rs <= R_BAND;
@@ -610,32 +625,8 @@ module band_ctl #(
                         rs <= R_BAND;
                     end else wk <= wk + 4'd1;
                 end else begin
-                    // vertex-form edges: by, then per edge A (and A (cx - xa)), e, B. The scanner's
-                    // steps are A * 16 and B * 16, so e's low 4 bits never change and only its
-                    // sign counts: the scanner gets e >> 4 (rounded down) and the steps A, B.
-                    // (hw_data bits the registers do not have: m_rdata's, to save the mux)
-                    hw_we <= 1'b1;
-                    if (wk == 4'd1) begin
-                        hw_addr <= 5'd25; hw_data <= {m_rdata[31:28], ybw[27:0]}; wk <= 4'd0; ek <= 2'd0;
-                    end else if (wk == 4'd0) begin
-                        hw_addr <= 5'd2; hw_data <= {m_rdata[31:28], 2'b00, bx1_c, {(16-CB){1'b0}}, bx0_c}; wk <= 4'd2;
-                    end else begin
-                        case (ph)
-                            2'd0: begin hw_addr <= 5'd6 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; eacc <= e_prod[31:0] - {31'd0, !e_tl}; end
-                            // (B in ph 1, the start value in ph 2 from the register: timing)
-                            2'd1: begin hw_addr <= 5'd9 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], {(EW-16){e_cf[15]}}, e_cf}; eacc <= e_val; end
-                            default: begin hw_addr <= 5'd3 + {3'd0, ek}; hw_data <= {m_rdata[31:EW], eacc[EW+3:4]}; end
-                        endcase
-                        ph <= (ph == 2'd2) ? 2'd0 : ph + 2'd1;
-                        if (ph == 2'd2) ek <= ek + 2'd1;
-                        if (ph == 2'd2 && ek == 2'd2) begin
-                            tri_go <= 1'b1;
-`ifdef TINYGPU_STATS
-                            n_tri_bands <= n_tri_bands + 1;
-`endif
-                            rs <= R_BAND;
-                        end
-                    end
+                    ek <= ek + 2'd1;                 // (p1 .. p2 above)
+                    if (ek == 2'd2) rs <= R_BAND;
                 end
                 R_END: if (!fl_busy) begin
                     fl_busy <= 1'b1; fl_req <= 1'b1; fl_set <= band_set; fl_y0 <= band_y0; fl_line <= 0; fl_k <= 0;
