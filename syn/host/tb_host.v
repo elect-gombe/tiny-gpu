@@ -17,6 +17,7 @@ module tb;
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
     parameter integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
+    parameter integer FASTM = 1;       // 1: textures skip the SPI upload (most of a run's cycles; TEST 1 and the programs still use it)
     parameter integer SIMT = 400000000;   // ns until TIMEOUT
     parameter integer LAUNCHT = 0, TRACE = 0, TRC0 = 0, TRC1 = 2000000000;   // trace.txt for cycles TRC0..TRC1 (TRACE = 1; 2: while the band renderer runs, with R / T lines)   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
@@ -68,8 +69,11 @@ module tb;
         begin
             if (tn) begin
                 while (tn < 8) begin tbuf[tn] = 0; tn = tn + 1; end
-                status; while (st[4]) status;
-                frame_begin(8'h03, {3'd0, taddr}); for (k = 0; k < 8; k = k + 1) word(tbuf[k]); frame_end;
+                if (FASTM) for (k = 0; k < 8; k = k + 1) mem.mem[taddr + k] = tbuf[k];      // straight into the SDRAM model
+                else begin
+                    status; while (st[4]) status;
+                    frame_begin(8'h03, {3'd0, taddr}); for (k = 0; k < 8; k = k + 1) word(tbuf[k]); frame_end;
+                end
                 taddr = taddr + 8; tn = 0;
             end
         end
@@ -414,8 +418,8 @@ module tb;
 `ifdef MON
     // XPX=-DMON (run_frame.py): how busy the units are: 0 while the vertex kernel runs, 1 the setup kernel (the program at
     // PBASE + 0x400), 2 between kernels, 3 the band renderer. tools/mon.py prints the lines
-    integer mc[0:3][0:15]; integer mx, my, mw; reg [3:0] mo;
-    initial for (mx = 0; mx < 4; mx = mx + 1) for (my = 0; my < 16; my = my + 1) mc[mx][my] = 0;
+    integer mc[0:3][0:19]; integer mx, my, mw; reg [3:0] mo;
+    initial for (mx = 0; mx < 4; mx = mx + 1) for (my = 0; my < 20; my = my + 1) mc[mx][my] = 0;
     always @(posedge clk) begin
         mw = sys.l_busy ? ((sys.ctl_start && !sys.h_done) ? (sys.pbase[2] ? 1 : 0) : 2) : rbusy ? 3 : -1;
         if (mw >= 0) begin
@@ -434,10 +438,14 @@ module tb;
                 for (my = 0; my < 6; my = my + 1) if (sys.\arb.oh [my]) mc[mw][10 + my] = mc[mw][10 + my] + 1;
             end
             if (sys.m_rd_valid || sys.m_wr_next ) mc[mw][9] = mc[mw][9] + 1;
+            if (sys.\gpu_instance.cores[0].rast.raster_instance.scanning ) mc[mw][16] = mc[mw][16] + 1;       // stepping through a triangle's quads
+            if (sys.\gpu_instance.cores[0].rast.raster_instance.pl_busy ) mc[mw][17] = mc[mw][17] + 1;        // loading a quad into a warp
+            if (sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.a_valid ) mc[mw][18] = mc[mw][18] + 1;   // texture cache look-up
+            if (sys.\gpu_instance.cores[0].rast.raster_instance.emit_valid ) mc[mw][19] = mc[mw][19] + 1;     // colour / depth write
         end
     end
     final for (mx = 0; mx < 4; mx = mx + 1) begin
-        $write("KERNEL MON %0d", mx); for (my = 0; my < 16; my = my + 1) $write(" %0d", mc[mx][my]); $write("\n");
+        $write("KERNEL MON %0d", mx); for (my = 0; my < 20; my = my + 1) $write(" %0d", mc[mx][my]); $write("\n");
     end
 `endif
 endmodule

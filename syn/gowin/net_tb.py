@@ -1,5 +1,5 @@
 """Makes the testbench for a netlist from Gowin's place and route (prj.vo): syn/host/tb_host.v with the whole board top
-in place of band_host_system, and without the lines' internal signals (they read 0). Usage: net_tb.py PRJ.VO OUTDIR [GOWIN_PRIM_SIM.V]
+in place of band_host_system, and without the lines' internal signals (they read 0). Usage: net_tb.py PRJ.VO OUTDIR [GOWIN_PRIM_SIM.V [-video]]
 Writes OUTDIR/tb_net.v, net.v (the netlist) and prims.v (Gowin's models of the cells used, if given)."""
 import re, sys
 vo, out = sys.argv[1], sys.argv[2]
@@ -45,6 +45,11 @@ if len(sys.argv) > 3:
         if m in need or m not in mods: continue
         need.append(m)
         todo += [w for w in re.findall(r'(?m)^\s*(\w+)\s+\w+\s*\(', mods[m]) if w in mods]
+    if '-video' not in sys.argv:        # the pixel clock stands still: no video, no reads for the display, a faster run
+        mods['CLKDIV'] = '''module CLKDIV #(parameter DIV_MODE = "5", parameter GSREN = "false") (input HCLKIN, input RESETN, input CALIB, output CLKOUT);
+    assign CLKOUT = 1'b0;
+endmodule'''
+        mods['OSER10'] = re.sub(r'(?s)//synthesis translate_off.*//synthesis translate_on', "assign Q = 1'b0;", mods['OSER10'])
     open(out + '/prims.v', 'w').write('`timescale 1ns/1ps\n' + '\n'.join(mods[m] for m in need) + '\n')
     print('NET cells:', ' '.join(sorted(need)))
 else:                           # the sources: plain stand-ins for the three video cells

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs the checks of the host build side by side, each in its own directory, and prints one line for each as it ends.
 # Usage: [JOBS=4] sim/check.sh [NAME ...]     names below; default all. Logs and outputs: syn/build/check/NAME(.log)
+# Textures go straight into the SDRAM model (FASTM = 1 in tb_host.v), except in spi, which sends them over SPI like a real host.
 cd "$(dirname "$0")/.." || exit 1
 export PATH="$PWD/.venv/bin:$PATH" YOWASP_CACHE_DIR="$PWD/.venv/yowasp-cache"
 HOST="FMA=1 FPRF=1 SB=2 FP16=0 FP_IREG=0 SHADER=gtexf"       # the board build (syn/host/synth.sh)
@@ -12,6 +13,8 @@ frame180  $HOST ROTY=180 python3 syn/host/run_frame.py
 frame270  $HOST ROTY=270 python3 syn/host/run_frame.py
 setup     $HOST SCENE=many NTRI=400 SIZE=6 python3 syn/host/run_setup.py
 setupm    $HOST SCENE=mmd python3 syn/host/run_setup.py
+small     $HOST SCENE=many NTRI=40 SIZE=12 python3 syn/host/run_setup.py
+spi       $HOST SCENE=many NTRI=40 SIZE=12 XPX=-P,tb.FASTM=0 python3 syn/host/run_setup.py
 vtx       $HOST N=500 python3 syn/host/run_vtx.py
 quick     $HOST ICFILL=1 TESTS=vtxf,setupf,gtexf,gtexcf python3 sim/quick/run_quick.py
 rast      A=1 $R

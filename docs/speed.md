@@ -1207,4 +1207,21 @@ board top from the sources (`NET=` in syn/host/sim.sh, syn/gowin/net_tb.py). Mat
 The board top also reads the frame for the display all the time, which the other tests leave out: a frame is 437,424 + 681,360 = **1,118,784 cycles, 17.8 ms**
 (2.2 % more).
 
+A small scene on the netlist (`nsmall`: setup and drawing of 40 triangles, 9 min): records and pixels 0 mismatches. The pixel clock stands still
+there (net_tb.py `-video` lets it run).
+
+**Units over the MMD frame** (`XPX=-DMON`, tools/mon.py; per cent of the phase's cycles):
+
+| | vertices (135,029) | setup (287,607) | drawing (670,161) |
+|---|---|---|---|
+| FP lanes | 63.5 | 44.3 | 58.0 |
+| integer lanes, branches, TEX | 11.7 | 12.9 | 15.8 |
+| LSU | 81.7 | 80.7 | 0 |
+| data memory | 63.9 | 68.3 | 0 |
+| raster unit walks quads / loads a quad | 0 | 0 | 75.9 / 8.2 |
+| texture look-up / pixel write | 0 | 0 | 2.7 / 2.6 |
+| SDRAM | 41.6 | 52.2 | 42.5 |
+
+Textures now go straight into the SDRAM model in the simulations (FASTM; two thirds of the simulated cycles were their SPI upload); `sim/check.sh spi` still sends them.
+
 **Not covered:** the SPI pins, the assumed SDRAM figures, the board.
