@@ -7,7 +7,8 @@ RS = ["IDLE", "CLR", "BAND", "FETCH", "CHK", "WR", "END", "NEXT", "DONE", "WAITN
 ST = ["idle", "issued", "fetch", "mem_wait", "fp_wait", "operand", "hazard", "other_warp", "fp_sp", "mul_sp", "lsu", "other"]
 FL = ["scanning", "prime", "quad_valid", "quad_take", "pl_busy", "tri_pend", "fl_busy", "fl_clr", "clearing", "zclearing",
       "emit", "tfill", "treq", "tlook", "tq", "tr"]
-BAND_CL = {"001": "record / y table read", "010": "write-out", "100": "submit"}
+BAND_CL = {"001": "record / y table read", "010": "write-out", "100": "submit",
+           "0001": "record read", "0010": "write-out", "0100": "submit", "1000": "y table read"}
 SD = {"000001": "scan-out", "000100": "host", "001000": "dmem", "010000": "icache", "100000": "DMA"}
 CTL = {"FETCH": "record fetch", "YF": "y table read", "CHK": "setup of the record", "BX": "setup of the record", "WR": "setup of the record",
        "ZW": "Z clear", "NEXT": "Z clear", "CLR": "first clear", "DONE": "last write-out"}

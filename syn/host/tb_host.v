@@ -112,7 +112,7 @@ module tb;
         // C cycle warp-states issued warp opcode pc mem_claim dmem-state dma-state in_p out_p
         $fdisplay(tf, "C %0d %h %0d %0d %h %0d %0d %0d %0d %0d %0d", cycles, sys.\gpu_instance.cores[0].wide.core_instance.tc_st , sys.\gpu_instance.cores[0].wide.core_instance.tc_iss , sys.\gpu_instance.cores[0].wide.core_instance.tc_w ,
             sys.\gpu_instance.cores[0].wide.core_instance.tc_op , sys.\gpu_instance.cores[0].wide.core_instance.tc_pc , sys.\gpu_instance.cores[0].wide.core_instance.tc_mc , sys.\dmem.tr_st , sys.\dmem.tr_ds , sys.\dmem.tr_in , sys.\dmem.tr_out );
-        if (TRACE == 2) begin
+        if (TRACE >= 2) begin       // (3: the whole frame, 2: only while the band renderer runs)
             // R cycle band-state band triangle warps-running quad-x quad-y coverage flags sdram(busy owner) raster-owner band-owner, owners one-hot, ROP mask, Z pass
             // flags: scanning prime quad_valid quad_take pl_busy tri_pend fl_busy fl_clr clearing zclearing emit_valid filling m_req a_valid q_valid r_valid
             $fdisplay(tf, "R %0d %0d %0d %0d %b %0d %0d %b %b %0d %b %b %b %b %b", cycles, sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.rs , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.band , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.cur_tri , sys.\gpu_instance.cores[0].rast.raster_instance.running , sys.\gpu_instance.cores[0].rast.raster_instance.qx , sys.\gpu_instance.cores[0].rast.raster_instance.qy , sys.\gpu_instance.cores[0].rast.raster_instance.covq ,

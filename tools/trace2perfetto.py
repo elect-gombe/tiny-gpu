@@ -14,7 +14,7 @@ ST = ["idle", "issue", "fetch", "mem_wait", "fp_wait", "operand", "hazard", "oth
 OPN = {0: "G0", 1: "BR", 2: "CMP", 3: "ADD", 4: "SUB", 5: "MUL", 6: "DIV", 7: "LDR", 8: "STR",
        9: "CONST", 10: "FADD", 11: "FSUB", 12: "FMUL/FMA", 13: "FCMP", 14: "FCVT", 15: "RET"}
 DMS = ["IDLE", "LOOK", "RD", "FILL", "WB", "ACK", "FL", "FL2"]
-RS = ["IDLE", "CLR", "y range test", "record fetch", "CHK", "record setup", "END", "NEXT", "DONE", "WAITNOPP", "y table read", "BX", "Z clear"]
+RS = ["IDLE", "CLR", "waits for a record", "record fetch", "CHK", "edges", "END", "NEXT", "DONE", "WAITNOPP", "y table read", "BX", "Z clear"]
 SDO = {"000001": "scan-out", "000100": "host", "001000": "dmem", "010000": "icache", "100000": "DMA"}
 DMA = ["POLL", "W", "CHK", "OUT", "CLR", "IN", "INE", "d7"]
 
