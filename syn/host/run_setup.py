@@ -10,7 +10,8 @@ host used to send over SPI as 21 register writes:
     words 9..11  {y, x} of the three vertices, in the triangle's own order
     word 12      {bit 31: the area's sign, least vertex depth - 32768}; words 13..15 are not used
     (band_ctl computes the x box and the edges itself)
-  y table word {max y + 8, min y} at ABASE + id, 12.4; the low 4 bits of max y + 8 are a depth class (0 the nearest):
+  y table word {max y - 8, min y} at ABASE + id, 12.4 (its rows of pixel centres: ceil((min - 8) / 16) .. floor((max - 8) / 16),
+    none: never drawn); the low 4 bits of the first are a depth class (0 the nearest):
     band_ctl draws the nearest of the triangles waiting in its queue first.
 Then the host sets the count (CMD bit 4) and renders.
 
@@ -124,7 +125,7 @@ def kernel():
         MAX R21, R5, R7
         MAX R21, R21, R9
         CONST R0, #8
-        ADD R21, R21, R0
+        SUB R21, R21, R0
         CONST R0, #65520
         AND R21, R21, R0
         OR R21, R21, R20
@@ -264,7 +265,7 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
         MAX R18, R18, R9
         SHL R16, R27, R20
         STR R16, R17, #0, @3
-        ADD R18, R18, R25
+        SUB R18, R18, R25
         CONST R0, #65520
         AND R18, R18, R0
         MIN R2, R10, R11
@@ -362,11 +363,12 @@ def model_tri(xs, ys, ds, us, vs):
     ex, ey = [x0, x1, x2], [y0, y1, y2]
     rec = {9 + i: u16(ex[i]) | (u16(ey[i]) << 16) for i in range(3)}
     mn, mx = min(ey), max(ey)
-    yw = u16(mn) | ((u16(mx + 8) & 0xFFF0 | depth_class(min(ds))) << 16)
+    yw = u16(mn) | ((u16(mx - 8) & 0xFFF0 | depth_class(min(ds))) << 16)
     # band_ctl: the lines (none: never drawn), the edges the other way round if the area is negative
-    by0 = max(0, (mn - 8) >> 4) & ~1
-    by1 = min(H - 1, (mx + 8) >> 4)
+    by0 = max(0, (mn + 7) >> 4)
+    by1 = min(H - 1, (mx - 8) >> 4)
     cull = by0 > by1
+    by0 &= ~1
     if neg:
         ex[1], ex[2] = ex[2], ex[1]; ey[1], ey[2] = ey[2], ey[1]
     r16 = fmul(frcp(area), F16)
@@ -385,9 +387,10 @@ def model_tri(xs, ys, ds, us, vs):
     draw = None
     if not cull:
         # what the hardware draws: box and edges as band_ctl computes them (= host setup())
-        bx0 = max(0, (min(ex) - 8) // 16) & ~1
-        bx1 = min(W - 1, (max(ex) - 8) // 16 + 1)
+        bx0 = max(0, (min(ex) + 7) // 16)
+        bx1 = min(W - 1, (max(ex) - 8) // 16)
         if bx0 <= bx1:
+            bx0 &= ~1
             cx, cy = bx0 * 16 + 8, by0 * 16 + 8
             edges = []
             for i in range(3):

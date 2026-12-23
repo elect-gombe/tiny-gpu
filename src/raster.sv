@@ -758,9 +758,12 @@ module raster #(
             if (tri_go) h_zmin <= b_zmin;
             if (tri_load) s_zmin <= h_zmin;
             // (a read in a cycle that writes may meet the same word: not used)
-            zq_v <= quad_cov && !advance && !emit_valid && !(|w_mask);
+            // While the quad's answer is here the next quad to the right is read already: covered quads side by side take a cycle
+            // each. (Not taken after all, the queue being full: read again. Read at the end of a row: not used.)
+            zq_v <= (zq_v ? advance && !row_end : quad_cov && !advance) && !emit_valid && !(|w_mask);
         end
-        assign zr_addr = emit_valid ? r_addr[ZBA-1:0] : {qy[YB-1:1], qx[8:1]};
+        wire [7:0] zx = zq_v ? qx[8:1] + 8'd1 : qx[8:1];
+        assign zr_addr = emit_valid ? r_addr[ZBA-1:0] : {qy[YB-1:1], zx};
         for (genvar b = 0; b < T; b = b + 1) begin : ezb
             assign q_far[b] = s_zmin >= z_rd[b];
         end
@@ -817,9 +820,14 @@ module raster #(
             wire [ZBA-1:0] zwa = ZSE ? (zc_step ? zc_addr : w_addr[ZBA-1:0]) : wa[ZBA-1:0];
             wire zclr = ZSE ? zc_step : clr_step;
             always @(posedge clk) begin
-                zr <= zbuf[zr_addr];
                 if (zwe) zbuf[zwa] <= zclr ? 16'hFFFF : w_z[gb];
                 if (we) cbuf[wa] <= clr_step ? clear_color : w_color[gb];
+            end
+            // the Z clear writes the lower half of the lines here and the upper half through the read port
+            wire [ZBA-1:0] zra = (ZSE && zc_step) ? {1'b1, zc_addr[ZBA-2:0]} : zr_addr;
+            always @(posedge clk) begin
+                if (ZSE && zc_step) zbuf[zra] <= 16'hFFFF;
+                zr <= zbuf[zra];
             end
             if (BAND) begin : fc
                 always @(posedge clk) fr <= cbuf[f_addr];
@@ -854,7 +862,7 @@ module raster #(
             else if (zc_step) begin
                 if (zc_addr[7:0] == CW - 1) zc_addr <= {zc_addr[ZBA-1:8] + 1'b1, 8'd0};
                 else zc_addr <= zc_addr + 1'b1;
-                if (zc_addr[ZBA-1:8] == {(ZBA - 8){1'b1}} && zc_addr[7:0] == CW - 1) zclearing <= 1'b0;
+                if (zc_addr[ZBA-1:8] == {(ZBA - 8){1'b1}} >> 1 && zc_addr[7:0] == CW - 1) zclearing <= 1'b0;
             end
             if (!BAND && clear_go) begin
                 clearing <= 1'b1;

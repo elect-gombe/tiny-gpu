@@ -343,11 +343,11 @@ module band_ctl #(
     reg signed [15:0] xmn, xmx;
     wire signed [15:0] vx0 = t_base[0][15:0], vx1 = t_base[1][15:0], vx2 = t_base[NW-1][15:0];
     wire signed [15:0] mn01 = (vx0 < vx1) ? vx0 : vx1, mx01 = (vx0 < vx1) ? vx1 : vx0;
-    wire signed [16:0] fx0 = ($signed({xmn[15], xmn}) - 17'sd8) >>> 4;
-    wire signed [16:0] fx1 = (($signed({xmx[15], xmx}) - 17'sd8) >>> 4) + 17'sd1;
+    wire signed [16:0] fx0 = ($signed({xmn[15], xmn}) + 17'sd7) >>> 4;     // the first one
+    wire signed [16:0] fx1 = ($signed({xmx[15], xmx}) - 17'sd8) >>> 4;           // the last pixel centre in the box
     wire signed [16:0] bx0_n = fx0[16] ? 17'sd0 : {fx0[16:1], 1'b0};
     wire signed [16:0] bx1_n = (fx1 > FB_W - 1) ? FB_W - 1 : fx1;
-    wire x_empty = bx0_n > bx1_n;
+    wire x_empty = fx0 > bx1_n || fx1[16];
     always @(posedge clk) if (!ATTR) begin
         if (rs == R_CHK) begin
             xmn <= (mn01 < vx2) ? mn01 : vx2;
@@ -382,9 +382,9 @@ module band_ctl #(
     reg [NBB-1:0] wband;
     reg yq_v;
     reg [2*CB-1:0] yq;                           // the word's lines
-    // a word is {max y + 8 (the low 4 bits: depth class, 0 the nearest), min y} of the vertices in signed 12.4:
-    // lines (min - 8) / 16 (then even) to (max - 8) / 16 + 1, clipped to the frame
-    wire signed [12:0] ly0 = ($signed({m_rdata[15], m_rdata[15:0]}) - 17'sd8) >>> 4;
+    // a word is {max y - 8 (the low 4 bits: depth class, 0 the nearest), min y} of the vertices in signed 12.4:
+    // the lines whose pixel centres (16 y + 8) are in between, the first one rounded down to an even one, clipped to the frame
+    wire signed [12:0] ly0 = ($signed({m_rdata[15], m_rdata[15:0]}) + 17'sd7) >>> 4;
     wire signed [12:0] ly1 = $signed({m_rdata[31], m_rdata[31:20]});
     wire signed [12:0] y0_n = ly0[12] ? 13'sd0 : {ly0[12:1], 1'b0};
     wire signed [12:0] y1_n = (ly1 > FB_H - 1) ? FB_H - 1 : ly1;
@@ -416,7 +416,8 @@ module band_ctl #(
     always @(posedge clk) begin
         yq_v <= ybusy && c_rd_valid[4];
         yq <= {y1_n[CB-1:0], y0_n[CB-1:0]};
-        yq_ne <= y0_n <= y1_n; yq_z <= m_rdata[19:16];
+        yq_ne <= ly0 <= y1_n && !ly1[12];     // (ly0 before it is rounded down to a quad: no pixel row between them, never drawn)
+        yq_z <= m_rdata[19:16];
         yq_id <= rid;
         if (reset || (rs == R_IDLE && !go_render)) begin
             y_req <= 1'b0; ybusy <= 1'b0; yend <= 1'b0; wrun <= 1'b0;

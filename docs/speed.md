@@ -1379,3 +1379,29 @@ all cycles already. Eight threads a warp would need about 16 more block RAMs (3 
 `CWARPS` (gpu.sv, 4): kernels use at most this many warps, the others only draw, so builds with more than 5 warps no longer run out of shared slots.
 `STEP=syn syn/gowin/run.sh NAME` stops after synthesis.
 
+## 32. 85 frames a second: triangles without a pixel, the depth buffer (2026-12-23)
+
+A trace of c2 (`XPX="-P tb.TRACE=3"`, tools/trace2perfetto.py, tools/trace_render.py) showed that 65% of the triangles read in a band paint nothing: 40% have no pixel
+centre, 26% are hidden. Two bands of 30 took 29% of the drawing time.
+
+| change | vertices + setup | drawing | sum |
+|---|---|---|---|
+| c2 | 330,144 | 437,136 | 767,280 |
+| the y table holds exactly the rows of pixel centres (max y - 8 instead of + 8, the first row rounded up in band_ctl): triangles between two rows are in no band, others in fewer; the x box likewise | 330,144 | 397,392 | 727,536 |
+| early Z reads the next quad's depth while the present one's is looked at | 330,144 | 393,072 | 723,216 |
+| **d2**: the depth buffer is cleared through both ports: 320 cycles a band instead of 640 | 330,144 | 383,712 | **713,856** |
+
+The first line costs no instruction and no logic: triangles in bands go from 7,803 to 6,301 (4,704 really cover a pixel). A test of the columns in the setup kernel would only reach 6,035
+and takes about 10 instructions.
+
+d2: **63.57 MHz, 0 violations**, Logic 14,541 (71%), registers 5,921, BSRAM 43 of 46, DSP 20 of 24. With the display's reads:
+
+| angle | cycles | ms | frames/s |
+|---|---|---|---|
+| 0 | 741,792 | 11.77 | 84.9 |
+| 90 | 724,800 | 11.50 | 86.9 |
+| 180 | 760,944 | 12.08 | 82.8 |
+| 270 | 691,680 | 10.98 | 91.1 |
+
+`sim/check.sh` 19 of 19, 0 mismatches. Six pixels of the image changed against c2, all where triangles have the same depth and the order of drawing decides.
+
