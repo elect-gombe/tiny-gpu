@@ -263,11 +263,16 @@ module alu32f #(
             always @(*) q = s1;
         end
     endgenerate
+    // PIPE = 3: another register behind the adder and the leading-one search: q2, a_sum and nm_oh belong to its far side
+    // (with PIPE < 3 it is not there: q2 = q)
+    wire [AW-1:0] q1_mx, q1_my; wire q1_sub;
+    assign {q1_mx, q1_my, q1_sub} = q[W-1-(3+1+16+3+1+10) -: 2*AW+1];
+    wire [W-1:0] q2;
     wire q_fadd, q_fmul, q_cvt, q_fmt, q_s, q_sub, q_nan, q_inf, q_zs, q_ms, q_mzin, q_mnan, q_minf, q_unused;
     wire [15:0] q_ires; wire [2:0] q_nzp; wire [9:0] q_e, q_me;
     wire [AW-1:0] q_mx, q_my; wire [2*MULW-1:0] q_prod;
     assign {q_fadd, q_fmul, q_cvt, q_fmt, q_ires, q_nzp, q_s, q_e, q_mx, q_my, q_sub, q_nan, q_inf, q_zs,
-            q_ms, q_me, q_prod, q_mzin, q_mnan, q_minf, q_unused} = q;
+            q_ms, q_me, q_prod, q_mzin, q_mnan, q_minf, q_unused} = q2;
 
     // ------------------------------------------------------------------
     // stage 2
@@ -303,17 +308,27 @@ module alu32f #(
     // a cancelling subtraction with exponent difference <= 1, where sum[1:0] = 0: then
     // n = {sum[AW-3:2] << (lz - 2), 4'b0}, and the power of two is the leading-one position
     // of sum, reversed. lz = 0, 1 shift by hand.
-    wire [AW:0] a_sum;
-    addsub #(.W(AW + 1)) u_sum (.a({1'b0, q_mx}), .b({1'b0, q_my}), .sub(q_sub), .y(a_sum));
-    reg [AW-4:0] nm_oh;
+    wire [AW:0] c_sum, a_sum;
+    addsub #(.W(AW + 1)) u_sum (.a({1'b0, q1_mx}), .b({1'b0, q1_my}), .sub(q1_sub), .y(c_sum));
+    reg [AW-4:0] c_oh;
+    wire [AW-4:0] nm_oh;
     always @(*) begin
         reg seen;
-        seen = a_sum[AW-1] | a_sum[AW-2];
+        seen = c_sum[AW-1] | c_sum[AW-2];
         for (int j = 0; j < AW - 3; j = j + 1) begin      // bit AW-3-j of the sum
-            nm_oh[j] = a_sum[AW-3-j] && !seen;
-            seen = seen | a_sum[AW-3-j];
+            c_oh[j] = c_sum[AW-3-j] && !seen;
+            seen = seen | c_sum[AW-3-j];
         end
     end
+    generate
+        if (PIPE >= 3) begin : g_norm
+            reg [W-1:0] qr; reg [AW:0] sr; reg [AW-4:0] ohr;
+            always @(posedge clk) if (en) begin qr <= q; sr <= c_sum; ohr <= c_oh; end
+            assign q2 = qr; assign a_sum = sr; assign nm_oh = ohr;
+        end else begin : g_nonorm
+            assign q2 = q; assign a_sum = c_sum; assign nm_oh = c_oh;
+        end
+    endgenerate
     wire [2*(AW-3)-1:0] nm_p = a_sum[AW-3:2] * nm_oh;
     // With ONLY32 such a result has at most AW - 4 bits and needs no rounding, so it goes around the
     // rounding adder (far: lz >= 2, far_r: its packed value; 0 when the exponent runs out).

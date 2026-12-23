@@ -14,6 +14,7 @@
 module frcp #(
     parameter TABREG = 0,          // 1: an extra first stage: r0_in comes a cycle after x, from a block ROM outside
                                    //    (frcp_tab; y three cycles after x instead of two, no table LUTs)
+    parameter XREG = 0,            // 1: a register behind stage 2's sum (y one cycle later)
     parameter TABIN = 0            // 1 (TABREG = 0): r0_in is the table entry for x, read outside (with x)
 ) (
     input  wire clk,
@@ -196,24 +197,32 @@ module frcp #(
     wire signed [17:0] dp = q_d;                             // 2^-24, |d| < 2^20
     wire signed [28:0] rd = $signed({1'b0, q_r0}) * dp;     // 2^-34
     // the rounding half is added in the same sum: q_r0's low 24 bits are free
-    wire [34:0] r1 = {1'b0, q_r0, q_fmt ? 24'h008000 : 24'h400000} + {{6{rd[28]}}, rd};
+    wire [34:0] c1 = {1'b0, q_r0, q_fmt ? 24'h008000 : 24'h400000} + {{6{rd[28]}}, rd};
     wire [9:0] bias2 = q_fmt ? 10'd253 : 10'd29;             // 2 * bias - 1
-    wire signed [10:0] eo0 = $signed({1'b0, bias2}) - $signed({3'b0, q_e});
+    wire signed [10:0] c_eo0 = $signed({1'b0, bias2}) - $signed({3'b0, q_e});
+    reg [34:0] r1; reg signed [10:0] eo0; reg x_fmt, x_s, x_nan, x_inf, x_zero;
+    generate
+        if (XREG) begin : xreg
+            always @(posedge clk) begin r1 <= c1; eo0 <= c_eo0; {x_fmt, x_s, x_nan, x_inf, x_zero} <= {q_fmt, q_s, q_nan, q_inf, q_zero}; end
+        end else begin : xcomb
+            always @(*) begin r1 = c1; eo0 = c_eo0; {x_fmt, x_s, x_nan, x_inf, x_zero} = {q_fmt, q_s, q_nan, q_inf, q_zero}; end
+        end
+    endgenerate
     wire [18:0] sig32 = r1[34:16];
     wire [11:0] sig16 = r1[34:23];
     wire c32 = sig32[18], c16 = sig16[11];
-    wire signed [10:0] eo = eo0 + (q_fmt ? c32 : c16);
+    wire signed [10:0] eo = eo0 + (x_fmt ? c32 : c16);
     wire [16:0] fr32 = c32 ? sig32[17:1] : sig32[16:0];
     wire [9:0] fr16 = c16 ? sig16[10:1] : sig16[9:0];
-    wire [7:0] emax = q_fmt ? 8'hFF : 8'd31;
+    wire [7:0] emax = x_fmt ? 8'hFF : 8'd31;
     reg [7:0] eout; reg [16:0] fout; reg [31:0] yc;
     always @(*) begin
-        eout = eo[7:0]; fout = q_fmt ? fr32 : {fr16, 7'b0};
-        if (q_zero || eo >= $signed({3'b0, emax})) begin eout = emax; fout = 17'd0; end
-        else if (q_inf || eo <= 0) begin eout = 8'd0; fout = 17'd0; end
-        if (q_nan) yc = q_fmt ? 32'h7FC00000 : 32'h00007E00;
-        else if (q_fmt) yc = {q_s, eout, fout, 6'b0};
-        else yc = {16'b0, q_s, eout[4:0], fout[16:7]};
+        eout = eo[7:0]; fout = x_fmt ? fr32 : {fr16, 7'b0};
+        if (x_zero || eo >= $signed({3'b0, emax})) begin eout = emax; fout = 17'd0; end
+        else if (x_inf || eo <= 0) begin eout = 8'd0; fout = 17'd0; end
+        if (x_nan) yc = x_fmt ? 32'h7FC00000 : 32'h00007E00;
+        else if (x_fmt) yc = {x_s, eout, fout, 6'b0};
+        else yc = {16'b0, x_s, eout[4:0], fout[16:7]};
     end
     always @(posedge clk) y <= yc;
 endmodule

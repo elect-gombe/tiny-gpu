@@ -4,7 +4,7 @@
 # Textures go straight into the SDRAM model (FASTM = 1 in tb_host.v), except in spi, which sends them over SPI like a real host.
 cd "$(dirname "$0")/.." || exit 1
 export PATH="$PWD/.venv/bin:$PATH" YOWASP_CACHE_DIR="$PWD/.venv/yowasp-cache"
-HOST="FMA=1 FPRF=1 SB=2 FP16=0 FP_IREG=0 SHADER=gtexf"       # the board build (syn/host/synth.sh)
+HOST="WARPS=4 FP_LANES=4 FP_FPIPE=3 LFP=10 FMA=1 FPRF=1 SB=2 FP16=0 FP_IREG=0 SHADER=gtexf"       # the board build (syn/gowin/run.sh)
 R="python3 sim/raster/run_raster.py"
 list() { cat <<T
 frame0    $HOST python3 syn/host/run_frame.py
@@ -25,12 +25,12 @@ rgen      GEN=1 SHADER=gtex BAND=1 SCENE=many $R
 T
 }
 # rvtx, rsetup, rframe0 ...: the same on the board top from the sources (scan-out running)
-# nvtx, nsetup, nframe0 ...: the same on the netlist NET (default syn/build/gowin_g1); an hour or more, so only when named
+# nvtx, nsetup, nframe0 ...: the same on the netlist NET (default syn/build/gowin_p3); an hour or more, so only when named
 D=$PWD/syn/build/check; mkdir -p "$D"
 if [ "$1" = -one ]; then                                      # (one test, called below)
     n=$2; net=
     case $n in rv*|rs*|rfr*) net=NET=rtl; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#r}" '$1 == n');;
-        n*) net="NET=${NET:-$PWD/syn/build/gowin_g1/prj/impl/pnr/prj.vo}"; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#n}" '$1 == n');;
+        n*) net="NET=${NET:-$PWD/syn/build/gowin_p3/prj/impl/pnr/prj.vo}"; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#n}" '$1 == n');;
         *) set -- $(list | awk -v n="$n" '$1 == n');; esac
     [ $# -gt 1 ] || { echo "BAD $n: no such test"; exit 0; }
     shift; t0=$(date +%s)

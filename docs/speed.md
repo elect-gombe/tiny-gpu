@@ -1225,3 +1225,32 @@ there (net_tb.py `-video` lets it run).
 Textures now go straight into the SDRAM model in the simulations (FASTM; two thirds of the simulated cycles were their SPI upload); `sim/check.sh spi` still sends them.
 
 **Not covered:** the SPI pins, the assumed SDRAM figures, the board.
+
+## 26. 60 frames a second: four warps, four FP lanes, one more FP stage (2026-12-23)
+
+Cycles for the MMD frame without the display's reads (`frame0`), 0 mismatches each:
+
+| warps | FP lanes | FP_FPIPE | vertices + setup | drawing | sum | clk_gpu |
+|---|---|---|---|---|---|---|
+| 3 | 2 | 2 | 423,744 | 670,848 | 1,094,592 | 63.12 MHz |
+| 4 | 2 | 2 | 407,328 | 662,496 | 1,069,824 | - |
+| 3 | 4 | 2 | 420,000 | 599,424 | 1,019,424 | 56.41 |
+| 4 | 4 | 2 | 405,456 | 574,656 | 980,112 | 59.71 |
+| **4** | **4** | **3** | 404,880 | 580,416 | **985,296** | **63.20, 0 violations** |
+
+FP_FPIPE = 3 puts a register behind the adder and its leading-one search, and behind FRCP's sum. With four lanes an instruction needs one pass instead of two, so the
+latency is that of the old build. The kernels and shaders are scheduled for it with LFP=10.
+
+Build p3 (`RTL=1 syn/gowin/run.sh p3`, these are its defaults now): Logic 13,871 (67%), registers 6,097, BSRAM 44 of 46, DSP 18.5 of 24, CLS 85%.
+
+With the display's reads (`rframe0` ...), the time that counts, at 63 MHz:
+
+| angle | cycles | ms | frames/s |
+|---|---|---|---|
+| 0 | 1,011,216 | 16.05 | 62.3 |
+| 90 | 932,448 | 14.80 | 67.6 |
+| 180 | 1,019,568 | 16.18 | 61.8 |
+| 270 | 914,448 | 14.52 | 68.9 |
+
+Where drawing goes now (tools/mon.py): the quad walker waits for a free warp 45% of the time and for a triangle's record 23%, steps past empty quads 10%, waits for
+the Z buffer 9%.

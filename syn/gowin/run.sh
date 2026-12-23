@@ -8,8 +8,8 @@ IDE=${GOWIN:-/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE}
 export PATH="$ROOT/.venv/bin:$PATH" YOWASP_CACHE_DIR="$ROOT/.venv/yowasp-cache"
 OUT=$ROOT/syn/build/gowin_$1${TAG-}; mkdir -p "$OUT"; cd "$ROOT"
 if [ "${RTL:-0}" = 1 ]; then
-  SRC=$(python3 "$G/rtl_src.py" "$OUT/src" WARPS_PER_CORE=3 FP_LANES=2 HAS_DIV=0 RCP=1 LOGIC=1 DCH=4 BHB=3 PP=1 TCTS=3 TCWAYS=1 \
-    ATTR=0 FMA=1 SUBMIT=1 FP_IREG=0 FP_FPIPE=2 SB=2 SBX=0 VM=1 HALF=${HALF:-0} FP16=0 FPRF=1)
+  SRC=$(python3 "$G/rtl_src.py" "$OUT/src" WARPS_PER_CORE=${WARPS:-4} FP_LANES=${FP_LANES:-4} HAS_DIV=0 RCP=1 LOGIC=1 DCH=4 BHB=3 PP=1 TCTS=3 TCWAYS=1 \
+    ATTR=0 FMA=1 SUBMIT=1 FP_IREG=0 FP_FPIPE=${FP_FPIPE:-3} SB=2 SBX=0 VM=1 HALF=${HALF:-0} FP16=0 FPRF=1)
 else
   yowasp-yosys -q -p "read_json syn/build/lutexp_$1/top.json; write_verilog -simple-lhs -decimal -noattr -defparam -renameprefix gen $OUT/top.v"
   python3 "$G/fix_tlvds.py" "$OUT/top.v"

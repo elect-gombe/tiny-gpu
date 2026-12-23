@@ -181,7 +181,7 @@ module fp_exec #(
                 end
                 wire rfmt = (f_fmt || ONLY32) && (HAS32 != 0);
                 assign rt_a[g] = TABX ? (start ? ridx_q[NFP + g] : ridx_e[g]) : (rfmt ? a[22:16] : a[9:3]);
-                frcp #(.TABREG(FPIPE >= 2), .TABIN(TABX)) u_rcp (.clk(clk), .fmt(rfmt), .x(a), .r0_in(rt_q[g]), .y(r_out));
+                frcp #(.TABREG(FPIPE >= 2), .XREG(FPIPE >= 3), .TABIN(TABX)) u_rcp (.clk(clk), .fmt(rfmt), .x(a), .r0_in(rt_q[g]), .y(r_out));
                 assign f_out[g] = is_rcp[FPIPE] ? r_out : a_out;
             end else begin : norcp
                 assign rt_a[g] = 7'd0;

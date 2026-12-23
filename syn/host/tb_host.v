@@ -418,8 +418,8 @@ module tb;
 `ifdef MON
     // XPX=-DMON (run_frame.py): how busy the units are: 0 while the vertex kernel runs, 1 the setup kernel (the program at
     // PBASE + 0x400), 2 between kernels, 3 the band renderer. tools/mon.py prints the lines
-    integer mc[0:3][0:19]; integer mx, my, mw; reg [3:0] mo;
-    initial for (mx = 0; mx < 4; mx = mx + 1) for (my = 0; my < 20; my = my + 1) mc[mx][my] = 0;
+    integer mc[0:3][0:50]; integer mx, my, mw; reg [3:0] mo;
+    initial for (mx = 0; mx < 4; mx = mx + 1) for (my = 0; my < 51; my = my + 1) mc[mx][my] = 0;
     always @(posedge clk) begin
         mw = sys.l_busy ? ((sys.ctl_start && !sys.h_done) ? (sys.pbase[2] ? 1 : 0) : 2) : rbusy ? 3 : -1;
         if (mw >= 0) begin
@@ -442,10 +442,24 @@ module tb;
             if (sys.\gpu_instance.cores[0].rast.raster_instance.pl_busy ) mc[mw][17] = mc[mw][17] + 1;        // loading a quad into a warp
             if (sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.a_valid ) mc[mw][18] = mc[mw][18] + 1;   // texture cache look-up
             if (sys.\gpu_instance.cores[0].rast.raster_instance.emit_valid ) mc[mw][19] = mc[mw][19] + 1;     // colour / depth write
+            if (sys.\gpu_instance.cores[0].rast.raster_instance.scanning ) begin
+                if (sys.\gpu_instance.cores[0].rast.raster_instance.prime ) my = 20;                       // first cycle of a triangle
+                else if (!sys.\gpu_instance.cores[0].rast.raster_instance.quad_cov ) my = 21;              // an empty quad
+                else if (!sys.\gpu_instance.cores[0].rast.raster_instance.q_known ) my = 22;               // waits for the Z buffer's answer
+                else if (sys.\gpu_instance.cores[0].rast.raster_instance.q_hid ) my = 23;                  // hidden: dropped
+                else if (sys.\gpu_instance.cores[0].rast.raster_instance.quad_take ) my = 24;              // given to a warp
+                else my = 25;                                 // no warp is free
+            end else if (sys.\gpu_instance.cores[0].rast.raster_instance.clearing || sys.\gpu_instance.cores[0].rast.raster_instance.zclearing || sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.fl_clr ) my = 26;
+            else if (sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.fl_busy ) my = 27;          // the band goes to SDRAM
+            else if (sys.\gpu_instance.cores[0].rast.raster_instance.tri_pend ) my = 28; else my = 29;     // waits for a record
+            mc[mw][my] = mc[mw][my] + 1;
+            my = 30; for (mx = 0; mx < 4; mx = mx + 1) if (sys.\gpu_instance.cores[0].wide.core_instance.running [mx]) my = my + 1;
+            mc[mw][my] = mc[mw][my] + 1;                      // number of warps running
+            for (mx = 0; mx < 4; mx = mx + 1) begin my = 35 + (sys.\gpu_instance.cores[0].wide.core_instance.tc_st >> (4 * mx) & 15); mc[mw][my] = mc[mw][my] + 1; end   // each warp's state
         end
     end
     final for (mx = 0; mx < 4; mx = mx + 1) begin
-        $write("KERNEL MON %0d", mx); for (my = 0; my < 20; my = my + 1) $write(" %0d", mc[mx][my]); $write("\n");
+        $write("KERNEL MON %0d", mx); for (my = 0; my < 51; my = my + 1) $write(" %0d", mc[mx][my]); $write("\n");
     end
 `endif
 endmodule
