@@ -159,6 +159,30 @@ def kernel_f(stride=3):
     return "\n".join(L) + "\n"
 
 
+def kernel_mix():
+    """Blends pairs of bone matrices (BDEF2): out = a wa + b wb, 16 numbers, one thread a pair; launched before the vertices.
+    Pair j's slot (region 2, filled by the DMA, given back like the vertex kernel's): 0 a's, 1 b's, 2 out's address (region 0),
+    4 wa, 6 wb (FP32). Header (region 1): 0 iterations, 5 four times that."""
+    L = ["CONST R25, #1", "CONST R24, #0", "LDR R1, R24, #0, @1", "LDR R2, R24, #5, @1",
+         "MUL R6, %blockIdx, R2", "ADD R6, R6, %threadIdx", "CONST R4, #4", "CONST R7, #2", "CONST R8, #255", "CONST R9, #5",
+         "LOOP:", "AND R0, R6, R8", "SHL R0, R0, R9",
+         "LDR R10, R0, #0, @2", "LDR R11, R0, #1, @2", "LDR R12, R0, #2, @2", "LDR.F F0, R0, #4, @2", "LDR.F F1, R0, #6, @2",
+         "STR R0, R7, #25, @2"]
+    n = 8                                  # numbers at a time: a whole cache line of each matrix (the 4 warps evict each other's lines)
+    for c in range(0, 16, n):
+        a, b = 2, 2 + n
+        L += [f"LDR.F F{a + k}, R10, #{2 * (c + k)}" for k in range(n)] + [f"LDR.F F{b + k}, R11, #{2 * (c + k)}" for k in range(n)]
+        L += [f"FMUL.32 F{a + k}, F{a + k}, F0" for k in range(n)] + [f"FMUL.32 F{b + k}, F{b + k}, F1" for k in range(n)]
+        L += [f"FADD.32 F{a + k}, F{a + k}, F{b + k}" for k in range(n)] + [f"STR.F R12, F{a + k}, #{2 * (c + k)}" for k in range(n)]
+    L += ["ADD R6, R6, R4", "SUB R1, R1, R25", "CMP R1, R24", "BRn LOOP", "RET"]
+    return "\n".join(L) + "\n"
+
+
+def model_mix(a, b, wa, wb):
+    """bit-exact model of kernel_mix"""
+    return [fadd(fmul(x, wa), fmul(y, wb)) for x, y in zip(a, b)]
+
+
 def model_vertex(px, py, pz, m):
     """bit-exact model of one kernel iteration; m = 16 FP32-18 words (column-major)"""
     P = [px, py, pz]

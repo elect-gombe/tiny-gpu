@@ -1494,3 +1494,27 @@ With the display's reads, 0 mismatches:
 | motion at 85 s (the model is small) | 370,752 | 257,712 | 628,464 | 100.2 |
 
 Not included: the host's work (bones, physics, blending the pairs) and sending 355 matrices, 22,720 bytes, a frame.
+
+## 36. The GPU blends the bone matrices (2026-12-23)
+
+`GPUMIX=1` (default with POSE): one more launch before the vertices (`kernel_mix` in syn/host/run_vtx.py) makes the matrix of every BDEF2 pair in use, a wa + b wb, one thread a pair.
+244 pairs serve 1,723 vertices, so this is much less work than blending at every vertex, and the vertex kernel stays as it is. No hardware change.
+BDEF4 and SDEF are not supported (the model has none).
+
+| the pairs' launch (motion at 25 s) | added cycles |
+|---|---|
+| pairs in the model's order, 4 numbers at a time | 56,448 |
+| pairs of the same two bones side by side (64 different ones) | 49,536 |
+| and 8 numbers at a time, a whole cache line of each matrix (`kernel_mix`) | 41,328 |
+
+With the display's reads, 0 mismatches against the bit-exact model:
+
+| frame | host blends | GPU blends |
+|---|---|---|
+| motion at 10 s | 739,344 = 85.2 | 780,672 = 80.7 frames/s |
+| motion at 25 s | 738,912 = 85.3 | 780,240 = 80.7 |
+| motion at 85 s | 628,464 = 100.2 | 671,088 = 93.9 |
+
+The host sends 125 matrices a frame instead of 355, 8,000 bytes instead of 22,720, and no longer blends. The FP32 lanes' 18-bit numbers move a vertex by at most 0.005 pixels
+in these three frames. Most of the cost left is the cache: a line that is about to be overwritten whole is still read from SDRAM first.
+The kernel has not been run on the netlist or on the board.

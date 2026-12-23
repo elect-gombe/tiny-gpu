@@ -10,7 +10,7 @@ VM=1: they stay in dmem_sd's vertex memory (the texture cache's), a ring of 1024
 triangles that have all their vertices; the next batch stops short of the oldest vertex a later triangle needs.
 
 Usage: python3 syn/host/run_frame.py [VM=1] [LISTM=1] [KONLY=1] [VB=1008] [CHUNK=512] [SHADER=gtexf] [OUT=dir] [STATS=1: how full the 2 x 2 quads are]
-       [POSE=file [POSECAM=1]: a frame of a motion with its bone matrices (run_setup.py read_pose)] [VSORT=128]
+       [POSE=file [POSECAM=1] [GPUMIX=0: the host blends the BDEF2 pairs]: a frame of a motion with its bone matrices (run_setup.py read_pose)] [VSORT=128]
 """
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,7 +20,7 @@ import run_vtx as V
 import asm, sbann, sched
 RR = S.RR
 
-PV, PS = 0x0BF000, 0x0BF400          # programs (1024-aligned)
+PV, PS, PM = 0x0BF000, 0x0BF400, 0x0BE000          # programs (1024-aligned): vertices, setup, matrix pairs
 HS = 0x0BFC00                        # the setup launches' headers (8 SDRAM words each)
 MATS = 0x0A0000                      # region 0 of the vertex kernel: the matrix; VM = 0: then the vertices
 MAT0 = 32                            # the matrix at region 0 word 32: not in the cache lines of region 1's header
@@ -122,13 +122,17 @@ def main():
     nv, n = len(verts), len(tl)          # n: records
     rw = 32 if pairs else 16             # SDRAM words a record
     L = plan([t[0] for t in tl], nv, ring, vb, chunk)
+    mix = S.mmd_mix
+    if mix:
+        L.insert(0, ("m", 0, len(mix)))
+    nb = len(mats) - len(mix)            # the matrices the host sends; the pairs' come after them
     mem = {}
     def put(sd, words):              # 16-bit words from SDRAM word address sd
         words = list(words) + [0] * (len(words) & 1)
         for i in range(len(words) // 2):
             mem[sd + i] = (words[2 * i] & 0xFFFF) | ((words[2 * i + 1] & 0xFFFF) << 16)
     half = lambda x: [x & 0xFFFF, x >> 16]
-    put(MATS + MAT0 // 2, [h for m in mats for x in m for h in half(x)])
+    put(MATS + MAT0 // 2, [h for m in mats[:nb] for x in m for h in half(x)])
     assert MAT0 + 32 * len(mats) <= (0x8000 if vm else VOUT0) or len(mats) == 1, "too many matrices for region 0"
     if not vm:
         assert VOUT0 + 3 * (nv + 1008) <= 0x8000
@@ -139,7 +143,15 @@ def main():
     for (k, a, c) in L:
         thr, it = shape(c, int(env.get("PIT", "2")) if pairs and k == "t" else 4)
         assert thr <= 252
-        if k == "v":
+        if k == "m":
+            h = [0] * 16
+            h[0], h[5] = it, 4 * it
+            for j in range(thr * it):
+                i = min(j, c - 1)
+                h += [MAT0 + 32 * x for x in (mix[i][0], mix[i][1], nb + i)] + [0] + half(mix[i][2]) + half(mix[i][3]) + [0] * 8
+            put(vl, h)
+            desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, 0, PM, 0]); vl += (len(h) // 2 + 31) & ~31
+        elif k == "v":
             h = [0] * 16
             h[0], h[4], h[5], h[12] = it, vaddr(a), 4 * it, 4 * st
             h[6:12] = [w for o in offs for w in half(o)]
@@ -166,7 +178,7 @@ def main():
             mem[LL + 8 * i + j] = w
     out = env.get("OUT", os.path.join(S.ROOT, "syn", "build", "host_frame"))
     os.makedirs(out, exist_ok=True)
-    for base, src, lat, nm in ((PV, V.kernel_f(st), (6, 4, 20), "kvtx.s"), (PS, (S.kernel_p if pairs else S.kernel_f)(0x4000, "#{}", HB), (9, 5, 34), "kset.s")):
+    for base, src, lat, nm in ((PM, V.kernel_mix(), (6, 4, 20), "kmix.s"), (PV, V.kernel_f(st), (6, 4, 20), "kvtx.s"), (PS, (S.kernel_p if pairs else S.kernel_f)(0x4000, "#{}", HB), (9, 5, 34), "kset.s")):
         words, src, _ = sched.for_env(asm.assemble(src), src, env, lat)
         open(os.path.join(out, nm), "w").write(src)
         for i, w in enumerate(sbann.for_env(words, env)):

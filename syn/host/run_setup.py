@@ -651,6 +651,9 @@ def build_scene(env):
     return verts, tl, RR.make_texture(), 6
 
 
+mmd_mix = []
+
+
 def read_pose(env, M, S, V):
     """POSE=file: a frame of a motion from the PC build of mmd-idf: a line "bones pairs vertices size", its camera matrix, the skin
     matrices (bones, then the mixed pairs; 16 numbers a line, column-major) in model space, the same behind its camera, and a line
@@ -661,6 +664,19 @@ def read_pose(env, M, S, V):
     mat = lambda l: [[float(l.split()[4 * c + r]) for c in range(4)] for r in range(4)]
     v = [l.split() for l in L[2 + 2 * n: 2 + 2 * n + nv]]
     used = sorted({int(x[0]) for x in v})
+    mix = []                                   # GPUMIX=1 (default): the pairs in use as (a, b, wa, wb), blended by run_vtx.py's kernel_mix
+    if env.get("GPUMIX", "1") == "1":
+        import re
+        txt = open(V.MODEL_H).read(); i = txt.index("mixedbone[] = {")
+        pr = [tuple(map(int, x)) for x in re.findall(r"\{(\d+),\{(\d+),(\d+)\}\}", txt[i: txt.index("};", i)])]
+        assert len(pr) == nx
+        mix = [pr[b - nb] for b in used if b >= nb]
+        bones = sorted({b for b in used if b < nb} | {b for _, x, y in mix for b in (x, y)})
+        # pairs of the same two bones side by side, so the 4 lanes of a warp read the same matrices
+        ps = sorted((b for b in used if b >= nb), key=lambda b: (sorted(pr[b - nb][1:]), b))
+        mix = [(w, x, y) if x <= y else (100 - w, y, x) for w, x, y in (pr[b - nb] for b in ps)]
+        used = bones + ps                      # bones first: the matrices the host sends
+        mix = [(bones.index(x), bones.index(y), V.f18(1 - w / 100), V.f18(w / 100)) for w, x, y in mix]
     if env.get("POSECAM") == "1":
         near, far = 1.0, 200.0                 # rows x, y, w are the motion's; depth from w like the still camera's
         C_ = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, far / (far - near)], [0, 0, 0, 1]]
@@ -670,8 +686,21 @@ def read_pose(env, M, S, V):
             out.append(V.matmul(S, T))
     else:
         out = [V.matmul(M, mat(L[2 + b])) for b in used]
-    return ([tuple(float(a) for a in x[1:4]) for x in v], [[V.f18(T[r][c]) for c in range(4) for r in range(4)] for T in out],
-            [used.index(int(x[0])) for x in v])
+    ms = [[V.f18(T[r][c]) for c in range(4) for r in range(4)] for T in out]
+    if mix:
+        k = len(ms) - len(mix)
+        gm = [V.model_mix(ms[a], ms[b], wa, wb) for a, b, wa, wb in mix]
+        pt = [([V.f18(float(a)) for a in x[1:4]], used.index(int(x[0])) - k) for x in v]
+        d = 0
+        for q, b in pt:                        # how far the 18-bit blend moves a vertex on the screen
+            if b >= 0:
+                (p, pw), (r, rw) = V.model_vertex(*q, ms[k + b]), V.model_vertex(*q, gm[b])
+                d = max([d] + [abs(V.val18(V.fmul(p[i], pw)) - V.val18(V.fmul(r[i], rw))) / 16 for i in (0, 1)])
+        print(f"MIX {len(mix)} pairs from {k} bones on the GPU; a vertex moves by at most {d:.3f} pixels against blending at full precision")
+        ms[k:] = gm
+    global mmd_mix
+    mmd_mix = mix
+    return [tuple(float(a) for a in x[1:4]) for x in v], ms, [used.index(int(x[0])) for x in v]
 
 
 def mmd_textures(txt, uvs, faces):
