@@ -21,12 +21,18 @@ rfloor    SCENE=floor SHADER=persp BAND=1 $R
 rgen      GEN=1 SHADER=gtex BAND=1 SCENE=many $R
 T
 }
+# rvtx, rsetup, rframe0 ...: the same on the board top from the sources (scan-out running)
+# nvtx, nsetup, nframe0 ...: the same on the netlist NET (default syn/build/gowin_g1); an hour or more, so only when named
 D=$PWD/syn/build/check; mkdir -p "$D"
 if [ "$1" = -one ]; then                                      # (one test, called below)
-    set -- $(list | awk -v n="$2" '$1 == n') || exit 1
-    n=$1; shift; t0=$(date +%s)
+    n=$2; net=
+    case $n in rv*|rs*|rfr*) net=NET=rtl; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#r}" '$1 == n');;
+        n*) net="NET=${NET:-$PWD/syn/build/gowin_g1/prj/impl/pnr/prj.vo}"; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#n}" '$1 == n');;
+        *) set -- $(list | awk -v n="$n" '$1 == n');; esac
+    [ $# -gt 1 ] || { echo "BAD $n: no such test"; exit 0; }
+    shift; t0=$(date +%s)
     e=(); while [[ "$1" == [A-Z]*=* ]]; do e+=("${1//,/ }"); shift; done
-    env SIM_TIMEOUT=${SIM_TIMEOUT:-1800} OUT="$D/$n" "${e[@]}" "$@" > "$D/$n.log" 2>&1; rc=$?
+    env SIM_TIMEOUT=${SIM_TIMEOUT:-1800} OUT="$D/$n" $net "${e[@]}" "$@" > "$D/$n.log" 2>&1; rc=$?
     r=ok; grep -qE 'ERROR|TIMEOUT|Traceback|FAIL|mismatches=[1-9]' "$D/$n.log" && r=BAD
     [ $rc = 0 ] && grep -qE 'mismatches=0|PASS' "$D/$n.log" || r=BAD
     echo "$r $n ($(($(date +%s) - t0)) s) $(grep -hoE 'FRAME .*|done cycles=[0-9]+|^[a-z]+ +cycles [0-9]+|mismatches=[0-9]+|ties=[0-9]+|PASS|ERROR.*|TIMEOUT.*|FAIL.*' "$D/$n.log" | head -14 | tr '\n' ' ' | cut -c1-330)"

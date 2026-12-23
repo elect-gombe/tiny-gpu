@@ -1200,4 +1200,11 @@ that is not a constant (syn/gowin/rtl_src.py copies the sources with these chang
 **Checks:** `sim/check.sh` runs all of them side by side (four at a time: 3 min 22 s): the MMD frame at 0, 90, 180 and 270 degrees, setup, vertices, run_quick, five
 run_raster scenes, all 0 mismatches. An intermediate version answered cached loads with another request's word; the whole-frame test did not see it, run_setup.py did.
 
-**Not covered:** a simulation of the netlist Gowin's synthesis makes, the SPI pins, the assumed SDRAM figures, the board.
+**The netlist itself** (prj.vo, after place and route, with Gowin's cell models): `sim/check.sh nvtx` runs a test on it, `rvtx` the same test on the
+board top from the sources (`NET=` in syn/host/sim.sh, syn/gowin/net_tb.py). Matrix kernel: 0 mismatches. Vertex kernel, N=500: 0 mismatches and
+22,128 cycles in both. No delays in it (the timing report covers those); it runs at about 300 to 800 cycles a second.
+
+The board top also reads the frame for the display all the time, which the other tests leave out: a frame is 437,424 + 681,360 = **1,118,784 cycles, 17.8 ms**
+(2.2 % more).
+
+**Not covered:** the SPI pins, the assumed SDRAM figures, the board.
