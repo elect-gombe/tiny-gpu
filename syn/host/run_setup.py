@@ -725,7 +725,8 @@ def check(out, env, recs, ytab, draws, tex, tlog, clear, konly):
     got = [l.split() for l in open(os.path.join(out, "drec.txt")).read().splitlines()]
     bad = 0
     for j in range(n):
-        g = {int(t.split(":")[0]): int(t.split(":")[1], 16) for t in got[j] if t[0] != "y"}
+        # (a word nobody wrote is x in a netlist run: a pair's words 24 .. 31. -1: equal to nothing, if it is one that counts)
+        g = {int(t.split(":")[0]): -1 if "x" in t.split(":")[1] else int(t.split(":")[1], 16) for t in got[j] if t[0] != "y"}
         gy = int([t for t in got[j] if t[0] == "y"][0].split(":")[1], 16)
         for k, w in recs[j].items():
             if (g[k] & (0xC000FFFF if PAIRS else 0x8000FFFF) if k == 12 else g[k]) != w:

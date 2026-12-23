@@ -1418,3 +1418,53 @@ A bank had 256 columns a row and used 160. Packed (word = 160 r + x / 2), the 1,
 With the display's reads: 0 degrees 729,696 cycles (86.3 frames/s), 90 692,976 (90.9), 180 740,352 (85.1), 270 666,048 (94.6). All checks 0 mismatches.
 The slack is gone again; the tightest path (a load's address to the vertex memory) is not part of this change, so that is the placement's luck.
 
+
+## 34. 100 frames a second: a pixel in 8 instructions, two triangles a record (2026-12-23)
+
+Four steps, 4 warps and 43 BSRAM as before. Cycles of the MMD frame at 0 degrees, display off:
+
+| step | vertices + setup | drawing | sum |
+|---|---|---|---|
+| e1 (33) | 330,144 | 373,056 | 703,200 |
+| FMAI: a fused multiply-add whose result goes to the integer file as a 16-bit number; `gtexi`, 8 instructions a quad (gtexq: 11) | 330,144 | 323,376 | 653,520 |
+| planes start at the triangle's first vertex | 317,616 | 323,664 | 641,280 |
+| FCVT to integer uses FMAI's converter, the one in the FP lanes is gone | 317,760 | 323,088 | 640,848 |
+| **two triangles a record** (`PAIRS=1`) | 290,544 | 304,224 | **594,768** |
+
+**Planes from the first vertex.** The setup kernel moved every plane to pixel (0, 0): 19 of its 117 instructions. Now the raster unit gives the shader the pixel's distance
+from the first vertex (F0, F1, in 1/16 pixel). Only `gtexq` and `gtexi` can draw these records.
+
+**Pairs.** Triangles v0 v1 v2 and v0 v2 v3 share an edge, so they share vertices, the y range and the record. The host pairs the model's triangles once (`make_pairs`,
+greedy): 4,784 triangles become 2,656 records, 528 of them with one triangle (v3 = v0).
+
+- Setup: 157 instructions a pair instead of 2 x 98.
+- Reading a record: 24 words, 31 bus cycles, instead of 2 x 23.
+- band_ctl takes the two triangles one after the other, each with its own constant slot (16 slots now), and works out each one's rows from its vertices.
+- Setup was slower at first (211,349 cycles instead of 198,778): a pair has two slots, so all four lanes asked the same bank of the shared memory. The bank is now address bit 6
+  (192,777). Writing out only the 24 words needed gave 172,489.
+- Four iterations a block deadlock on the 128 slots (3 as well); two are the limit with 4 warps.
+
+**Placed** (build p1, Gowin 1.9.11.03): 63.34 MHz, no setup or hold violation, worst slack 0.084 ns, Logic 15,549 (75%, e1: 14,531), registers 6,239, BSRAM 43, DSP 16.
+The small scene (40 records, 60 triangles) on this netlist: records and pixels match, 0 mismatches. The whole frame was not run on it.
+In synthesis alone the pairs cost 137 LUT and `gtexi` about 490; the shared converter saved 310 in the lanes and lost most of it again in the core and the raster unit.
+
+With the display's reads (all 0 mismatches):
+
+| | e1 | p1 |
+|---|---|---|
+| 0 degrees | 729,696 (86.3 frames/s) | 622,416 (101.2) |
+| 90 | 692,976 (90.9) | 578,208 (109.0) |
+| 180 | 740,352 (85.1) | 624,864 (100.8) |
+| 270 | 666,048 (94.6) | 569,424 (110.6) |
+
+Tried and left out: 6 warps (-4.1%, did not finish routing in over an hour), 4 or 8 records read ahead (-0.4%, -0.9%), 32 constant slots without pairs (nothing), keeping the SDRAM row open (-0.15%).
+
+**How full the quads are** (`STATS=1 run_frame.py`, simulation only, display off, 0 degrees). 30,918 covered quads, 13,161 dropped by early Z, 17,757 given to a warp:
+
+| pixels in the quad | 0 | 1 | 2 | 3 | 4 | pixels |
+|---|---|---|---|---|---|---|
+| covered | - | 20.7% | 22.6% | 10.6% | 46.2% | 50,118 |
+| pass the Z test | 37.1% | 11.9% | 14.3% | 5.7% | 30.9% | 32,194 |
+
+Of the lanes 29.4% are outside the triangle, 25.2% behind, 45.3% write: 0.106 pixels a cycle over the whole drawing, 0.145 while a warp runs. (One instruction a cycle and 8 a quad allow 0.5.)
+The largest loss is the 37% of quads that write nothing: early Z compares with the triangle's least depth, not the quad's.
