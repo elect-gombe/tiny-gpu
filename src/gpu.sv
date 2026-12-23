@@ -341,12 +341,13 @@ module gpu #(
             wire [WBI-1:0] r_emit_w;
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
-            wire [6:0] r_c_raddr; wire [31:0] r_c_q;
+            wire [6:0] r_c_raddr; wire [31:0] r_c_q, r_c2_q;
+            wire r_pf_we; wire [4:0] r_pf_a; wire [31:0] r_pf_d [THREADS_PER_BLOCK-1:0];
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
-                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT)) raster_instance (
+                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
@@ -365,9 +366,10 @@ module gpu #(
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
                     .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata),
-                    .c_raddr(r_c_raddr), .c_q(r_c_q));
+                    .c_raddr(r_c_raddr), .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d));
             end else begin : norast
-                assign r_c_q = 32'd0;
+                assign r_c_q = 32'd0; assign r_c2_q = 32'd0; assign r_pf_we = 1'b0; assign r_pf_a = 5'd0;
+                for (genvar gp = 0; gp < THREADS_PER_BLOCK; gp = gp + 1) begin : pfz assign r_pf_d[gp] = 32'd0; end
                 assign r_mode = 1'b0;
                 assign r_reset = {W{1'b1}};
                 assign r_start = {W{1'b0}};
@@ -515,7 +517,7 @@ module gpu #(
                     .emit_z(r_emit_z),
                     .emit_ok(r_emit_ok),
                     .c_raddr(r_c_raddr),
-                    .c_q(r_c_q)
+                    .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d)
                 );
             end else if (PIPELINE) begin : pipe
                 assign r_tr_ready = 1'b1; assign r_pl_ok = 1'b1;

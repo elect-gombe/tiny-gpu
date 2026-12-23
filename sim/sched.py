@@ -42,6 +42,8 @@ def fields(w):
         return [(RS, INT, 0), (RT, (w >> 4) & 1, 0)]
     if op == 9:
         return [(RD, (w >> 22) & 1, 1)]
+    if op == 0xC and (w >> 11) & (w >> 6) & 1:      # FMAC: rs * C[k] + C[k - 1]
+        return [(RD, FLT, 1), (RS, FLT, 0)]
     if op in (0xA, 0xB, 0xC):
         return [(RD, FLT, 1), (RS, FLT, 0), (RT, FLT, 0)]
     if op == 0xD:

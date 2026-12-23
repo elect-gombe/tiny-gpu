@@ -400,6 +400,15 @@ def _gtexcs_src(cached=True):
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
+def _gtexq_src():
+    """gtexf with x, y already in F0, F1 (raster FPIN), the constant term from the constant memory (FMAC) and the depth's offset
+    in the EMIT: 11 instructions instead of 17, the same FP operations (bit-exact). FMA only; preload count 2."""
+    L = ["main:", "FMAC.32 F11, F0, #1", "FMAC.32 F12, F0, #4", "FMAC.32 F15, F0, #7",
+         "FMA.32 F11, F1, F11, #2", "FMA.32 F12, F1, F12, #5", "FMA.32 F15, F1, F15, #8",
+         "FCVT.32 R12, F12, 1", "FCVT.32 R13, F15, 1", "FCVT.32 R14, F11, 1", "TEX R12, R12, R13", "EMITRZ R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
 def _gtexf_src(cached=False):
     """gtex for FPRF (FP registers F0..F31): every constant in its own F register (LDC.F), the
     three planes interleaved; cached: the nine constants stay while R0 == R1. Same FP ops per
@@ -434,6 +443,7 @@ SHADER_BIAS = 24             # ... and the weight of the written order
 
 def gen_shaders():
     SHADERS["gtexf"] = _gtexf_src(False)
+    SHADERS["gtexq"] = _gtexq_src()
     # gtexcf (and gtexc, gtexcs): R1 is the slot (one of 8) of the constants, so R1 == R0 can also be
     # another triangle in the same slot: right only while a warp never sits out 8 triangles
     SHADERS["gtexcf"] = _gtexf_src(True)
@@ -475,7 +485,7 @@ def gen_attrs(gp, px, py):
 
 
 def shade_model(name, texel, z):
-    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexcf", "gslow"):
+    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexcf", "gslow"):
         return texel
     if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
@@ -676,7 +686,7 @@ def main():
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = rgb565(16, 16, 24)
-    npre = int(env.get("NPRE", "3"))                  # shaders read R1 z, R2 u, R3 v only
+    npre = int(env.get("NPRE", "2" if shader == "gtexq" else "3"))                  # shaders read R1 z, R2 u, R3 v only
     cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
     if texc:                                          # texture to SDRAM in tile order
         base = 0x180000

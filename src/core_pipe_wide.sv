@@ -158,6 +158,10 @@ module core_pipe_wide #(
     // word address in lane 0's rs (the same value to every lane); LDC.32 a register pair
     output wire [6:0] c_raddr,
     input wire [31:0] c_q,
+    input wire [31:0] c2_q,                                // the constant word before it (FMAC's addend)
+    input wire preload_f_we,                               // FPRF: with the preload, preload_fd into F register preload_fa (preload_ok is for both)
+    input wire [4:0] preload_fa,
+    input wire [31:0] preload_fd [THREADS_PER_BLOCK-1:0],
     output wire tr_ready,              // FPRF: the TEX answer goes into the register file this cycle
     output wire preload_ok             // FPRF: the preload is written this cycle
 );
@@ -830,7 +834,7 @@ module core_pipe_wide #(
                 .clk(clk), .reset(reset),
                 .start_p(s2_fpv), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
-                .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(c_q & {16'hFFFF, FMSK}), .ridx_e(ridx),
+                .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(c_q & {16'hFFFF, FMSK}), .fmac_p(s2_ins[6]), .cst2_p(c2_q & {16'hFFFF, FMSK}), .ridx_e(ridx),
                 .done(fp_done), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
                 .done_wide(fp_done_wide), .res(fp_res), .done_nzp(fp_done_nzp));
         end else begin : nofpu
@@ -904,7 +908,7 @@ module core_pipe_wide #(
             emit_w <= s2_w;
             for (int l = 0; l < T; l = l + 1) begin
                 emit_color[l] <= s2_rs[l];
-                emit_z[l] <= s2_rt[l];
+                emit_z[l] <= s2_rt[l] ^ {s2_ins[4], {(D-1){1'b0}}};      // EMITRZ: int16 -> 0 .. 65535
             end
         end
     end
@@ -1099,7 +1103,8 @@ module core_pipe_wide #(
         reg [WB-1:0] pl_w;
         always @(*) begin pl_w = 0; for (int w = 0; w < WARPS; w = w + 1) if (preload_we[w]) pl_w = w[WB-1:0]; end
         assign tr_ready = !iw_rsv;
-        assign preload_ok = !iw_rsv && !tx_go && !ld_i;
+        assign preload_ok = !iw_rsv && !tx_go && !ld_i && !(preload_f_we && (rsv_f[0] || ld_f));
+        wire pl_f = pl_go && preload_f_we;
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wt
             assign tex_wr[gw] = tx_go && (tex_w == gw);
             assign tex_hold[gw] = 1'b0;
@@ -1118,16 +1123,16 @@ module core_pipe_wide #(
         wire [4:0] iw_r = wb_i ? s3_rd : fp_iw ? fp_done_rd : tx_go ? tex_rd : ld_i ? ml_rd[mw] : preload_ra;
         wire iw_any = wb_i || fp_iw || (tx_go && tex_rd < 5'd29) || (ld_i && ml_rd[mw] < 5'd29) || pl_go;
         // F file
-        wire [WB-1:0] fw_w = wb_f2 ? s3_w : fp_fw ? fp_done_w : mw;
-        wire [4:0] fw_r = wb_f2 ? s3_rd : fp_fw ? fp_done_rd : ml_rd[mw];
-        wire fw_any = wb_f2 || fp_fw || ld_f;
+        wire [WB-1:0] fw_w = wb_f2 ? s3_w : fp_fw ? fp_done_w : pl_f ? pl_w : mw;
+        wire [4:0] fw_r = wb_f2 ? s3_rd : fp_fw ? fp_done_rd : pl_f ? preload_fa : ml_rd[mw];
+        wire fw_any = wb_f2 || fp_fw || ld_f || pl_f;
         wire [D-1:0] iwd [T-1:0];
         wire [T-1:0] ien;
         for (gl = 0; gl < T; gl = gl + 1) begin : lane
             assign iwd[gl] = wb_i ? s3_val[gl] : fp_iw ? fp_res[gl][D-1:0] : tx_go ? tex_res[gl] : ld_i ? lsu_out[mw * T + gl] : preload_d[gl];
-            wire [31:0] fwd = wb_f2 ? {s3_val_hi[gl], s3_val[gl]} : fp_fw ? fp_res[gl] : {lsu_out_hi[gl], lsu_out[mw * T + gl]};
+            wire [31:0] fwd = wb_f2 ? {s3_val_hi[gl], s3_val[gl]} : fp_fw ? fp_res[gl] : pl_f ? preload_fd[gl] : {lsu_out_hi[gl], lsu_out[mw * T + gl]};
             assign ien[gl] = iw_any && ((!wb_i && !fp_iw && !tx_go && !ld_i) || (gl < thread_count[iw_w]));
-            wire fen = fw_any && (gl < thread_count[fw_w]);
+            wire fen = fw_any && (pl_f || gl < thread_count[fw_w]);
             if (gl % 2 == 0 && gl + 1 < T) begin : irf2     // two lanes a block RAM pair
                 rf_shared2 #(.WIDTH(D), .AB(AB)) irf (
                     .clk(clk), .we(ien[gl+1:gl]), .wa({iw_w, iw_r}), .wd0(iwd[gl]), .wd1(iwd[gl+1]), .rd_early_en(issue_fire),

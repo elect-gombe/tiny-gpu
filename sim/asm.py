@@ -15,8 +15,9 @@ import re, sys
 
 OPS = {"NOP": 0, "BR": 1, "CMP": 2, "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6,
        "LDR": 7, "STR": 8, "CONST": 9, "RET": 15}
-GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8, "LDC": 9, "MIN": 10, "MAX": 11}
-FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FRCP": 0xE, "FMA": 0xC}
+GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "EMITRZ": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8, "LDC": 9, "MIN": 10, "MAX": 11}
+# FMAC.32 fd, fs, #k = fs * C[k] + C[k - 1]; EMITRZ = EMITR with the depth's top bit inverted (int16 -> 0 .. 65535)
+FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FRCP": 0xE, "FMA": 0xC, "FMAC": 0xC}
 SPECIAL = {"%blockidx": 29, "%blockdim": 30, "%threadidx": 31}
 
 def reg(t):
@@ -56,6 +57,8 @@ def assemble(src, want_labels=False):
                 word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (int(args[2], 0) << 10)
             elif m == "FMA":   # rd = rs * C[k] + rt, C: the warp's triangle constant words
                 word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (1 << 11) | ((int(args[3].lstrip("#"), 0) & 15) << 7)
+            elif m == "FMAC":  # rd = rs * C[k] + C[k - 1]
+                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (1 << 11) | ((int(args[2].lstrip("#"), 0) & 15) << 7) | (1 << 6)
             elif m == "FRCP":
                 word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (3 << 10)
             else:
@@ -94,8 +97,8 @@ def assemble(src, want_labels=False):
                 if ff:         # LDC.F fd, rs, #k: the 32-bit constant word k
                     k = 2 * k
                 word = (reg(args[0]) << 23) | (reg(args[1]) << 18) | ((k & 31) << 13) | (GROUP0[m] << 8) | (ff << 12)
-            elif m in ("EMIT", "EMITR"):
-                word = (reg(args[0]) << 18) | (reg(args[1]) << 13) | (GROUP0[m] << 8) | ((m == "EMITR") << 12)
+            elif m in ("EMIT", "EMITR", "EMITRZ"):
+                word = (reg(args[0]) << 18) | (reg(args[1]) << 13) | (GROUP0[m] << 8) | ((m != "EMIT") << 12) | ((m == "EMITRZ") << 4)
             else:
                 word = (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (GROUP0[m] << 8)
         elif m in ("RET", "NOP"):

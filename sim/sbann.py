@@ -50,7 +50,7 @@ def _info(w, fr=False):
                 writes |= P(rd) if wide else {I(rd)}
         else:
             if fr:
-                reads |= {F(rs), F(rt)}
+                reads |= {F(rs)} if op == 0xC and (w >> 11) & (w >> 6) & 1 else {F(rs), F(rt)}      # (FMAC: no rt)
             else:
                 reads |= (P(rs) | P(rt)) if f32 else {I(rs), I(rt)}
             if op == 0xD:

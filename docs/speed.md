@@ -1254,3 +1254,34 @@ With the display's reads (`rframe0` ...), the time that counts, at 63 MHz:
 
 Where drawing goes now (tools/mon.py): the quad walker waits for a free warp 45% of the time and for a triangle's record 23%, steps past empty quads 10%, waits for
 the Z buffer 9%.
+
+## 27. 69 frames a second: a shorter pixel shader, records read ahead (2026-12-23)
+
+`gtexq`, the shader of `gtexf` in 11 instructions instead of 17, the same arithmetic (the images are bit-exact):
+
+- the raster unit writes x and y as FP32 to F0 and F1 beside R1 and R2 (FPIN; a preload count of 2 leaves R3 out): no FCVT of the coordinates;
+- `FMAC.32 Fd, Fs, #k` = Fs * C[k] + C[k-1]: the plane's constant term from a second copy of the constant memory (one BSRAM): no LDC.F;
+- `EMITRZ` inverts the depth's top bit: no ADD of 0x8000.
+
+band_ctl.sv reads triangle records on its own now: constants go straight to the constant memory, the vertices wait in a buffer of their own until the edge unit takes
+them, and the next record is asked for then. A slot number travels with each triangle (n_slot, t_slot, pend_slot, s_slot in raster.sv).
+
+| build | vertices + setup | drawing | sum | clk_gpu |
+|---|---|---|---|---|
+| p3 (section 26) | 404,880 | 580,416 | 985,296 | 63.20 MHz |
+| q1: gtexq | 404,880 | 522,096 | 926,976 | 58.64 |
+| **r1**: and records read ahead | 404,880 | 488,256 | **893,136** | **63.46, 0 violations** |
+
+r1: Logic 14,003 (68%), registers 6,424, BSRAM 45 of 46, DSP 18.5 of 24. With the display's reads:
+
+| angle | cycles | ms | frames/s |
+|---|---|---|---|
+| 0 | 916,176 | 14.54 | 68.8 |
+| 90 | 867,936 | 13.78 | 72.6 |
+| 180 | 936,048 | 14.86 | 67.3 |
+| 270 | 847,056 | 13.45 | 74.4 |
+
+`sim/check.sh`: all 0 mismatches. The netlist of p3 passes `nsmall`.
+
+What is left of drawing: 42% no free warp, 21% waiting for a triangle (half of it the edge unit's 13 cycles a triangle), 12% empty quads, 11% the Z buffer's answer.
+
