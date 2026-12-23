@@ -42,6 +42,7 @@ module fp_exec #(
     input  wire mul_p,               // FMA = 1: FMUL / FMA (op_p = FMUL)
     input  wire fma_p,               // FMA: rs * cst_p + rt
     input  wire [31:0] cst_p,        // FMA's constant (the same for all threads)
+    input  wire fmai_p,              // FMAI: the core turns the result into an integer; done_op is 9 for it
     input  wire fmac_p,              // FMAC: rs * cst_p + cst2_p
     input  wire [31:0] cst2_p,
     input  wire [6:0] ridx_e [T-1:0],// TABX: each thread's FRCP table index, the cycle before start_p
@@ -68,19 +69,19 @@ module fp_exec #(
     reg start; reg [WB-1:0] w; reg [3:0] op; reg fmt; reg [1:0] sub; reg [RW-1:0] rd;
     reg [31:0] rs [T-1:0];
     reg [31:0] rt [T-1:0];
-    reg mul, fma, fmac; reg [31:0] cst, cst2;
+    reg mul, fma, fmac, fmai; reg [31:0] cst, cst2;
     generate
         if (IREG) begin : ireg
             always @(posedge clk) begin
                 start <= reset ? 1'b0 : start_p;
                 w <= w_p; op <= op_p; fmt <= fmt_p; sub <= sub_p; rd <= rd_p;
-                mul <= (FMA != 0) && mul_p; fma <= (FMA != 0) && fma_p; cst <= cst_p; fmac <= (FMA != 0) && fmac_p; cst2 <= cst2_p;
+                mul <= (FMA != 0) && mul_p; fma <= (FMA != 0) && fma_p; cst <= cst_p; fmac <= (FMA != 0) && fmac_p; fmai <= (FMA != 0) && fmai_p; cst2 <= cst2_p;
                 for (int l = 0; l < T; l = l + 1) begin rs[l] <= rs_p[l]; rt[l] <= rt_p[l]; end
             end
         end else begin : noireg
             always @(*) begin
                 start = start_p; w = w_p; op = op_p; fmt = fmt_p; sub = sub_p; rd = rd_p;
-                mul = (FMA != 0) && mul_p; fma = (FMA != 0) && fma_p; cst = cst_p; fmac = (FMA != 0) && fmac_p; cst2 = cst2_p;
+                mul = (FMA != 0) && mul_p; fma = (FMA != 0) && fma_p; cst = cst_p; fmac = (FMA != 0) && fmac_p; fmai = (FMA != 0) && fmai_p; cst2 = cst2_p;
                 for (int l = 0; l < T; l = l + 1) begin rs[l] = rs_p[l]; rt[l] = rt_p[l]; end
             end
         end
@@ -117,6 +118,7 @@ module fp_exec #(
     wire [31:0] mcst = start ? cst : cur_cst;
     wire mfmac = start ? fmac : cur_fmac;
     wire [31:0] mcst2 = start ? cst2 : cur_cst2;
+    reg [FMD-1:0] mi_d;              // FMAI
     reg [FMD-1:0] mf_d, m0_d;        // a multiply pass / its pass 0, FMD-1 .. 0 cycles ago
     reg mfmt_d [FMD-1:0];
     reg [WB-1:0] mw_d [FMD-1:0];
@@ -124,6 +126,7 @@ module fp_exec #(
     always @(posedge clk) begin
         if (reset) begin mf_d <= 0; m0_d <= 0; end
         else begin mf_d <= {mf_d[FMD-2:0], mfeed}; m0_d <= {m0_d[FMD-2:0], mfeed && start}; end
+        mi_d <= {mi_d[FMD-2:0], fmai && mul};        // (w, rd too: those of the instruction starting, pass 0)
         mfmt_d[0] <= f_fmt0; mw_d[0] <= w; mrd_d[0] <= rd;
         for (int i = 1; i < FMD; i = i + 1) begin mfmt_d[i] <= mfmt_d[i-1]; mw_d[i] <= mw_d[i-1]; mrd_d[i] <= mrd_d[i-1]; end
     end
@@ -205,7 +208,7 @@ module fp_exec #(
         if (reset) v_sh <= 0;
         else v_sh <= {v_sh[LAT-2:0], mstart};
         if (mmain) begin
-            w_sh[0] <= mw_d[FMD-1]; op_sh[0] <= 4'hC; rd_sh[0] <= mrd_d[FMD-1]; wide_sh[0] <= mfmt_d[FMD-1];
+            w_sh[0] <= mw_d[FMD-1]; op_sh[0] <= mi_d[FMD-1] ? 4'h9 : 4'hC; rd_sh[0] <= mrd_d[FMD-1]; wide_sh[0] <= mfmt_d[FMD-1];
         end else begin
             w_sh[0] <= w; op_sh[0] <= op; rd_sh[0] <= rd;
             wide_sh[0] <= (op == 4'hE) ? ((sub == 2'd2) ? (!fmt && !ONLY32) : ((sub == 2'd0 || sub == 2'd3) ? fmt : 1'b0)) : (fmt && op != 4'hD);

@@ -248,11 +248,15 @@ module core_pipe_wide #(
     localparam L_INT = 3;
     localparam L_FP = 2 + FP_IREG + FPP + FP_FPIPE;
     localparam L_FPM = L_FP + ((FMA != 0) ? 2 : 0);      // FMA: a multiply's products enter 2 cycles late
-    localparam RSVN = L_FPM + 1;
+    localparam L_FPX = L_FPM + 1;                        // FMAI: its integer a cycle after that
+    localparam RSVN = L_FPX + 1;
+    function automatic is_fmai(input [IW-1:0] ins);  // rd (integer) = int(rs * C[k] + ..)
+        is_fmai = (FMA != 0) && (FPRF != 0) && (ins[31:28] == OP_FMUL) && ins[11] && ins[5];
+    endfunction
     // FPRF = 1: which file each operand / result uses
     localparam FR = (FPRF != 0) && (FP_LANES > 0) && (D == 16) && (FP32 != 0) && (FP16 == 0);
     function automatic d_f(input [IW-1:0] ins);       // the result goes to F
-        d_f = FR && ((w_fp(ins) && !(ins[31:28] == OP_FCVT && (ins[11:10] == 2'd1 || ins[11:10] == 2'd2))) ||
+        d_f = FR && ((w_fp(ins) && !is_fmai(ins) && !(ins[31:28] == OP_FCVT && (ins[11:10] == 2'd1 || ins[11:10] == 2'd2))) ||
                      (is_ldc_f(ins) && ins[12]) || (ins[31:28] == OP_CONST && ins[22]) || (ins[31:28] == OP_LDR && ins[4]));
     endfunction
     function automatic s_f(input [IW-1:0] ins);       // rs is an F register
@@ -461,7 +465,7 @@ module core_pipe_wide #(
                 // a TEX result never meets another write of its warp: TEX issues with no writes
                 // reserved, and nothing that writes at WB or from the FP unit issues while it is out
                 wire hz_port = FR ? ((w_int(in) && (wb_f(in) ? rsv_f[L_INT] : rsv_i[L_INT])) ||
-                                     (w_fp(in) && (fp_i(in) ? rsv_i[L_FP] : rsv_f[is_fmul(in) ? L_FPM : L_FP]))) :
+                                     (w_fp(in) && (fp_i(in) ? rsv_i[is_fmai(in) ? L_FPX : L_FP] : rsv_f[is_fmul(in) ? L_FPM : L_FP]))) :
                                !SBX[2] && ((w_int(in) && sb_rsv[gw][L_INT]) ||
                                (w_fp(in) && sb_rsv[gw][(FMA != 0 && in[31:28] == OP_FMUL) ? L_FPM : L_FP]) ||
                                (!SBX[1] && is_tex(in) && (sb_rsv[gw] != '0)) ||
@@ -478,7 +482,7 @@ module core_pipe_wide #(
                 wire [IW-1:0] in = ibuf[gw];
                 assign st_op[gw] = 1'b0; assign st_fpw[gw] = 1'b0; assign st_mem[gw] = 1'b0;
                 wire port_fr = FR && ((w_int(in) && (wb_f(in) ? rsv_f[L_INT] : rsv_i[L_INT])) ||
-                                      (w_fp(in) && (fp_i(in) ? rsv_i[L_FP] : rsv_f[is_fmul(in) ? L_FPM : L_FP])));
+                                      (w_fp(in) && (fp_i(in) ? rsv_i[is_fmai(in) ? L_FPX : L_FP] : rsv_f[is_fmul(in) ? L_FPM : L_FP])));
                 assign sb_ok[gw] = 1'b1;
                 assign fetch_target[gw] = inflight[gw] ? pc[gw] + PB'(1) : pc[gw];
                 assign can_issue[gw] = running[gw] && !inflight[gw] && ibuf_valid[gw] && (ibuf_pc[gw] == pc[gw]) && !port_fr;
@@ -747,7 +751,7 @@ module core_pipe_wide #(
             s1_valid <= issue_fire;
             if (FR) begin
                 rsv_i <= (rsv_i >> 1) | ((issue_fire && w_int(ibuf[issue_w]) && !wb_f(ibuf[issue_w])) ? RSVN'(1) << (L_INT - 1) : '0)
-                                      | ((issue_fire && fp_i(ibuf[issue_w])) ? RSVN'(1) << (L_FP - 1) : '0);
+                                      | ((issue_fire && fp_i(ibuf[issue_w])) ? RSVN'(1) << ((is_fmai(ibuf[issue_w]) ? L_FPX : L_FP) - 1) : '0);
                 rsv_f <= (rsv_f >> 1) | ((issue_fire && wb_f(ibuf[issue_w])) ? RSVN'(1) << (L_INT - 1) : '0)
                                       | ((issue_fire && w_fp(ibuf[issue_w]) && !fp_i(ibuf[issue_w])) ?
                                          RSVN'(1) << ((is_fmul(ibuf[issue_w]) ? L_FPM : L_FP) - 1) : '0);   // FMA: 2 late
@@ -808,11 +812,27 @@ module core_pipe_wide #(
     // ------------------------------------------------------------------
     // FP unit (FP_LANES > 0)
     // ------------------------------------------------------------------
-    wire fp_done, fp_done_wide;
+    wire fp_done, fp_done_wide, fp_done_r;
     wire [WB-1:0] fp_done_w;
     wire [3:0] fp_done_op;
     wire [4:0] fp_done_rd;
     wire [31:0] fp_res [T-1:0];
+    // FMAI: the result comes out of the FP unit as FP32 (done_op 9), becomes an int16 here (toward zero, like FCVT kind 1) and is
+    // written a cycle later
+    function automatic [15:0] f2i16(input [31:0] f);
+        reg [15:0] m;
+        m = {1'b1, f[22:8]} >> (4'd14 - f[26:23]);
+        if (f[30:23] < 8'd127 || (f[30:23] == 8'hFF && f[22:6] != 0)) f2i16 = 16'd0;
+        else if (f[30:23] >= 8'd142) f2i16 = f[31] ? 16'h8000 : 16'h7FFF;
+        else f2i16 = f[31] ? -m : m;
+    endfunction
+    reg xi_v; reg [WB-1:0] xi_w; reg [4:0] xi_rd; reg [15:0] xi_d [T-1:0];
+    wire fp_x = (FMA != 0) && (FPRF != 0) && (fp_done_op == 4'h9);
+    assign fp_done = fp_done_r && !fp_x;
+    always @(posedge clk) begin
+        xi_v <= !reset && fp_done_r && fp_x; xi_w <= fp_done_w; xi_rd <= fp_done_rd;
+        for (int l = 0; l < T; l = l + 1) xi_d[l] <= f2i16(fp_res[l]);
+    end
     wire [2:0] fp_done_nzp;
     generate
         if (HAS_FP) begin : fpu
@@ -835,11 +855,11 @@ module core_pipe_wide #(
                 .clk(clk), .reset(reset),
                 .start_p(s2_fpv), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
-                .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(c_q & {16'hFFFF, FMSK}), .fmac_p(s2_ins[6]), .cst2_p(c2_q & {16'hFFFF, FMSK}), .ridx_e(ridx),
-                .done(fp_done), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
+                .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(c_q & {16'hFFFF, FMSK}), .fmac_p(s2_ins[6]), .fmai_p(is_fmai(s2_ins)), .cst2_p(c2_q & {16'hFFFF, FMSK}), .ridx_e(ridx),
+                .done(fp_done_r), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
                 .done_wide(fp_done_wide), .res(fp_res), .done_nzp(fp_done_nzp));
         end else begin : nofpu
-            assign fp_done = 1'b0;
+            assign fp_done_r = 1'b0;
             assign fp_done_wide = 1'b0;
             assign fp_done_w = '0;
             assign fp_done_op = 4'd0;
@@ -1116,19 +1136,19 @@ module core_pipe_wide #(
             assign tex_wr[gw] = tx_go && (tex_w == gw);
             assign tex_hold[gw] = 1'b0;
             assign mem_take[gw] = mem_complete[gw] && (gw == mw) && (!ml_ld[gw] || (ml_f[gw] ? ld_f : ld_i));
-            assign wrf_any[gw] = (wb_i && s3_w == gw) || (fp_wr && fp_done_w == gw) || (tx_go && tex_w == gw) || ((ld_i || ld_f) && mw == gw) || (pl_go && pl_w == gw);
+            assign wrf_any[gw] = (wb_i && s3_w == gw) || (fp_wr && fp_done_w == gw) || (xi_v && xi_w == gw) || (tx_go && tex_w == gw) || ((ld_i || ld_f) && mw == gw) || (pl_go && pl_w == gw);
         end
 `ifdef TINYGPU_STATS
         always @(posedge clk) begin
-            if (!reset && (wb_i || fp_iw) && !rsv_i[0]) $display("SB_ERROR t=%0t integer file: a write without its reservation", $time);
-            if (wb_i && fp_iw) $display("SB_ERROR t=%0t integer file: WB and FP result in one cycle", $time);
+            if (!reset && (wb_i || fp_iw || xi_v) && !rsv_i[0]) $display("SB_ERROR t=%0t integer file: a write without its reservation", $time);
+            if (32'(wb_i) + 32'(fp_iw) + 32'(xi_v) > 1) $display("SB_ERROR t=%0t integer file: WB and FP result in one cycle", $time);
             if (wb_f2 && fp_fw) $display("SB_ERROR t=%0t F file: WB and FP result in one cycle", $time);
         end
 `endif
         // integer file
-        wire [WB-1:0] iw_w = wb_i ? s3_w : fp_iw ? fp_done_w : tx_go ? tex_w : ld_i ? mw : pl_w;
-        wire [4:0] iw_r = wb_i ? s3_rd : fp_iw ? fp_done_rd : tx_go ? tex_rd : ld_i ? ml_rd[mw] : preload_ra;
-        wire iw_any = wb_i || fp_iw || (tx_go && tex_rd < 5'd29) || (ld_i && ml_rd[mw] < 5'd29) || pl_go;
+        wire [WB-1:0] iw_w = wb_i ? s3_w : fp_iw ? fp_done_w : xi_v ? xi_w : tx_go ? tex_w : ld_i ? mw : pl_w;
+        wire [4:0] iw_r = wb_i ? s3_rd : fp_iw ? fp_done_rd : xi_v ? xi_rd : tx_go ? tex_rd : ld_i ? ml_rd[mw] : preload_ra;
+        wire iw_any = wb_i || fp_iw || xi_v || (tx_go && tex_rd < 5'd29) || (ld_i && ml_rd[mw] < 5'd29) || pl_go;
         // F file
         wire [WB-1:0] fw_w = wb_f2 ? s3_w : fp_fw ? fp_done_w : pl_f ? pl_w : mw;
         wire [4:0] fw_r = wb_f2 ? s3_rd : fp_fw ? fp_done_rd : pl_f ? preload_fa : ml_rd[mw];
@@ -1136,9 +1156,9 @@ module core_pipe_wide #(
         wire [D-1:0] iwd [T-1:0];
         wire [T-1:0] ien;
         for (gl = 0; gl < T; gl = gl + 1) begin : lane
-            assign iwd[gl] = wb_i ? s3_val[gl] : fp_iw ? fp_res[gl][D-1:0] : tx_go ? tex_res[gl] : ld_i ? lsu_out[mw * T + gl] : preload_d[gl];
+            assign iwd[gl] = wb_i ? s3_val[gl] : fp_iw ? fp_res[gl][D-1:0] : xi_v ? xi_d[gl] : tx_go ? tex_res[gl] : ld_i ? lsu_out[mw * T + gl] : preload_d[gl];
             wire [31:0] fwd = wb_f2 ? {s3_val_hi[gl], s3_val[gl]} : fp_fw ? fp_res[gl] : pl_f ? preload_fd[gl] : {lsu_out_hi[gl], lsu_out[mw * T + gl]};
-            assign ien[gl] = iw_any && ((!wb_i && !fp_iw && !tx_go && !ld_i) || (gl < thread_count[iw_w]));
+            assign ien[gl] = iw_any && ((!wb_i && !fp_iw && !xi_v && !tx_go && !ld_i) || (gl < thread_count[iw_w]));
             wire fen = fw_any && (pl_f || gl < thread_count[fw_w]);
             if (gl % 2 == 0 && gl + 1 < T) begin : irf2     // two lanes a block RAM pair
                 rf_shared2 #(.WIDTH(D), .AB(AB)) irf (
@@ -1394,7 +1414,7 @@ module core_pipe_wide #(
                         if (tex_wr[gw]) bclr[tex_rd] = 1'b1;
                         if (mem_take[gw] && ml_ld[gw]) bclr[ml_rd[gw]] = 1'b1;
                         if (SB != 2) sb_busy[gw] <= (sb_busy[gw] & ~bclr) | bset;
-                        sb_fpc[gw] <= sb_fpc[gw] + ((iss && is_fp(in)) ? 3'd1 : 3'd0) - ((HAS_FP && fp_done && fp_done_w == gw) ? 3'd1 : 3'd0);
+                        sb_fpc[gw] <= sb_fpc[gw] + ((iss && is_fp(in)) ? 3'd1 : 3'd0) - ((HAS_FP && fp_done && fp_done_w == gw) ? 3'd1 : 3'd0) - ((HAS_FP && xi_v && xi_w == gw) ? 3'd1 : 3'd0);
                         sb_rsv[gw] <= (sb_rsv[gw] >> 1) | rnew;
                         if (iss && w_nzp(in)) sb_nzp[gw] <= 1'b1;
                         else if ((s3_valid && s3_w == gw && s3_nzp_we) || (HAS_FP && fp_done && fp_done_w == gw && fp_done_op == OP_FCMP)) sb_nzp[gw] <= 1'b0;

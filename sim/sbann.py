@@ -56,7 +56,7 @@ def _info(w, fr=False):
             if op == 0xD:
                 writes.add("nzp")
             else:
-                writes |= {F(rd)} if fr else (P(rd) if f32 else {I(rd)})
+                writes |= {I(rd)} if op == 0xC and (w >> 11) & (w >> 5) & 1 else {F(rd)} if fr else (P(rd) if f32 else {I(rd)})
     elif op == 0x7:
         kind, reads, writes = "mem", {I(rs)}, {F(rd) if (fr and (w >> 4) & 1) else I(rd)}
     elif op == 0x8:

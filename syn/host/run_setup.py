@@ -483,7 +483,7 @@ def render_files(out, env, tex, tlog, n):
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = RR.rgb565(16, 16, 24)
     base = 0x180000
-    cmds = [f"00 {1 | ((2 if env.get('SHADER') == 'gtexq' else 3) << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
+    cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi') else 3) << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
     cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
     cmds += [f"18 {entry:x}"]
     cmds += [f"1c 0", f"1d {RBASE:x}", "1e c0000", f"1f {ABASE:x}", f"17 {clear:x}", "i", "c 0"]
