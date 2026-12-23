@@ -45,6 +45,7 @@ module raster #(
     parameter QSKIP = 0,           // 1: look at the next quad too and step over two empty quads at once
     parameter TEXC = 0,            // 1: texture in SDRAM behind tex_cache.sv (up to 256 x 256)
     parameter BAND = 0,            // 1: band rendering (band_ctl.sv): frame in SDRAM, FB_W x FB_H up to 1023
+    parameter RQ = 2,              // band_ctl: triangle records read ahead (2 or 4)
     parameter BANDS12 = 1,         // with BAND, BHB = 3, 320 wide: 12 lines a band instead of 8, in the same block RAMs
     parameter BHB = 3,             // with BAND: log2 band height
     parameter PP = 1,              // with BAND: two band buffers (draw one while the other is written out)
@@ -580,21 +581,23 @@ module raster #(
     // may come before that: both slots are looked at. New quads are of older slots than these.)
     generate if (!ATTR && BAND) begin : slotg
         reg [2:0] wt_slot [WARPS-1:0];
-        // (up to two records ahead, and pslot may still have to move on: three slots)
-        wire [2:0] pslot1 = pslot + 3'd1, pslot2 = pslot + 3'd2;
+        // (the record asked for next goes to pslot + those on their way, and pslot may still have to move on: RQ + 1 slots)
         reg held, wr_held;
         reg slot_ok_r;
+        function automatic near(input [2:0] s);
+            near = 3'(s - pslot) <= 3'(RQ);
+        endfunction
         always @(*) begin
             held = 1'b0; wr_held = 1'b0;
             for (int w = 0; w < WARPS; w = w + 1)
                 if (running[w] || (pl_busy && pl_w == w)) begin
-                    if (wt_slot[w] == pslot || wt_slot[w] == pslot1 || wt_slot[w] == pslot2) held = 1'b1;
+                    if (near(wt_slot[w])) held = 1'b1;
                     if (wt_slot[w] == pslot) wr_held = 1'b1;
                 end
             // (a triangle being drawn or waiting to be: records whose x box is empty go past it)
-            if (scanning && (s_slot == pslot || s_slot == pslot1 || s_slot == pslot2)) held = 1'b1;
-            if (tri_pend && (pend_slot == pslot || pend_slot == pslot1 || pend_slot == pslot2)) held = 1'b1;
-            if (qf_any && (qh_slot == pslot || qh_slot == pslot1 || qh_slot == pslot2)) held = 1'b1;     // (the oldest quad waiting)
+            if (scanning && near(s_slot)) held = 1'b1;
+            if (tri_pend && near(pend_slot)) held = 1'b1;
+            if (qf_any && near(qh_slot)) held = 1'b1;     // (the oldest quad waiting)
             if (scanning && s_slot == pslot || tri_pend && pend_slot == pslot) wr_held = 1'b1;
         end
         always @(posedge clk) begin
@@ -929,7 +932,7 @@ module raster #(
         wire cmd = reg_we && reg_addr == 5'd1;
         (* keep *) wire [31:0] n_tri_bands, n_carry;
         wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
-        band_ctl #(.CB(CB), .BHB(BHB), .H12(H12), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
+        band_ctl #(.CB(CB), .BHB(BHB), .H12(H12), .RQ(RQ), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
             .clk(clk), .reset(reset), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),

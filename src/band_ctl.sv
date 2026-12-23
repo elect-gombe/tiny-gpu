@@ -34,6 +34,7 @@
 module band_ctl #(
     parameter CB = 10,              // coordinate bits
     parameter BHB = 3,              // log2 band height
+    parameter RQ = 2,               // ATTR = 0: records on their way or waiting (2 or 4)
     parameter H12 = 0,              // 1: 12 lines instead (BHB = 3)
     parameter FB_W = 320,
     parameter FB_H = 240,
@@ -294,29 +295,30 @@ module band_ctl #(
     // ATTR = 0: records come on their own (16 words each, so fk counts on over them all): the constants go straight to the constant
     // memory, the vertices wait in n_* until the edge unit (R_BAND .. R_WR) takes them; the next record is asked for then.
     // Two records may be on their way or waiting (n_*, a queue of two): the second one's words follow the first one's.
-    reg [1:0] nf, nc;                            // asked for and not here yet; waiting
-    reg n_aw, n_cw, n_ct;                        // entry: next request's, next words', next to be taken
-    reg [31:0] n_base [0:1][0:2]; reg [1:0] n_neg; reg [15:0] n_zmin [0:1]; reg [CB-1:0] n_by0 [0:1], n_by1 [0:1];
+    localparam RQB = $clog2(RQ);
+    reg [RQB:0] nf, nc;                            // asked for and not here yet; waiting
+    reg [RQB-1:0] n_aw, n_cw, n_ct;                        // entry: next request's, next words', next to be taken
+    reg [31:0] n_base [0:RQ-1][0:2]; reg [RQ-1:0] n_neg; reg [15:0] n_zmin [0:RQ-1]; reg [CB-1:0] n_by0 [0:RQ-1], n_by1 [0:RQ-1];
     wire f_w = !ATTR && c_rd_valid[1];
     wire f_end = f_w && fk[3:0] == 4'd12;
-    assign rec_take = !ATTR && (rs == R_BAND) && (nc != 2'd0);
-    wire f_go = !ATTR && render_busy && hq_any && !hq_end && ({1'b0, nf} + {1'b0, nc} < 3'd2) && !c2_req && slot_ok;
+    assign rec_take = !ATTR && (rs == R_BAND) && (nc != '0);
+    wire f_go = !ATTR && render_busy && hq_any && !hq_end && ({1'b0, nf} + {1'b0, nc} < (RQB+2)'(RQ)) && !c2_req && slot_ok;
     reg take_d; reg [15:0] t_zmin;
     always @(posedge clk) begin
         bc_we <= f_w && (fk[3:0] <= 4'd8); bc_k <= fk[3:0]; bc_d <= m_rdata;
         rec_got <= f_end;
         take_d <= rec_take;
-        if (reset || ATTR || rs == R_IDLE) begin nf <= 2'd0; nc <= 2'd0; n_aw <= 1'b0; n_cw <= 1'b0; n_ct <= 1'b0; end
+        if (reset || ATTR || rs == R_IDLE) begin nf <= '0; nc <= '0; n_aw <= '0; n_cw <= '0; n_ct <= '0; end
         else begin
-            nf <= nf + {1'b0, f_go} - {1'b0, f_end};
-            nc <= nc + {1'b0, f_end} - {1'b0, rec_take};
-            if (c2_req && c_ack[1]) begin n_by0[n_aw] <= ye[CB-1:0]; n_by1[n_aw] <= ye[2*CB-1:CB]; n_aw <= !n_aw; end
+            nf <= nf + (RQB+1)'(f_go) - (RQB+1)'(f_end);
+            nc <= nc + (RQB+1)'(f_end) - (RQB+1)'(rec_take);
+            if (c2_req && c_ack[1]) begin n_by0[n_aw] <= ye[CB-1:0]; n_by1[n_aw] <= ye[2*CB-1:CB]; n_aw <= n_aw + 1'b1; end
             if (f_w && fk[3:0] >= 4'd9 && fk[3:0] <= 4'd11) n_base[n_cw][fk[1:0] - 2'd1] <= m_rdata;
             if (f_end) begin
                 n_neg[n_cw] <= m_rdata[31]; n_zmin[n_cw] <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
-                n_cw <= !n_cw;
+                n_cw <= n_cw + 1'b1;
             end
-            if (rec_take) n_ct <= !n_ct;
+            if (rec_take) n_ct <= n_ct + 1'b1;
         end
         if (rec_take) begin t_neg <= n_neg[n_ct]; t_zmin <= n_zmin[n_ct]; end
         if (take_d) zmin <= t_zmin;              // (the last triangle's tri_go still needs the old one in take_d's cycle)
@@ -602,7 +604,7 @@ module band_ctl #(
                 R_NEXT: rs <= R_BAND;
                 R_BAND: if (rec_take) begin
                     t_by0 <= n_by0[n_ct]; t_by1 <= n_by1[n_ct]; rs <= R_CHK;
-                end else if (hq_any && !(!ATTR && (nf != 2'd0 || nc != 2'd0 || p1_v))) begin
+                end else if (hq_any && !(!ATTR && (nf != '0 || nc != '0 || p1_v))) begin
                     if (hq_end) begin
                         if (!tri_pend && !tri_go && pipe_idle) rs <= R_END;
                     end else if (!ATTR) ;                       // f_go
