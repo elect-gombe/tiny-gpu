@@ -113,7 +113,11 @@ module gpu #(
     input wire vm_we = 1'b0,
     input wire [11:0] vm_a = 12'd0,
     input wire [15:0] vm_d = 16'd0,
-    output wire [15:0] vm_q
+    output wire [15:0] vm_q,
+    input wire vm_we2 = 1'b0,
+    input wire [11:0] vm_a2 = 12'd0,
+    input wire [15:0] vm_d2 = 16'd0,
+    output wire [15:0] vm_q2
 );
     // Control
     wire [7:0] thread_count;
@@ -361,7 +365,7 @@ module gpu #(
                     .m_req(gfx_req), .m_we(gfx_we), .m_addr(gfx_addr), .m_nb(gfx_nb), .m_ack(gfx_ack),
                     .m_wr_next(gfx_wr_next), .m_wdata(gfx_wdata), .m_rd_valid(gfx_rd_valid),
                     .m_rdata(gfx_rdata), .m_done(gfx_done), .reg_ready(reg_ready),
-                    .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q),
+                    .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q), .vm_we2(vm_we2), .vm_a2(vm_a2), .vm_d2(vm_d2), .vm_q2(vm_q2),
                     .emit_pre(r_emit_pre), .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
@@ -396,7 +400,7 @@ module gpu #(
                     assign raster_busy = 1'b0;
                     assign fb_rdata = 16'd0;
                     assign reg_ready = 1'b1;
-                    assign vm_q = 16'd0;
+                    assign vm_q = 16'd0; assign vm_q2 = 16'd0;
                     assign gfx_req = 1'b0;
                     assign gfx_we = 1'b0;
                     assign gfx_addr = 21'd0;

@@ -5,6 +5,7 @@
 // memory in SDRAM (dmem_sd.sv). The host writes the raster registers, polls the status byte instead
 // of the old op 1 / op 2 waits, writes textures / programs and reads frames straight in SDRAM (8-word bursts).
 module band_host_system #(
+    parameter PAR = 2,             // dmem_sd: lanes answered at once
     parameter WARPS_PER_CORE = 4,
     parameter FP_LANES = 2,
     parameter FP32 = 1,
@@ -108,8 +109,8 @@ module band_host_system #(
         .c_wdata(s_wdata), .c_ack(s_ack), .c_wr_next(s_wr_next), .c_rd_valid(s_rd_valid), .c_done(s_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
-    wire vm_we; wire [11:0] vm_a; wire [15:0] vm_d, vm_q;
-    dmem_sd #(.CH(DCH), .VM(VM)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
+    wire vm_we, vm_we2; wire [11:0] vm_a, vm_a2; wire [15:0] vm_d, vm_q, vm_d2, vm_q2;
+    dmem_sd #(.PAR(PAR), .CH(DCH), .VM(VM)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
         .flush(g_done && !done_d), .busy(dm_busy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .ww(d_wwide), .wd_hi(d_wdata_hi),
@@ -118,7 +119,7 @@ module band_host_system #(
         // its shared memory's DMA (region 2: setup records), last in line
         .n_req(s_req[5]), .n_we(s_we[5]), .n_addr(s_addr[5]), .n_nb(s_nb[5]), .n_ack(s_ack[5]),
         .n_wr_next(s_wr_next[5]), .n_wdata(s_wdata[5]), .n_rd_valid(s_rd_valid[5]), .n_done(s_done[5]),
-        .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q));
+        .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q), .vm_we2(vm_we2), .vm_a2(vm_a2), .vm_d2(vm_d2), .vm_q2(vm_q2));
     assign s_nb[3] = 6'd1;
     always @(posedge clk) begin
         if (btn_reset) begin pf_req <= 1'b0; pf_busy <= 1'b0; end
@@ -199,6 +200,6 @@ module band_host_system #(
         .gfx_req(s_req[1]), .gfx_we(s_we[1]), .gfx_addr(s_addr[1]), .gfx_nb(s_nb[1]), .gfx_ack(s_ack[1]),
         .gfx_wr_next(s_wr_next[1]), .gfx_wdata(s_wdata[1]), .gfx_rd_valid(s_rd_valid[1]), .gfx_rdata(m_rdata),
         .gfx_done(s_done[1]),
-        .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q)
+        .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q), .vm_we2(vm_we2), .vm_a2(vm_a2), .vm_d2(vm_d2), .vm_q2(vm_q2)
     );
 endmodule

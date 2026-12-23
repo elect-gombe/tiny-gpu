@@ -110,6 +110,7 @@ module raster #(
 
     // TEXC: outside raster mode the texture cache's data memory serves as dmem_sd's vertex memory
     input wire vm_we, input wire [11:0] vm_a, input wire [15:0] vm_d, output wire [15:0] vm_q,
+    input wire vm_we2, input wire [11:0] vm_a2, input wire [15:0] vm_d2, output wire [15:0] vm_q2,
 
     // EMIT holding register of the core
     input wire emit_pre,                       // EMIT in EXEC: latch its quad's origin and coverage
@@ -256,7 +257,7 @@ module raster #(
             assign tr_d[l] = '0;
         end
         assign tc_busy = 1'b0;
-        assign vm_q = 16'd0;
+        assign vm_q = 16'd0; assign vm_q2 = 16'd0;
         assign reg_ready = 1'b1;
         always @(*) begin
             a_req[0] = 1'b0; a_we[0] = 1'b0; a_addr[0] = 21'd0; a_nb[0] = 6'd1; a_wdata[0] = 32'd0;
@@ -279,7 +280,7 @@ module raster #(
             .busy(c_busy), .q_valid(tq_valid), .q_w(tq_w), .q_rd(tq_rd), .q_a(tq_a), .q_pop(tq_pop),
             .r_valid(tr_valid), .r_ready(tr_ready), .r_w(tr_w), .r_rd(tr_rd), .r_d(tr_d),
             .m_req(c_req), .m_addr(c_addr), .m_nb(c_nb), .m_ack(a_ack[0]), .m_rd_valid(a_rd_valid[0]), .m_rdata(m_rdata),
-            .m_done(a_done[0]), .vm_sel(!mode), .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q), .n_look(n_look), .n_fill(n_fill));
+            .m_done(a_done[0]), .vm_sel(!mode), .vm_we(vm_we), .vm_a(vm_a), .vm_d(vm_d), .vm_q(vm_q), .vm_we2(vm_we2), .vm_a2(vm_a2), .vm_d2(vm_d2), .vm_q2(vm_q2), .n_look(n_look), .n_fill(n_fill));
         wire [31:0] u_wd;
         always @(*) begin
             a_req[0] = c_req; a_we[0] = 1'b0; a_addr[0] = c_addr; a_nb[0] = c_nb; a_wdata[0] = 32'd0;

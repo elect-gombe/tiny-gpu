@@ -43,6 +43,7 @@ module dmem_sd #(
     parameter CH = 4,
     parameter FAST = 1,
     parameter SM = 1,
+    parameter PAR = 2,                      // lanes answered at once: the vertex memory (1), the shared memory's two banks too (2); 0: one
     parameter VM = 1,                       // 1: the vertex memory (vm_*)
     parameter ERD = 1                       // the memories are read with the address being picked, so a load
                                             // answers in S_LOOK (no S_RD) when that read is good
@@ -90,7 +91,8 @@ module dmem_sd #(
     input wire n_rd_valid,
     input wire n_done,
     // VM: the vertex memory, 4096 x 16, read data a cycle after the address
-    output wire vm_we, output wire [11:0] vm_a, output wire [15:0] vm_d, input wire [15:0] vm_q
+    output wire vm_we, output wire [11:0] vm_a, output wire [15:0] vm_d, input wire [15:0] vm_q,
+    output wire vm_we2, output wire [11:0] vm_a2, output wire [15:0] vm_d2, input wire [15:0] vm_q2      // its second port
 );
     localparam CB = (CH > 1) ? $clog2(CH) : 1;
     localparam S_IDLE = 3'd0, S_LOOK = 3'd1, S_RD = 3'd2, S_FILL = 3'd3, S_WB = 3'd4, S_ACK = 3'd5, S_FL = 3'd6;
@@ -103,7 +105,13 @@ module dmem_sd #(
     reg drop1;                         // the line was just written back: clear it
     reg drop, used;                    // the sweep only clears (no write-back); a line was filled since the last sweep
     reg [2:0] k;
-    wire [15:0] rdat, rdat_hi;
+    wire [15:0] rdat, rdat_hi, rdat2, rdat2_hi;
+    // PAR: a second request goes along with the first one (cur, A, D ..): the next channel that asks. It is answered with it if both
+    // are in the vertex memory, or in the shared memory's two banks; else it is chosen again later.
+    reg v2; reg [CB-1:0] cur2; reg [17:0] A2; reg [15:0] D2, D2h; reg op_ww2;
+    wire ok2, pa_ready2;
+    reg [CH-1:0] same_a, ans, ans2;
+    wire [17:0] nA2;
 
     wire [5:0] idx = A[9:4];
     (* ram_style = "distributed" *) reg [9:0] tag [0:63];      // {dirty, valid, A[17:10]}
@@ -115,7 +123,7 @@ module dmem_sd #(
     reg qv;                                     // q / sq / vm_q hold A's word already (below)
     wire go_new, early, fast_go, pick_w;        // ERD (below)
     wire [17:0] nA;
-    wire [CB-1:0] pc_w;
+    wire [CB-1:0] pc_w, pc2_w;
     reg fbusy;                                  // flush in progress
 
     // line data: {line index, word}
@@ -126,6 +134,7 @@ module dmem_sd #(
     // first S_LOOK, when qv is high, is looked up again with qv low, and A's word is read then; the cache's S_LOOK reads A's)
     wire nsel = (st == S_IDLE) || (st == S_RD) || (st == S_ACK) || (st == S_LOOK && qv && !op_w && (sm_sel || vm_sel));
     assign nA = (ERD && nsel) ? (rv[pc_w] ? ra[pc_w] : wa[pc_w]) : A;
+    assign nA2 = (ERD && nsel) ? (rv[pc2_w] ? ra[pc2_w] : wa[pc2_w]) : A2;
     wire [8:0] raddr = (st == S_WB) ? {idx, k} : {nA[9:4], nA[3:1]};
     wire fill_we = (st == S_FILL) && m_rd_valid;
     wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel && !vm_sel;
@@ -147,8 +156,8 @@ module dmem_sd #(
     assign m_wdata = q;                         // wr_next cycle reads word k, taken the next cycle
     genvar g;
     generate for (g = 0; g < CH; g = g + 1) begin : rdo
-        assign rd[g] = rdat;
-        assign rd_hi[g] = rdat_hi;
+        assign rd[g] = (ok2 && ans2[g]) ? rdat2 : rdat;
+        assign rd_hi[g] = (ok2 && ans2[g]) ? rdat2_hi : rdat_hi;
     end endgenerate
 
     // FAST = 1: the cycle that answers a request (a store hit in S_LOOK, a read in S_RD that no other channel shares) also picks the next
@@ -156,64 +165,79 @@ module dmem_sd #(
     // (a store to the shared or the vertex memory is answered in S_LOOK, one to the cache in S_ACK, a cycle later: the
     // answer, and all it starts in the core, does not wait for the tag: timing. Loads: early, and S_RD for the cache)
     wire st_hit_w = ((st == S_LOOK) && (sm_sel || vm_sel) && op_w) || (st == S_ACK);
-    reg [CH-1:0] same_a, ans;
     always @(*) begin
         for (int c = 0; c < CH; c = c + 1) same_a[c] = rv[c] && raq[c] == A;        // (used in S_LOOK / S_RD only)
         ans = '0;
         ans[cur] = 1'b1;
+        ans2 = '0;
+        ans2[cur2] = v2;
     end
-    assign rr = (st == S_RD || early) ? (same_a | ans) : '0;
-    assign wr = st_hit_w ? ans : '0;
+    assign rr = (st == S_RD || early) ? (same_a | ans | (ok2 ? ans2 : '0)) : '0;
+    assign wr = st_hit_w ? (ans | (ok2 ? ans2 : '0)) : '0;
 `ifdef TINYGPU_STATS
     always @(posedge clk) if (!reset && (st == S_LOOK || st == S_RD))
         for (int c = 0; c < CH; c = c + 1) if (rv[c] && raq[c] != ra[c]) $display("ERROR dmem_sd: read address not registered, t=%0t", $time);
 `endif
-    reg pick; reg [CB-1:0] pc;
+    reg pick, pick2; reg [CB-1:0] pc, pc2;
     always @(*) begin
         // (the lowest channel first: all channels of one instruction are answered before the next one's come, so none starves)
-        pick = 1'b0; pc = '0;
+        pick = 1'b0; pc = '0; pick2 = 1'b0; pc2 = '0;
         for (int c = 0; c < CH; c = c + 1) begin
             // rr / wr high: that channel was answered last cycle and its valid drops this cycle
             // (answered assumes a hit: after a miss the choice is not used; so it does not wait for the tag, timing)
-            if (!pick && (rv[c] || wv[c]) && !(st == S_LOOK && op_w ? ans[c] : (st == S_RD || st == S_LOOK) && (same_a[c] || ans[c])) &&
-                !(FAST && ans[c])) begin pick = 1'b1; pc = c[CB-1:0]; end
+            // (the second channel is left out here even if it was not answered after all: it is chosen a cycle later then)
+            if ((rv[c] || wv[c]) && !(st == S_LOOK && op_w ? ans[c] : (st == S_RD || st == S_LOOK) && (same_a[c] || ans[c])) &&
+                !(FAST && ans[c]) && !(FAST && st == S_LOOK && ans2[c])) begin
+                if (!pick) begin pick = 1'b1; pc = c[CB-1:0]; end
+                else if (!pick2) begin pick2 = 1'b1; pc2 = c[CB-1:0]; end
+            end
         end
     end
-    wire lone_rd = (st == S_RD || early) && ((same_a & ~ans) == '0);       // no other channel shares this read
+    wire lone_rd = (st == S_RD || early) && ((same_a & ~ans & ~ans2) == '0);       // no other channel shares this read
     assign fast_go = FAST && (st_hit_w || lone_rd) && pick && !fbusy && !flush;
-    assign pick_w = pick; assign pc_w = pc;
+    assign pick_w = pick; assign pc_w = pc; assign pc2_w = pc2;
+    always @(posedge clk) begin
+        if (reset) v2 <= 1'b0;
+        else if (go_new) begin
+            v2 <= (PAR != 0) && pick2; cur2 <= pc2; A2 <= rv[pc2] ? ra[pc2] : wa[pc2]; D2 <= wd[pc2]; D2h <= wd_hi[pc2]; op_ww2 <= !rv[pc2] && ww[pc2];
+        end
+    end
+    assign ok2 = v2 && (st == S_LOOK) && ((vm_sel && A2[17:15] == 3'd1) ||
+                 (PAR >= 2 && sm_sel && A2[17:16] == 2'd2 && A2[5] != A[5] && (op_w || pa_ready2)));
 
 
     // ---------------- shared memory (SM = 1: region 2) and its DMA ----------------
     // two 16-bit halves (data word A: half A[0], entry A[11:1]); port a: the gpu, port b: the DMA
-    (* ram_style = "block", no_rw_check *) reg [15:0] sm_lo [0:2047];
-    (* ram_style = "block", no_rw_check *) reg [15:0] sm_hi [0:2047];
-    reg [15:0] sq_lo, sq_hi, sb_lo, sb_hi;
-    assign rdat = sm_sel ? (A[0] ? sq_hi : sq_lo) : vm_sel ? vm_q : (A[0] ? q[31:16] : q[15:0]);
-    assign rdat_hi = sm_sel ? sq_hi : q[31:16];
-    wire sa_we = (st == S_LOOK) && sm_sel && op_w;
+    // in two banks by the slot's lowest bit (A[5]): lanes work on slots in a row, so two of them can go at once (PAR = 2)
     reg [10:0] sb_i; reg sb_we_lo, sb_we_hi; reg [31:0] sb_d;
+    wire [15:0] kq_lo [0:1], kq_hi [0:1], kb_lo [0:1], kb_hi [0:1];
+    wire sa_we = (st == S_LOOK) && sm_sel && op_w;
+    wire sa_we2 = sa_we && ok2;
     // one address a port (the shared memory's port a, the vertex memory): a store's cycle has A
     wire [11:0] sa_a = (st == S_LOOK && op_w) ? A[11:0] : nA[11:0];
-    wire [10:0] sa_i = sa_a[11:1];
+    wire [11:0] sa_a2 = (st == S_LOOK && op_w) ? A2[11:0] : nA2[11:0];
     assign vm_we = (st == S_LOOK) && vm_sel && op_w;
     assign vm_a = sa_a; assign vm_d = D;
-    always @(posedge clk) begin
-        if (sa_we && !A[0]) sm_lo[sa_i] <= D;
-        sq_lo <= sm_lo[sa_i];
-    end
-    always @(posedge clk) begin
-        if (sa_we && (A[0] || op_ww)) sm_hi[sa_i] <= (op_ww ? Dh : D);
-        sq_hi <= sm_hi[sa_i];
-    end
-    always @(posedge clk) begin
-        if (sb_we_lo) sm_lo[sb_i] <= sb_d[15:0];
-        sb_lo <= sm_lo[sb_i];
-    end
-    always @(posedge clk) begin
-        if (sb_we_hi) sm_hi[sb_i] <= sb_d[31:16];
-        sb_hi <= sm_hi[sb_i];
-    end
+    assign vm_we2 = vm_we && ok2; assign vm_a2 = sa_a2; assign vm_d2 = D2;
+    generate for (g = 0; g < 2; g = g + 1) begin : smb
+        // the first request's bank gets its address, the other bank the second request's
+        wire me = sa_a[5] == g[0];
+        wire [9:0] ka = (me || PAR < 2) ? {sa_a[11:6], sa_a[4:1]} : {sa_a2[11:6], sa_a2[4:1]};
+        wire kw = me ? sa_we : (PAR >= 2) && sa_we2;
+        wire k0 = me ? A[0] : A2[0], kww = me ? op_ww : op_ww2;
+        wire [15:0] kd = me ? D : D2, kdh = me ? (op_ww ? Dh : D) : (op_ww2 ? D2h : D2);
+        wire [9:0] kb = {sb_i[10:5], sb_i[3:0]};
+        wire kbs = sb_i[4] == g[0];
+        sm_bank lo (.clk(clk), .wa(kw && !k0), .a(ka), .da(kd), .qa(kq_lo[g]), .wb(sb_we_lo && kbs), .b(kb), .db(sb_d[15:0]), .qb(kb_lo[g]));
+        sm_bank hi (.clk(clk), .wa(kw && (k0 || kww)), .a(ka), .da(kdh), .qa(kq_hi[g]), .wb(sb_we_hi && kbs), .b(kb), .db(sb_d[31:16]), .qb(kb_hi[g]));
+    end endgenerate
+    reg sb_q; always @(posedge clk) sb_q <= sb_i[4];
+    wire [15:0] sb_lo = kb_lo[sb_q], sb_hi = kb_hi[sb_q];
+    wire [15:0] sq_lo = kq_lo[A[5]], sq_hi = kq_hi[A[5]];
+    assign rdat = sm_sel ? (A[0] ? sq_hi : sq_lo) : vm_sel ? vm_q : (A[0] ? q[31:16] : q[15:0]);
+    assign rdat_hi = sm_sel ? sq_hi : q[31:16];
+    assign rdat2 = sm_sel ? (A2[0] ? kq_hi[A2[5]] : kq_lo[A2[5]]) : vm_q2;
+    assign rdat2_hi = kq_hi[A2[5]];
     assign n_wdata = {sb_hi, sb_lo};
     // in_p: slots filled (triangle-list entries read), out_p: records written out (both = j)
     reg [12:0] in_p, out_p;
@@ -231,6 +255,8 @@ module dmem_sd #(
     always @(posedge clk) in_d <= in_p[7:0];
     wire [7:0] pa_rel = A[12:5] - in_d;
     wire pa_ready = pa_rel[7];
+    wire [7:0] pa_rel2 = A2[12:5] - in_d;
+    assign pa_ready2 = pa_rel2[7];
 `ifdef TINYGPU_STATS
     wire [7:0] ck_rel = A[12:5] - out_p[7:0];
     always @(posedge clk) if (!reset && st == S_LOOK && sm_sel && !op_w && sm_ready != ({5'd0, ck_rel} < fill_n))
@@ -248,7 +274,7 @@ module dmem_sd #(
     reg [4:0] dk;
     reg two;                            // the write-out has two records
     reg [6:0] in_w; reg in_inc;         // slot being filled; in_p counts it a cycle after its last word was given to port b
-    wire mk_set = sa_we && A[4:0] == 5'd25;
+    wire [1:0] mk_set = {1'b0, sa_we && A[4:0] == 5'd25} + {1'b0, sa_we2 && sm_sel && A2[4:0] == 5'd25};
     wire [20:0] in_a = base1 + 21'd8 + {5'd0, in_p, 3'd0};
     wire in4 = (in_a[4:3] == 2'd0) && !(&fill_n[6:2]);          // (fill_n < 124)
     reg in_end;                         // all read (4 at a time: maybe a few more)
@@ -260,7 +286,7 @@ module dmem_sd #(
             run <= !reset;
         end else if (SM) begin
             if (flush) run <= 1'b0;
-            mk <= mk + {7'd0, mk_set} - {7'd0, ds == D_CLR};
+            mk <= mk + {6'd0, mk_set} - {7'd0, ds == D_CLR};
             if (in_inc) in_p <= in_p + 13'd1;
             case (ds)
                 D_POLL: begin sb_i <= {out_p[6:0], 4'd12}; ds <= D_W; end   // data word 25 of the oldest slot
@@ -424,5 +450,22 @@ module dmem_sd #(
                 default: st <= S_IDLE;
             endcase
         end
+    end
+endmodule
+
+// one true dual-port block RAM, 1024 x 16
+module sm_bank (
+    input wire clk,
+    input wire wa, input wire [9:0] a, input wire [15:0] da, output reg [15:0] qa,
+    input wire wb, input wire [9:0] b, input wire [15:0] db, output reg [15:0] qb
+);
+    (* ram_style = "block", no_rw_check *) reg [15:0] m [0:1023];
+    always @(posedge clk) begin
+        if (wa) m[a] <= da;
+        qa <= m[a];
+    end
+    always @(posedge clk) begin
+        if (wb) m[b] <= db;
+        qb <= m[b];
     end
 endmodule

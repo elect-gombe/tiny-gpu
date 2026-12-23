@@ -61,6 +61,7 @@ module tex_cache #(
 
     input wire vm_sel, input wire vm_we, input wire [11:0] vm_a, input wire [15:0] vm_d,
     output wire [15:0] vm_q,           // a cycle after vm_a
+    input wire vm_we2, input wire [11:0] vm_a2, input wire [15:0] vm_d2, output wire [15:0] vm_q2,      // its second port
 
     (* keep *) output reg [31:0] n_look,   // statistics: look-ups, fills
     (* keep *) output reg [31:0] n_fill
@@ -128,7 +129,8 @@ module tex_cache #(
     reg [D-1:0] dq_a, dq_b;
     reg [D-1:0] dw_a, dw_b;
     reg dwe, dwe_a;
-    assign vm_q = dq_a;
+    assign vm_q = dq_a; assign vm_q2 = dq_b;
+    wire dwe_b = vm_sel ? vm_we2 : dwe;
     reg [SB-1:0] ta [0:3];
     reg [TWB-1:0] tq0, tq1, tq2, tq3;      // the block RAMs' output registers
     wire [TWB-1:0] tq [0:3];
@@ -141,7 +143,7 @@ module tex_cache #(
         dq_a <= dmem[da_a];
     end
     always @(posedge clk) begin
-        if (dwe) dmem[da_b] <= dw_b;
+        if (dwe_b) dmem[da_b] <= dw_b;
         dq_b <= dmem[da_b];
     end
     wire [SB-1:0] t0a = twe ? tw_a : ta[0];
@@ -258,8 +260,8 @@ module tex_cache #(
         end
         dw_a = vm_sel ? vm_d : m_rdata[15:0];
         dwe_a = vm_sel ? vm_we : dwe;
-        if (vm_sel) da_a = vm_a;
-        dw_b = m_rdata[31:16];
+        if (vm_sel) begin da_a = vm_a; da_b = vm_a2; end
+        dw_b = vm_sel ? vm_d2 : m_rdata[31:16];
         for (int l = 0; l < T; l = l + 1) ta[l] = set_of(st_a[l]);
         twe = clearing || (filling && m_done);
         tw_a = clearing ? clr_i : f_set;

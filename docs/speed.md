@@ -1289,3 +1289,34 @@ What is left of drawing: 42% no free warp, 21% waiting for a triangle (half of i
 5 warps and 445,920 with 8, against 488,256 with 4: at most 9% of drawing, 5% of a frame. No more registers are needed for it: the pixel shader uses 5 of the 32
 FP registers. The vertex and setup kernels wait for an FP result only about 1.5% of the time, so they would gain nothing. More than 5 warps also need shorter setup launches (the
 shared slots).
+
+## 28. 74 frames a second: two lanes at once from the data memory (2026-12-23)
+
+dmem_sd.sv takes a second request along with the first (`PAR`) and answers both in the same cycle when it can, with no more BSRAM:
+
+- the vertex memory uses the texture cache memory's second port, idle while kernels run: any two addresses;
+- the shared memory is two banks now, by the slot's lowest bit. The lanes work on slots in a row, so neighbours always meet different banks. (Four banks would leave the
+  DMA 16 bits a cycle instead of 32.)
+
+If the second request does not fit it is chosen again a cycle later.
+
+| PAR | vertices | setup | vertices + setup | drawing | sum |
+|---|---|---|---|---|---|
+| 0 | 127,488 | 276,344 | 404,880 | 488,256 | 893,136 |
+| 1: vertex memory | 123,963 | 264,356 | 389,472 | 488,112 | 877,584 |
+| **2: and the shared memory** | 119,418 | 219,210 | **339,792** | 489,120 | **828,912** |
+
+Build l1: **63.32 MHz, 0 violations**, Logic 14,861 (72%), registers 6,477, BSRAM 45 of 46, DSP 18.5 of 24. With the display's reads:
+
+| angle | cycles | ms | frames/s |
+|---|---|---|---|
+| 0 | 852,384 | 13.53 | 73.9 |
+| 90 | 808,032 | 12.83 | 78.0 |
+| 180 | 872,256 | 13.85 | 72.2 |
+| 270 | 782,976 | 12.43 | 80.5 |
+
+All checks 0 mismatches.
+
+tools/mon.py counted two cycles an FP instruction, right for 2 FP lanes only: with 4 lanes its "FP lanes" line was twice too high. Now (`FPL=`): vertices 36%, setup 29%,
+drawing 32%.
+
