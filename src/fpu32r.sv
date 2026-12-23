@@ -26,6 +26,7 @@ module alu32f #(
     parameter PIPE = 1,
     parameter INTDIV = 1,
     parameter INTOPS = 1,    // 0: FP ops only (for a separate FP unit next to the integer lanes)
+    parameter HASCMP = 1,    // 0: no FCMP
     parameter HASMUL = 1,    // 0: no FMUL (a multiplier in front does it)
     parameter ONLY32 = 0     // 1 (with HAS32): every value is FP32-18 (no FP16 format)
 ) (
@@ -116,7 +117,7 @@ module alu32f #(
     // swap = |rs| < |rt|
     wire f_lt0 = !(za0 && zb0) && ((u_s(rs, f32) != u_s(rt, f32)) ? u_s(rs, f32) :
                                    (u_s(rs, f32) ? (!swap && !k_eq) : swap));
-    assign fcmp_a = (u_nan(rs, f32) || u_nan(rt, f32)) ? 3'b000 : {!f_eq0 && !f_lt0, f_eq0, f_lt0};
+    assign fcmp_a = !HASCMP ? 3'b000 : (u_nan(rs, f32) || u_nan(rt, f32)) ? 3'b000 : {!f_eq0 && !f_lt0, f_eq0, f_lt0};
 
     // ------------------------------------------------------------------
     // PIPE = 2: a register here splits stage 1 (compare / swap / exponent difference, then

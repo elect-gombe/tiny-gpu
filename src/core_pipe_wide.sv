@@ -74,6 +74,7 @@ module core_pipe_wide #(
     parameter TEX_AB = 12,         // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
     parameter TEXC = 0,            // 1: TEX goes to the texture cache (tq / tr ports), which may take longer
     parameter CSCALE = 1,          // with LOGIC: 0 drops CSCALE (returns 0)
+    parameter HASCMP = 1,          // 0: no FCMP
     parameter FP_IREG = 1,         // fp_exec IREG / FPIPE: 1 / 2 add a cycle each for timing; 0 / 1 shorten FP to 6 cycles
     parameter FP_FPIPE = 2,
     parameter FMA = 0,             // with RASTER: FMA.32 rd, rs, rt, #k = rs * C[k] + rt (C: the warp's triangle constants)
@@ -830,7 +831,7 @@ module core_pipe_wide #(
                 assign ridx[gl] = (FP32 && (s1_ins[12] || !FP16)) ? rf_rs_hi[s1_w * T + gl][6:0] : rf_rs[s1_w * T + gl][9:3];
             end
             wire unused_busy;
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .ONLY32(!FP16)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .ONLY32(!FP16)) fp_exec_instance (
                 .clk(clk), .reset(reset),
                 .start_p(s2_fpv), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),

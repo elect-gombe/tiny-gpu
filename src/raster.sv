@@ -400,7 +400,8 @@ module raster #(
     wire skip2 = (QSKIP != 0) && !(|covq) && !last_x && !(|covn);
     wire row_end = last_x || dead_c || (skip2 && (dead_n || last_x2));
     wire scan_last = advance && row_end && last_y;
-    wire tri_load = tri_pend && (!scanning || scan_last);
+    // (BAND: a cycle after the last quad, so that 200 registers' enables do not wait for the edges' signs: timing)
+    wire tri_load = tri_pend && (!scanning || (!BAND && scan_last));
     wire tri_go;                       // BAND: band_ctl loaded a triangle
     wire [15:0] b_zmin;                // BAND, ATTR = 0: its least depth
     wire slot_ok;                      // BAND: no warp holds the constant slot the next record goes to
@@ -882,7 +883,7 @@ module raster #(
         wire [4:0] rec_addr;
         wire rec_re;                               // rec_word <= word rec_addr
         reg [31:0] rec_word;
-        always @(posedge clk) if (rec_re) rec_word <= rec_mem[rec_addr];
+        always @(posedge clk) if (rec_re) rec_word <= SUBMIT ? rec_mem[rec_addr] : 32'd0;
         always @(posedge clk) if (reg_we) begin
             case (reg_addr)
                 5'd2: if (ATTR) rec_mem[8] <= {{(16-CB){1'b0}}, reg_wdata[16+CB-1:16], {(16-CB){1'b0}}, reg_wdata[CB-1:0]};

@@ -1342,3 +1342,19 @@ With the display's reads:
 
 All checks 0 mismatches.
 
+## 30. Less logic, more slack (2026-12-23)
+
+- `SUBMIT=0` (no triangles from the host, the setup kernel writes the records) now also drops the record copy in raster.sv: 550 registers and their logic;
+- `HASCMP=0`: no FCMP; no program here uses it;
+- FRCP's table is a named two-port block RAM in Gowin's build: its synthesis had made two ROMs of each (2 BSRAM less);
+- the scanner loads the next triangle a cycle after the last quad: 200 registers' enables had waited for the edges' signs. Costs 0.26% of a frame.
+
+| build | Logic | registers | BSRAM | clk_gpu | worst slack |
+|---|---|---|---|---|---|
+| h2 | 14,911 (72%) | 6,518 | 45 | 63.05 MHz | 0.01 ns |
+| c1: without the last item | 14,414 | 5,917 | 43 | 62.07 | -0.24 |
+| **c2** | **14,303 (69%)** | 5,917 | **43** | **63.81, 0 violations** | 0.20 |
+
+With the display's reads: 0 degrees 794,352 cycles (79.3 frames/s), 90 degrees 768,144 cycles (82.0 frames/s), 180 degrees 809,616 cycles (77.8 frames/s), 270 degrees 747,840 cycles (84.2 frames/s).
+`sim/check.sh` 18 of 18 and `nsmall` on the placed netlist: 0 mismatches.
+

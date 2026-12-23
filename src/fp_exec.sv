@@ -20,6 +20,7 @@ module fp_exec #(
     parameter RW = 5,          // register-number bits
     parameter RCP = 1,         // 1: FRCP (FCVT sub 3), a reciprocal unit next to each lane
     parameter IREG = 1,        // 1: register the inputs (one more cycle of latency, shorter paths)
+    parameter HASCMP = 1,
     parameter FPIPE = 2,       // alu32f PIPE: 2 splits its first stage (one more cycle of latency)
     parameter ONLY32 = 0,      // 1: no FP16 format (all FP32-18)
     parameter FMA = 0          // 1: multiplies go through a multiplier in front of each lane, so
@@ -172,7 +173,7 @@ module fp_exec #(
                 assign lb = b;
             end
             wire [31:0] a_out;
-            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0), .HASMUL(FMA == 0), .ONLY32(ONLY32)) u (
+            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0), .HASMUL(FMA == 0), .HASCMP(HASCMP), .ONLY32(ONLY32)) u (
                 .clk(clk), .en(1'b1), .op(f_op), .fmt(f_fmt), .sub(f_sub),
                 .rs(la), .rt(lb), .out(a_out), .nzp(f_nzp[g]));
             if (RCP) begin : rcp

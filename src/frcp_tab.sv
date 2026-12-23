@@ -11,6 +11,23 @@ module frcp_tab (
     input  wire [6:0] b,           // second port (another lane)
     output reg  [9:0] qb
 );
+`ifdef TG_GOWIN
+    // (Gowin's own synthesis makes two ROMs of a table with two read ports: the primitive is named here)
+    wire [15:0] o, ob;
+    always @(*) begin q = o[9:0]; qb = ob[9:0]; end
+    DPB #(.READ_MODE0(1'b0), .READ_MODE1(1'b0), .WRITE_MODE0(2'b00), .WRITE_MODE1(2'b00), .BIT_WIDTH_0(16), .BIT_WIDTH_1(16),
+        .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC"),
+        .INIT_RAM_00(256'h03910398039e03a503ac03b203b903c003c703cf03d603dd03e503ec03f403fc),
+        .INIT_RAM_01(256'h0336033b03400346034b03500356035b03610367036d03730379037f0385038b),
+        .INIT_RAM_02(256'h02eb02ef02f302f802fc03010305030a030f03130318031d03220327032c0331),
+        .INIT_RAM_03(256'h02ac02b002b402b702bb02bf02c302c602ca02ce02d202d602da02de02e202e7),
+        .INIT_RAM_04(256'h0278027b027e028102840287028a028e029102940298029b029e02a202a502a9),
+        .INIT_RAM_05(256'h024a024d0250025202550258025b025d0260026302660269026c026f02720275),
+        .INIT_RAM_06(256'h022302260228022a022d022f0231023402360239023b023e0240024302450248),
+        .INIT_RAM_07(256'h02010203020502070209020b020d020f0212021402160218021a021d021f0221)) r (
+        .DOA(o), .DOB(ob), .DIA(16'd0), .DIB(16'd0), .ADA({3'b000, a, 4'b0011}), .ADB({3'b000, b, 4'b0011}), .WREA(1'b0), .WREB(1'b0),
+        .CLKA(clk), .CLKB(clk), .CEA(1'b1), .CEB(1'b1), .OCEA(1'b1), .OCEB(1'b1), .RESETA(1'b0), .RESETB(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000));
+`else
     (* rom_style = "block" *) reg [9:0] tab [0:127];
     initial begin
         tab[0] = 10'd1020;
@@ -143,4 +160,5 @@ module frcp_tab (
         tab[127] = 10'd513;
     end
     always @(posedge clk) begin q <= tab[a]; qb <= tab[b]; end
+`endif
 endmodule
