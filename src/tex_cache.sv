@@ -188,10 +188,14 @@ module tex_cache #(
     reg [T-1:0] hway;
     always @(*) begin
         for (int l = 0; l < T; l = l + 1) begin
-            automatic logic [WW-1:0] e0 = tq[l][WW-1:0];
-            automatic logic [WW-1:0] e1 = (WAYS > 1) ? tq[l][TWB-WYB-1:TWB-WYB-WW] : '0;
-            automatic logic h0 = e0[WW-1] && (e0[TGB-1:0] == tag_of(w_a[a_s][l]));
-            automatic logic h1 = (WAYS > 1) && e1[WW-1] && (e1[TGB-1:0] == tag_of(w_a[a_s][l]));
+            // (declared apart from the assignment: Gowin's own parser wants constants in an initialiser)
+            automatic logic [WW-1:0] e0;
+            automatic logic [WW-1:0] e1;
+            automatic logic h0, h1;
+            e0 = tq[l][WW-1:0];
+            e1 = (WAYS > 1) ? tq[l][TWB-WYB-1:TWB-WYB-WW] : '0;
+            h0 = e0[WW-1] && (e0[TGB-1:0] == tag_of(w_a[a_s][l]));
+            h1 = (WAYS > 1) && e1[WW-1] && (e1[TGB-1:0] == tag_of(w_a[a_s][l]));
             a_hit[l] = h0 || h1;
             hway[l] = h1;
         end

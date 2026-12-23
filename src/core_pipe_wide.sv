@@ -117,6 +117,7 @@ module core_pipe_wide #(
 
     output wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_read_valid,
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address [WARPS*THREADS_PER_BLOCK-1:0],
+    output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address_q [THREADS_PER_BLOCK-1:0],   // the same from a register: good from a request's second cycle on
     input wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_read_ready,
     input wire [DATA_MEM_DATA_BITS-1:0] data_mem_read_data [WARPS*THREADS_PER_BLOCK-1:0],
     input wire [DATA_MEM_DATA_BITS-1:0] data_mem_read_data_hi [THREADS_PER_BLOCK-1:0],   // WRD
@@ -379,6 +380,8 @@ module core_pipe_wide #(
     // Pipeline registers
     reg s1_valid; reg [WB-1:0] s1_w; reg [IW-1:0] s1_ins; reg [PB-1:0] s1_pc;
     reg op_shl, op_shr;                // decoded in READ (timing: they pick the multiplier's operand)
+    reg s2_mv, s2_ldq, s2_fpv;         // decoded a cycle early: a memory op / an FP op is in EXEC, LDR
+    reg [T-1:0] s2_ten;                // the lanes the warp has (its thread count does not change while it runs)
     reg s2_valid; reg [WB-1:0] s2_w; reg [IW-1:0] s2_ins; reg [PB-1:0] s2_pc;
     // SB = 2: the READ / EXEC instruction's integer-result write, decoded at issue (timing)
     reg s1_hw, s1_hf, s1_cmp, s2_hw, s2_hf, s2_cmp;
@@ -501,15 +504,15 @@ module core_pipe_wide #(
         reg [DATA_MEM_ADDR_BITS-1:0] p_addr [T-1:0], q_addr [T-1:0];
         reg [D-1:0] p_wd [T-1:0], p_wd_hi [T-1:0], q_wd [T-1:0], q_wd_hi [T-1:0];
         reg [D-1:0] mu_out [T-1:0], mu_out_hi [T-1:0];
-        wire s2_m = s2_valid && is_mem(s2_ins);
-        wire s2_ld = (s2_ins[31:28] == OP_LDR);
+        wire s2_m = s2_mv;
+        wire s2_ld = s2_ldq;
         wire r_ok = !r_v || mem_take[mu_w];
         // FPRF: LDR.F / STR.F move two words (k, k + 1): a lane goes again for the second (q_again)
         // unless one access has both (WRD, even address). EVF: the address is always even (a rule for programs)
         wire [T-1:0] q_ans, q_fst, q_last, s2_en;
         wire [DATA_MEM_ADDR_BITS-1:0] s2_a [T-1:0];
         for (gl = 0; gl < T; gl = gl + 1) begin : qans
-            assign s2_en[gl] = gl < thread_count[s2_w];
+            assign s2_en[gl] = s2_ten[gl];
             // 18-bit data addresses: region ins[12:11], offset ins[10:5] (LDR / STR rs, #k, @r)
             assign s2_a[gl] = (DATA_MEM_ADDR_BITS > D) ?
                 {s2_ins[12:11], s2_rs[gl] + {{(D-6){1'b0}}, s2_ins[10:5]}} : s2_rs[gl][DATA_MEM_ADDR_BITS-1:0];
@@ -569,7 +572,7 @@ module core_pipe_wide #(
                 end
             end
         end
-`ifndef SYNTHESIS
+`ifdef TINYGPU_STATS
         always @(posedge clk) if (!reset && s2_m && p_v && !q_free) $display("SB_ERROR t=%0t LSU: P taken", $time);
         always @(posedge clk) if (EVF && !reset && s2_m && s2_ins[4])
             for (int l = 0; l < T; l = l + 1) if (s2_en[l] && s2_a[l][0]) $display("SB_ERROR t=%0t LDR.F / STR.F at an odd address", $time);
@@ -582,6 +585,7 @@ module core_pipe_wide #(
             end
         end
         for (gl = 0; gl < T; gl = gl + 1) begin : lhi
+            assign data_mem_read_address_q[gl] = q_addr[gl];
             assign lsu_out_hi[gl] = mu_out_hi[gl];
         end
         // EXEC also asks the data memory straight away when Q is empty (Q takes over the cycle after)
@@ -607,6 +611,7 @@ module core_pipe_wide #(
     end else begin : perlsu
         for (gl = 0; gl < T; gl = gl + 1) begin : lhi
             assign lsu_out_hi[gl] = '0;
+            assign data_mem_read_address_q[gl] = '0;
             assign data_mem_write_wide[gl] = 1'b0;
             assign data_mem_write_data_hi[gl] = '0;
         end
@@ -730,7 +735,7 @@ module core_pipe_wide #(
             fp_hist <= '0;
             mul_hist <= '0;
             s1_valid <= 1'b0;
-            s2_valid <= 1'b0;
+            s2_valid <= 1'b0; s2_mv <= 1'b0; s2_fpv <= 1'b0;
             s3_valid <= 1'b0;
         end else begin
             // ---- ISSUE -> READ
@@ -754,7 +759,9 @@ module core_pipe_wide #(
 
             // ---- READ -> EXEC
             s2_valid <= s1_valid;
+            s2_mv <= s1_valid && is_mem(s1_ins); s2_ldq <= (s1_ins[31:28] == OP_LDR); s2_fpv <= s1_valid && is_fp(s1_ins);
             s2_w <= s1_w;
+            for (int l = 0; l < T; l = l + 1) s2_ten[l] <= l < thread_count[s1_w];
             s2_ins <= s1_ins;            op_shl <= LOGIC && (s1_ins[31:28] == OP_NOP) && (s1_ins[11:8] == SUB_SHL);            op_shr <= LOGIC && (s1_ins[31:28] == OP_NOP) && (s1_ins[11:8] == SUB_SHR);
             s2_hw <= s1_hw; s2_hf <= s1_hf; s2_cmp <= s1_cmp;
             s2_pc <= s1_pc;
@@ -821,7 +828,7 @@ module core_pipe_wide #(
             wire unused_busy;
             fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .ONLY32(!FP16)) fp_exec_instance (
                 .clk(clk), .reset(reset),
-                .start_p(s2_valid && s2_is_fp), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
+                .start_p(s2_fpv), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
                 .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(c_q & {16'hFFFF, FMSK}), .ridx_e(ridx),
                 .done(fp_done), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
@@ -1081,24 +1088,27 @@ module core_pipe_wide #(
         wire fp_wr = HAS_FP && fp_done && (fp_done_op != OP_FCMP);
         wire fp_iw = fp_wr && (fp_done_op == OP_FCVT) && !fp_done_wide && (fp_done_rd < 5'd29);
         wire fp_fw = fp_wr && !((fp_done_op == OP_FCVT) && !fp_done_wide);
-        wire tx_go = RASTER && tex_done && !wb_i && !fp_iw;
+        // the port's reservation for this cycle, a register, holds back the others (instead of wb_i || fp_iw: timing)
+        wire iw_rsv = rsv_i[0];
+        wire tx_go = RASTER && tex_done && !iw_rsv;
         wire ld_any = mem_complete[mw] && ml_ld[mw];
-        wire ld_i = ld_any && !ml_f[mw] && !wb_i && !fp_iw && !tx_go;
+        wire ld_i = ld_any && !ml_f[mw] && !iw_rsv && !tx_go;
         wire ld_f = ld_any && ml_f[mw] && !wb_f2 && !fp_fw;
         wire pl_any = RASTER && (|preload_we);
         wire pl_go = pl_any && preload_ok;
         reg [WB-1:0] pl_w;
         always @(*) begin pl_w = 0; for (int w = 0; w < WARPS; w = w + 1) if (preload_we[w]) pl_w = w[WB-1:0]; end
-        assign tr_ready = !wb_i && !fp_iw;
-        assign preload_ok = !wb_i && !fp_iw && !tx_go && !ld_i;
+        assign tr_ready = !iw_rsv;
+        assign preload_ok = !iw_rsv && !tx_go && !ld_i;
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wt
             assign tex_wr[gw] = tx_go && (tex_w == gw);
             assign tex_hold[gw] = 1'b0;
             assign mem_take[gw] = mem_complete[gw] && (gw == mw) && (!ml_ld[gw] || (ml_f[gw] ? ld_f : ld_i));
             assign wrf_any[gw] = (wb_i && s3_w == gw) || (fp_wr && fp_done_w == gw) || (tx_go && tex_w == gw) || ((ld_i || ld_f) && mw == gw) || (pl_go && pl_w == gw);
         end
-`ifndef SYNTHESIS
+`ifdef TINYGPU_STATS
         always @(posedge clk) begin
+            if (!reset && (wb_i || fp_iw) && !rsv_i[0]) $display("SB_ERROR t=%0t integer file: a write without its reservation", $time);
             if (wb_i && fp_iw) $display("SB_ERROR t=%0t integer file: WB and FP result in one cycle", $time);
             if (wb_f2 && fp_fw) $display("SB_ERROR t=%0t F file: WB and FP result in one cycle", $time);
         end
@@ -1165,7 +1175,7 @@ module core_pipe_wide #(
             wire pl_hit = RASTER && preload_we[gw];
             assign mem_take[gw] = ld_go;
             assign tex_hold[gw] = 1'b0;
-`ifndef SYNTHESIS
+`ifdef TINYGPU_STATS
             always @(posedge clk) if (SB && tx_new && rsv0) $display("SB_ERROR t=%0t warp %0d: TEX result meets a reserved write", $time, gw);
 `endif
             assign tex_wr[gw] = tx_go;

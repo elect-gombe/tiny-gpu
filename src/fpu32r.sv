@@ -315,6 +315,12 @@ module alu32f #(
         end
     end
     wire [2*(AW-3)-1:0] nm_p = a_sum[AW-3:2] * nm_oh;
+    // With ONLY32 such a result has at most AW - 4 bits and needs no rounding, so it goes around the
+    // rounding adder (far: lz >= 2, far_r: its packed value; 0 when the exponent runs out).
+    wire far = ONLY32 && HAS32 && !q_fmul && !(|a_sum[AW:AW-2]);
+    wire [9:0] far_e = q_e - {5'd0, lzcA(a_sum[AW-1:0])};
+    wire [AW-1:0] far_n = {nm_p[AW-5:0], 4'b0};
+    wire [31:0] far_r = {q_s, (far_e[9] || far_e[8:0] == 9'd0) ? 31'd0 : {far_e[7:0], far_n[AW-2:3], 6'd0}};
 
     // one round-and-pack for both the multiplier and the adder
     reg [31:0] fres;
@@ -340,17 +346,18 @@ module alu32f #(
                 n = {sum[AW:2], sum[1] | sum[0]};
                 e = q_e + 10'd1;
             end else begin
-                lz = lzcA(sum[AW-1:0]);
-                n = sum[AW-1] ? sum[AW-1:0] : sum[AW-2] ? {sum[AW-2:0], 1'b0} : {nm_p[AW-5:0], 4'b0};   // sum[AW-1:0] << lz
+                lz = (ONLY32 && HAS32) ? {4'd0, !sum[AW-1]} : lzcA(sum[AW-1:0]);
+                n = sum[AW-1] ? sum[AW-1:0] : (sum[AW-2] || (ONLY32 && HAS32)) ? {sum[AW-2:0], 1'b0} : {nm_p[AW-5:0], 4'b0};   // sum[AW-1:0] << lz
                 e = q_e - {5'd0, lz};
             end
             s = q_s; r_nan = q_nan; r_inf = q_inf;
-            r_zero = (sum == 0) || e[9];
+            r_zero = (sum == 0) || (e[9] && !far);
             zs = (sum == 0) ? q_zs : q_s;
         end
         if (r_nan) fres = q_fmt ? 32'h7FC00000 : 32'h00007E00;
         else if (r_inf) fres = q_fmt ? {s, 31'h7F800000} : {16'd0, s, 15'h7C00};
         else if (r_zero) fres = q_fmt ? {zs, 31'd0} : {16'd0, zs, 15'd0};
+        else if (far) fres = far_r;
         else fres = pack(q_fmt, s, e, n);
     end
 

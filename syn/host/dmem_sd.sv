@@ -59,6 +59,7 @@ module dmem_sd #(
     input wire [20:0] base3,                // region 3
     input wire [CH-1:0] rv,
     input wire [17:0] ra [CH-1:0],
+    input wire [17:0] raq [CH-1:0],         // the same from a register (not yet in a request's first cycle, when this unit is idle)
     output wire [CH-1:0] rr,               // in S_RD itself (with rd, rd_hi)
     output wire [15:0] rd [CH-1:0],
     output wire [15:0] rd_hi [CH-1:0],      // the odd word of an even address (both halves read anyway)
@@ -94,7 +95,7 @@ module dmem_sd #(
     localparam CB = (CH > 1) ? $clog2(CH) : 1;
     localparam S_IDLE = 3'd0, S_LOOK = 3'd1, S_RD = 3'd2, S_FILL = 3'd3, S_WB = 3'd4, S_ACK = 3'd5, S_FL = 3'd6;
     reg [2:0] st;
-    reg [CB-1:0] cur, last;
+    reg [CB-1:0] cur;
     reg op_w;
     reg [17:0] A, A_save;
     reg [15:0] D, Dh; reg op_ww;
@@ -111,17 +112,20 @@ module dmem_sd #(
     wire nofill = op_w && (A[17:15] == 3'd7) && !(te[8] && te[9]);     // a store that takes the line without reading it
     wire hit = vm_sel || nofill || (te[8] && (te[7:0] == A[17:10]));
     wire sm_sel = SM && A[17:16] == 2'd2;      // region 2: the shared memory (below)
+    reg qv;                                     // q / sq / vm_q hold A's word already (below)
     wire go_new, early, fast_go, pick_w;        // ERD (below)
     wire [17:0] nA;
     wire [CB-1:0] pc_w;
     reg fbusy;                                  // flush in progress
 
     // line data: {line index, word}
-    (* ram_style = "block", no_rw_check *) reg [31:0] m [0:511];
-    reg [31:0] q;
+    wire [31:0] q;
     // ERD: the request taken this cycle (S_IDLE pick or FAST's next one); nA = the address S_LOOK will have
     assign go_new = (st == S_IDLE && !fbusy && pick_w) || fast_go;
-    assign nA = (ERD && go_new) ? (rv[pc_w] ? ra[pc_w] : wa[pc_w]) : A;
+    // (the choice does not wait for the tag or for a request to be there: a shared-memory read that is not answered in its
+    // first S_LOOK, when qv is high, is looked up again with qv low, and A's word is read then; the cache's S_LOOK reads A's)
+    wire nsel = (st == S_IDLE) || (st == S_RD) || (st == S_ACK) || (st == S_LOOK && qv && !op_w && (sm_sel || vm_sel));
+    assign nA = (ERD && nsel) ? (rv[pc_w] ? ra[pc_w] : wa[pc_w]) : A;
     wire [8:0] raddr = (st == S_WB) ? {idx, k} : {nA[9:4], nA[3:1]};
     wire fill_we = (st == S_FILL) && m_rd_valid;
     wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel && !vm_sel;
@@ -129,12 +133,8 @@ module dmem_sd #(
     wire t_fill = (st == S_FILL) && m_done;
     wire t_clr = (st == S_FL) && !(te[9] && te[8] && !drop && !drop1);
     always @(posedge clk) if (t_fill || hw_we || t_clr) tag[idx] <= {hw_we, !t_clr, A[17:10]};
-    always @(posedge clk) begin
-        if (fill_we) m[{idx, k}] <= m_rdata;
-        if (hw_we && !A[0]) m[{idx, A[3:1]}][15:0] <= D;
-        if (hw_we && (A[0] || op_ww)) m[{idx, A[3:1]}][31:16] <= (op_ww ? Dh : D);
-        q <= m[raddr];
-    end
+    ram_be2 #(.W(16), .AB(9)) m (.clk(clk), .we({fill_we || (hw_we && (A[0] || op_ww)), fill_we || (hw_we && !A[0])}),
+        .wa({idx, fill_we ? k : A[3:1]}), .wd(fill_we ? m_rdata : {op_ww ? Dh : D, D}), .ra(raddr), .q(q));
 
     reg [20:0] rbase;
     always @(*) case (A[17:16])
@@ -153,20 +153,26 @@ module dmem_sd #(
 
     // FAST = 1: the cycle that answers a request (a store hit in S_LOOK, a read in S_RD that no other channel shares) also picks the next
     // one (no S_IDLE cycle after a store hit); ans = the channel answered now
-    wire st_hit_w = (st == S_LOOK) && (sm_sel || hit) && op_w;
+    // (a store to the shared or the vertex memory is answered in S_LOOK, one to the cache in S_ACK, a cycle later: the
+    // answer, and all it starts in the core, does not wait for the tag: timing. Loads: early, and S_RD for the cache)
+    wire st_hit_w = ((st == S_LOOK) && (sm_sel || vm_sel) && op_w) || (st == S_ACK);
     reg [CH-1:0] same_a, ans;
     always @(*) begin
-        for (int c = 0; c < CH; c = c + 1) same_a[c] = rv[c] && ra[c] == A;
+        for (int c = 0; c < CH; c = c + 1) same_a[c] = rv[c] && raq[c] == A;        // (used in S_LOOK / S_RD only)
         ans = '0;
         ans[cur] = 1'b1;
     end
     assign rr = (st == S_RD || early) ? (same_a | ans) : '0;
     assign wr = st_hit_w ? ans : '0;
+`ifdef TINYGPU_STATS
+    always @(posedge clk) if (!reset && (st == S_LOOK || st == S_RD))
+        for (int c = 0; c < CH; c = c + 1) if (rv[c] && raq[c] != ra[c]) $display("ERROR dmem_sd: read address not registered, t=%0t", $time);
+`endif
     reg pick; reg [CB-1:0] pc;
     always @(*) begin
-        pick = 1'b0; pc = last;
-        for (int j = 1; j <= CH; j = j + 1) begin
-            automatic int c = (last + j) % CH;
+        // (the lowest channel first: all channels of one instruction are answered before the next one's come, so none starves)
+        pick = 1'b0; pc = '0;
+        for (int c = 0; c < CH; c = c + 1) begin
             // rr / wr high: that channel was answered last cycle and its valid drops this cycle
             // (answered assumes a hit: after a miss the choice is not used; so it does not wait for the tag, timing)
             if (!pick && (rv[c] || wv[c]) && !(st == S_LOOK && op_w ? ans[c] : (st == S_RD || st == S_LOOK) && (same_a[c] || ans[c])) &&
@@ -215,20 +221,26 @@ module dmem_sd #(
     reg run;                            // a kernel runs (inv .. flush): the DMA may fill slots
     wire [12:0] fill_n = in_p - out_p;  // 0..128
     // a slot's address carries j's bit 7 in A[12] ((j % 256) * 32): a load of j >= out_p + 128 waits
-    wire [7:0] a_rel = A[12:5] - out_p[7:0];
-    wire sm_ready = {5'd0, a_rel} < fill_n;
+    // filled = j < in_p. The low 8 bits decide: j - in_p is -128 .. -1 (the 128 slots) or, not filled yet, 0 .. a few
+    // (only the threads in flight are ahead of the filling), so its bit 7 is the answer.
+    wire [7:0] a_rel = A[12:5] - in_p[7:0];
+    wire sm_ready = a_rel[7];
     // A's slot was filled already in the pick cycle (before S_LOOK's word was read): the pointers of
     // that cycle against A, so the compare is not behind the pick (timing)
-    reg [7:0] out_d; reg [12:0] fill_d;
-    always @(posedge clk) begin out_d <= out_p[7:0]; fill_d <= fill_n; end
-    wire [7:0] pa_rel = A[12:5] - out_d;
-    wire pa_ready = {5'd0, pa_rel} < fill_d;
+    reg [7:0] in_d;
+    always @(posedge clk) in_d <= in_p[7:0];
+    wire [7:0] pa_rel = A[12:5] - in_d;
+    wire pa_ready = pa_rel[7];
+`ifdef TINYGPU_STATS
+    wire [7:0] ck_rel = A[12:5] - out_p[7:0];
+    always @(posedge clk) if (!reset && st == S_LOOK && sm_sel && !op_w && sm_ready != ({5'd0, ck_rel} < fill_n))
+        $display("ERROR dmem_sd: slot ready wrong, j = %0d (mod 256) in %0d out %0d, t=%0t", A[12:5], in_p, out_p, $time);
+`endif
     // qv: S_LOOK's q / sq hold A's word (read in the pick cycle): not after a fill, not when the pick
     // cycle also stored (the cache's read of the same word gives the old value, the SM port reads A)
-    reg qv;
     always @(posedge clk)
         qv <= ERD && go_new && !(st == S_LOOK && op_w);
-    assign early = ERD && (st == S_LOOK) && qv && !op_w && (sm_sel ? pa_ready : hit);
+    assign early = ERD && (st == S_LOOK) && qv && !op_w && (sm_sel ? pa_ready : vm_sel);
     // The DMA reads 4 list entries a request (SDRAM row bursts) when they are 32-word aligned and there is room, else 1; it writes
     // 2 records a request when both are finished and the first is an even one, else 1.
     localparam D_POLL = 3'd0, D_W = 3'd1, D_CHK = 3'd2, D_OUT = 3'd3, D_CLR = 3'd4, D_IN = 3'd5, D_W2 = 3'd6, D_CHK2 = 3'd7;
@@ -341,7 +353,7 @@ module dmem_sd #(
 `endif
     always @(posedge clk) begin
         if (reset) begin
-            st <= S_IDLE; last <= '0; m_req <= 1'b0; m_we <= 1'b0;
+            st <= S_IDLE; m_req <= 1'b0; m_we <= 1'b0;
             fbusy <= 1'b1; drop <= 1'b1; used <= 1'b0; evict <= 1'b0; drop1 <= 1'b0;     // the tags are cleared first (64 cycles)
         end else begin
             // (nothing to drop at inv if the last kernel's flush ran: it leaves no valid line)
@@ -351,7 +363,7 @@ module dmem_sd #(
                 S_IDLE: if (fbusy) begin
                     A[9:4] <= 6'd0; st <= S_FL;
                 end else if (pick) begin
-                    cur <= pc; last <= pc;
+                    cur <= pc;
                     op_w <= !rv[pc];
                     A <= rv[pc] ? ra[pc] : wa[pc];
                     D <= wd[pc]; Dh <= wd_hi[pc]; op_ww <= !rv[pc] && ww[pc];
@@ -369,16 +381,16 @@ module dmem_sd #(
                         A_save <= A; A[17:10] <= te[7:0]; evict <= 1'b1;
                         m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
                     end else if (!hit) begin m_req <= 1'b1; m_we <= 1'b0; st <= S_FILL; end
-                    else if (op_w) st <= S_IDLE;
+                    else if (op_w) st <= vm_sel ? S_IDLE : S_ACK;
                     else st <= S_RD;
                     if (fast_go) begin          // next request now (after the store hit above)
-                        cur <= pc; last <= pc; op_w <= !rv[pc]; A <= rv[pc] ? ra[pc] : wa[pc]; D <= wd[pc]; Dh <= wd_hi[pc]; op_ww <= !rv[pc] && ww[pc]; st <= S_LOOK;
+                        cur <= pc; op_w <= !rv[pc]; A <= rv[pc] ? ra[pc] : wa[pc]; D <= wd[pc]; Dh <= wd_hi[pc]; op_ww <= !rv[pc] && ww[pc]; st <= S_LOOK;
                     end
                 end
-                S_RD: begin
+                S_RD, S_ACK: begin
                     st <= S_IDLE;           // rr, rd: below (every channel reading A)
                     if (fast_go) begin
-                        cur <= pc; last <= pc; op_w <= !rv[pc]; A <= rv[pc] ? ra[pc] : wa[pc]; D <= wd[pc]; Dh <= wd_hi[pc]; op_ww <= !rv[pc] && ww[pc]; st <= S_LOOK;
+                        cur <= pc; op_w <= !rv[pc]; A <= rv[pc] ? ra[pc] : wa[pc]; D <= wd[pc]; Dh <= wd_hi[pc]; op_ww <= !rv[pc] && ww[pc]; st <= S_LOOK;
                     end
                 end
                 S_FILL: begin

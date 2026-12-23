@@ -1,0 +1,37 @@
+#!/bin/bash
+# Runs the checks of the host build side by side, each in its own directory, and prints one line for each as it ends.
+# Usage: [JOBS=4] sim/check.sh [NAME ...]     names below; default all. Logs and outputs: syn/build/check/NAME(.log)
+cd "$(dirname "$0")/.." || exit 1
+export PATH="$PWD/.venv/bin:$PATH" YOWASP_CACHE_DIR="$PWD/.venv/yowasp-cache"
+HOST="FMA=1 FPRF=1 SB=2 FP16=0 FP_IREG=0 SHADER=gtexf"       # the board build (syn/host/synth.sh)
+R="python3 sim/raster/run_raster.py"
+list() { cat <<T
+frame0    $HOST python3 syn/host/run_frame.py
+frame90   $HOST ROTY=90 python3 syn/host/run_frame.py
+frame180  $HOST ROTY=180 python3 syn/host/run_frame.py
+frame270  $HOST ROTY=270 python3 syn/host/run_frame.py
+setup     $HOST SCENE=many NTRI=400 SIZE=6 python3 syn/host/run_setup.py
+setupm    $HOST SCENE=mmd python3 syn/host/run_setup.py
+vtx       $HOST N=500 python3 syn/host/run_vtx.py
+quick     $HOST ICFILL=1 TESTS=vtxf,setupf,gtexf,gtexcf python3 sim/quick/run_quick.py
+rast      A=1 $R
+rband     BAND=1 $R
+rmany     SCENE=many BAND=1 $R
+rfloor    SCENE=floor SHADER=persp BAND=1 $R
+rgen      GEN=1 SHADER=gtex BAND=1 SCENE=many $R
+T
+}
+D=$PWD/syn/build/check; mkdir -p "$D"
+if [ "$1" = -one ]; then                                      # (one test, called below)
+    set -- $(list | awk -v n="$2" '$1 == n') || exit 1
+    n=$1; shift; t0=$(date +%s)
+    e=(); while [[ "$1" == [A-Z]*=* ]]; do e+=("${1//,/ }"); shift; done
+    env SIM_TIMEOUT=${SIM_TIMEOUT:-1800} OUT="$D/$n" "${e[@]}" "$@" > "$D/$n.log" 2>&1; rc=$?
+    r=ok; grep -qE 'ERROR|TIMEOUT|Traceback|FAIL|mismatches=[1-9]' "$D/$n.log" && r=BAD
+    [ $rc = 0 ] && grep -qE 'mismatches=0|PASS' "$D/$n.log" || r=BAD
+    echo "$r $n ($(($(date +%s) - t0)) s) $(grep -hoE 'FRAME .*|done cycles=[0-9]+|^[a-z]+ +cycles [0-9]+|mismatches=[0-9]+|ties=[0-9]+|PASS|ERROR.*|TIMEOUT.*|FAIL.*' "$D/$n.log" | head -14 | tr '\n' ' ' | cut -c1-330)"
+    rm -rf "$D/$n"/*.vl; exit 0
+fi
+[ $# = 0 ] && set -- $(list | awk '{print $1}')
+printf '%s\n' "$@" | xargs -P "${JOBS:-4}" -n 1 "$PWD/sim/check.sh" -one | tee "$D/summary.txt"
+! grep -q '^BAD' "$D/summary.txt"

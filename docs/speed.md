@@ -1,7 +1,8 @@
 # Speeding up the PR #9 host build (branch `speed`, on top of `lut-reduce`)
 
 > **All clock frequencies (Fmax) in this file up to §22 are too high and must not be used** (found 2026-12-23, §23): nextpnr 0.11.1 has no
-> timing for LUT1, LUT2 and LUT3, so it left out every path through them. The build of §22 (+ §23) reaches 47.95 MHz, not 126; §24 brings it to 65.12 MHz with a corrected tool. Cycle
+> timing for LUT1, LUT2 and LUT3, so it left out every path through them. The build of §22 (+ §23) reaches 47.95 MHz, not 126; §24 brings it to 65.12 MHz with a corrected
+> tool, which Gowin's own tool then put at 49.96 MHz; **§25 has the figures that count** (63.12 MHz, no violation). Cycle
 > counts, LUT / BSRAM counts and the pixel checks are not affected; times in ms hold only if the clock is reached.
 
 Starting point: PR #9 (lut-reduce, 89a2a49): WARPS=3, T=4, FP_LANES=2, regfile rs ports
@@ -1159,3 +1160,44 @@ smaller and too slow.
 real figure is not in the data sheet) has its worst such path a little longer than the worst path without a multiplier, so it may
 or may not fit 15.9 ns. The SDRAM and SPI pins are not constrained. Not run on the board.
 
+## 25. Gowin's own tool: real timing, multipliers and pins included (2026-12-23)
+
+Gowin EDA 1.9.11.03 Education (free, macOS, no licence, supports GW2AR-LV18QN88C8/I7) places, routes and times this design in about two minutes:
+
+```
+syn/gowin/run.sh n3            # places the Yosys netlist syn/build/lutexp_n3/top.json
+RTL=1 syn/gowin/run.sh g1      # Gowin's own synthesis from the sources  -> syn/build/gowin_g1/prj/impl/pnr/prj.fs
+python3 syn/gowin/slacks.py syn/build/gowin_g1     # worst slack for each pair of clocks
+python3 syn/gowin/paths.py  syn/build/gowin_g1     # setup paths grouped by registers;  path.py DIR N: one path, cell by cell
+```
+
+It times every cell at the slow corner (0.95 V, 85 C). An unregistered MULT18X18 is 3.64 ns there (4.5 was assumed in §24).
+**The 65.12 MHz of §24 was still too high**: the same netlist (n3) gets 49.96 MHz.
+
+| build | change | Logic | clk_gpu |
+|---|---|---|---|
+| n3 | §24's Yosys netlist | 12,009 | 49.96 MHz |
+| rtl | Gowin's synthesis from the sources | 11,808 | 52.84 |
+| rtl2 | dmem compares a waiting request's registered address; an exact result (shifted by 2 or more) goes around the FP rounding adder | 11,808 | 54.15 |
+| rtl3 | lane enables from a register; port reservations hold back TEX / load / preload instead of the decoded write-back | 11,736 | 61.35 |
+| rtl4 | memory and FP ops decoded a stage earlier | 11,753 | 63.00 |
+| g1 | dmem: cache accesses answered a cycle later (not behind the tag), slot-ready from one subtraction, lowest channel first; SDRAM clock below | **11,653 (56%)** | **63.12**, 0 violations |
+
+g1: 5,202 registers, 42 BSRAM, 10.5 of 24 DSP blocks, clk_pix 73.96 MHz (25.2 needed). The tool stops improving once the constraint is met, so the
+margin over 63 MHz is always small; it is a margin at the slow corner.
+
+**Cost in cycles:** the later answer of cached accesses makes the vertex kernel 21,840 cycles instead of 19,248 (N=500) and MMD's vertices + setup
+423,744 instead of 405,456; a frame is about 1.7 % longer.
+
+**SDRAM clock.** The clock pin had clk_gpu inverted. Its output buffer alone takes 3.7 ns, more than the 1.8 ns the read data has to spare
+(access time 6.0 ns assumed: a typical figure for such a part, not one from Gowin). It now comes from a flip-flop at the pin on the PLL's CLKOUTP, 2.5 ns after clk_gpu, and rises
+8.67 ns after it at the pin: 0.95 ns to spare for commands and write data, 1.09 ns for read data. The clock's figure is written into
+syn/gowin/band_host.sdc by hand, since the tool takes a clock on a port as ideal: update it when the PLL phase or the pin's logic changes.
+
+**What the tool needed:** no read-first block RAM on this chip and no inferred byte enables (src/ram_be2.sv names the primitive), its own RAM attributes, no initialiser
+that is not a constant (syn/gowin/rtl_src.py copies the sources with these changes); a TMDS pair as one constraint.
+
+**Checks:** `sim/check.sh` runs all of them side by side (four at a time: 3 min 22 s): the MMD frame at 0, 90, 180 and 270 degrees, setup, vertices, run_quick, five
+run_raster scenes, all 0 mismatches. An intermediate version answered cached loads with another request's word; the whole-frame test did not see it, run_setup.py did.
+
+**Not covered:** a simulation of the netlist Gowin's synthesis makes, the SPI pins, the assumed SDRAM figures, the board.

@@ -20,19 +20,9 @@ module rf_shared2 #(
     output wire [WIDTH-1:0] rd2_0,
     output wire [WIDTH-1:0] rd2_1
 );
-    (* ram_style = "block", no_rw_check *) reg [2*WIDTH-1:0] m1 [0:(1 << AB) - 1];
-    (* ram_style = "block", no_rw_check *) reg [2*WIDTH-1:0] m2 [0:(1 << AB) - 1];
-    reg [2*WIDTH-1:0] q1, q2;
-    always @(posedge clk) begin
-        if (we[0]) m1[wa][WIDTH-1:0] <= wd0;
-        if (we[1]) m1[wa][2*WIDTH-1:WIDTH] <= wd1;
-        q1 <= m1[ra1_early];
-    end
-    always @(posedge clk) begin
-        if (we[0]) m2[wa][WIDTH-1:0] <= wd0;
-        if (we[1]) m2[wa][2*WIDTH-1:WIDTH] <= wd1;
-        q2 <= m2[ra2_early];
-    end
+    wire [2*WIDTH-1:0] q1, q2;
+    ram_be2 #(.W(WIDTH), .AB(AB)) m1 (.clk(clk), .we(we), .wa(wa), .wd({wd1, wd0}), .ra(ra1_early), .q(q1));
+    ram_be2 #(.W(WIDTH), .AB(AB)) m2 (.clk(clk), .we(we), .wa(wa), .wd({wd1, wd0}), .ra(ra2_early), .q(q2));
     assign {rd1_1, rd1_0} = q1;
     assign {rd2_1, rd2_0} = q2;
 `ifndef SYNTHESIS
