@@ -1468,3 +1468,29 @@ Tried and left out: 6 warps (-4.1%, did not finish routing in over an hour), 4 o
 
 Of the lanes 29.4% are outside the triangle, 25.2% behind, 45.3% write: 0.106 pixels a cycle over the whole drawing, 0.145 while a warp runs. (One instruction a cycle and 8 a quad allow 0.5.)
 The largest loss is the 37% of quads that write nothing: early Z compares with the triangle's least depth, not the quad's.
+
+## 35. A frame of a real motion, four textures (2026-12-23)
+
+Everything up to here drew the model standing still: one matrix (the camera) for all vertices and one 128 x 128 texture for all materials, upside down.
+No hardware changed in this section, and nothing here has been run on the board.
+
+**Matrices.** `POSE=file` takes a frame of a motion: the skin matrices of mmd-idf's PC build (bones and pre-blended BDEF2 pairs; the kernel still takes one matrix a vertex).
+355 matrices are in use, 34% of the vertices have a blended one, and only 34% of the groups of 4 vertices share one matrix. The vertex kernel takes 233,229 cycles instead of
+116,976: the lanes ask for different words (3,229 cache misses instead of 30). `VSORT=128`, every 128 vertices sorted by matrix (the host does it once a model), gives 174,266.
+(256: the vertices of a triangle can get too far apart for the 1,024-vertex ring.)
+
+**Textures.** The model's four 256 x 256 textures, each at 128 x 128 in a quarter of one 256 x 256 texture, the largest the cache takes; every triangle samples its material's.
+`TEXSET=0` gives the old one. The colour that is transparent on the ESP32 is filled from its neighbours. Drawing the still pose: 304,224 -> 310,560 cycles.
+
+With the display's reads, 0 mismatches:
+
+| frame | vertices + setup | drawing | sum | frames/s at 63 MHz |
+|---|---|---|---|---|
+| still pose, one texture (34) | 310,128 | 312,288 | 622,416 | 101.2 |
+| still pose, four textures | 310,128 | 319,056 | 629,184 | 100.1 |
+| motion at 10 s, its camera, VSORT=128 | 370,752 | 368,592 | 739,344 | 85.2 |
+| motion at 25 s | 370,752 | 368,160 | 738,912 | 85.3 |
+| motion at 25 s, vertices not sorted | 431,664 | 367,728 | 799,392 | 78.8 |
+| motion at 85 s (the model is small) | 370,752 | 257,712 | 628,464 | 100.2 |
+
+Not included: the host's work (bones, physics, blending the pairs) and sending 355 matrices, 22,720 bytes, a frame.

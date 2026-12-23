@@ -651,6 +651,62 @@ def build_scene(env):
     return verts, tl, RR.make_texture(), 6
 
 
+def read_pose(env, M, S, V):
+    """POSE=file: a frame of a motion from the PC build of mmd-idf: a line "bones pairs vertices size", its camera matrix, the skin
+    matrices (bones, then the mixed pairs; 16 numbers a line, column-major) in model space, the same behind its camera, and a line
+    "matrix x y z" a vertex. POSECAM=1: seen by the motion's camera, else by M, the still model's. -> points, matrices in use, each vertex's"""
+    L = open(env["POSE"]).read().split("\n")
+    nb, nx, nv, _ = (int(x) for x in L[0].split())
+    n = nb + nx
+    mat = lambda l: [[float(l.split()[4 * c + r]) for c in range(4)] for r in range(4)]
+    v = [l.split() for l in L[2 + 2 * n: 2 + 2 * n + nv]]
+    used = sorted({int(x[0]) for x in v})
+    if env.get("POSECAM") == "1":
+        near, far = 1.0, 200.0                 # rows x, y, w are the motion's; depth from w like the still camera's
+        C_ = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, far / (far - near)], [0, 0, 0, 1]]
+        out = []
+        for b in used:
+            T = V.matmul(C_, mat(L[2 + n + b])); T[2][3] -= near * far / (far - near)
+            out.append(V.matmul(S, T))
+    else:
+        out = [V.matmul(M, mat(L[2 + b])) for b in used]
+    return ([tuple(float(a) for a in x[1:4]) for x in v], [[V.f18(T[r][c]) for c in range(4) for r in range(4)] for T in out],
+            [used.index(int(x[0])) for x in v])
+
+
+def mmd_textures(txt, uvs, faces):
+    """The model's four 256 x 256 textures, each at half size (2 x 2 average) in a quarter of one 256 x 256 texture, the largest the
+    texture cache takes: u, v in 8.8 are -128 .. 128 texels and wrap. Every triangle samples its material's one.
+    -> triangle list, texels, log2 size. Colour 0xF81F (transparent on the ESP32; the shader has no such test) becomes the
+    average of the colours around it, so those parts are drawn as hair."""
+    import re
+    i = txt.index("materiallist[] = {")
+    mats = [(int(a), int(b)) for a, b in re.findall(r"\{(\d+),(\d+)\}", txt[i: txt.index("};", i)])]
+    assert sum(n for n, _ in mats) == len(faces)
+    of = [k for n, k in mats for _ in range(n)]
+    pos = [(-128 + 128 * (k & 1), -128 + 128 * (k >> 1)) for k in range(4)]
+    tex = [0] * 65536
+    for k, (x0, y0) in enumerate(pos):
+        i = txt.index(f"mmd_tex{k}[65536] = {{") + 19
+        s = [int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", txt[i: txt.index("};", i)])]
+        assert len(s) == 65536
+        avg = lambda q: (sum(p >> 11 for p in q) + len(q) // 2) // len(q) << 11 | (sum(p >> 5 & 63 for p in q) + len(q) // 2) // len(q) << 5 | (sum(p & 31 for p in q) + len(q) // 2) // len(q)
+        h = {}
+        for y in range(128):
+            for x in range(128):
+                q = [c for c in (s[(2 * y + b) * 256 + 2 * x + a] for b in (0, 1) for a in (0, 1)) if c != 0xF81F]
+                if q:
+                    h[x, y] = avg(q)
+        while len(h) < 128 * 128:
+            h.update({(x, y): avg(q) for y in range(128) for x in range(128) if (x, y) not in h
+                      for q in [[h[c] for c in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)) if c in h]] if q})
+        for (x, y), c in h.items():
+            tex[((y0 + y) & 255) * 256 + ((x0 + x) & 255)] = c
+    cl = lambda o, f: int(round((o + min(127.5, max(0.5, f * 128))) * 256))       # (half a texel inside: no neighbour's texels)
+    tl = [(list(f), [cl(pos[k][0], uvs[i][0]) for i in f], [cl(pos[k][1], 1 - uvs[i][1]) for i in f]) for f, k in zip(faces, of)]
+    return tl, tex, 8
+
+
 def build_mmd(env):
     """model1052 (mmd-idf): every vertex through run_vtx.py's bit-exact vertex kernel model
     (one matrix: the camera of run_vtx.py, no bones), faces as they are, one 128 x 128
@@ -674,25 +730,31 @@ def build_mmd(env):
     Vm = [[math.cos(ry), 0, math.sin(ry), 0], [0, 1, 0, -10], [-math.sin(ry), 0, math.cos(ry), 30], [0, 0, 0, 1]]
     S = [[16 * W, 0, 0, 0], [0, 16 * H, 0, 0], [0, 0, 16384, 0], [0, 0, 0, 1]]
     M = V.matmul(S, V.matmul(Pm, Vm))
-    m = [V.f18(M[r][c]) for c in range(4) for r in range(4)]
+    mats, vm = [[V.f18(M[r][c]) for c in range(4) for r in range(4)]], [0] * len(pts)     # matrices, the one of every vertex
+    if env.get("POSE"):                        # a frame of a motion: bones and mixed pairs instead of the one matrix
+        pts, mats, vm = read_pose(env, M, S, V)
     offs = [V.f18(8 * W), V.f18(8 * H), V.f18(-16384)]
     global mmd_input
-    mmd_input = (pts, uvs, m, offs)          # for run_frame.py
+    mmd_input = (pts, uvs, mats, vm, offs)   # for run_frame.py
     verts = []
-    for (px, py, pz) in pts:
-        acc, rw = V.model_vertex(V.f18(px), V.f18(py), V.f18(pz), m)
+    for (px, py, pz), b in zip(pts, vm):
+        acc, rw = V.model_vertex(V.f18(px), V.f18(py), V.f18(pz), mats[b])
         o = [V.f2i(V.fadd(V.fmul(acc[k], rw), offs[k])) for k in range(3)]
         verts.append((o[0], o[1], (o[2] + 32768) & 0xFFFF))
-    tl = []
-    for (a, b, c) in faces:
-        us = [min(32767, int(round(uvs[i][0] * 128 * 256))) for i in (a, b, c)]
-        vs = [min(32767, int(round(uvs[i][1] * 128 * 256))) for i in (a, b, c)]
-        tl.append(([a, b, c], us, vs))
-    i = txt.index("mmd_tex0[65536] = {")
-    t256 = [int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", txt[i + 19:txt.index("};", i)])][:65536]
-    tex = [t256[(2 * y) * 256 + 2 * x] for y in range(128) for x in range(128)]
+    if env.get("TEXSET") == "0":               # one texture for all, upside down (what the numbers up to docs/speed.md 34 were made with)
+        tl = []
+        for (a, b, c) in faces:
+            us = [min(32767, int(round(uvs[i][0] * 128 * 256))) for i in (a, b, c)]
+            vs = [min(32767, int(round(uvs[i][1] * 128 * 256))) for i in (a, b, c)]
+            tl.append(([a, b, c], us, vs))
+        i = txt.index("mmd_tex0[65536] = {")
+        t256 = [int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", txt[i + 19:txt.index("};", i)])][:65536]
+        tex = [t256[(2 * y) * 256 + 2 * x] for y in range(128) for x in range(128)]
+        lw = 7
+    else:
+        tl, tex, lw = mmd_textures(txt, uvs, faces)
     print(f"MMD vertices={len(verts)} faces={len(faces)}")
-    return verts, tl, tex, 7
+    return verts, tl, tex, lw
 
 
 def render_files(out, env, tex, tlog, n):

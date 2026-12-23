@@ -10,6 +10,7 @@ VM=1: they stay in dmem_sd's vertex memory (the texture cache's), a ring of 1024
 triangles that have all their vertices; the next batch stops short of the oldest vertex a later triangle needs.
 
 Usage: python3 syn/host/run_frame.py [VM=1] [LISTM=1] [KONLY=1] [VB=1008] [CHUNK=512] [SHADER=gtexf] [OUT=dir] [STATS=1: how full the 2 x 2 quads are]
+       [POSE=file [POSECAM=1]: a frame of a motion with its bone matrices (run_setup.py read_pose)] [VSORT=128]
 """
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -107,7 +108,13 @@ def main():
     vm = int(env.get("VM", "1")); listm = int(env.get("LISTM", "1")); ring = 1024 if vm else 0
     vb = int(env.get("VB", "1008")); chunk = min(496, S.CHUNK)
     verts, tl, tex, tlog = S.build_scene(dict(env, SCENE="mmd"))
-    pts, uvs, m, offs = S.mmd_input
+    pts, uvs, mats, vmat, offs = S.mmd_input
+    vs = int(env.get("VSORT", "0"))      # the host's order: every VSORT vertices sorted by matrix, so the 4 lanes of a warp share one more often
+    if vs:
+        o = sorted(range(len(verts)), key=lambda i: (i // vs, vmat[i], i))
+        new = {i: k for k, i in enumerate(o)}
+        verts, pts, vmat = [verts[i] for i in o], [pts[i] for i in o], [vmat[i] for i in o]
+        tl = [([new[i] for i in idx], us, vs_) for (idx, us, vs_) in tl]
     S.set_depth_classes([d for (_, _, d) in verts])
     pairs = S.PAIRS
     if pairs:
@@ -121,7 +128,8 @@ def main():
         for i in range(len(words) // 2):
             mem[sd + i] = (words[2 * i] & 0xFFFF) | ((words[2 * i + 1] & 0xFFFF) << 16)
     half = lambda x: [x & 0xFFFF, x >> 16]
-    put(MATS + MAT0 // 2, [h for x in m for h in half(x)])
+    put(MATS + MAT0 // 2, [h for m in mats for x in m for h in half(x)])
+    assert MAT0 + 32 * len(mats) <= (0x8000 if vm else VOUT0) or len(mats) == 1, "too many matrices for region 0"
     if not vm:
         assert VOUT0 + 3 * (nv + 1008) <= 0x8000
     vaddr = lambda v: (0x8000 + 4 * (v % ring)) if vm else (VOUT0 + 3 * v)
@@ -136,8 +144,8 @@ def main():
             h[0], h[4], h[5], h[12] = it, vaddr(a), 4 * it, 4 * st
             h[6:12] = [w for o in offs for w in half(o)]
             for j in range(thr * it):
-                p = pts[a + j] if j < c else pts[nv - 1]
-                h += [w for x in p for w in half(V.f18(x))] + [MAT0] + [0] * 9
+                i = a + j if j < c else nv - 1
+                h += [w for x in pts[i] for w in half(V.f18(x))] + [MAT0 + 32 * vmat[i]] + [0] * 9
             put(vl, h)
             desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, 0, PV, 0]); vl += (len(h) // 2 + 31) & ~31
         else:
