@@ -77,6 +77,7 @@ module band_ctl #(
     output reg rec_got, output wire rec_take,
     // ATTR = 0: the drawn box and an edge a cycle, straight to the shadow registers
     output wire box_we, output wire [4*CB-1:0] box,
+    output wire [31:0] org,                      // ... and its first vertex {y, x}
     output wire eg_we, output wire [1:0] eg_i, output wire [15:0] eg_a, output wire [15:0] eg_b, output wire [EW-1:0] eg_e,
     input wire slot_ok,                          // ATTR = 0: the constant slot they go to is free
     output reg tri_go,                           // like the host's CMD draw
@@ -330,6 +331,7 @@ module band_ctl #(
     wire [32:0] p2_e = p2_pa + p2_pb - {32'd0, !p2_tl};
     assign eg_we = p2_v; assign eg_i = p2_i; assign eg_a = p2_a; assign eg_b = p2_b; assign eg_e = p2_e[EW+3:4];
     assign box_we = !ATTR && (rs == R_WR) && ek == 2'd0;
+    assign org = t_base[0];
     assign box = {new_by1, new_by0, bx1_c, bx0_c};
     always @(posedge clk) begin
         p1_v <= !reset && !ATTR && (rs == R_WR); p1_i <= ek;

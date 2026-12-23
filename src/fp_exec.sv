@@ -21,6 +21,7 @@ module fp_exec #(
     parameter RCP = 1,         // 1: FRCP (FCVT sub 3), a reciprocal unit next to each lane
     parameter IREG = 1,        // 1: register the inputs (one more cycle of latency, shorter paths)
     parameter HASCMP = 1,
+    parameter XF2I = 0,        // 1 (ONLY32): FCVT kind 1 goes through the lane as rs + -0 with done_op 9, like FMAI: the core converts it
     parameter FPIPE = 2,       // alu32f PIPE: 2 splits its first stage (one more cycle of latency)
     parameter ONLY32 = 0,      // 1: no FP16 format (all FP32-18)
     parameter FMA = 0          // 1: multiplies go through a multiplier in front of each lane, so
@@ -107,7 +108,8 @@ module fp_exec #(
     assign busy = IREG ? (start || (pass != 0 && pass != P - 1)) : (pass != 0);   // a start_p now would collide
 
     // ---- the NFP lanes
-    wire [3:0] f_op0 = start ? op : cur_op;
+    wire f_x0 = XF2I && (start ? (op == 4'hE && sub == 2'd1) : (cur_op == 4'hE && cur_sub == 2'd1));
+    wire [3:0] f_op0 = f_x0 ? 4'hA : start ? op : cur_op;
     wire f_fmt0 = start ? fmt : cur_fmt;
     wire [1:0] f_sub0 = start ? sub : cur_sub;
     // FMA: this cycle feeds a multiply pass into the multipliers, and FMD cycles later the
@@ -170,13 +172,13 @@ module fp_exec #(
                     .clk(clk), .en(1'b1), .op(4'hC), .fmt(f_fmt0), .sub(2'd0),
                     .rs(a), .rt(mfma ? mcst : b), .out(pm_out), .nzp());
                 assign la = mmain ? pm_out : a;
-                assign lb = mmain ? ad_d[FMD-1] : b;
+                assign lb = mmain ? ad_d[FMD-1] : f_x0 ? 32'h80000000 : b;
             end else begin : nofm
                 assign la = a;
                 assign lb = b;
             end
             wire [31:0] a_out;
-            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0), .HASMUL(FMA == 0), .HASCMP(HASCMP), .ONLY32(ONLY32)) u (
+            alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0), .HASMUL(FMA == 0), .HASCMP(HASCMP), .HASF2I(!XF2I), .ONLY32(ONLY32)) u (
                 .clk(clk), .en(1'b1), .op(f_op), .fmt(f_fmt), .sub(f_sub),
                 .rs(la), .rt(lb), .out(a_out), .nzp(f_nzp[g]));
             if (RCP) begin : rcp
@@ -210,7 +212,7 @@ module fp_exec #(
         if (mmain) begin
             w_sh[0] <= mw_d[FMD-1]; op_sh[0] <= mi_d[FMD-1] ? 4'h9 : 4'hC; rd_sh[0] <= mrd_d[FMD-1]; wide_sh[0] <= mfmt_d[FMD-1];
         end else begin
-            w_sh[0] <= w; op_sh[0] <= op; rd_sh[0] <= rd;
+            w_sh[0] <= w; op_sh[0] <= (XF2I && op == 4'hE && sub == 2'd1) ? 4'h9 : op; rd_sh[0] <= rd;
             wide_sh[0] <= (op == 4'hE) ? ((sub == 2'd2) ? (!fmt && !ONLY32) : ((sub == 2'd0 || sub == 2'd3) ? fmt : 1'b0)) : (fmt && op != 4'hD);
         end
         for (int i = 1; i < LAT; i = i + 1) begin

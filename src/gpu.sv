@@ -348,7 +348,7 @@ module gpu #(
             wire [WBI-1:0] r_emit_w;
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
-            wire [6:0] r_c_raddr; wire [31:0] r_c_q, r_c2_q;
+            wire [8:0] r_c_raddr; wire [31:0] r_c_q, r_c2_q;
             wire r_pf_we; wire [4:0] r_pf_a; wire [31:0] r_pf_d [THREADS_PER_BLOCK-1:0];
             if (RA) begin : rast
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),

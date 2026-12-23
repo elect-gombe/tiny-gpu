@@ -6,7 +6,8 @@ One thread per triangle. The kernel reads the triangle's three vertices (screen 
 16-bit depth) and its corner texture coordinates (8.8), and writes straight to SDRAM what the
 host used to send over SPI as 21 register writes:
   record (raster ATTR = 0, band_ctl.sv vertex-form edges), 16 words at RBASE + id * 16:
-    words 0..8   z, u, v planes (a0 at pixel (0, 0), d/dx, d/dy) in FP32-18 for the shader
+    words 0..8   z, u, v planes (the value at the first vertex, d/dx, d/dy for 1/16 pixel) in FP32-18 for the shader, which gets
+                 its pixels' centres relative to that vertex in F0, F1 (raster.sv FPIN): only gtexq and gtexi draw these records
     words 9..11  {y, x} of the three vertices, in the triangle's own order
     word 12      {bit 31: the area's sign, least vertex depth - 32768}; words 13..15 are not used
     (band_ctl computes the x box and the edges itself)
@@ -136,22 +137,10 @@ def kernel():
         STR R7, R22, #0, @3
         STR R7, R21, #1, @3
         FRCP.32 R18, R18
-        CONST R20, #{F16L}
-        CONST R21, #{F16H}
-        FMUL.32 R18, R18, R20
         FMUL.32 R16, R16, R18
         FMUL.32 R12, R12, R18
         FMUL.32 R10, R10, R18
         FMUL.32 R14, R14, R18
-        CONST R0, #8
-        SUB R6, R0, R4
-        FCVT.32 R18, R6, 0
-        SUB R6, R0, R5
-        FCVT.32 R20, R6, 0
-        CONST R6, #{FIL}
-        CONST R7, #{FIH}
-        FMUL.32 R18, R18, R6
-        FMUL.32 R20, R20, R6
     """.replace("{F16L}", str(lo(F16))).replace("{F16H}", str(hi(F16))) \
        .replace("{FIL}", str(lo(F1_16))).replace("{FIH}", str(hi(F1_16)))
     # the three planes: z from the vertices' depth (int16), u, v (first value, differences) from the
@@ -173,10 +162,6 @@ def kernel():
         FMUL.32 R24, R8, R10
         FMUL.32 R8, R6, R14
         FSUB.32 R24, R24, R8
-        FMUL.32 R6, R22, R18
-        FADD.32 R4, R4, R6
-        FMUL.32 R6, R24, R20
-        FADD.32 R4, R4, R6
         CONST R0, #5
         SHL R26, R27, R0
 """
@@ -219,8 +204,6 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
         CONST R23, #255
         CONST R24, #5
         CONST R25, #8
-        CONST.F F30, #{hi(F16)}
-        CONST.F F31, #{hi(F1_16)}
         MUL R27, %blockIdx, R1
         ADD R27, R27, %threadIdx
         {'CONST R0, #%d' % ybit if ybit else ''}
@@ -276,17 +259,10 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
         OR R18, R18, R17
         STR R16, R18, #1, @3
         FRCP.32 F18, F18
-        FMUL.32 F18, F18, F30
         FMUL.32 F16, F16, F18
         FMUL.32 F12, F12, F18
         FMUL.32 F10, F10, F18
         FMUL.32 F14, F14, F18
-        SUB R0, R25, R4
-        FCVT.32 F18, R0, 0
-        SUB R0, R25, R5
-        FCVT.32 F20, R0, 0
-        FMUL.32 F18, F18, F31
-        FMUL.32 F20, F20, F31
         FCVT.32 F0, R10, 0
         FCVT.32 F1, R11, 0
         FSUB.32 F1, F1, F0
@@ -301,10 +277,6 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
         FMUL.32 F{c}, F{q}, F10
         FMUL.32 F{q}, F{p}, F14
         FSUB.32 F{c}, F{c}, F{q}
-        FMUL.32 F{p}, F{b}, F18
-        FADD.32 F{a}, F{a}, F{p}
-        FMUL.32 F{p}, F{c}, F20
-        FADD.32 F{a}, F{a}, F{p}
 """
     for k, r in enumerate((0, 3, 4, 21, 5, 6, 24, 7, 8)):
         L += f"        STR.F R26, F{r}, #{2 * k}, @2\n"
@@ -371,18 +343,16 @@ def model_tri(xs, ys, ds, us, vs):
     by0 &= ~1
     if neg:
         ex[1], ex[2] = ex[2], ex[1]; ey[1], ey[2] = ey[2], ey[1]
-    r16 = fmul(frcp(area), F16)
+    r16 = frcp(area)
     p1, p2, p3, p4 = fmul(fdy2, r16), fmul(fdy1, r16), fmul(fdx1, r16), fmul(fdx2, r16)
-    ox = fmul(i2f(8 - x0), F1_16); oy = fmul(i2f(8 - y0), F1_16)
     planes = []
     for k, a in enumerate((ds, us, vs)):
         av = [(v + 0x8000) & 0xFFFF for v in a] if k == 0 else [u16(v) for v in a]
         a0 = i2f(av[0]); da1 = fsub(i2f(av[1]), a0); da2 = fsub(i2f(av[2]), a0)
         dadx = fsub(fmul(da1, p1), fmul(da2, p2))
         dady = fsub(fmul(da2, p3), fmul(da1, p4))
-        org = fadd(fadd(a0, fmul(dadx, ox)), fmul(dady, oy))
-        planes.append((org, dadx, dady))
-        rec[3 * k], rec[1 + 3 * k], rec[2 + 3 * k] = org, dadx, dady
+        planes.append((a0, dadx, dady))
+        rec[3 * k], rec[1 + 3 * k], rec[2 + 3 * k] = a0, dadx, dady
     rec[12] = u16(min(ds) - 32768) | (neg << 31)     # (the other bits of the high half: anything)
     draw = None
     if not cull:
@@ -398,7 +368,7 @@ def model_tri(xs, ys, ds, us, vs):
                 A, B = ey[i] - ey[j], ex[j] - ex[i]
                 tl = A > 0 or (A == 0 and B > 0)
                 edges.append((A * (cx - ex[i]) + B * (cy - ey[i]) - (0 if tl else 1), A * 16, B * 16))
-            draw = dict(box=(bx0, bx1, by0, by1), edges=edges, gplanes=planes)
+            draw = dict(box=(bx0, bx1, by0, by1), edges=edges, gplanes=planes, org=(x0, y0))
     return rec, yw, draw
 
 

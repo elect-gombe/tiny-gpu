@@ -471,14 +471,15 @@ def gen_shaders():
 _cvt_cache = {}
 
 
-def gen_attrs(gp, px, py):
+def gen_attrs(gp, px, py, org=None):
     """the gtex / gfog shaders' arithmetic, bit-exact: z (unsigned 16), u, v (8.8)"""
     C = _fpu()
     def cvt(i):
         if i not in _cvt_cache:
             _cvt_cache[i] = C.ref(0xE, 1, 0, i, 0, 1, 0)[1]
         return _cvt_cache[i]
-    xf, yf = cvt(px), cvt(py)
+    # org: planes from the triangle's first vertex (12.4), the pixel's centre relative to it (run_setup.py)
+    xf, yf = (cvt(px), cvt(py)) if org is None else (cvt((16 * px + 8 - org[0]) & 0xFFFF), cvt((16 * py + 8 - org[1]) & 0xFFFF))
     out = []
     for (a0, dx, dy) in gp:
         if FMA:
@@ -530,7 +531,7 @@ def model(tris, tex, shader, clear=0x0000, ties=None):
                 if not inside:
                     continue
                 if GEN:
-                    z, u, v = gen_attrs(t['gplanes'], px, py)
+                    z, u, v = gen_attrs(t['gplanes'], px, py, t.get('org'))
                 else:
                     vals = [(o + a * dx + b * dy) & M32 for (o, a, b) in t['planes']]
                     z = vals[0] >> 16

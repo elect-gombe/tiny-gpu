@@ -26,6 +26,7 @@ module alu32f #(
     parameter PIPE = 1,
     parameter INTDIV = 1,
     parameter INTOPS = 1,    // 0: FP ops only (for a separate FP unit next to the integer lanes)
+    parameter HASF2I = 1,    // 0: no FCVT kind 1 (the core converts results behind the unit)
     parameter HASCMP = 1,    // 0: no FCMP
     parameter HASMUL = 1,    // 0: no FMUL (a multiplier in front does it)
     parameter ONLY32 = 0     // 1 (with HAS32): every value is FP32-18 (no FP16 format)
@@ -197,7 +198,8 @@ module alu32f #(
         // float -> int16, toward zero, saturating, NaN -> 0
         e = $signed({1'b0, u_e(rs_b, f32_b)}) - $signed(11'(BIAS));
         v = f2i_p;                                   // sig << e[3:0] (e = 0 .. 14 used)
-        if (u_nan(rs_b, f32_b) || u_zero(rs_b, f32_b) || e < 0) f2i = 16'd0;
+        if (!HASF2I) f2i = 16'd0;
+        else if (u_nan(rs_b, f32_b) || u_zero(rs_b, f32_b) || e < 0) f2i = 16'd0;
         else if (e >= 15) f2i = u_s(rs_b, f32_b) ? 16'h8000 : 16'h7FFF;
         else begin
             a = v[SW+15:MW];

@@ -157,7 +157,7 @@ module core_pipe_wide #(
     input wire emit_ok,                                    // the ROP takes EMITs (not clearing)
     // triangle constants (raster ATTR = 0): LDC rd, rs, #k reads 16-bit word k after the 32-bit
     // word address in lane 0's rs (the same value to every lane); LDC.32 a register pair
-    output wire [6:0] c_raddr,
+    output wire [8:0] c_raddr,
     input wire [31:0] c_q,
     input wire [31:0] c2_q,                                // the constant word before it (FMAC's addend)
     input wire preload_f_we,                               // FPRF: with the preload, preload_fd into F register preload_fa (preload_ok is for both)
@@ -250,8 +250,13 @@ module core_pipe_wide #(
     localparam L_FPM = L_FP + ((FMA != 0) ? 2 : 0);      // FMA: a multiply's products enter 2 cycles late
     localparam L_FPX = L_FPM + 1;                        // FMAI: its integer a cycle after that
     localparam RSVN = L_FPX + 1;
+    localparam XF2I = (FMA != 0) && (FPRF != 0) && (FP16 == 0);      // FCVT kind 1 uses the converter behind the FP unit too
     function automatic is_fmai(input [IW-1:0] ins);  // rd (integer) = int(rs * C[k] + ..)
         is_fmai = (FMA != 0) && (FPRF != 0) && (ins[31:28] == OP_FMUL) && ins[11] && ins[5];
+    endfunction
+    // write-back of an FP instruction whose result goes to the integer file
+    function automatic [3:0] l_fpi(input [IW-1:0] ins);
+        l_fpi = 4'(is_fmai(ins) ? L_FPX : (XF2I && ins[11:10] == 2'd1) ? L_FP + 1 : L_FP);
     endfunction
     // FPRF = 1: which file each operand / result uses
     localparam FR = (FPRF != 0) && (FP_LANES > 0) && (D == 16) && (FP32 != 0) && (FP16 == 0);
@@ -465,7 +470,7 @@ module core_pipe_wide #(
                 // a TEX result never meets another write of its warp: TEX issues with no writes
                 // reserved, and nothing that writes at WB or from the FP unit issues while it is out
                 wire hz_port = FR ? ((w_int(in) && (wb_f(in) ? rsv_f[L_INT] : rsv_i[L_INT])) ||
-                                     (w_fp(in) && (fp_i(in) ? rsv_i[is_fmai(in) ? L_FPX : L_FP] : rsv_f[is_fmul(in) ? L_FPM : L_FP]))) :
+                                     (w_fp(in) && (fp_i(in) ? rsv_i[l_fpi(in)] : rsv_f[is_fmul(in) ? L_FPM : L_FP]))) :
                                !SBX[2] && ((w_int(in) && sb_rsv[gw][L_INT]) ||
                                (w_fp(in) && sb_rsv[gw][(FMA != 0 && in[31:28] == OP_FMUL) ? L_FPM : L_FP]) ||
                                (!SBX[1] && is_tex(in) && (sb_rsv[gw] != '0)) ||
@@ -482,7 +487,7 @@ module core_pipe_wide #(
                 wire [IW-1:0] in = ibuf[gw];
                 assign st_op[gw] = 1'b0; assign st_fpw[gw] = 1'b0; assign st_mem[gw] = 1'b0;
                 wire port_fr = FR && ((w_int(in) && (wb_f(in) ? rsv_f[L_INT] : rsv_i[L_INT])) ||
-                                      (w_fp(in) && (fp_i(in) ? rsv_i[is_fmai(in) ? L_FPX : L_FP] : rsv_f[is_fmul(in) ? L_FPM : L_FP])));
+                                      (w_fp(in) && (fp_i(in) ? rsv_i[l_fpi(in)] : rsv_f[is_fmul(in) ? L_FPM : L_FP])));
                 assign sb_ok[gw] = 1'b1;
                 assign fetch_target[gw] = inflight[gw] ? pc[gw] + PB'(1) : pc[gw];
                 assign can_issue[gw] = running[gw] && !inflight[gw] && ibuf_valid[gw] && (ibuf_pc[gw] == pc[gw]) && !port_fr;
@@ -693,13 +698,13 @@ module core_pipe_wide #(
     end
     // LDC: the constant word address is lane 0's rs plus k (bits 17:14), read in READ
     // FMA's constant: word k (bits 10:7) of the warp's constant block (base from the R1 preload)
-    reg [6:0] wt_base [WARPS-1:0];
+    reg [8:0] wt_base [WARPS-1:0];
     always @(posedge clk)
         for (int w = 0; w < WARPS; w = w + 1)
-            if (RASTER && FMA && preload_we[w] && preload_ra == 5'd1) wt_base[w] <= preload_d[0][6:0];
+            if (RASTER && FMA && preload_we[w] && preload_ra == 5'd1) wt_base[w] <= preload_d[0][8:0];
     wire s1_fma = (FMA != 0) && (s1_ins[31:28] == OP_FMUL) && s1_ins[11];
-    assign c_raddr = !RASTER ? 7'd0 : s1_fma ? (wt_base[s1_w] + {3'b000, s1_ins[10:7]}) :
-                     (rf_rs[s1_w * T][6:0] + {3'b000, s1_ins[17:14]});
+    assign c_raddr = !RASTER ? 9'd0 : s1_fma ? (wt_base[s1_w] + {5'b00000, s1_ins[10:7]}) :
+                     (rf_rs[s1_w * T][8:0] + {5'b00000, s1_ins[17:14]});
     wire s2_ldc = RASTER && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_LDC);
     // The integer result, per lane: the adder, the product's low / high half, AND / OR, or a word all
     // lanes share (CONST, LDC). An op that writes no register may give anything here.
@@ -751,7 +756,7 @@ module core_pipe_wide #(
             s1_valid <= issue_fire;
             if (FR) begin
                 rsv_i <= (rsv_i >> 1) | ((issue_fire && w_int(ibuf[issue_w]) && !wb_f(ibuf[issue_w])) ? RSVN'(1) << (L_INT - 1) : '0)
-                                      | ((issue_fire && fp_i(ibuf[issue_w])) ? RSVN'(1) << ((is_fmai(ibuf[issue_w]) ? L_FPX : L_FP) - 1) : '0);
+                                      | ((issue_fire && fp_i(ibuf[issue_w])) ? RSVN'(1) << (l_fpi(ibuf[issue_w]) - 4'd1) : '0);
                 rsv_f <= (rsv_f >> 1) | ((issue_fire && wb_f(ibuf[issue_w])) ? RSVN'(1) << (L_INT - 1) : '0)
                                       | ((issue_fire && w_fp(ibuf[issue_w]) && !fp_i(ibuf[issue_w])) ?
                                          RSVN'(1) << ((is_fmul(ibuf[issue_w]) ? L_FPM : L_FP) - 1) : '0);   // FMA: 2 late
@@ -851,7 +856,7 @@ module core_pipe_wide #(
                 assign ridx[gl] = (FP32 && (s1_ins[12] || !FP16)) ? rf_rs_hi[s1_w * T + gl][6:0] : rf_rs[s1_w * T + gl][9:3];
             end
             wire unused_busy;
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .ONLY32(!FP16)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(5), .RCP(RCP), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .ONLY32(!FP16)) fp_exec_instance (
                 .clk(clk), .reset(reset),
                 .start_p(s2_fpv), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(s2_ins[27:23]), .rs_p(a), .rt_p(b), .busy(unused_busy),
