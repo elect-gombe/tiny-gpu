@@ -1517,4 +1517,8 @@ With the display's reads, 0 mismatches against the bit-exact model:
 
 The host sends 125 matrices a frame instead of 355, 8,000 bytes instead of 22,720, and no longer blends. The FP32 lanes' 18-bit numbers move a vertex by at most 0.005 pixels
 in these three frames. Most of the cost left is the cache: a line that is about to be overwritten whole is still read from SDRAM first.
-The kernel has not been run on the netlist or on the board.
+
+On the placed netlist (gowin_p1, Gowin's cell models, no delays) with `TRIS=96`: all 244 pairs, then 224 vertices (133 with a blended matrix, 77 different ones), 69 records and the
+picture, for the motion at 10 s and at 25 s: 0 mismatches in the 3,904 numbers of the matrices, the records and the pixels. 74,256 cycles for the launches; the sources with the display
+running took 76,560 at 25 s. run_frame.py now compares the blended matrices themselves in every run with GPUMIX=1; a kernel with a wrong weight gives 3,280 mismatches there.
+The whole frame has not been run on the netlist, and the kernel has not been run on the board.

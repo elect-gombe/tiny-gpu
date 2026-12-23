@@ -10,7 +10,7 @@ VM=1: they stay in dmem_sd's vertex memory (the texture cache's), a ring of 1024
 triangles that have all their vertices; the next batch stops short of the oldest vertex a later triangle needs.
 
 Usage: python3 syn/host/run_frame.py [VM=1] [LISTM=1] [KONLY=1] [VB=1008] [CHUNK=512] [SHADER=gtexf] [OUT=dir] [STATS=1: how full the 2 x 2 quads are]
-       [POSE=file [POSECAM=1] [GPUMIX=0: the host blends the BDEF2 pairs]: a frame of a motion with its bone matrices (run_setup.py read_pose)] [VSORT=128]
+       [POSE=file [POSECAM=1] [GPUMIX=0: the host blends the BDEF2 pairs]: a frame of a motion with its bone matrices (run_setup.py read_pose)] [VSORT=128] [TRIS=96: few triangles, for NET=prj.vo]
 """
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -109,6 +109,15 @@ def main():
     vb = int(env.get("VB", "1008")); chunk = min(496, S.CHUNK)
     verts, tl, tex, tlog = S.build_scene(dict(env, SCENE="mmd"))
     pts, uvs, mats, vmat, offs = S.mmd_input
+    few = int(env.get("TRIS", "0"))      # for the netlist: only so many of the triangles, two neighbours at a time from all over those with a blended matrix
+    if few:
+        nm = len(mats) - len(S.mmd_mix)
+        c = [i for i in range(0, len(tl) - 1, 2) if any(vmat[v] >= nm for t in tl[i:i + 2] for v in t[0])]
+        tl = [t for k in range(few // 2) for t in tl[c[k * len(c) // (few // 2)]:][:2]]
+        keep = sorted({v for t in tl for v in t[0]}); new = {v: k for k, v in enumerate(keep)}
+        verts, pts, vmat = [verts[v] for v in keep], [pts[v] for v in keep], [vmat[v] for v in keep]
+        tl = [([new[v] for v in idx], us, vs_) for (idx, us, vs_) in tl]
+        print(f"TRIS {len(tl)} triangles, {len(keep)} vertices, {sum(m >= nm for m in vmat)} of them with {len({m for m in vmat if m >= nm})} different blended matrices")
     vs = int(env.get("VSORT", "0"))      # the host's order: every VSORT vertices sorted by matrix, so the 4 lanes of a warp share one more often
     if vs:
         o = sorted(range(len(verts)), key=lambda i: (i // vs, vmat[i], i))
@@ -202,13 +211,19 @@ def main():
     if env.get("NOSIM"):
         return 0
     konly = int(env.get("KONLY", "0"))
-    xp = (f"-P tb.KREC={S.RBASE} -P tb.KRECN={n} -P tb.KRS={rw} -P tb.KY={S.ABASE} -P tb.KONLY={konly} -P tb.LISTM={listm} -P tb.LLIST={LL} " + env.get("XPX", ""))
-    for x in ("drec.txt", "fb.hex"):
+    xp = (f"-P tb.KREC={S.RBASE} -P tb.KRECN={n} -P tb.KRS={rw} -P tb.KY={S.ABASE} -P tb.KONLY={konly} -P tb.LISTM={listm} -P tb.LLIST={LL} -P tb.KMIX={MATS + MAT0 // 2 + 16 * nb} -P tb.KMIXN={16 * len(mix)} " + env.get("XPX", ""))
+    for x in ("drec.txt", "fb.hex", "dmix.hex"):
         if os.path.exists(os.path.join(out, x)):
             os.remove(os.path.join(out, x))
     r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="4", ATTR="0", XP=xp, VM=str(vm)), capture_output=True, text=True)
     print(r.stdout.strip()); print(r.stderr.strip()[-2000:])
     bad = quad_report(r.stdout, draws) if env.get("STATS") and not konly else 0
+    if mix:                              # the blended matrices themselves
+        want = [f"{x:08x}" for m in mats[nb:] for x in m]
+        f = os.path.join(out, "dmix.hex"); got = open(f).read().split() if os.path.exists(f) else []
+        wrong = sum(a != b for a, b in zip(got, want)) + abs(len(want) - len(got))
+        print(f"CHECK blended matrices={len(mix)} numbers={len(want)} mismatches={wrong}")
+        bad = bad or wrong > 0
     return S.check(out, env, recs, ytab, draws, tex, tlog, clear, konly) or bad
 
 

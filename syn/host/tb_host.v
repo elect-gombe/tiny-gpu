@@ -15,6 +15,7 @@ module tb;
                                        //    records -> drec.txt, then the normal replay of cmds.txt
     parameter integer KREC = 0, KRECN = 0, KY = 0, KRS = 16;    // TEST 3: record base, count, y table base
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
+    parameter integer KMIX = 0, KMIXN = 0;    // TEST 4: SDRAM words to write to dmix.hex after the launches (the blended matrices)
     parameter integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
     parameter integer FASTM = 1;       // 1: textures skip the SPI upload (most of a run's cycles; TEST 1 and the programs still use it)
@@ -309,6 +310,11 @@ module tb;
             $display("KERNEL done cycles=%0d (vertices + setup, incl. SPI)", cycles - t0);
             $display("KERNEL dmem accesses=%0d misses=%0d writebacks=%0d busy=%0d fill_cycles=%0d wb_cycles=%0d farthest slot=%0d", sys.\dmem.n_acc , sys.\dmem.n_miss ,
                 sys.\dmem.n_wb , sys.\dmem.n_busy , sys.\dmem.n_cfill , sys.\dmem.n_cwb , sys.\dmem.n_ahead );
+            if (KMIXN > 0) begin
+                vf = $fopen("dmix.hex", "w");
+                for (j = 0; j < KMIXN; j = j + 1) $fdisplay(vf, "%h", mem.mem[KMIX + j]);
+                $fclose(vf);
+            end
             vf = $fopen("drec.txt", "w");
             for (j = 0; j < KRECN; j = j + 1) begin
                 for (q = 0; q < KRS; q = q + 1) $fwrite(vf, "%0d:%h ", q, mem.mem[KREC + KRS * j + q]);
