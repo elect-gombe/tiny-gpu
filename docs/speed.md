@@ -1358,3 +1358,24 @@ All checks 0 mismatches.
 With the display's reads: 0 degrees 794,352 cycles (79.3 frames/s), 90 degrees 768,144 cycles (82.0 frames/s), 180 degrees 809,616 cycles (77.8 frames/s), 270 degrees 747,840 cycles (84.2 frames/s).
 `sim/check.sh` 18 of 18 and `nsmall` on the placed netlist: 0 mismatches.
 
+## 31. What a LUT buys; more warps (2026-12-23)
+
+Measured one at a time against c2 (767,280 cycles; 14,206 after Gowin's synthesis, before placing):
+
+| part | logic | frame without it | cycles a LUT |
+|---|---|---|---|
+| early Z | 61 | +19.0% | 2,400 |
+| second lane of the data memory, both memories (about) | 860 | +8 to 9% | 75 |
+| FP lanes 3 and 4 | 1,524 | +14.5% | 73 |
+| hit queue of 32 instead of 16 (nearest triangle first) | 138 | +1.1% | 61 |
+| texture requests at once: 3 instead of 1 | 649 | +3.5% | 41 |
+| ... 3 instead of 2 | 159 | +0.5% | 24 |
+| **a fifth warp** | +429 | **-1.3%** with it | 23 |
+| **eight warps** | +1,414 | **-2.4%** with them | 13 |
+
+So more warps are the poorest use of logic measured, and shrinking something else for them loses as much as it gains. Kernels gain nothing: they issue in 70 to 77% of
+all cycles already. Eight threads a warp would need about 16 more block RAMs (3 are free).
+
+`CWARPS` (gpu.sv, 4): kernels use at most this many warps, the others only draw, so builds with more than 5 warps no longer run out of shared slots.
+`STEP=syn syn/gowin/run.sh NAME` stops after synthesis.
+

@@ -49,6 +49,7 @@ module gpu #(
     parameter FP16 = 1,
     parameter FPRF = 0,
     parameter WRD = 0,                       // data_mem_read_data_hi: the odd word of an even address (core_pipe_wide)
+    parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
     parameter HASCMP = 1,                    // 0: no FCMP
     parameter FMA = 0,                       // with FP_LANES, RASTER, ATTR = 0: FMA with a triangle constant
     parameter HALF = 0,                      // the SDRAM runs at half of clk (its answers take longer: band_ctl asks earlier)
@@ -268,6 +269,7 @@ module gpu #(
     // Dispatcher
     dispatch #(
         .NUM_CORES(NUM_SLOTS),
+        .USE((CWARPS != 0 && CWARPS < NUM_SLOTS) ? CWARPS : NUM_SLOTS),
         .THREADS_PER_BLOCK(THREADS_PER_BLOCK)
     ) dispatch_instance (
         .clk(clk),

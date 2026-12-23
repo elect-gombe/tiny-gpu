@@ -7,7 +7,8 @@
 // > Sends off batches of threads in blocks to be executed by available compute cores
 module dispatch #(
     parameter NUM_CORES = 2,
-    parameter THREADS_PER_BLOCK = 4
+    parameter THREADS_PER_BLOCK = 4,
+    parameter USE = NUM_CORES                  // blocks go to the first USE cores (warps) only
 ) (
     input wire clk,
     input wire reset,
@@ -69,7 +70,7 @@ module dispatch #(
 
             // One core a cycle (slot): a core reset a cycle or more ago gets the next block. The counts are
             // registers here, so nothing depends on the cores before it in the same cycle (timing).
-            slot <= (slot == SB'(NUM_CORES - 1)) ? '0 : slot + 1'b1;
+            slot <= (slot == SB'(USE - 1)) ? '0 : slot + 1'b1;
             if (core_reset[slot] && !all_out && blocks_dispatched != total_blocks) begin
                 core_reset[slot] <= 0;
                 core_start[slot] <= 1;

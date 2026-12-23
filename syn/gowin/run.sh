@@ -30,7 +30,7 @@ set_option -gen_text_timing_rpt 1
 set_option -gen_verilog_sim_netlist 1
 set_option -use_sspi_as_gpio 1
 set_option -use_mspi_as_gpio 1
-run all
+run ${STEP:-all}
 T
 DYLD_FRAMEWORK_PATH=$IDE/lib DYLD_LIBRARY_PATH=$IDE/lib "$IDE/bin/gw_sh" "$OUT/run.tcl" > "$OUT/run.log" 2>&1 || { tail -20 "$OUT/run.log"; exit 1; }
 tail -5 "$OUT/run.log"
