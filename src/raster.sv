@@ -45,7 +45,8 @@ module raster #(
     parameter QSKIP = 0,           // 1: look at the next quad too and step over two empty quads at once
     parameter TEXC = 0,            // 1: texture in SDRAM behind tex_cache.sv (up to 256 x 256)
     parameter BAND = 0,            // 1: band rendering (band_ctl.sv): frame in SDRAM, FB_W x FB_H up to 1023
-    parameter SLB = 3,             // log2 constant slots (16 words each; up to 5, a block RAM of 512 words)
+    parameter PAIRS = 0,           // band_ctl: a record is two triangles (two constant slots)
+    parameter SLB = PAIRS ? 4 : 3, // log2 constant slots (16 words each; up to 5, a block RAM of 512 words)
     parameter RQ = 2,              // band_ctl: triangle records read ahead (2 or 4)
     parameter BANDS12 = 1,         // with BAND, BHB = 3, 320 wide: 12 lines a band instead of 8, in the same block RAMs
     parameter BHB = 3,             // with BAND: log2 band height
@@ -590,7 +591,7 @@ module raster #(
         reg held, wr_held;
         reg slot_ok_r;
         function automatic near(input [SLB-1:0] s);
-            near = SLB'(s - pslot) <= SLB'(RQ);
+            near = SLB'(s - pslot) <= SLB'(PAIRS ? 2 * RQ : RQ);
         endfunction
         always @(*) begin
             held = 1'b0; wr_held = 1'b0;
@@ -938,7 +939,7 @@ module raster #(
         wire cmd = reg_we && reg_addr == 5'd1;
         (* keep *) wire [31:0] n_tri_bands, n_carry;
         wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
-        band_ctl #(.CB(CB), .BHB(BHB), .H12(H12), .RQ(RQ), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
+        band_ctl #(.CB(CB), .BHB(BHB), .H12(H12), .RQ(RQ), .PAIRS(PAIRS), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
             .clk(clk), .reset(reset), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),

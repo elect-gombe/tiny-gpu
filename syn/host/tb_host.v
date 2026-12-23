@@ -13,7 +13,7 @@ module tb;
     parameter integer KTHR = 16, KOUT = 0, KOUTN = 0;   // TEST 2: threads, output data word range
                                        // 3: kprog.hex (run_setup.py triangle setup) on din.hex / din1.hex,
                                        //    records -> drec.txt, then the normal replay of cmds.txt
-    parameter integer KREC = 0, KRECN = 0, KY = 0;    // TEST 3: record base, count, y table base
+    parameter integer KREC = 0, KRECN = 0, KY = 0, KRS = 16;    // TEST 3: record base, count, y table base
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
     parameter integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
@@ -248,7 +248,7 @@ module tb;
                 frame_begin(8'h07, 24'd1); word(KTHR); frame_end;
                 frame_begin(8'h07, 24'd2); word({11'd0, DBASE}); frame_end;
                 frame_begin(8'h07, 24'd3); word(DBASE1 + q * KBLK); frame_end;
-                frame_begin(8'h07, 24'd4); word(KREC + q * KCH * 16); frame_end;
+                frame_begin(8'h07, 24'd4); word(KREC + q * KCH * KRS); frame_end;
                 frame_begin(8'h07, 24'd5); word(KY + q * KCH); frame_end;
                 frame_begin(8'h07, 24'd0); word(32'd2); frame_end;
                 status; while (!st[5]) status;
@@ -274,8 +274,8 @@ module tb;
                 sys.\gpu_instance.cores[0].wide.core_instance.n_rfcol );
             vf = $fopen("drec.txt", "w");
             for (j = 0; j < KRECN; j = j + 1) begin
-                for (q = 0; q < 16; q = q + 1)
-                    $fwrite(vf, "%0d:%h ", q, mem.mem[KREC + 16 * j + q]);
+                for (q = 0; q < KRS; q = q + 1)
+                    $fwrite(vf, "%0d:%h ", q, mem.mem[KREC + KRS * j + q]);
                 $fdisplay(vf, "y:%h", mem.mem[KY + j]);
             end
             $fclose(vf);
@@ -311,7 +311,7 @@ module tb;
                 sys.\dmem.n_wb , sys.\dmem.n_busy , sys.\dmem.n_cfill , sys.\dmem.n_cwb , sys.\dmem.n_ahead );
             vf = $fopen("drec.txt", "w");
             for (j = 0; j < KRECN; j = j + 1) begin
-                for (q = 0; q < 16; q = q + 1) $fwrite(vf, "%0d:%h ", q, mem.mem[KREC + 16 * j + q]);
+                for (q = 0; q < KRS; q = q + 1) $fwrite(vf, "%0d:%h ", q, mem.mem[KREC + KRS * j + q]);
                 $fdisplay(vf, "y:%h", mem.mem[KY + j]);
             end
             $fclose(vf);

@@ -4,7 +4,7 @@
 # Textures go straight into the SDRAM model (FASTM = 1 in tb_host.v), except in spi, which sends them over SPI like a real host.
 cd "$(dirname "$0")/.." || exit 1
 export PATH="$PWD/.venv/bin:$PATH" YOWASP_CACHE_DIR="$PWD/.venv/yowasp-cache"
-HOST="SUBMIT=0 HASCMP=0 WARPS=4 FP_LANES=4 FP_FPIPE=3 LFP=10 FMA=1 FPRF=1 SB=2 FP16=0 FP_IREG=0 SHADER=gtexi"       # the board build (syn/gowin/run.sh)
+HOST="SUBMIT=0 HASCMP=0 WARPS=4 FP_LANES=4 FP_FPIPE=3 LFP=10 FMA=1 FPRF=1 SB=2 FP16=0 FP_IREG=0 PAIRS=1 SHADER=gtexi"       # the board build (syn/gowin/run.sh)
 R="python3 sim/raster/run_raster.py"
 list() { cat <<T
 frame0    $HOST python3 syn/host/run_frame.py
@@ -12,11 +12,12 @@ frame90   $HOST ROTY=90 python3 syn/host/run_frame.py
 frame180  $HOST ROTY=180 python3 syn/host/run_frame.py
 frame270  $HOST ROTY=270 python3 syn/host/run_frame.py
 setup     $HOST SCENE=many NTRI=400 SIZE=6 python3 syn/host/run_setup.py
+single    $HOST PAIRS=0 SCENE=many NTRI=400 SIZE=6 python3 syn/host/run_setup.py
 setupm    $HOST SCENE=mmd python3 syn/host/run_setup.py
 small     $HOST SCENE=many NTRI=40 SIZE=12 python3 syn/host/run_setup.py
 spi       $HOST SCENE=many NTRI=40 SIZE=12 XPX=-P,tb.FASTM=0 python3 syn/host/run_setup.py
 vtx       $HOST N=500 python3 syn/host/run_vtx.py
-quick     $HOST ICFILL=1 TESTS=vtxf,setupf,gtexf,gtexcf python3 sim/quick/run_quick.py
+quick     $HOST PAIRS=0 ICFILL=1 TESTS=vtxf,setupf,gtexf,gtexcf python3 sim/quick/run_quick.py
 rast      A=1 $R
 rband     BAND=1 $R
 rmany     SCENE=many BAND=1 $R

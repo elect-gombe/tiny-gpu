@@ -51,6 +51,7 @@ module gpu #(
     parameter WRD = 0,                       // data_mem_read_data_hi: the odd word of an even address (core_pipe_wide)
     parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
     parameter HASCMP = 1,                    // 0: no FCMP
+    parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter FMA = 0,                       // with FP_LANES, RASTER, ATTR = 0: FMA with a triangle constant
     parameter HALF = 0,                      // the SDRAM runs at half of clk (its answers take longer: band_ctl asks earlier)
     parameter TEXUP = 1,                     // TEXC: 0 no texture upload through the raster registers
@@ -354,7 +355,7 @@ module gpu #(
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
-                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
+                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),

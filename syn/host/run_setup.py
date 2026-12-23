@@ -50,7 +50,8 @@ VBASE = 0
 TL0 = 16
 # triangles a launch. A block does CHUNK / 128 iterations of 4 triangles, and the warps' blocks must stay
 # within dmem_sd's 128 slots, or a load waits for a slot that only a blocked warp can free (docs/speed.md 21)
-CHUNK = int(os.environ.get("CHUNK", "512"))
+PAIRS = int(os.environ.get("PAIRS", "0"))     # 1: kernel_p, two triangles a record
+CHUNK = int(os.environ.get("CHUNK", "256" if PAIRS else "512"))       # (pairs take two slots each)
 LBLK = 1 << 14        # SDRAM words between launches' triangle-list blocks (dmem_sd's DMA needs base1, base2 on 2^14)
 
 
@@ -297,6 +298,253 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
     return L
 
 
+def kernel_p(ybit=0, hdr="#{}, @1", hb=0):
+    """The setup kernel for pairs of triangles that share an edge: (v0, v1, v2) and (v0, v2, v3). One thread a pair, two of
+    dmem_sd's slots (2 p, 2 p + 1), one record of 23 SDRAM words (stride 32), one y table word. Block b takes pairs
+    4 (b iters + it) + threadIdx.
+    In: slot 2 p: u0, u1 - u0, u2 - u0, the same of v (FP32), the 4 vertices' addresses; slot 2 p + 1: u3 - u0, v3 - v0.
+    Record: 0..8 z, u, v at v0 with d/dx, d/dy of the first triangle; 9..11 {y, x} of v0 .. v2;
+    12 {bit 31, 30: the areas' signs, bit 16: done, least depth of the four - 32768}; 13 {y, x} of v3;
+    14..22 like 0..8 for the second triangle. No second triangle: v3 = v0."""
+    L = f"""
+        CONST R21, #0
+        CONST R2, #{hb}
+        LDR R28, R2, {hdr.format(0)}
+        LDR R1, R2, {hdr.format(2)}
+        LDR R22, R2, {hdr.format(3)}
+        LDR R13, R2, {hdr.format(4)}
+        LDR R14, R2, {hdr.format(5)}
+        CONST R15, #12
+        CONST R20, #1
+        CONST R23, #127
+        CONST R24, #6
+        CONST R25, #8
+        MUL R27, %blockIdx, R1
+        ADD R27, R27, %threadIdx
+        {'CONST R0, #%d' % ybit if ybit else ''}
+        {'ADD R27, R27, R0' if ybit else ''}
+    LOOP:
+        AND R26, R27, R23
+        SHL R26, R26, R24
+        LDR R1, R26, #12, @2
+        LDR R2, R26, #13, @2
+        LDR R3, R26, #14, @2
+        LDR R4, R26, #15, @2
+        LDR.F F21, R26, #0, @2
+        LDR.F F22, R26, #2, @2
+        LDR.F F23, R26, #4, @2
+        LDR.F F24, R26, #6, @2
+        LDR.F F25, R26, #8, @2
+        LDR.F F26, R26, #10, @2
+        LDR.F F27, R26, #32, @2
+        LDR.F F28, R26, #34, @2
+        LDR R5, R1, #0
+        LDR R6, R1, #1
+        LDR R16, R1, #2
+        LDR R7, R2, #0
+        LDR R8, R2, #1
+        LDR R17, R2, #2
+        LDR R9, R3, #0
+        LDR R10, R3, #1
+        LDR R18, R3, #2
+        LDR R11, R4, #0
+        LDR R12, R4, #1
+        LDR R19, R4, #2
+"""
+    for (f, a, b) in ((10, 7, 5), (12, 8, 6), (14, 9, 5), (16, 10, 6), (17, 11, 5), (18, 12, 6)):      # dx1 dy1 dx2 dy2 dx3 dy3
+        L += f"        SUB R0, R{a}, R{b}\n        FCVT.32 F{f}, R0, 0\n"
+    L += """        FMUL.32 F20, F10, F16
+        FMUL.32 F4, F12, F14
+        FSUB.32 F20, F20, F4
+        FMUL.32 F19, F14, F18
+        FMUL.32 F5, F16, F17
+        FSUB.32 F19, F19, F5
+        FCVT.32 R1, F20, 2
+        FRCP.32 F20, F20
+        FCVT.32 R2, F19, 2
+        FRCP.32 F19, F19
+        MIN R3, R6, R8
+        MIN R3, R3, R10
+        MIN R3, R3, R12
+        SHL R0, R27, R20
+        STR R0, R3, #0, @3
+        MAX R4, R6, R8
+        MAX R4, R4, R10
+        MAX R4, R4, R12
+        SUB R4, R4, R25
+        CONST R3, #65520
+        AND R4, R4, R3
+        FCVT.32 F0, R16, 0
+        FCVT.32 F1, R17, 0
+        FCVT.32 F2, R18, 0
+        FCVT.32 F3, R19, 0
+        MIN R16, R16, R17
+        MIN R16, R16, R18
+        MIN R16, R16, R19
+        SUB R17, R16, R13
+        SHL R17, R17, R14
+        SHR R17, R17, R15
+        OR R4, R4, R17
+        STR R0, R4, #1, @3
+        CONST R3, #32768
+        AND R1, R1, R3
+        AND R2, R2, R3
+        SHR R2, R2, R20
+        OR R1, R1, R2
+        OR R1, R1, R20
+        FSUB.32 F1, F1, F0
+        FSUB.32 F2, F2, F0
+        FSUB.32 F3, F3, F0
+        FMUL.32 F11, F16, F19
+        FMUL.32 F13, F14, F19
+        FMUL.32 F18, F18, F19
+        FMUL.32 F17, F17, F19
+        FMUL.32 F16, F16, F20
+        FMUL.32 F12, F12, F20
+        FMUL.32 F10, F10, F20
+        FMUL.32 F14, F14, F20
+"""
+    # per attribute (a0, d1, d2, d3): first triangle d1, d2 with (dy2, dy1, dx1, dx2) / area, second d2, d3 with (dy3, dy2, dx2, dx3) / area
+    for k, (a, p, q, s, o1, o2) in enumerate(((0, 1, 2, 3, 0, 30), (21, 22, 23, 27, 6, 36), (24, 25, 26, 28, 12, 42))):
+        L += f"        STR.F R26, F{a}, #{o1}, @2\n        STR.F R26, F{a}, #{o2 - 2}, @2\n"
+        for (m, n, py1, py2, px1, px2, off) in ((p, q, 16, 12, 10, 14, o1 + 2), (q, s, 18, 11, 13, 17, o2)):
+            L += f"""        FMUL.32 F4, F{m}, F{py1}
+        FMUL.32 F5, F{n}, F{py2}
+        FSUB.32 F6, F4, F5
+        FMUL.32 F7, F{n}, F{px1}
+        FMUL.32 F8, F{m}, F{px2}
+        FSUB.32 F9, F7, F8
+        STR.F R26, F6, #{off}, @2
+        STR.F R26, F9, #{off + 2}, @2
+"""
+    for i, r in enumerate((5, 6, 7, 8, 9, 10)):
+        L += f"        STR R26, R{r}, #{18 + i}, @2\n"
+    L += """        STR R26, R11, #26, @2
+        STR R26, R12, #27, @2
+        STR R26, R16, #24, @2
+        STR R26, R20, #57, @2
+        STR R26, R1, #25, @2
+        ADD R27, R27, R22
+        SUB R28, R28, R20
+        CMP R28, R21
+        BRn LOOP
+        RET
+"""
+    return L
+
+
+def make_pairs(tl):
+    """triangles (ids, us, vs) -> pairs (ids of v0 .. v3, us, vs), each triangle in one: a greedy matching over shared edges,
+    triangles with the fewest free neighbours first, the nearest in the list; (v0, v1, v2) + (v0, v2, v3). A host does it once a model.
+    A triangle left over has v3 = v0."""
+    import collections, heapq
+    n = len(tl)
+    edge = collections.defaultdict(list)
+    for t, (idx, us, vs) in enumerate(tl):
+        c = [(idx[i], us[i], vs[i]) for i in range(3)]
+        for i in range(3):
+            edge[frozenset((c[i], c[(i + 1) % 3]))].append(t)
+    nb = [set() for _ in tl]
+    for l in edge.values():
+        for x in l:
+            nb[x].update(y for y in l if y != x)
+    mate = [-1] * n
+    q = [(len(s), t) for t, s in enumerate(nb) if s]; heapq.heapify(q)
+    while q:
+        d, t = heapq.heappop(q)
+        free = [u for u in nb[t] if mate[u] < 0]
+        if mate[t] >= 0 or not free:
+            continue
+        if len(free) != d:
+            heapq.heappush(q, (len(free), t)); continue
+        u = min(free, key=lambda u: (abs(u - t) // 64, sum(mate[w] < 0 for w in nb[u]), abs(u - t)))
+        mate[t] = u; mate[u] = t
+    out = []
+    for t, (idx, us, vs) in enumerate(tl):
+        A = [(idx[i], us[i], vs[i]) for i in range(3)]
+        if mate[t] < 0:
+            P = A + [A[0]]
+        elif mate[t] < t:
+            continue
+        else:
+            i2, u2, v2 = tl[mate[t]]
+            B = [(i2[i], u2[i], v2[i]) for i in range(3)]
+            for r in range(3):                       # A = (a, b, c) with the shared edge c a, B's third corner d
+                a, b, c = A[r], A[(r + 1) % 3], A[(r + 2) % 3]
+                if a in B and c in B:
+                    break
+            P = [a, b, c, next(x for x in B if x not in (a, c)) if len(set(B)) == 3 else a]
+        out.append(([p[0] for p in P], [p[1] for p in P], [p[2] for p in P]))
+    return out
+
+
+def pair_entry(us, vs, addrs):
+    """a pair's two triangle-list entries (32 data words)"""
+    o = []
+    for a in (us, vs):
+        f = [i2f(u16(x)) for x in a]
+        for x in (f[0], fsub(f[1], f[0]), fsub(f[2], f[0])):
+            o += [x & 0xFFFF, x >> 16]
+    o += list(addrs)
+    for a in (us, vs):
+        x = fsub(i2f(u16(a[3])), i2f(u16(a[0])))
+        o += [x & 0xFFFF, x >> 16]
+    return o + [0] * (32 - len(o))
+
+
+def model_pair(xs, ys, ds, us, vs):
+    """bit-exact model of kernel_p: (record words, y word, the triangles to draw)"""
+    f = lambda a, b: i2f(a - b)
+    dx = [0] + [f(xs[i], xs[0]) for i in (1, 2, 3)]; dy = [0] + [f(ys[i], ys[0]) for i in (1, 2, 3)]
+    rec = {9 + i: u16(xs[i]) | (u16(ys[i]) << 16) for i in range(3)}
+    rec[13] = u16(xs[3]) | (u16(ys[3]) << 16)
+    tri, sg = [], []
+    for (p, q) in ((1, 2), (2, 3)):
+        area = fsub(fmul(dx[p], dy[q]), fmul(dy[p], dx[q])); r = frcp(area)
+        sg.append(area >> 31)
+        tri.append((p, q, fmul(dy[q], r), fmul(dy[p], r), fmul(dx[p], r), fmul(dx[q], r)))
+    planes = [[], []]
+    for k, a in enumerate((ds, us, vs)):
+        av = [i2f((v + 0x8000) & 0xFFFF if k == 0 else u16(v)) for v in a]
+        d = [0] + [fsub(av[i], av[0]) for i in (1, 2, 3)]
+        for t, (p, q, p1, p2, p3, p4) in enumerate(tri):
+            gx = fsub(fmul(d[p], p1), fmul(d[q], p2)); gy = fsub(fmul(d[q], p3), fmul(d[p], p4))
+            planes[t].append((av[0], gx, gy))
+            if t == 0 or (xs[3], ys[3]) != (xs[0], ys[0]):
+                o = 3 * k + 14 * t
+                rec[o], rec[o + 1], rec[o + 2] = av[0], gx, gy
+    rec[12] = u16(min(ds) - 32768) | (sg[0] << 31) | (sg[1] << 30)
+    yw = u16(min(ys)) | ((u16(max(ys) - 8) & 0xFFF0 | depth_class(min(ds))) << 16)
+    draws = []
+    for t, (p, q) in enumerate(((1, 2), (2, 3))):
+        if t and (xs[3], ys[3]) == (xs[0], ys[0]):
+            break
+        ex, ey = [xs[0], xs[p], xs[q]], [ys[0], ys[p], ys[q]]
+        box = draw_box(ex, ey, sg[t])
+        if box:
+            draws.append(dict(box, gplanes=planes[t], org=(xs[0], ys[0])))
+    return rec, yw, draws
+
+
+def draw_box(ex, ey, neg):
+    """the box and the edges as band_ctl computes them, None if no pixel centre is in the box"""
+    by0, by1 = max(0, (min(ey) + 7) >> 4), min(H - 1, (max(ey) - 8) >> 4)
+    bx0, bx1 = max(0, (min(ex) + 7) >> 4), min(W - 1, (max(ex) - 8) >> 4)
+    if by0 > by1 or bx0 > bx1:
+        return None
+    by0 &= ~1; bx0 &= ~1
+    if neg:
+        ex = [ex[0], ex[2], ex[1]]; ey = [ey[0], ey[2], ey[1]]
+    cx, cy = bx0 * 16 + 8, by0 * 16 + 8
+    edges = []
+    for i in range(3):
+        j = (i + 1) % 3
+        A, B = ey[i] - ey[j], ex[j] - ex[i]
+        tl = A > 0 or (A == 0 and B > 0)
+        edges.append((A * (cx - ex[i]) + B * (cy - ey[i]) - (0 if tl else 1), A * 16, B * 16))
+    return dict(box=(bx0, bx1, by0, by1), edges=edges)
+
+
 def uv_entry(us, vs):
     """a triangle-list entry's words 0..11: u0, u1 - u0, u2 - u0 and the same of v in FP32-18, as the host prepares
     them once for a model"""
@@ -394,6 +642,12 @@ def build_scene(env):
             idx.append(len(verts))
             verts.append((RR.snap(x), RR.snap(y), min(65535, max(0, int(round(z * 65535))))))
         tl.append((idx, [int(round(p[3] * 256)) for p in t], [int(round(p[4] * 256)) for p in t]))
+    if PAIRS:                                  # every other triangle gets a neighbour over its edge v2 v0
+        for (idx, us, vs) in tl[::2]:
+            mir = lambda a, b, c: a + c - b
+            x, y, d = (mir(*(verts[i][k] for i in idx)) for k in range(3))
+            verts.append((x, y, min(65535, max(0, d))))
+            tl.append(([idx[0], idx[2], len(verts) - 1], [us[0], us[2], mir(*us)], [vs[0], vs[2], mir(*vs)]))
     return verts, tl, RR.make_texture(), 6
 
 
@@ -474,7 +728,7 @@ def check(out, env, recs, ytab, draws, tex, tlog, clear, konly):
         g = {int(t.split(":")[0]): int(t.split(":")[1], 16) for t in got[j] if t[0] != "y"}
         gy = int([t for t in got[j] if t[0] == "y"][0].split(":")[1], 16)
         for k, w in recs[j].items():
-            if (g[k] & 0x8000FFFF if k == 12 else g[k]) != w:
+            if (g[k] & (0xC000FFFF if PAIRS else 0x8000FFFF) if k == 12 else g[k]) != w:
                 bad += 1
                 if bad <= 8:
                     print(f"  tri {j} word {k}: got {g[k]:08x} want {w:08x}")
@@ -509,13 +763,16 @@ def main():
     thr = int(env.get("THREADS", "128"))
     verts, tl, tex, tlog = build_scene(env)
     set_depth_classes([d for (_, _, d) in verts])
-    n = len(tl)
+    if PAIRS:
+        tl = make_pairs(tl)
+    n = len(tl)                       # records
+    ew = 32 if PAIRS else 16          # list words an entry
     nl = -(-n // CHUNK)
     assert VBASE + 3 * len(verts) <= 32768, "too many vertices for region 0 (32K words; NTRI <= 3640)"
     mem = [0] * (VBASE + 3 * len(verts) + 8)
     for v, (x, y, d) in enumerate(verts):
         mem[VBASE + 3 * v: VBASE + 3 * v + 3] = [u16(x), u16(y), u16(d - 32768)]
-    blk = TL0 + 16 * CHUNK
+    blk = TL0 + ew * CHUNK
     assert blk % 16 == 0
     mem1 = []
     mem2 = [0] * (32 * 128)
@@ -530,22 +787,23 @@ def main():
         b[0:6] = iters, thr, 4 * iters, 4, u16(ZC[0]), ZC[1]
         for j in range(iters * thr):
             gid = L * CHUNK + j
-            idx, us, vs = tl[gid] if j < nL else ([0, 0, 0], [0] * 3, [0] * 3)
-            ent = uv_entry(us, vs) + [VBASE + 3 * i for i in idx]
-            b[TL0 + 16 * j: TL0 + 16 * j + 15] = ent
-            if L == 0 and j < 128:      # region 2 slots as the DMA fills them (for sim/quick, no DMA there)
+            idx, us, vs = tl[gid] if j < nL else ([0] * 4, [0] * 4, [0] * 4)
+            ad = [VBASE + 3 * i for i in idx]
+            ent = pair_entry(us, vs, ad) if PAIRS else uv_entry(us[:3], vs[:3]) + ad[:3]
+            b[TL0 + ew * j: TL0 + ew * j + len(ent)] = ent
+            if not PAIRS and L == 0 and j < 128:      # region 2 slots as the DMA fills them (for sim/quick, no DMA there)
                 mem2[32 * j: 32 * j + 15] = ent
             if j < nL:
                 xs = [s16(verts[i][0]) for i in idx]; ys = [s16(verts[i][1]) for i in idx]
                 ds = [verts[i][2] & 0xFFFF for i in idx]
-                rec, yw, draw = model_tri(xs, ys, ds, us, vs)
+                rec, yw, draw = (model_pair if PAIRS else model_tri)(xs, ys, ds, us, vs)
                 recs.append(rec); ytab.append(yw)
                 if draw:
-                    draws.append(draw)
+                    draws += draw if PAIRS else [draw]
         mem1 += b + [0] * (2 * LBLK - len(b))   # each launch's block at a 2^14-word SDRAM boundary
     out = env.get("OUT", os.path.join(ROOT, "syn", "build", "host_setup"))
     os.makedirs(out, exist_ok=True)
-    src = kernel_f() if env.get("FPRF") == "1" else kernel()
+    src = kernel_p() if PAIRS else kernel_f() if env.get("FPRF") == "1" else kernel()
     open(os.path.join(out, "kset.s"), "w").write(src)
     words, src, _ = sched.for_env(asm.assemble(src), src, env, (9, 5, 34))
     open(os.path.join(out, "kset.s"), "w").write(src)
@@ -564,7 +822,7 @@ def main():
         return 0
     konly = int(env.get("KONLY", "0"))
     xp = (f"-P tb.KTHR={thr} -P tb.KREC={RBASE} -P tb.KRECN={n} -P tb.KY={ABASE} -P tb.KONLY={konly} "
-          f"-P tb.KL={nl} -P tb.KBLK={LBLK} -P tb.KCH={CHUNK}")
+          f"-P tb.KL={nl} -P tb.KBLK={LBLK} -P tb.KCH={CHUNK} -P tb.KRS={32 if PAIRS else 16}")
     xp += " " + env.get("XPX", "")          # e.g. "-P tb.TRACE=1"
     for x in ("drec.txt", "fb.hex"):     # no stale result after a failed build
         if os.path.exists(os.path.join(out, x)):

@@ -35,6 +35,9 @@ module band_ctl #(
     parameter CB = 10,              // coordinate bits
     parameter BHB = 3,              // log2 band height
     parameter RQ = 2,               // ATTR = 0: records on their way or waiting (2 or 4)
+    parameter PAIRS = 0,            // 1 (ATTR = 0, SUBMIT = 0): a record is two triangles, v0 v1 v2 and v0 v2 v3 (24 words, 32 apart):
+                                    // 0..8 the first one's constants, 9..11, 13 the vertices, 12 {bit 31, 30: the areas' signs, depth},
+                                    // 14..22 the second one's constants. v3 = v0: no second one. The y table has a word a pair
     parameter H12 = 0,              // 1: 12 lines instead (BHB = 3)
     parameter FB_W = 320,
     parameter FB_H = 240,
@@ -199,7 +202,7 @@ module band_ctl #(
     reg c2_req;
     reg rf_ahead;                                // the queue head's record is asked for already
     always @(*) begin
-        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = r_base + (ATTR ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0}); c_nb[1] = ATTR ? 6'd3 : 6'd2; c_wdata[1] = 32'd0;
+        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = r_base + ((ATTR || PAIRS) ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0}); c_nb[1] = (ATTR || PAIRS) ? 6'd3 : 6'd2; c_wdata[1] = 32'd0;
     end
 
     // record word -> shadow register (address 0: none)
@@ -227,7 +230,7 @@ module band_ctl #(
     // ------------------------------------------------------------------
     localparam R_IDLE = 4'd0, R_CLR = 4'd1, R_BAND = 4'd2, R_FETCH = 4'd3,
                R_CHK = 4'd4, R_WR = 4'd5, R_END = 4'd6, R_NEXT = 4'd7, R_DONE = 4'd8,
-               R_WAITNOPP = 4'd9, R_BX = 4'd11, R_ZW = 4'd12;
+               R_WAITNOPP = 4'd9, R_BX = 4'd11, R_ZW = 4'd12, R_CY = 4'd13, R_BY = 4'd14;      // (R_CY, R_BY: PAIRS)
     localparam ZSE = ZS && PP;                  // R_NEXT goes through a Z clear (R_ZW)
     localparam [3:0] R_GO = ZSE ? R_ZW : R_NEXT;
     reg [3:0] rs;
@@ -296,32 +299,42 @@ module band_ctl #(
     // ATTR = 0: records come on their own (16 words each, so fk counts on over them all): the constants go straight to the constant
     // memory, the vertices wait in n_* until the edge unit (R_BAND .. R_WR) takes them; the next record is asked for then.
     // Two records may be on their way or waiting (n_*, a queue of two): the second one's words follow the first one's.
+    // PAIRS: nf counts pairs asked for and not taken in full, nc triangles waiting; n_2nd: the next one taken is a pair's second one
     localparam RQB = $clog2(RQ);
-    reg [RQB:0] nf, nc;                            // asked for and not here yet; waiting
+    reg [RQB:0] nf; reg [RQB+1:0] nc;              // asked for and not here yet; waiting
+    reg n_2nd;
+    reg [31:0] n_v3 [0:RQ-1]; reg [RQ-1:0] n_neg2, n_no2;
     reg [RQB-1:0] n_aw, n_cw, n_ct;                        // entry: next request's, next words', next to be taken
     reg [31:0] n_base [0:RQ-1][0:2]; reg [RQ-1:0] n_neg; reg [15:0] n_zmin [0:RQ-1]; reg [CB-1:0] n_by0 [0:RQ-1], n_by1 [0:RQ-1];
     wire f_w = !ATTR && c_rd_valid[1];
-    wire f_end = f_w && fk[3:0] == 4'd12;
+    wire f_end1 = f_w && (PAIRS ? fk == 5'd12 : fk[3:0] == 4'd12);
+    wire f_end2 = PAIRS && f_w && fk == 5'd22;
+    wire f_end = f_end1 || f_end2;
+    wire f_c2 = PAIRS && fk >= 5'd14 && fk <= 5'd22;            // the second triangle's constants
+    wire p_free = PAIRS ? (rec_take && n_2nd) : f_end;          // (a place in the queue is free; not PAIRS: nc has it then)
+    wire skip2nd = PAIRS && n_2nd && n_no2[n_ct];
     assign rec_take = !ATTR && (rs == R_BAND) && (nc != '0);
-    wire f_go = !ATTR && render_busy && hq_any && !hq_end && ({1'b0, nf} + {1'b0, nc} < (RQB+2)'(RQ)) && !c2_req && slot_ok;
+    wire f_go = !ATTR && render_busy && hq_any && !hq_end && ((PAIRS ? {1'b0, nf} : {1'b0, nf} + nc) < (RQB+2)'(RQ)) && !c2_req && slot_ok;
     reg take_d; reg [15:0] t_zmin;
     always @(posedge clk) begin
-        bc_we <= f_w && (fk[3:0] <= 4'd8); bc_k <= fk[3:0]; bc_d <= m_rdata;
+        bc_we <= f_w && (PAIRS ? (fk <= 5'd8 || f_c2) : (fk[3:0] <= 4'd8)); bc_k <= f_c2 ? fk[3:0] + 4'd2 : fk[3:0]; bc_d <= m_rdata;
         rec_got <= f_end;
         take_d <= rec_take;
-        if (reset || ATTR || rs == R_IDLE) begin nf <= '0; nc <= '0; n_aw <= '0; n_cw <= '0; n_ct <= '0; end
+        if (reset || ATTR || rs == R_IDLE) begin nf <= '0; nc <= '0; n_aw <= '0; n_cw <= '0; n_ct <= '0; n_2nd <= 1'b0; end
         else begin
-            nf <= nf + (RQB+1)'(f_go) - (RQB+1)'(f_end);
-            nc <= nc + (RQB+1)'(f_end) - (RQB+1)'(rec_take);
+            nf <= nf + (RQB+1)'(f_go) - (RQB+1)'(p_free);
+            nc <= nc + (RQB+2)'(f_end) - (RQB+2)'(rec_take);
             if (c2_req && c_ack[1]) begin n_by0[n_aw] <= ye[CB-1:0]; n_by1[n_aw] <= ye[2*CB-1:CB]; n_aw <= n_aw + 1'b1; end
-            if (f_w && fk[3:0] >= 4'd9 && fk[3:0] <= 4'd11) n_base[n_cw][fk[1:0] - 2'd1] <= m_rdata;
-            if (f_end) begin
-                n_neg[n_cw] <= m_rdata[31]; n_zmin[n_cw] <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
-                n_cw <= n_cw + 1'b1;
+            if (f_w && !fk[4] && fk[3:0] >= 4'd9 && fk[3:0] <= 4'd11) n_base[n_cw][fk[1:0] - 2'd1] <= m_rdata;
+            if (f_end1) begin
+                n_neg[n_cw] <= m_rdata[31]; n_neg2[n_cw] <= m_rdata[30]; n_zmin[n_cw] <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
             end
-            if (rec_take) n_ct <= n_ct + 1'b1;
+            if (PAIRS && f_w && fk == 5'd13) begin n_v3[n_cw] <= m_rdata; n_no2[n_cw] <= m_rdata == n_base[n_cw][0]; end
+            if (PAIRS ? f_end2 : f_end1) n_cw <= n_cw + 1'b1;
+            if (rec_take && (!PAIRS || n_2nd)) n_ct <= n_ct + 1'b1;
+            if (PAIRS && rec_take) n_2nd <= !n_2nd;
         end
-        if (rec_take) begin t_neg <= n_neg[n_ct]; t_zmin <= n_zmin[n_ct]; end
+        if (rec_take) begin t_neg <= n_2nd ? n_neg2[n_ct] : n_neg[n_ct]; t_zmin <= n_zmin[n_ct]; end
         if (take_d) zmin <= t_zmin;              // (the last triangle's tri_go still needs the old one in take_d's cycle)
     end
     // the edge unit: an edge a cycle. R_WR: A, B and the distances (p1); then the products (p2); then the sum goes out with A and B
@@ -346,7 +359,10 @@ module band_ctl #(
     // R_BX the clipped box (skipped if empty), like the host's bx0 = max(0, (min - 8) // 16) & ~1,
     // bx1 = min(W - 1, (max - 8) // 16 + 1)
     reg signed [15:0] xmn, xmx;
-    wire signed [15:0] vx0 = t_base[0][15:0], vx1 = t_base[1][15:0], vx2 = t_base[NW-1][15:0];
+    // PAIRS: the triangle's own lines the same way from the y halves, a cycle later (R_CY, R_BY: the y table has the pair's)
+    wire do_y = PAIRS && (rs == R_CY);
+    wire signed [15:0] vx0 = do_y ? t_base[0][31:16] : t_base[0][15:0], vx1 = do_y ? t_base[1][31:16] : t_base[1][15:0],
+                       vx2 = do_y ? t_base[NW-1][31:16] : t_base[NW-1][15:0];
     wire signed [15:0] mn01 = (vx0 < vx1) ? vx0 : vx1, mx01 = (vx0 < vx1) ? vx1 : vx0;
     wire signed [16:0] fx0 = ($signed({xmn[15], xmn}) + 17'sd7) >>> 4;     // the first one
     wire signed [16:0] fx1 = ($signed({xmx[15], xmx}) - 17'sd8) >>> 4;           // the last pixel centre in the box
@@ -354,18 +370,22 @@ module band_ctl #(
     wire signed [16:0] bx1_n = (fx1 > FB_W - 1) ? FB_W - 1 : fx1;
     wire x_empty = fx0 > bx1_n || fx1[16];
     always @(posedge clk) if (!ATTR) begin
-        if (rs == R_CHK) begin
+        if (rs == R_CHK || rs == R_CY) begin
             xmn <= (mn01 < vx2) ? mn01 : vx2;
             xmx <= (mx01 > vx2) ? mx01 : vx2;
         end
-        if (rs == R_BX) begin bx0_c <= bx0_n[CB-1:0]; bx1_c <= bx1_n[CB-1:0]; end
+        if (rs == (PAIRS ? R_CY : R_BX)) begin bx0_c <= bx0_n[CB-1:0]; bx1_c <= bx1_n[CB-1:0]; end
     end
     always @(posedge clk) begin
         if (cap_base || wr_shift) begin
             for (int k = 0; k < NW - 1; k = k + 1) t_base[k] <= t_base[k + 1];
             t_base[NW-1] <= ATTR ? m_rdata : t_base[0];     // (ATTR = 0: round, edge 2 ends at vertex 0)
         end
-        if (rec_take) for (int k = 0; k < 3; k = k + 1) t_base[k] <= n_base[n_ct][k];
+        if (rec_take) begin
+            t_base[0] <= n_base[n_ct][0];
+            t_base[1] <= n_2nd ? n_base[n_ct][2] : n_base[n_ct][1];
+            t_base[2] <= n_2nd ? n_v3[n_ct] : n_base[n_ct][2];
+        end
         if (cap_step || wr_shift) begin
             for (int k = 0; k < NW - 1; k = k + 1) t_step[k] <= t_step[k + 1];
             t_step[NW-1] <= m_rdata;
@@ -579,7 +599,7 @@ module band_ctl #(
             // stream the record into the shadow registers and capture the fields needed for
             // the band-start correction
             if (!ATTR) begin
-                if (f_w) fk <= {1'b0, fk[3:0] + 4'd1};
+                if (f_w) fk <= PAIRS ? (fk == 5'd23 ? 5'd0 : fk + 5'd1) : {1'b0, fk[3:0] + 4'd1};
                 if (rs == R_IDLE) fk <= 5'd0;
                 if (f_go) c2_req <= 1'b1;
             end
@@ -605,7 +625,8 @@ module band_ctl #(
                 end
                 R_NEXT: rs <= R_BAND;
                 R_BAND: if (rec_take) begin
-                    t_by0 <= n_by0[n_ct]; t_by1 <= n_by1[n_ct]; rs <= R_CHK;
+                    if (!PAIRS) begin t_by0 <= n_by0[n_ct]; t_by1 <= n_by1[n_ct]; end
+                    if (!skip2nd) rs <= R_CHK;
                 end else if (hq_any && !(!ATTR && (nf != '0 || nc != '0 || p1_v))) begin
                     if (hq_end) begin
                         if (!tri_pend && !tri_go && pipe_idle) rs <= R_END;
@@ -620,10 +641,15 @@ module band_ctl #(
                 R_FETCH: ;                       // streamed above
                 R_CHK: begin
                     if (ATTR) begin t_by0 <= ye[CB-1:0]; t_by1 <= ye[2*CB-1:CB]; end    // the queue moves on
-                    wk <= 4'd1; ph <= 2'd0; ek <= 2'd0; rs <= ATTR ? R_WR : R_BX;   // a hit (the y table said so)
+                    wk <= 4'd1; ph <= 2'd0; ek <= 2'd0; rs <= ATTR ? R_WR : PAIRS ? R_CY : R_BX;   // a hit (the y table said so)
+                end
+                R_CY: rs <= x_empty ? R_BAND : R_BY;
+                R_BY: begin                          // (bx0_n, bx1_n: lines now)
+                    t_by0 <= bx0_n[CB-1:0]; t_by1 <= bx1_n[CB-1:0];
+                    rs <= (x_empty || bx0_n > $signed(17'(band_last)) || bx1_n < $signed(17'(band_y0))) ? R_BAND : R_BX;
                 end
                 R_BX: begin
-                    if (x_empty) rs <= R_BAND;
+                    if (!PAIRS && x_empty) rs <= R_BAND;
                     else if (!tri_pend && !tri_go) rs <= R_WR;
                 end
                 R_WR: if (ATTR) begin

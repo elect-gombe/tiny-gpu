@@ -45,6 +45,7 @@ module dmem_sd #(
     parameter SM = 1,
     parameter PAR = 2,                      // lanes answered at once: the vertex memory (1), the shared memory's two banks too (2); 0: one
     parameter VM = 1,                       // 1: the vertex memory (vm_*)
+    parameter PAIRS = 0,                    // 1: a thread uses two slots (2 p, 2 p + 1) for one record of 24 SDRAM words, 32 apart; it finishes the second first
     parameter ERD = 1                       // the memories are read with the address being picked, so a load
                                             // answers in S_LOOK (no S_RD) when that read is good
 ) (
@@ -95,6 +96,7 @@ module dmem_sd #(
     output wire vm_we2, output wire [11:0] vm_a2, output wire [15:0] vm_d2, input wire [15:0] vm_q2      // its second port
 );
     localparam CB = (CH > 1) ? $clog2(CH) : 1;
+    localparam BK = PAIRS ? 6 : 5;     // the shared memory's bank is this address bit: the lanes' slots are in a row, or every other one
     localparam S_IDLE = 3'd0, S_LOOK = 3'd1, S_RD = 3'd2, S_FILL = 3'd3, S_WB = 3'd4, S_ACK = 3'd5, S_FL = 3'd6;
     reg [2:0] st;
     reg [CB-1:0] cur;
@@ -203,13 +205,16 @@ module dmem_sd #(
         end
     end
     assign ok2 = v2 && (st == S_LOOK) && ((vm_sel && A2[17:15] == 3'd1) ||
-                 (PAR >= 2 && sm_sel && A2[17:16] == 2'd2 && A2[5] != A[5] && (op_w || pa_ready2)));
+                 (PAR >= 2 && sm_sel && A2[17:16] == 2'd2 && A2[BK] != A[BK] && (op_w || pa_ready2)));
 
 
     // ---------------- shared memory (SM = 1: region 2) and its DMA ----------------
     // two 16-bit halves (data word A: half A[0], entry A[11:1]); port a: the gpu, port b: the DMA
-    // in two banks by the slot's lowest bit (A[5]): lanes work on slots in a row, so two of them can go at once (PAR = 2)
+    // in two banks by the slot's lowest bit (A[5]; two slots a thread, A[6]): lanes work on slots in a row, so two of them can go at once (PAR = 2)
     reg [10:0] sb_i; reg sb_we_lo, sb_we_hi; reg [31:0] sb_d;
+    function automatic [9:0] bka(input [10:0] e);           // an entry's place in its bank: without the bank bit
+        bka = (BK == 5) ? {e[10:5], e[3:0]} : {e[10:6], e[4:0]};
+    endfunction
     wire [15:0] kq_lo [0:1], kq_hi [0:1], kb_lo [0:1], kb_hi [0:1];
     wire sa_we = (st == S_LOOK) && sm_sel && op_w;
     wire sa_we2 = sa_we && ok2;
@@ -221,23 +226,23 @@ module dmem_sd #(
     assign vm_we2 = vm_we && ok2; assign vm_a2 = sa_a2; assign vm_d2 = D2;
     generate for (g = 0; g < 2; g = g + 1) begin : smb
         // the first request's bank gets its address, the other bank the second request's
-        wire me = sa_a[5] == g[0];
-        wire [9:0] ka = (me || PAR < 2) ? {sa_a[11:6], sa_a[4:1]} : {sa_a2[11:6], sa_a2[4:1]};
+        wire me = sa_a[BK] == g[0];
+        wire [9:0] ka = (me || PAR < 2) ? bka(sa_a[11:1]) : bka(sa_a2[11:1]);
         wire kw = me ? sa_we : (PAR >= 2) && sa_we2;
         wire k0 = me ? A[0] : A2[0], kww = me ? op_ww : op_ww2;
         wire [15:0] kd = me ? D : D2, kdh = me ? (op_ww ? Dh : D) : (op_ww2 ? D2h : D2);
-        wire [9:0] kb = {sb_i[10:5], sb_i[3:0]};
-        wire kbs = sb_i[4] == g[0];
+        wire [9:0] kb = bka(sb_i);
+        wire kbs = sb_i[BK-1] == g[0];
         sm_bank lo (.clk(clk), .wa(kw && !k0), .a(ka), .da(kd), .qa(kq_lo[g]), .wb(sb_we_lo && kbs), .b(kb), .db(sb_d[15:0]), .qb(kb_lo[g]));
         sm_bank hi (.clk(clk), .wa(kw && (k0 || kww)), .a(ka), .da(kdh), .qa(kq_hi[g]), .wb(sb_we_hi && kbs), .b(kb), .db(sb_d[31:16]), .qb(kb_hi[g]));
     end endgenerate
-    reg sb_q; always @(posedge clk) sb_q <= sb_i[4];
+    reg sb_q; always @(posedge clk) sb_q <= sb_i[BK-1];
     wire [15:0] sb_lo = kb_lo[sb_q], sb_hi = kb_hi[sb_q];
-    wire [15:0] sq_lo = kq_lo[A[5]], sq_hi = kq_hi[A[5]];
+    wire [15:0] sq_lo = kq_lo[A[BK]], sq_hi = kq_hi[A[BK]];
     assign rdat = sm_sel ? (A[0] ? sq_hi : sq_lo) : vm_sel ? vm_q : (A[0] ? q[31:16] : q[15:0]);
     assign rdat_hi = sm_sel ? sq_hi : q[31:16];
-    assign rdat2 = sm_sel ? (A2[0] ? kq_hi[A2[5]] : kq_lo[A2[5]]) : vm_q2;
-    assign rdat2_hi = kq_hi[A2[5]];
+    assign rdat2 = sm_sel ? (A2[0] ? kq_hi[A2[BK]] : kq_lo[A2[BK]]) : vm_q2;
+    assign rdat2_hi = kq_hi[A2[BK]];
     assign n_wdata = {sb_hi, sb_lo};
     // in_p: slots filled (triangle-list entries read), out_p: records written out (both = j)
     reg [12:0] in_p, out_p;
@@ -306,7 +311,7 @@ module dmem_sd #(
                 D_W2: ds <= D_CHK2;
                 D_CHK2: begin                    // the record after it too?
                     n_req <= 1'b1; n_we <= 1'b1; n_addr <= base2 + {4'd0, out_p, 4'd0};
-                    if (!out_p[0] && sb_hi[0] && fill_n[12:1] != 12'd0) begin two <= 1'b1; n_nb <= 6'd4; end
+                    if (!out_p[0] && sb_hi[0] && fill_n[12:1] != 12'd0) begin two <= 1'b1; n_nb <= PAIRS ? 6'd3 : 6'd4; end
                     else n_nb <= 6'd2;
                     sb_i <= {out_p[6:0], 4'd0}; ds <= D_OUT;
                 end

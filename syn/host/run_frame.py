@@ -59,9 +59,9 @@ def plan(tris, nv, ring, vb, chunk):
     return out
 
 
-def shape(n):
+def shape(n, mx=4):
     """threads, iterations (at most 4: dmem_sd's 128 slots) for n entries"""
-    it = 4 if n > 96 else 2 if n > 32 else 1
+    it = mx if n > 96 else 2 if n > 32 else 1
     thr = 4 * -(-n // (4 * it))
     return (thr + 7) & ~7 if it == 1 else thr, it         # whole lines of the y table
 
@@ -73,7 +73,11 @@ def main():
     verts, tl, tex, tlog = S.build_scene(dict(env, SCENE="mmd"))
     pts, uvs, m, offs = S.mmd_input
     S.set_depth_classes([d for (_, _, d) in verts])
-    nv, n = len(verts), len(tl)
+    pairs = S.PAIRS
+    if pairs:
+        tl = S.make_pairs(tl); chunk = int(env.get("PCHUNK", "496"))       # (S.CHUNK is for run_setup.py's fixed 128 threads)
+    nv, n = len(verts), len(tl)          # n: records
+    rw = 32 if pairs else 16             # SDRAM words a record
     L = plan([t[0] for t in tl], nv, ring, vb, chunk)
     mem = {}
     def put(sd, words):              # 16-bit words from SDRAM word address sd
@@ -89,7 +93,7 @@ def main():
     vl, tr, hs = VL, TL, HS
     desc = []
     for (k, a, c) in L:
-        thr, it = shape(c)
+        thr, it = shape(c, int(env.get("PIT", "2")) if pairs and k == "t" else 4)
         assert thr <= 252
         if k == "v":
             h = [0] * 16
@@ -104,10 +108,13 @@ def main():
             put(hs, [it, thr, 4 * it, 4, S.ZC[0], S.ZC[1]])
             h = [0] * 16
             for j in range(thr * it):
-                idx, us, vs = tl[a + j] if j < c else ([tl[a][0][0]] * 3, [0] * 3, [0] * 3)
-                h += S.uv_entry(us, vs) + [vaddr(i) for i in idx] + [0]
+                idx, us, vs = tl[a + j] if j < c else ([tl[a][0][0]] * 4, [0] * 4, [0] * 4)
+                if pairs:
+                    h += S.pair_entry(us, vs, [vaddr(i) for i in idx])
+                else:
+                    h += S.uv_entry(us[:3], vs[:3]) + [vaddr(i) for i in idx[:3]] + [0]
             put(tr, h)
-            desc.append([0, thr | (thr * it) << 16, hs - HB // 2, tr, S.RBASE + 16 * a, S.ABASE + a - 0x4000, PS, 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
+            desc.append([0, thr | (thr * it * (2 if pairs else 1)) << 16, hs - HB // 2, tr, S.RBASE + rw * a, S.ABASE + a - 0x4000, PS, 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
     assert vl <= TL and tr <= 0x180000
     desc[-1][0] = 1
     for i, d in enumerate(desc):
@@ -115,7 +122,7 @@ def main():
             mem[LL + 8 * i + j] = w
     out = env.get("OUT", os.path.join(S.ROOT, "syn", "build", "host_frame"))
     os.makedirs(out, exist_ok=True)
-    for base, src, lat, nm in ((PV, V.kernel_f(st), (6, 4, 20), "kvtx.s"), (PS, S.kernel_f(0x4000, "#{}", HB), (9, 5, 34), "kset.s")):
+    for base, src, lat, nm in ((PV, V.kernel_f(st), (6, 4, 20), "kvtx.s"), (PS, (S.kernel_p if pairs else S.kernel_f)(0x4000, "#{}", HB), (9, 5, 34), "kset.s")):
         words, src, _ = sched.for_env(asm.assemble(src), src, env, lat)
         open(os.path.join(out, nm), "w").write(src)
         for i, w in enumerate(sbann.for_env(words, env)):
@@ -131,15 +138,15 @@ def main():
     print(f"FRAME vertices={nv} triangles={n} VM={vm} LISTM={listm} launches={len(L)} (vertices {sum(k == 'v' for k, _, _ in L)}, triangles {sum(k == 't' for k, _, _ in L)})")
     recs, ytab, draws = [], [], []
     for (idx, us, vs) in tl:
-        r, yw, d = S.model_tri([S.s16(verts[i][0]) for i in idx], [S.s16(verts[i][1]) for i in idx], [verts[i][2] & 0xFFFF for i in idx], us, vs)
+        r, yw, d = (S.model_pair if pairs else S.model_tri)([S.s16(verts[i][0]) for i in idx], [S.s16(verts[i][1]) for i in idx], [verts[i][2] & 0xFFFF for i in idx], us, vs)
         recs.append(r); ytab.append(yw)
         if d:
-            draws.append(d)
+            draws += d if pairs else [d]
     clear = S.render_files(out, env, tex, tlog, n)
     if env.get("NOSIM"):
         return 0
     konly = int(env.get("KONLY", "0"))
-    xp = (f"-P tb.KREC={S.RBASE} -P tb.KRECN={n} -P tb.KY={S.ABASE} -P tb.KONLY={konly} -P tb.LISTM={listm} -P tb.LLIST={LL} " + env.get("XPX", ""))
+    xp = (f"-P tb.KREC={S.RBASE} -P tb.KRECN={n} -P tb.KRS={rw} -P tb.KY={S.ABASE} -P tb.KONLY={konly} -P tb.LISTM={listm} -P tb.LLIST={LL} " + env.get("XPX", ""))
     for x in ("drec.txt", "fb.hex"):
         if os.path.exists(os.path.join(out, x)):
             os.remove(os.path.join(out, x))
