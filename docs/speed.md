@@ -1281,7 +1281,11 @@ r1: Logic 14,003 (68%), registers 6,424, BSRAM 45 of 46, DSP 18.5 of 24. With th
 | 180 | 936,048 | 14.86 | 67.3 |
 | 270 | 847,056 | 13.45 | 74.4 |
 
-`sim/check.sh`: all 0 mismatches. The netlist of p3 passes `nsmall`.
+`sim/check.sh`: all 0 mismatches. The placed netlists of p3 and r1 pass `nsmall` (setup and drawing of 40 triangles).
 
 What is left of drawing: 42% no free warp, 21% waiting for a triangle (half of it the edge unit's 13 cycles a triangle), 12% empty quads, 11% the Z buffer's answer.
 
+**Software pipelining** (several quads of work in flight in one warp) was looked at through its hardware equivalent, more warps: drawing takes 472,848 cycles with
+5 warps and 445,920 with 8, against 488,256 with 4: at most 9% of drawing, 5% of a frame. No more registers are needed for it: the pixel shader uses 5 of the 32
+FP registers. The vertex and setup kernels wait for an FP result only about 1.5% of the time, so they would gain nothing. More than 5 warps also need shorter setup launches (the
+shared slots).
