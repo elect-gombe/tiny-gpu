@@ -7,7 +7,8 @@
 // > Sends off batches of threads in blocks to be executed by available compute cores
 module dispatch #(
     parameter NUM_CORES = 2,
-    parameter THREADS_PER_BLOCK = 4
+    parameter THREADS_PER_BLOCK = 4,
+    parameter USE = NUM_CORES                  // blocks go to the first USE cores (warps) only
 ) (
     input wire clk,
     input wire reset,
@@ -32,14 +33,20 @@ module dispatch #(
 
     // Keep track of how many blocks have been processed
     reg [7:0] blocks_dispatched; // How many blocks have been sent to cores?
-    reg [7:0] blocks_done; // How many blocks have finished processing?
+    localparam SB = (NUM_CORES > 1) ? $clog2(NUM_CORES) : 1;
+    reg [SB-1:0] slot;             // the core that may get a block in this cycle
+    reg [NUM_CORES-1:0] core_busy; // Which cores have a block?
+    reg all_out;                   // every block was sent (a cycle late)
+    // threads of the last block: 1 .. THREADS_PER_BLOCK
+    wire [7:0] rest = thread_count & 8'(THREADS_PER_BLOCK - 1);
+    wire [$clog2(THREADS_PER_BLOCK):0] last_threads = (rest == 0) ? THREADS_PER_BLOCK : rest;
     reg start_execution; // EDA: Unimportant hack used because of EDA tooling
 
     always @(posedge clk) begin
         if (reset) begin
             done <= 0;
-            blocks_dispatched = 0;
-            blocks_done = 0;
+            blocks_dispatched <= 0;
+            slot <= '0; core_busy <= '0; all_out <= 1'b0;
             start_execution <= 0;
 
             for (int i = 0; i < NUM_CORES; i++) begin
@@ -58,25 +65,19 @@ module dispatch #(
             end
 
             // If the last block has finished processing, mark this kernel as done executing
-            if (blocks_done == total_blocks) begin 
-                done <= 1;
-            end
+            all_out <= blocks_dispatched == total_blocks;
+            if (all_out && !(|core_busy)) done <= 1;
 
-            for (int i = 0; i < NUM_CORES; i++) begin
-                if (core_reset[i]) begin 
-                    core_reset[i] <= 0;
-
-                    // If this core was just reset, check if there are more blocks to be dispatched
-                    if (blocks_dispatched < total_blocks) begin 
-                        core_start[i] <= 1;
-                        core_block_id[i] <= blocks_dispatched;
-                        core_thread_count[i] <= (blocks_dispatched == total_blocks - 1) 
-                            ? thread_count - (blocks_dispatched * THREADS_PER_BLOCK)
-                            : THREADS_PER_BLOCK;
-
-                        blocks_dispatched = blocks_dispatched + 1;
-                    end
-                end
+            // One core a cycle (slot): a core reset a cycle or more ago gets the next block. The counts are
+            // registers here, so nothing depends on the cores before it in the same cycle (timing).
+            slot <= (slot == SB'(USE - 1)) ? '0 : slot + 1'b1;
+            if (core_reset[slot] && !all_out && blocks_dispatched != total_blocks) begin
+                core_reset[slot] <= 0;
+                core_start[slot] <= 1;
+                core_busy[slot] <= 1;
+                core_block_id[slot] <= blocks_dispatched;
+                core_thread_count[slot] <= (blocks_dispatched + 8'd1 == total_blocks) ? last_threads : THREADS_PER_BLOCK;
+                blocks_dispatched <= blocks_dispatched + 1;
             end
 
             for (int i = 0; i < NUM_CORES; i++) begin
@@ -84,7 +85,7 @@ module dispatch #(
                     // If a core just finished executing it's current block, reset it
                     core_reset[i] <= 1;
                     core_start[i] <= 0;
-                    blocks_done = blocks_done + 1;
+                    core_busy[i] <= 0;
                 end
             end
         end

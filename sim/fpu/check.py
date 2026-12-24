@@ -234,16 +234,16 @@ def main():
     with open(os.path.join(work, 'vec.hex'), 'w') as fh:
         for op, f, sub, a, b in vecs:
             fh.write('%01x%01x%01x%08x%08x\n' % (op, f, sub, a, b))
-    src = os.path.join(ROOT, 'src', 'fpu32r.sv' if cfg['top'] == 'alu32f' else 'fpu16.sv')
+    src = os.path.join(ROOT, 'src', 'addsub.sv') + ' ' + os.path.join(ROOT, 'src', 'fpu32r.sv' if cfg['top'] == 'alu32f' else 'fpu16.sv')
     net = os.path.join(work, 'dut.v')
     g = ' '.join('-G %s=%d' % kv for kv in cfg['P'].items())
     subprocess.run(['yowasp-yosys', '-q', '-p', 'read_slang -j 1 --top %s %s %s; hierarchy -top %s; proc; flatten; '
                     'opt_clean; write_verilog -noattr %s' % (cfg['top'], g, src, cfg['top'], net)], check=True)
     lat = 1 + cfg['P']['PIPE']
     exe = os.path.join(work, 'sim')
-    subprocess.run(['iverilog', '-g2005', *cfg['defs'], '-o', exe, '-P', 'tb.N=%d' % n, '-P', 'tb.LAT=%d' % lat,
+    subprocess.run([os.path.join(ROOT, 'sim', 'vcc'), '-g2005', *cfg['defs'], '-o', exe, '-P', 'tb.N=%d' % n, '-P', 'tb.LAT=%d' % lat,
                     os.path.join(HERE, 'tb_fpu.v'), net], check=True)
-    subprocess.run(['vvp', '-n', exe], cwd=work, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([os.path.join(ROOT, 'sim', 'vrun'), exe], cwd=work, check=True, stdout=subprocess.DEVNULL)
     outs = open(os.path.join(work, 'out.txt')).read().split('\n')
     try:
         import numpy as np

@@ -25,3 +25,7 @@ endmodule
 (* blackbox *)
 module TLVDS_OBUF (input I, output O, output OB);
 endmodule
+// src/addsub.sv with TG_ADDSUB: syn/tg_map.v turns it into an ALU chain
+(* blackbox *)
+module tg_addsub #(parameter W = 16) (input [W-1:0] a, input [W-1:0] b, input sub, output [W-1:0] y);
+endmodule

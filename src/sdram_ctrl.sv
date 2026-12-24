@@ -9,6 +9,9 @@
 // > The SDRAM clock is the inverse of clk (the board top drives O_sdram_clk = ~clk), so it
 //   samples commands and write data half a cycle after they leave the controller's
 //   registers, and read data is captured on the clk edge between its two SDRAM edges.
+// > HALF = 1: clk is twice the SDRAM's clock. Everything here moves on every second clk edge (ph; one clock domain, so the
+//   timing analysis covers all paths), the cycle counts below stay SDRAM cycles, sd_clk is made by a flip-flop. The client
+//   side is the same at clk: ack, wr_next, rd_valid, done last one clk cycle, at most every second one.
 // > Refresh: one AUTO REFRESH every REF_CYC cycles, between requests.
 //
 // Client side:
@@ -17,6 +20,7 @@
 //   wdata in the next cycle (a registered or BSRAM read fits).
 //   Reads: rd_valid with rdata, in address order. done pulses after the last word.
 module sdram_ctrl #(
+    parameter HALF = 0,             // 1: clk = 2 x the SDRAM clock
     parameter INIT_CYC = 13000,     // power-up wait (200 us at 63 MHz)
     parameter REF_CYC = 700,        // refresh interval (4096 rows / 64 ms needs < 984 at 63 MHz)
     parameter T_RP = 2,             // precharge (18 ns)
@@ -31,15 +35,16 @@ module sdram_ctrl #(
     input wire we,
     input wire [20:0] addr,
     input wire [5:0] nb,
-    output reg ack,
-    output reg wr_next,
+    output wire ack,
+    output wire wr_next,
     input wire [31:0] wdata,
-    output reg rd_valid,
+    output wire rd_valid,
     output reg [31:0] rdata,
-    output reg done,
+    output wire done,
     output wire ready,               // init done
 
-    // SDRAM pins (O_sdram_clk is driven by the top)
+    // SDRAM pins
+    output wire sd_clk,
     output reg sd_cke,
     output reg sd_cs_n,
     output reg sd_ras_n,
@@ -53,6 +58,20 @@ module sdram_ctrl #(
     input wire [31:0] sd_dq_in
 );
     localparam CL = 2;
+    // ph = 1: the cycle whose end moves the registers here; the first cycle after it gives the pulses
+    reg ph = 1'b0;
+    (* keep *) reg sd_clk_q = 1'b0;
+    always @(posedge clk) begin ph <= !ph; sd_clk_q <= !ph; end
+    wire ce = !HALF || ph;
+    wire first = !HALF || !ph;
+    assign sd_clk = HALF ? sd_clk_q : ~clk;       // rises half an SDRAM cycle after the registers move
+    reg ack_q, wr_next_q, rd_valid_q, done_q;
+    assign ack = ack_q && first; assign wr_next = wr_next_q && first;
+    assign rd_valid = rd_valid_q && first; assign done = done_q && first;
+    // HALF: the client gives a word in the cycle after wr_next only
+    reg [31:0] wdata_h;
+    always @(posedge clk) if (ce) wdata_h <= wdata;
+    wire [31:0] wd = HALF ? wdata_h : wdata;
     // command {ras_n, cas_n, we_n}
     localparam C_NOP = 3'b111, C_ACT = 3'b011, C_RD = 3'b101, C_WR = 3'b100, C_PRE = 3'b010,
                C_REF = 3'b001, C_MRS = 3'b000;
@@ -79,21 +98,22 @@ module sdram_ctrl #(
     reg [CL:0] rd_pipe;
     reg [CL:0] last_pipe;
     reg [8:0] wreq_left;             // write words still to ask the client for
+    wire take = init_done && req && !ref_due && (st == S_IDLE || (st == S_TAIL && addr[9:8] != r_bank && !(|last_pipe)));
 
-    always @(posedge clk) begin
-        ack <= 1'b0;
-        done <= 1'b0;
-        wr_next <= 1'b0;
+    always @(posedge clk) if (ce) begin
+        ack_q <= 1'b0;
+        done_q <= 1'b0;
+        wr_next_q <= 1'b0;
         {sd_ras_n, sd_cas_n, sd_we_n} <= C_NOP;
         sd_cs_n <= 1'b0;
         sd_dq_oe <= 1'b0;
         sd_dqm <= 4'b0000;
         // read capture
-        rd_valid <= rd_pipe[0];
+        rd_valid_q <= rd_pipe[0];
         rdata <= sd_dq_in;
         rd_pipe <= rd_pipe >> 1;
         last_pipe <= last_pipe >> 1;
-        if (last_pipe[0]) done <= 1'b1;
+        if (last_pipe[0]) done_q <= 1'b1;
 
         if (ref_c != 0) ref_c <= ref_c - 1'b1;
         if (ref_c == 0) ref_due <= 1'b1;
@@ -109,9 +129,24 @@ module sdram_ctrl #(
             rd_pipe <= 0;
             last_pipe <= 0;
             in_burst <= 1'b0;
-            rd_valid <= 1'b0;
+            rd_valid_q <= 1'b0;
         end else begin
-            case (st)
+            // a request is taken when idle, or, if it is for another bank, while the last one's row still closes (its
+            // done has been given: the client side takes one at a time)
+            if (take) begin
+                {sd_ras_n, sd_cas_n, sd_we_n} <= C_ACT;
+                sd_ba <= addr[9:8];
+                sd_addr <= addr[20:10];
+                r_we <= we;
+                r_bank <= addr[9:8];
+                r_row <= addr[20:10];
+                r_col <= addr[7:0];
+                r_left <= nb;
+                wreq_left <= {nb, 3'b000};
+                ack_q <= 1'b1;
+                st <= S_ACT;
+                wait_c <= T_RCD - 1;
+            end else case (st)
                 S_INIT: begin
                     sd_cke <= 1'b1;
                     if (wait_c == 0) begin
@@ -128,25 +163,12 @@ module sdram_ctrl #(
                         {sd_ras_n, sd_cas_n, sd_we_n} <= C_REF;
                         ref_due <= 1'b0; ref_c <= REF_CYC[9:0];
                         st <= S_REF; wait_c <= T_RFC;
-                    end else if (req) begin
-                        {sd_ras_n, sd_cas_n, sd_we_n} <= C_ACT;
-                        sd_ba <= addr[9:8];
-                        sd_addr <= addr[20:10];
-                        r_we <= we;
-                        r_bank <= addr[9:8];
-                        r_row <= addr[20:10];
-                        r_col <= addr[7:0];
-                        r_left <= nb;
-                        wreq_left <= {nb, 3'b000};
-                        ack <= 1'b1;
-                        st <= S_ACT;
-                        wait_c <= T_RCD - 1;
                     end
                 end
                 S_REF: if (wait_c == 0) st <= S_IDLE;
                 S_ACT: begin
                     // ask for the first two write words (word k is sampled 2 cycles after its wr_next)
-                    if (r_we && wait_c <= 1) begin wr_next <= 1'b1; wreq_left <= wreq_left - 1'b1; end
+                    if (r_we && wait_c <= 1) begin wr_next_q <= 1'b1; wreq_left <= wreq_left - 1'b1; end
                     if (wait_c == 0) begin
                         st <= S_BURST;
                         bw <= 3'd0;
@@ -166,20 +188,18 @@ module sdram_ctrl #(
                     if (!r_we && bw == 3'd7 && r_left == 6'd0) last_pipe[CL] <= 1'b1;
                     if (r_we) begin
                         sd_dq_oe <= 1'b1;
-                        sd_dq_out <= wdata;
-                        if (wreq_left != 0) begin wr_next <= 1'b1; wreq_left <= wreq_left - 1'b1; end
+                        sd_dq_out <= wd;
+                        if (wreq_left != 0) begin wr_next_q <= 1'b1; wreq_left <= wreq_left - 1'b1; end
                     end
                     bw <= bw + 3'd1;
                     if (bw == 3'd7 && r_left == 6'd0) begin
                         st <= S_TAIL;
                         // read: data still coming (CL), then precharge; write: write recovery + precharge
                         wait_c <= r_we ? (T_WR + T_RP) : (CL + 1 + T_RP);
+                        if (r_we) done_q <= 1'b1;
                     end
                 end
-                S_TAIL: if (wait_c == 0) begin
-                    st <= S_IDLE;
-                    if (r_we) done <= 1'b1;
-                end
+                S_TAIL: if (wait_c == 0) st <= S_IDLE;
                 default: st <= S_IDLE;
             endcase
         end

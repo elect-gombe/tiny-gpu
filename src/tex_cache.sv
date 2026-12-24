@@ -18,12 +18,15 @@
 // > A miss loads the tile of the first missing lane (one SDRAM request), then the request looks
 //   up again; lanes that already hit keep their texel, so tiles that evict each other cannot
 //   loop. Requests wait in NS slots (the core keeps NS credits).
+// > vm_sel = 1 (the raster unit is off: compute kernels run): the data memory is a 4096-word memory of the data
+//   memory's (dmem_sd's vertex memory), one read or write a cycle on port A. The GPU reset before a kernel has
+//   cleared every line, and none is filled without a TEX, so the shaders never see what a kernel left there.
 // > inval clears every line; the host starts it by writing the texture registers.
 module tex_cache #(
     parameter WB = 2,
     parameter T = 4,
     parameter D = 16,
-    parameter NS = 3,                  // request slots (the core's TEX credits)
+    parameter NS = 1,                  // request slots (the core's TEX credits, its TEXQ)
     parameter TS = 2,                  // log2 tile side
     parameter WAYS = 1
 ) (
@@ -42,6 +45,7 @@ module tex_cache #(
     output wire q_pop,
 
     output reg r_valid,
+    input wire r_ready,                // the core takes the answer (WAYS = 1; else tie to 1)
     output reg [WB-1:0] r_w,
     output reg [4:0] r_rd,
     output wire [D-1:0] r_d [T-1:0],
@@ -54,6 +58,10 @@ module tex_cache #(
     input wire m_rd_valid,
     input wire [31:0] m_rdata,
     input wire m_done,
+
+    input wire vm_sel, input wire vm_we, input wire [11:0] vm_a, input wire [15:0] vm_d,
+    output wire [15:0] vm_q,           // a cycle after vm_a
+    input wire vm_we2, input wire [11:0] vm_a2, input wire [15:0] vm_d2, output wire [15:0] vm_q2,      // its second port
 
     (* keep *) output reg [31:0] n_look,   // statistics: look-ups, fills
     (* keep *) output reg [31:0] n_fill
@@ -115,37 +123,41 @@ module tex_cache #(
     // memories
     // ------------------------------------------------------------------
     (* no_rw_check *) reg [D-1:0] dmem [0:4095];
-    (* no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
-    (* no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
+    (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
+    (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
     reg [11:0] da_a, da_b;
     reg [D-1:0] dq_a, dq_b;
     reg [D-1:0] dw_a, dw_b;
-    reg dwe;
+    reg dwe, dwe_a;
+    assign vm_q = dq_a; assign vm_q2 = dq_b;
+    wire dwe_b = vm_sel ? vm_we2 : dwe;
     reg [SB-1:0] ta [0:3];
-    reg [TWB-1:0] tq [0:3];
+    reg [TWB-1:0] tq0, tq1, tq2, tq3;      // the block RAMs' output registers
+    wire [TWB-1:0] tq [0:3];
+    assign tq[0] = tq0; assign tq[1] = tq1; assign tq[2] = tq2; assign tq[3] = tq3;
     reg [TWB-1:0] tw_d;
     reg [SB-1:0] tw_a;
     reg twe;
     always @(posedge clk) begin
-        if (dwe) dmem[da_a] <= dw_a;
+        if (dwe_a) dmem[da_a] <= dw_a;
         dq_a <= dmem[da_a];
     end
     always @(posedge clk) begin
-        if (dwe) dmem[da_b] <= dw_b;
+        if (dwe_b) dmem[da_b] <= dw_b;
         dq_b <= dmem[da_b];
     end
     wire [SB-1:0] t0a = twe ? tw_a : ta[0];
     wire [SB-1:0] t1a = twe ? tw_a : ta[2];
     always @(posedge clk) begin
         if (twe) tag0[t0a] <= tw_d;
-        tq[0] <= tag0[t0a];
+        tq0 <= tag0[t0a];
     end
-    always @(posedge clk) tq[1] <= tag0[ta[1]];
+    always @(posedge clk) tq1 <= tag0[ta[1]];
     always @(posedge clk) begin
         if (twe) tag1[t1a] <= tw_d;
-        tq[2] <= tag1[t1a];
+        tq2 <= tag1[t1a];
     end
-    always @(posedge clk) tq[3] <= tag1[ta[3]];
+    always @(posedge clk) tq3 <= tag1[ta[3]];
 
     // ------------------------------------------------------------------
     // look-up pipeline
@@ -178,10 +190,14 @@ module tex_cache #(
     reg [T-1:0] hway;
     always @(*) begin
         for (int l = 0; l < T; l = l + 1) begin
-            automatic logic [WW-1:0] e0 = tq[l][WW-1:0];
-            automatic logic [WW-1:0] e1 = (WAYS > 1) ? tq[l][TWB-WYB-1:TWB-WYB-WW] : '0;
-            automatic logic h0 = e0[WW-1] && (e0[TGB-1:0] == tag_of(w_a[a_s][l]));
-            automatic logic h1 = (WAYS > 1) && e1[WW-1] && (e1[TGB-1:0] == tag_of(w_a[a_s][l]));
+            // (declared apart from the assignment: Gowin's own parser wants constants in an initialiser)
+            automatic logic [WW-1:0] e0;
+            automatic logic [WW-1:0] e1;
+            automatic logic h0, h1;
+            e0 = tq[l][WW-1:0];
+            e1 = (WAYS > 1) ? tq[l][TWB-WYB-1:TWB-WYB-WW] : '0;
+            h0 = e0[WW-1] && (e0[TGB-1:0] == tag_of(w_a[a_s][l]));
+            h1 = (WAYS > 1) && e1[WW-1] && (e1[TGB-1:0] == tag_of(w_a[a_s][l]));
             a_hit[l] = h0 || h1;
             hway[l] = h1;
         end
@@ -212,7 +228,10 @@ module tex_cache #(
             if (s_valid[k] && !s_busy[k]) begin pick_any = 1'b1; start_s = k[QB-1:0]; end
     end
     // a request arriving now can start at once (its slot is written in the same cycle)
-    wire can_start = !a_valid && !filling && !clearing;
+    // an answer the core cannot take yet stays in B (no new look-up meanwhile, and lanes 2, 3
+    // are read again from the same addresses so the data outputs hold)
+    wire stall = !LATE && b_valid && !r_ready;
+    wire can_start = !a_valid && !filling && !clearing && !stall;
     wire start = can_start && (pick_any || q_valid);
     wire start_new = can_start && !pick_any && q_valid;
     wire [15:0] w_q [T-1:0];
@@ -236,11 +255,13 @@ module tex_cache #(
             da_a = b_valid_l ? dad(w_a[b_s][2], hway_r[2]) : dad(w_a[a_s][0], hway[0]);
             da_b = b_valid_l ? dad(w_a[b_s][3], hway_r[3]) : dad(w_a[a_s][1], hway[1]);
         end else begin
-            da_a = a_valid ? dad(w_a[a_s][2], 1'b0) : dad(st_a[0], 1'b0);
-            da_b = a_valid ? dad(w_a[a_s][3], 1'b0) : dad(st_a[1], 1'b0);
+            da_a = a_valid ? dad(w_a[a_s][2], 1'b0) : stall ? dad(w_a[b_s][2], 1'b0) : dad(st_a[0], 1'b0);
+            da_b = a_valid ? dad(w_a[a_s][3], 1'b0) : stall ? dad(w_a[b_s][3], 1'b0) : dad(st_a[1], 1'b0);
         end
-        dw_a = m_rdata[15:0];
-        dw_b = m_rdata[31:16];
+        dw_a = vm_sel ? vm_d : m_rdata[15:0];
+        dwe_a = vm_sel ? vm_we : dwe;
+        if (vm_sel) begin da_a = vm_a; da_b = vm_a2; end
+        dw_b = vm_sel ? vm_d2 : m_rdata[31:16];
         for (int l = 0; l < T; l = l + 1) ta[l] = set_of(st_a[l]);
         twe = clearing || (filling && m_done);
         tw_a = clearing ? clr_i : f_set;
@@ -266,7 +287,7 @@ module tex_cache #(
         r_w = s_w[ans_s];
         r_rd = s_rd[ans_s];
     end
-    assign q_pop = ans;
+    assign q_pop = ans && r_ready;
 
     // SDRAM address of the tile being filled
     assign m_addr = tbase + ({9'd0, f_tile} << LWB);
@@ -297,10 +318,12 @@ module tex_cache #(
                 n_look <= n_look + 1;
 `endif
             end
-            b_s <= a_s;
+            if (!stall) begin
+                b_s <= a_s;
+                b_valid <= a_valid && !a_miss;
+                b_take <= a_keep[3:2];
+            end
             hway_r <= hway;
-            b_valid <= a_valid && !a_miss;
-            b_take <= a_keep[3:2];
             if (!LATE) begin
                 // lanes 0, 1 came out in A, lanes 2, 3 come out in B (the answer)
                 if (a_valid)
@@ -338,7 +361,7 @@ module tex_cache #(
                 n_fill <= n_fill + 1;
 `endif
             end
-            if (ans) s_valid[ans_s] <= 1'b0;
+            if (ans && r_ready) s_valid[ans_s] <= 1'b0;
             if (m_ack) m_req <= 1'b0;
             if (filling && m_rd_valid) f_k <= f_k + 1'b1;
             if (filling && m_done) filling <= 1'b0;

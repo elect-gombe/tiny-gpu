@@ -3,8 +3,8 @@
 // Program memory answers at once (as if there were an instruction cache).
 // TEST=0: matadd, 8 threads (2 blocks).  TEST=1: 4x4 matmul, 16 threads (4 blocks).
 module tb;
-    parameter integer LAT  = 0;
-    parameter integer TEST = 0;
+    integer LAT  = 0;     // run-time: +LAT=n +TEST=n (one build for every run)
+    integer TEST = 0;
     parameter integer MAXCYC = 200000;
 
     reg clk = 0, reset = 1, start = 0, dcr_we = 0;
@@ -111,6 +111,7 @@ module tb;
 `endif
 
     initial begin
+        if ($value$plusargs("LAT=%d", LAT)) ; if ($value$plusargs("TEST=%d", TEST)) ;
         for (i = 0; i < 256; i = i + 1) begin pmem[i] = 0; dmem[i] = 0; end
         for (c = 0; c < 4; c = c + 1) begin rc[c] = 0; wc[c] = 0; end
 `ifdef WIDE

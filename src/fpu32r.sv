@@ -25,7 +25,11 @@ module alu32f #(
     parameter RNE = 1,
     parameter PIPE = 1,
     parameter INTDIV = 1,
-    parameter INTOPS = 1     // 0: FP ops only (for a separate FP unit next to the integer lanes)
+    parameter INTOPS = 1,    // 0: FP ops only (for a separate FP unit next to the integer lanes)
+    parameter HASF2I = 1,    // 0: no FCVT kind 1 (the core converts results behind the unit)
+    parameter HASCMP = 1,    // 0: no FCMP
+    parameter HASMUL = 1,    // 0: no FMUL (a multiplier in front does it)
+    parameter ONLY32 = 0     // 1 (with HAS32): every value is FP32-18 (no FP16 format)
 ) (
     input  wire clk,
     input  wire en,
@@ -45,7 +49,7 @@ module alu32f #(
     localparam BIAS = HAS32 ? 127 : 15;
     localparam MULW = (SW > 16) ? SW : 16;
 
-    wire f32 = HAS32 && fmt;
+    wire f32 = HAS32 && (fmt || ONLY32);
 
     // ------------------------------------------------------------------
     // unpack
@@ -66,9 +70,11 @@ module alu32f #(
     function automatic u_nan(input [31:0] x, input f);
         u_nan = f ? (x[30:23] == 8'hFF && x[22:0] != 0) : (x[14:10] == 5'h1F && x[9:0] != 0);
     endfunction
-    // ordering key of the magnitude (zero = 0)
-    function automatic [9+SW-1:0] key(input [31:0] x, input f);
-        key = u_zero(x, f) ? '0 : {u_e(x, f)[8:0], u_sig(x, f)};
+    // ordering key of the magnitude
+    // (a zero / subnormal's exponent is below any other's; two of those: see f_eq0, f_lt0, and the
+    // adder takes both as 0, whichever is xx)
+    function automatic [9+SW-2:0] key(input [31:0] x, input f);
+        key = {u_e(x, f)[8:0], u_sig(x, f)[SW-2:0]};
     endfunction
 
     function automatic [4:0] lzc16(input [15:0] x);
@@ -84,12 +90,14 @@ module alu32f #(
     // stage 1
     // ------------------------------------------------------------------
     wire is_fadd = (op == OP_FADD) || (op == OP_FSUB);
-    wire is_fmul = (op == OP_FMUL);
-    wire is_cvtf = (op == OP_FCVT) && (sub != 2'd1);       // result is a float
+    wire is_fmul = HASMUL && (op == OP_FMUL);
+    wire is_cvtf = (op == OP_FCVT) && (sub != 2'd1) && !(ONLY32 && sub == 2'd2);   // result is a float
+    // ONLY32: FCVT kind 2 has no format to convert to; it copies the high half (bits 31:16) to an
+    // integer register instead (sign, exponent and top fraction bits, exact)
 
     // ---- adder (also carries the conversions)
     wire bsub = (op == OP_FSUB);
-    wire [9+SW-1:0] ka = key(rs, f32), kb = key(rt, f32);
+    wire [9+SW-2:0] ka = key(rs, f32), kb = key(rt, f32);
     wire swap = kb > ka;
     wire [31:0] xx = swap ? rt : rs, yy = swap ? rs : rt;
     wire sx = u_s(xx, f32) ^ (swap & bsub);
@@ -105,10 +113,12 @@ module alu32f #(
     // ---- compares (from the original operands, before the split)
     wire [2:0] fcmp_a;
     wire za0 = u_zero(rs, f32), zb0 = u_zero(rt, f32);
-    wire f_eq0 = (za0 && zb0) || (u_s(rs, f32) == u_s(rt, f32) && ka == kb);
-    wire f_lt0 = (u_s(rs, f32) != u_s(rt, f32)) ? (u_s(rs, f32) && !(za0 && zb0)) :
-                 (u_s(rs, f32) ? (ka > kb) : (ka < kb));
-    assign fcmp_a = (u_nan(rs, f32) || u_nan(rt, f32)) ? 3'b000 : {!f_eq0 && !f_lt0, f_eq0, f_lt0};
+    wire k_eq = (ka == kb);
+    wire f_eq0 = (za0 && zb0) || (u_s(rs, f32) == u_s(rt, f32) && k_eq);
+    // swap = |rs| < |rt|
+    wire f_lt0 = !(za0 && zb0) && ((u_s(rs, f32) != u_s(rt, f32)) ? u_s(rs, f32) :
+                                   (u_s(rs, f32) ? (!swap && !k_eq) : swap));
+    assign fcmp_a = !HASCMP ? 3'b000 : (u_nan(rs, f32) || u_nan(rt, f32)) ? 3'b000 : {!f_eq0 && !f_lt0, f_eq0, f_lt0};
 
     // ------------------------------------------------------------------
     // PIPE = 2: a register here splits stage 1 (compare / swap / exponent difference, then
@@ -134,9 +144,9 @@ module alu32f #(
             end
         end
     endgenerate
-    wire is_fmul_b = (op_b == OP_FMUL);
+    wire is_fmul_b = HASMUL && (op_b == OP_FMUL);
     wire is_fadd_b = (op_b == OP_FADD) || (op_b == OP_FSUB);
-    wire is_cvtf_b = (op_b == OP_FCVT) && (sub_b != 2'd1);
+    wire is_cvtf_b = (op_b == OP_FCVT) && (sub_b != 2'd1) && !(ONLY32 && sub_b == 2'd2);
     // Alignment: sig >> dc with sticky, as a multiply by 2^(SW-1-dc) (a DSP, not a barrel
     // shifter): q_al = sig << (SW-1-dc) keeps the bits above SW-1 and the ones shifted out
     // below. A shift past SW-1 (dc = SW .. AW) multiplies by 1 and shifts the top 3 bits of
@@ -188,11 +198,12 @@ module alu32f #(
         // float -> int16, toward zero, saturating, NaN -> 0
         e = $signed({1'b0, u_e(rs_b, f32_b)}) - $signed(11'(BIAS));
         v = f2i_p;                                   // sig << e[3:0] (e = 0 .. 14 used)
-        if (u_nan(rs_b, f32_b) || u_zero(rs_b, f32_b) || e < 0) f2i = 16'd0;
+        if (!HASF2I) f2i = 16'd0;
+        else if (u_nan(rs_b, f32_b) || u_zero(rs_b, f32_b) || e < 0) f2i = 16'd0;
         else if (e >= 15) f2i = u_s(rs_b, f32_b) ? 16'h8000 : 16'h7FFF;
         else begin
             a = v[SW+15:MW];
-            f2i = u_s(rs_b, f32_b) ? -a : a;
+            f2i = (a ^ {16{u_s(rs_b, f32_b)}}) + 16'(u_s(rs_b, f32_b));
         end
     end
 
@@ -214,28 +225,32 @@ module alu32f #(
     // ---- integer results
     reg [15:0] ires;
     always @(*) begin
-        if (!INTOPS) ires = f2i;
+        if (!INTOPS) ires = (ONLY32 && op_b == OP_FCVT && sub_b == 2'd2) ? rs_b[31:16] : f2i;
         else case (op_b)
             OP_ADD:  ires = rs_b[15:0] + rt_b[15:0];
             OP_SUB:  ires = rs_b[15:0] - rt_b[15:0];
             OP_MUL:  ires = prod[15:0];
             OP_DIV:  ires = INTDIV ? rs_b[15:0] / rt_b[15:0] : 16'd0;
-            OP_FCVT: ires = f2i;
+            OP_FCVT: ires = (ONLY32 && sub_b == 2'd2) ? rs_b[31:16] : f2i;
             default: ires = 16'd0;
         endcase
     end
 
     // what goes into the adder's second stage
+    // I2F (ONLY32: int16 -> float is the only conversion here): the adder's normalizer does it.
+    // |x| = x or 2^16 - x, 4 zero bits below, so bit AW-1 stands for 2^16.
+    localparam I2F = ONLY32 && HAS32;
+    wire [AW-1:0] iv = {1'b0, rs_b[15:0], {(AW-17){1'b0}}};
     wire        p_cvt = is_cvtf_b;
-    wire        p_s   = p_cvt ? c_s : sx_b;
-    wire [9:0]  p_e   = p_cvt ? c_e : ex_b;
-    wire [AW-1:0] p_mx = p_cvt ? (c_zero ? '0 : c_n) : mx_al;
-    wire [AW-1:0] p_my = p_cvt ? '0 : my_al;
-    wire        p_sub = p_cvt ? 1'b0 : (sx_b ^ sy_b);
-    wire        p_nan = p_cvt ? c_nan : an_b;
-    wire        p_inf = p_cvt ? c_inf : ai_b;
-    wire        p_zs  = p_cvt ? c_s : (sx_b & sy_b);          // sign of an exact zero
-    wire        o_fmt = (op_b == OP_FCVT && sub_b == 2'd2) ? !f32_b : f32_b;
+    wire        p_s   = p_cvt ? (I2F ? rs_b[15] : c_s) : sx_b;
+    wire [9:0]  p_e   = p_cvt ? (I2F ? 10'(BIAS + 16) : c_e) : ex_b;
+    wire [AW-1:0] p_mx = p_cvt ? (I2F ? (rs_b[15] ? {1'b1, {(AW-1){1'b0}}} : iv) : c_zero ? '0 : c_n) : mx_al;
+    wire [AW-1:0] p_my = p_cvt ? ((I2F && rs_b[15]) ? iv : '0) : my_al;
+    wire        p_sub = p_cvt ? (I2F && rs_b[15]) : (sx_b ^ sy_b);
+    wire        p_nan = p_cvt ? (!I2F && c_nan) : an_b;
+    wire        p_inf = p_cvt ? (!I2F && c_inf) : ai_b;
+    wire        p_zs  = p_cvt ? (!I2F && c_s) : (sx_b & sy_b);          // sign of an exact zero
+    wire        o_fmt = (op_b == OP_FCVT && sub_b == 2'd2 && !ONLY32) ? !f32_b : f32_b;
 
     // ------------------------------------------------------------------
     // stage register
@@ -251,11 +266,16 @@ module alu32f #(
             always @(*) q = s1;
         end
     endgenerate
+    // PIPE = 3: another register behind the adder and the leading-one search: q2, a_sum and nm_oh belong to its far side
+    // (with PIPE < 3 it is not there: q2 = q)
+    wire [AW-1:0] q1_mx, q1_my; wire q1_sub;
+    assign {q1_mx, q1_my, q1_sub} = q[W-1-(3+1+16+3+1+10) -: 2*AW+1];
+    wire [W-1:0] q2;
     wire q_fadd, q_fmul, q_cvt, q_fmt, q_s, q_sub, q_nan, q_inf, q_zs, q_ms, q_mzin, q_mnan, q_minf, q_unused;
     wire [15:0] q_ires; wire [2:0] q_nzp; wire [9:0] q_e, q_me;
     wire [AW-1:0] q_mx, q_my; wire [2*MULW-1:0] q_prod;
     assign {q_fadd, q_fmul, q_cvt, q_fmt, q_ires, q_nzp, q_s, q_e, q_mx, q_my, q_sub, q_nan, q_inf, q_zs,
-            q_ms, q_me, q_prod, q_mzin, q_mnan, q_minf, q_unused} = q;
+            q_ms, q_me, q_prod, q_mzin, q_mnan, q_minf, q_unused} = q2;
 
     // ------------------------------------------------------------------
     // stage 2
@@ -291,17 +311,34 @@ module alu32f #(
     // a cancelling subtraction with exponent difference <= 1, where sum[1:0] = 0: then
     // n = {sum[AW-3:2] << (lz - 2), 4'b0}, and the power of two is the leading-one position
     // of sum, reversed. lz = 0, 1 shift by hand.
-    wire [AW:0] a_sum = q_sub ? ({1'b0, q_mx} - {1'b0, q_my}) : ({1'b0, q_mx} + {1'b0, q_my});
-    reg [AW-4:0] nm_oh;
+    wire [AW:0] c_sum, a_sum;
+    addsub #(.W(AW + 1)) u_sum (.a({1'b0, q1_mx}), .b({1'b0, q1_my}), .sub(q1_sub), .y(c_sum));
+    reg [AW-4:0] c_oh;
+    wire [AW-4:0] nm_oh;
     always @(*) begin
         reg seen;
-        seen = a_sum[AW-1] | a_sum[AW-2];
+        seen = c_sum[AW-1] | c_sum[AW-2];
         for (int j = 0; j < AW - 3; j = j + 1) begin      // bit AW-3-j of the sum
-            nm_oh[j] = a_sum[AW-3-j] && !seen;
-            seen = seen | a_sum[AW-3-j];
+            c_oh[j] = c_sum[AW-3-j] && !seen;
+            seen = seen | c_sum[AW-3-j];
         end
     end
+    generate
+        if (PIPE >= 3) begin : g_norm
+            reg [W-1:0] qr; reg [AW:0] sr; reg [AW-4:0] ohr;
+            always @(posedge clk) if (en) begin qr <= q; sr <= c_sum; ohr <= c_oh; end
+            assign q2 = qr; assign a_sum = sr; assign nm_oh = ohr;
+        end else begin : g_nonorm
+            assign q2 = q; assign a_sum = c_sum; assign nm_oh = c_oh;
+        end
+    endgenerate
     wire [2*(AW-3)-1:0] nm_p = a_sum[AW-3:2] * nm_oh;
+    // With ONLY32 such a result has at most AW - 4 bits and needs no rounding, so it goes around the
+    // rounding adder (far: lz >= 2, far_r: its packed value; 0 when the exponent runs out).
+    wire far = ONLY32 && HAS32 && !q_fmul && !(|a_sum[AW:AW-2]);
+    wire [9:0] far_e = q_e - {5'd0, lzcA(a_sum[AW-1:0])};
+    wire [AW-1:0] far_n = {nm_p[AW-5:0], 4'b0};
+    wire [31:0] far_r = {q_s, (far_e[9] || far_e[8:0] == 9'd0) ? 31'd0 : {far_e[7:0], far_n[AW-2:3], 6'd0}};
 
     // one round-and-pack for both the multiplier and the adder
     reg [31:0] fres;
@@ -327,17 +364,18 @@ module alu32f #(
                 n = {sum[AW:2], sum[1] | sum[0]};
                 e = q_e + 10'd1;
             end else begin
-                lz = lzcA(sum[AW-1:0]);
-                n = sum[AW-1] ? sum[AW-1:0] : sum[AW-2] ? {sum[AW-2:0], 1'b0} : {nm_p[AW-5:0], 4'b0};   // sum[AW-1:0] << lz
+                lz = (ONLY32 && HAS32) ? {4'd0, !sum[AW-1]} : lzcA(sum[AW-1:0]);
+                n = sum[AW-1] ? sum[AW-1:0] : (sum[AW-2] || (ONLY32 && HAS32)) ? {sum[AW-2:0], 1'b0} : {nm_p[AW-5:0], 4'b0};   // sum[AW-1:0] << lz
                 e = q_e - {5'd0, lz};
             end
             s = q_s; r_nan = q_nan; r_inf = q_inf;
-            r_zero = (sum == 0) || e[9];
+            r_zero = (sum == 0) || (e[9] && !far);
             zs = (sum == 0) ? q_zs : q_s;
         end
         if (r_nan) fres = q_fmt ? 32'h7FC00000 : 32'h00007E00;
         else if (r_inf) fres = q_fmt ? {s, 31'h7F800000} : {16'd0, s, 15'h7C00};
         else if (r_zero) fres = q_fmt ? {zs, 31'd0} : {16'd0, zs, 15'd0};
+        else if (far) fres = far_r;
         else fres = pack(q_fmt, s, e, n);
     end
 

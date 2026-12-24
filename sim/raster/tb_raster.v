@@ -4,7 +4,7 @@
 // back into fb.hex. Command lines: "<addr> <data>" hex register write,
 // "w" wait until the scanner is free, "i" wait until everything is idle.
 module tb;
-    parameter integer MAXCYC = 4000000;
+    parameter integer MAXCYC = 20000000;
     parameter integer NPIX = 128 * 96;
     parameter integer WR1 = 1;          // 1: one register write a cycle, 0: one every 2 cycles
     parameter integer TEXC = 0;         // 1: SDRAM (controller + model) on the gfx port
@@ -35,7 +35,9 @@ module tb;
         .gfx_req(g_req), .gfx_we(g_we), .gfx_addr(g_addr), .gfx_nb(g_nb), .gfx_ack(g_ack),
         .gfx_wr_next(g_wr_next), .gfx_wdata(g_wdata), .gfx_rd_valid(g_rv), .gfx_rdata(g_rdata), .gfx_done(g_done));
     integer sd_busy = 0;
-    generate if (TEXC || BAND) begin : sd
+    // (`ifdefs, not only parameters: Verilator rejects names in parts that are not built)
+`ifdef TB_SD
+    generate begin : sd
         wire cke, cs_n, ras_n, cas_n, we_n; wire [10:0] sa; wire [1:0] sba; wire [3:0] dqm;
         wire [31:0] dq_o; wire dq_oe; wire [31:0] dq;
         assign dq = dq_oe ? dq_o : 32'hzzzzzzzz;
@@ -45,7 +47,7 @@ module tb;
             .sd_addr(sa), .sd_ba(sba), .sd_dqm(dqm), .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(dq));
         sdram_model #(.MEMW(21), .TCK(10), .TAC(2.0)) mem (.clk(~clk), .cke(cke), .cs_n(cs_n), .ras_n(ras_n), .cas_n(cas_n), .we_n(we_n),
             .addr(sa), .ba(sba), .dqm(dqm), .dq(dq));
-        always @(posedge clk) if (ctrl.st != 4'd5) sd_busy = sd_busy + 1;
+        always @(posedge clk) if (!reset && ctrl.st != 4'd5) sd_busy = sd_busy + 1;
         // per kind of traffic (by address): requests, words, controller cycles from ACTIVE to idle
         // 0 frame write-out, 1 records, 2 bins, 3 active lists, 4 texture fills, 5 texture upload
         integer k_req [0:5]; integer k_wd [0:5]; integer k_cyc [0:5];
@@ -63,9 +65,10 @@ module tb;
                 $display("SDRAM kind=%0d reqs=%0d words=%0d cycles=%0d eff=%0.2f", kk, k_req[kk], k_wd[kk], k_cyc[kk],
                          k_cyc[kk] ? k_wd[kk] * 1.0 / k_cyc[kk] : 0.0);
         endtask
-    end else begin : nosd
-        assign g_ack = 1'b0; assign g_wr_next = 1'b0; assign g_rv = 1'b0; assign g_done = 1'b0; assign g_rdata = 32'd0;
     end endgenerate
+`else
+        assign g_ack = 1'b0; assign g_wr_next = 1'b0; assign g_rv = 1'b0; assign g_done = 1'b0; assign g_rdata = 32'd0;
+`endif
     reg [31:0] pmem [0:255];
     always #5 clk = ~clk;
     always @* p_data = pmem[p_addr];
@@ -114,22 +117,32 @@ module tb;
         $fclose(f);
         @(negedge clk); reg_we = 0;
         f = $fopen("fb.hex", "w");
-        if (BAND) begin
+`ifdef TB_BAND
             for (i = 0; i < NPIX; i = i + 1) begin
                 d = sd.mem.mem[FBB + (i / FBW) * 256 + (i % FBW) / 2];
                 $fdisplay(f, "%h", (i % 2) ? d[31:16] : d[15:0]);
             end
-        end else
+`else
         for (i = 0; i < NPIX; i = i + 1) begin
             @(negedge clk); fb_raddr = i; @(negedge clk); @(posedge clk); #1 $fdisplay(f, "%h", fb_rdata);
         end
+`endif
         $fclose(f);
         $display("RESULT cycles=%0d quads=%0d emits=%0d issued=%0d", cycles, quads, emits, issued);
-        if (BAND) $display("BAND loads=%0d carries=%0d", dut.\cores[0].rast.raster_instance.bandc.ctl.n_tri_bands ,
+`ifdef RFSTATS
+        $display("RF writes=%0d collision_cycles=%0d", dut.\cores[0].wide.core_instance.n_rfw , dut.\cores[0].wide.core_instance.n_rfcol );
+`endif
+`ifdef TB_BAND
+        $display("BAND loads=%0d carries=%0d", dut.\cores[0].rast.raster_instance.bandc.ctl.n_tri_bands ,
                            dut.\cores[0].rast.raster_instance.bandc.ctl.n_carry );
-        if (TEXC || BAND) sd.report;
-        if (TEXC) $display("TEXC looks=%0d fills=%0d sdram_busy=%0d model_errors=%0d", dut.\cores[0].rast.raster_instance.tcache.n_look ,
+`endif
+`ifdef TB_SD
+        sd.report;
+`endif
+`ifdef TB_TEXC
+        $display("TEXC looks=%0d fills=%0d sdram_busy=%0d model_errors=%0d", dut.\cores[0].rast.raster_instance.tcache.n_look ,
                            dut.\cores[0].rast.raster_instance.tcache.n_fill , sd_busy, sd.mem.errors);
+`endif
         $finish;
     end
 endmodule
