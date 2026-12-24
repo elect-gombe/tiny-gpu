@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tests of the shader compiler without a circuit: every operation of the language, compiled, before and after sim/sched.py, run by the small interpreter
+"""Tests of the shader compiler without a circuit: every operation of the language, compiled, before and after sim/sched.py (loops searched too: sim/order_loop.py), run by the small interpreter
 below against Python on edge values and random ones. python3 tools/shc/test.py [N random inputs, default 40]"""
+import multiprocessing
 import os
 import random
 import re
@@ -20,8 +21,8 @@ s16 = lambda x: (x & 0xFFFF) - 0x10000 if x & 0x8000 else x & 0xFFFF
 
 
 def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000):
-    """one thread; mem: {(region, address): 16 bits}. Pixels: quads: [(the triangle's constants, x, y, px, py)], like the core: the first one's registers
-    are written before the program starts, the next one's after an EMITR, and the program goes on at entry -> what the EMITs got"""
+    """one thread; mem: {(region, address): 16 bits}. Pixels: quads: [(the triangle's constants and the frame's, x, y, px, py)], like the core: the first one's
+    registers are written before the program starts, the next one's after an EMITR, and the program goes on at entry -> what the EMITs got"""
     r = [0xDEAD] * 32; f = [0x7FC00000] * 32; r[29], r[31] = block, thread
     pc = nzp = 0; out = []; tri = None
     def preload():
@@ -60,7 +61,7 @@ def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000):
             else:
                 x = w & 0xFFFF
         elif op == 0xC and w >> 11 & 1:
-            k = w >> 7 & 15
+            k = w >> 7 & 15 | w & 16
             y = fop(0xA, fop(0xC, f[s], tri[k]), tri[k - 1] if w >> 6 & 1 else f[t])
             if w >> 5 & 1:
                 x, y = fop(0xE, y, sub=1), None
@@ -81,8 +82,12 @@ def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000):
             if len(out) == len(quads):
                 return out
             pc = entry; preload()
-        elif op == 0 and sub == 9:
-            y = tri[(w >> 13 & 31) // 2]
+        elif op == 0 and sub == 9:                          # (R1 is 0 here: the triangle's constants, 16 on: the frame's)
+            k = w >> 13 & 31
+            if w >> 12 & 1:
+                y = tri[a + k // 2]
+            else:
+                x = tri[a + k // 2] >> 16 * (k & 1) & 0xFFFF
         elif op == 0:
             assert sub not in (5, 6) or b < 16, "a shift by 16 or more"
             x = {1: lambda: tex(a, b), 3: lambda: a & b, 4: lambda: a | b, 5: lambda: a << b, 6: lambda: a >> b, 8: lambda: a * b >> 16,
@@ -127,6 +132,7 @@ LOOPS = [
     ("int s = 0; for (int i = 0; i < 5; i++) s += a[i & 1] * i; o[0] = s;", lambda x, y: 4 * y + 6 * x),
     ("int s = 0, n = x & 15; for (int i = 0; i < n; i++) s += i ^ y; o[0] = s;", lambda x, y: sum(i ^ y for i in range(x & 15))),
     ("int p = x, r = y, n = (y & 3) + 1; while (n) { int t = p; p = r; r = t; n--; } o[0] = p - r;", lambda x, y: (x - y) if (y & 3) + 1 & 1 == 0 else y - x),
+    ("int i = thread_id() + (x & 7), e = i + 5 * 3, s = 0; do { s += i * y; i += 3; } while (all_differ(i, e)); o[0] = s;", lambda x, y: y * (5 * (x & 7) + 30)),
     ("int s = 1; if (x & 1) { s = y * 3; o[1] = 5; } else o[1] = 9; o[0] = s + 2;", lambda x, y: (y * 3 if x & 1 else 1) + 2),
     ("int s = 0, i = x & 3; do { int j = 3; do s += i + j; while (--j); i--; } while (i > 0); o[0] = s;", lambda x, y: sum(3 * i + 6 for i in range(1, (x & 3) + 1)) if x & 3 else 6),
 ]
@@ -140,29 +146,98 @@ def compiled(src, defs=()):
         return shc.to_ir(p, defs)
 
 
-def forms(t, lat=(6, 4, 20), bias=0):
+def forms(t, lat=(6, 4, 20), bias=0, search=False):
     w, lb = asm.assemble(t, want_labels=True); e = lb.get("main", 0)
     n, _, e2 = sched.schedule(w, {}, lat, e, bias)
-    return (w, e), (n, e2)
+    return ((w, e), (n, e2)) + (((sched.schedule(w, {}, lat, search=300)[0], 0),) if search else ())
+
+
+KERNELS = [("setup.cpp", "pairs", {"YBIT": 0, "HR": 1, "HB": 0, "CULL": c, "FLAT": f, "PART": p, "LIT": 1, "AWAY": 64, "MARK": 1}) for c, f, p in ((-1, 0, 0), (1, 0, 0), (0, 1, 1), (0, 1, 2))] + \
+    [("vertex.cpp", n, {"STRIDE": 8, "VIEW": 32, "LA": "0x3f000000UL", "LB": "0x3e000000UL", "LC": "0xbe800000UL", "WX": "0x3f400000UL", "WY": "0x3f200000UL", "THR": "1638.f"}) for n in ("plain", "lit", "all", "light", "mix")]
+
+
+def kernels(rnd, n):
+    """the frame's own kernels: memory after the search's order of the loop as after the compiler's -> (runs, differences)"""
+    with multiprocessing.Pool(int(os.environ.get("JOBS", "4"))) as pool:
+        r = pool.map(kernel, [(k, n, rnd.random()) for k in range(len(KERNELS))], 1)
+    return sum(a for a, _ in r), sum(b for _, b in r)
+
+
+def kernel(a):
+    k, n, seed = a; rnd = random.Random(seed); ran = bad = 0
+    for f, name, d in KERNELS[k:k + 1]:
+        P = forms(shc.compile_shader(os.path.join(HERE, "..", "..", "shaders", f), name, d), (9, 5, 34) if f[0] == "s" else (6, 4, 20), search=True)
+        for _ in range(max(1, n // 10)):
+            data = {}; out = []; seed = rnd.random()
+            for w, _ in P:
+                g = random.Random(seed); m = Memory(data, g)
+                for k, v in {0: 3, 1: 2, 2: 4, 3: 16, 4: 0x8000, 5: 4, 12: 32}.items():        # (the header: 3 turns)
+                    m[1, k] = v
+                run(w, m, 1, 2); out.append(dict(m)); ran += 1
+            for k in out[0].keys() | out[1].keys() | out[2].keys():
+                a = [o.get(k, data.get(k)) for o in out]
+                if not a[0] == a[1] == a[2]:
+                    bad += 1; print(f"BAD {name} {d}: word {k}: {a}") if bad < 20 else None
+    return ran, bad
+
+
+class Memory(dict):
+    """random numbers where nothing was written, the same for every program that shares `data`; floats near 1 in even words (their upper halves in odd ones)"""
+    def __init__(self, data, g):
+        self.data, self.g = data, g
+
+    def __missing__(self, k):
+        if k not in self.data:
+            self.data[k] = random.Random(f"{k} {self.data.setdefault('seed', self.g.random())}").choice((0x3F80, 0x4010, 0xBF40, 0x3E80, 0x4120)) if k[1] & 1 else 64 * random.Random(f"{k}").randint(0, 511)
+        return self.data[k]
 
 
 def pixels(rnd, n):
-    """shaders/pixel.cpp against the hand-written shaders of sim/raster/run_raster.py, both in the interpreter -> (runs, mismatches)"""
-    sys.path.insert(0, os.path.join(HERE, "..", "..", "sim", "raster"))
+    """shaders/pixel.cpp, as compiled and scheduled, against the reference model of sim/raster/run_raster.py (that of the hand-written shaders too, but for gself's look
+    into the map) -> (runs, mismatches)"""
+    sys.path[:0] = [os.path.join(HERE, "..", "..", x) for x in ("sim/raster", "syn/host")]
     import port
-    import run_raster as RR
+    import run_setup as S
+    import run_vtx as V
+    RR = S.RR
     num = lambda lo, hi: enc(C.Fraction(rnd.choice([1, -1]) * rnd.uniform(lo, hi)))
-    pair = lambda b: (b >> 16, enc(C.Fraction(fl(b)) - C.Fraction(fl(b & 0xFFFF0000))) >> 16)
-    RR.SELF = dict(num=[pair(num(*r)) for r in ((40000, 50000), (1, 90), (900, 9000), (9000, 20000), (1, 9), (1, 90), (900, 9000), (9000, 20000), (1, 90), (1, 90), (900, 9000), (90, 9000))])
-    tex = lambda u, v: (u >> 8) * 40503 + (v >> 8) * 30011 & 0xFFFF
-    ran = bad = 0
-    for name, hand in (("gtexi", RR._gtexi_src()), ("gdepth", RR._gdepth_src()), ("gtoon", RR._gtoon_src()), ("gself", RR._gself_src(RR.SELF["num"]))):
-        P = [f for t in (hand, port.build_px(RR, name)) for f in forms(t, RR.SHADER_LAT, RR.SHADER_BIAS)]
+    RR.FMA = 1; S.self_numbers = lambda *a: None
+    port.model(V, S, RR, True)
+    # gself's numbers: (X, Y, depth) to a texel in the map and a depth from the light of 600 .. 15600; t = 1 / depth is -1/3000 .. -1/33000
+    near = lambda x: enc(C.Fraction(x * rnd.uniform(.9, 1.1)))
+    N = dict(g=0, uc=near(-1e7), ua=near(-2e4), ud=near(49000), vc=near(-8e6), va=0, vb=near(-2e4), vd=near(35500), dc=near(-9e6), da=near(-3e4), db=near(-4e4), dd=near(3000))
+    RR.SELF = dict(N=[N[k] for k in RR.SELF_REG], at=(0, 0, 256, 256), num=[(0, 0)] * 12)
+    word = lambda u, v: (u >> 8) * 40503 + (v >> 8) * 30011 & 0xFFFF
+    deep = lambda i: word((i & 255) << 8, i & 0xFF00) % 15000 + 600           # (the model reads the map as tex[...]; the shader the same words)
+    class Map:
+        __getitem__ = lambda self, i: deep(i)
+    ran = bad = 0; seen = {}
+    for name, axis in (("gtexi", 0), ("gdepth", 0), ("gtoon", 0), ("gself", 0), ("gself", 1), ("gself", 2)):
+        RR.SELF["axis"] = axis; look = port.pixel(V, RR, port.numbers_of(RR), axis)
+        t, frame = port.build_px(RR, name); frame = (frame + [0] * 16)[:16]
+        P = forms(t, RR.SHADER_LAT, RR.SHADER_BIAS)
         for _ in range(n):
-            q = [([num(1, 30000), num(.1, 9), num(.1, 9)] * 4 + [num(1, 30000) for _ in range(4)], num(1, 2000), num(1, 2000), rnd.randrange(320), rnd.randrange(240)) for _ in range(3)]
-            o = [run(w, {}, quads=q, entry=e, tex=tex) for w, e in P]; ran += 4
-            if o != o[:1] * 4:
-                bad += 1; print(f"BAD {name}: {o}") if bad < 5 else None
+            q, want = [], []
+            while len(q) < 3:
+                px, py = rnd.randrange(320), rnd.randrange(240); o = [16 * p + rnd.randrange(-900, 900) for p in (px, py)]
+                planes = [(num(1, 28000), num(.01, 4), num(.01, 4)) for _ in range(3)] + [(num(1, 9000), num(.01, 4), num(.01, 4))]
+                if name == "gself":
+                    planes[0] = (enc(C.Fraction(rnd.uniform(-29000, -7000))), *planes[0][1:])
+                    if rnd.random() < .4:
+                        planes[3] = (port.DARK, *planes[3][1:])
+                z, u, v, l = RR.gen_attrs(planes, px, py, o)
+                c = word(u, v) if name != "gself" else deep(v >> 8 << 8 | u >> 8)
+                try:
+                    c = {"gtexi": lambda: c, "gdepth": lambda: z ^ 0x8000, "gtoon": lambda: RR.toon_model(c, l), "gself": lambda: look(Map(), c, px, py, dict(gplanes=planes, org=o))}[name]()
+                except AssertionError:                      # outside the map, or a number too large
+                    continue
+                seen[name] = seen.get(name, 0) + 1
+                x, y = (S.i2f(16 * p + 8 - a) for p, a in zip((px, py), o))
+                q.append(([a for p in planes for a in p] + [0] * 4 + frame, x, y, px, py)); want.append((c, z))
+            for form, (w, e) in zip(("compiled", "scheduled"), P):
+                got = run(w, {}, quads=q, entry=e, tex=word if name != "gself" else lambda u, v: deep(v >> 8 << 8 | u >> 8)); ran += 1
+                if got != want:
+                    bad += 1; print(f"BAD {name} ({form}): {got}, not {want}") if bad < 5 else None
     return ran, bad
 
 
@@ -195,7 +270,7 @@ def main():
                         if bad < 20:
                             print(f"BAD {OPS[i][0]} ({form}, {len(q)} together): x {v[0]} y {v[1]} f {v[2]:08x} g {v[3]:08x} -> {got:x}, not {want:x}")
     for k, (s, ref) in enumerate(LOOPS):
-        for form, (w, _) in zip(("compiled", "scheduled"), forms(shc.compile_ir(ir, f"kn_l{k}"))):
+        for form, (w, _) in zip(("compiled", "scheduled", "searched"), forms(shc.compile_ir(ir, f"kn_l{k}"), search=True)):
             for v in ints:
                 m = mem0(v); run(w, m); ran += 1
                 if m[0, 64] != u(ref(v[0], v[1])):
@@ -207,7 +282,8 @@ def main():
             if why not in str(e):
                 bad += 1; print(f"BAD: {s}: {e}")
     r, b = pixels(rnd, n); ran += r; bad += b
-    print(f"{'FAIL' if bad else 'PASS'}: {len(P) + len(LOOPS) + 4} programs, {ran} runs, mismatches={bad}")
+    r, b = kernels(rnd, n); ran += r; bad += b
+    print(f"{'FAIL' if bad else 'PASS'}: {len(P) + len(LOOPS) + 4 + len(KERNELS)} programs, {ran} runs, mismatches={bad}")
     return bad != 0
 
 

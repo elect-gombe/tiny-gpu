@@ -508,6 +508,9 @@ SHADER_LAT = (9, 4, 30)      # sim/sched.py: assumed FP, integer, load latency
 SHADER_BIAS = 24             # ... and the weight of the written order
 
 
+CONSTS = {}                  # the frame's constants (16 ..) of a shader, for register 12
+
+
 def gen_shaders():
     SHADERS["gtexf"] = _gtexf_src(False)
     SHADERS["gtexq"] = _gtexq_src()
@@ -519,6 +522,7 @@ def gen_shaders():
             SHADERS["gselfx"] = _gselfx_src()
         else:
             SHADERS["gself"] = _gself_src(SELF["num"])
+            CONSTS["gself"] = [dict(zip(SELF_REG, SELF["N"]), one=0x3F800000)[x] for x in SELF_C]
     # gtexcf (and gtexc, gtexcs): R1 is the slot (one of 8) of the constants, so R1 == R0 can also be
     # another triangle in the same slot: right only while a warp never sits out 8 triangles
     SHADERS["gtexcf"] = _gtexf_src(True)
@@ -615,6 +619,8 @@ def model(tris, tex, shader, clear=0x0000, ties=None):
                     if len(li) > 1:           # (an outline or a shadow on the floor: its light is 0 anyway)
                         assert x0 <= li[1] >> 8 < x0 + mw and y0 <= li[2] >> 8 < y0 + mh, f"{li[1:]} at {px}, {py}: outside the map"
                     c = toon_model(c, 0 if len(li) > 1 and ((tex[(li[2] >> 8) << 8 | li[1] >> 8] - li[3]) & 0xFFFF) >> 15 else li[0])
+                elif shader == "gself" and "pixel" in SELF:              # (tools/shc's)
+                    c = SELF["pixel"](tex, c, px, py, t)
                 elif shader == "gself":
                     tu, tv = (u >> 8) & 255, (v >> 8) & 255; x0, y0, mw, mh = SELF["at"]
                     assert not (x0 <= tu < x0 + mw and y0 <= tv < y0 + mh), f"texel {tu}, {tv} is in the map"
@@ -848,7 +854,7 @@ def main():
 
     net = os.path.join(out, "gpu.v")
     srcdir = env.get("SRCDIR", os.path.join(ROOT, "src"))   # a copy of src/ to simulate instead
-    srcs = " ".join(sorted(os.path.join(srcdir, x) for x in os.listdir(srcdir) if x.endswith(".sv")))
+    srcl = sorted(os.path.join(srcdir, x) for x in os.listdir(srcdir) if x.endswith(".sv")); srcs = " ".join(srcl)
     G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
          f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
          f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} -G ATTR={0 if GEN else 1} -G FMA={env.get('FMAHW', FMA)} "
@@ -856,7 +862,7 @@ def main():
     for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT", "FP_IREG", "FP_FPIPE", "SB", "FP16", "FPRF"):   # passed only when set, so the gpu.sv defaults stay otherwise
         if p in env:
             G += f" -G {p}={env[p]}"
-    subprocess.run(["yowasp-yosys", "-q", "-p",
+    subprocess.run([sys.executable, os.path.join(ROOT, "sim", "memo.py"), net, *srcl, "--", "yowasp-yosys", "-q", "-p",
                     f"read_slang -j 1 {'-D TINYGPU_STATS ' if env.get('STATS') else ''}--top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")

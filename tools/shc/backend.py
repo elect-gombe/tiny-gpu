@@ -1,6 +1,8 @@
 """From selected instructions to assembly: constants, order, registers (shc.py)."""
+import hashlib
 import os
 import struct
+import subprocess
 
 import asm
 import sched
@@ -28,10 +30,34 @@ def fparts(b):
         rest = struct.unpack(">I", struct.pack(">f", fval(rest) - fval(rest & 0xFFFF0000)))[0]
 
 
+# tools/shc/order.cpp's classes
+CLASS = {"CMP": 2, "BR": 3, "FADD.32": 4, "FSUB.32": 4, "FRCP.32": 4, "FCVT.32, 0": 4, "FCVT.32, 1": 5, "FCVT.32, 2": 6, "FMUL.32": 7, "FMA.32": 7, "FMAC.32": 7, "FMAI.32": 8, "FMACI.32": 8,
+         "TEX": 9, "EMITR": 10, "EMITRZ": 10, "CONST.F": 1, "LDC.F": 1}
+SEARCH = "; search"                        # one whose loop sim/sched.py searches an order for
+IN_ORDER = "; in order"                    # a program with this line is not for sim/sched.py
+
+
+def search(blocks, nodes, seconds, seed=1, miss=(3, 55)):
+    """the order of a pixel shader's instructions with the fewest cycles on the model of the core in order.cpp -> (cycles a 1000 quads before, after, per block: nodes).
+    blocks: (parent, taken?, leaf or -1, weight); nodes: (class, class of its other form or -1, block, operands: nodes) -> also the nodes that take their other form"""
+    here = os.path.dirname(os.path.abspath(__file__)); src = os.path.join(here, "order.cpp")
+    exe = os.path.join(here, "..", "..", "syn", "build", "shc", "order-" + hashlib.sha256(open(src, "rb").read()).hexdigest()[:16])
+    if not os.path.exists(exe):
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        subprocess.run([os.environ.get("CXX", "clang++"), "-O3", "-std=c++20", "-o", f"{exe}.{os.getpid()}", src], check=True); os.replace(f"{exe}.{os.getpid()}", exe)
+    text = [f"{seconds} {seed} {miss[0]} {miss[1]} {sum(b[2] >= 0 for b in blocks)} {len(blocks)} {len(nodes)}"]
+    text += [f"{p} {int(t)} {l} {w}" for p, t, l, w in blocks] + [" ".join(map(str, (c, c2, b, len(a), *a))) for c, c2, b, a in nodes]
+    r = subprocess.run([exe], input="\n".join(text) + "\n", capture_output=True, text=True, check=True).stdout.split("\n")
+    a, b, _ = map(int, r[0].split())
+    o = [[int(x) for x in l.split()] for l in r[1:2 + len(blocks)]]
+    return a, b, o[:-1], o[-1]
+
+
 class Fn:
     def __init__(self, sel, M):
         self.s, self.M, self.pixel = sel, M, sel.pixel
         self.b = [(n, list(l)) for n, l in sel.blocks]
+        self.ends()
         at = {n: k for k, (n, _) in enumerate(self.b)}
         self.succ = [[at[t] for i in l if i.op == "BR" for t in i.to] for _, l in self.b]
         self.loop = set(range(len(self.b))) if self.pixel else set()
@@ -47,6 +73,71 @@ class Fn:
             for k, (_, l) in enumerate(self.b):
                 if l and l[-1].op.startswith("EMIT"):
                     self.succ[k] = [1]
+
+    def ends(self):
+        """an EMITR ends its way: no jump to a common RET after it; blocks nothing goes to are left out"""
+        at = dict(self.b)
+        for _, l in self.b:
+            if len(l) > 1 and l[-1].op == "BR" and l[-2].op.startswith("EMIT"):
+                t = at[l[-1].to[0]]
+                if all(i.op == "RET" for i in t):
+                    l.pop()
+        seen, todo = set(), [self.b[0][0]]
+        while todo:
+            n = todo.pop()
+            if n not in seen:
+                seen.add(n); todo += [t for i in at[n] if i.op == "BR" for t in i.to]
+        self.b = [x for x in self.b if x[0] in seen]
+
+    def sink(self):
+        """what only one way of a branch needs goes there"""
+        pred = [sum(k in s for s in self.succ) for k in range(len(self.b))]
+        for k in range(len(self.b)):
+            if len(self.succ[k]) != 2:
+                continue
+            l = self.b[k][1]
+            for j in reversed(range(len(l))):
+                i = l[j]
+                if i.d is None or i.side() or i.op in ("MOV", "LDR", "LDR.F") or any(i.d is x for y in l for x in y.s) or any(y.d is i.d for y in l if y is not i):
+                    continue
+                lin = self.live()[0]; to = [t for t in self.succ[k] if i.d in lin[t]]
+                if len(to) == 1 and pred[to[0]] == 1 and to[0] > k:
+                    l.pop(j); self.b[to[0]][1].insert(0, i)
+
+    def tree(self):
+        """a pixel shader whose blocks are a tree -> (blocks, nodes) for search, with the instructions of the nodes; None if they are not"""
+        nb = len(self.b); up = {t: (k, j) for k in range(1, nb) for j, t in enumerate(self.succ[k]) if t != 1}
+        if not self.pixel or sum(t != 1 for k in range(1, nb) for t in self.succ[k]) != nb - 2 or any(i.op == "MOV" for _, l in self.b[1:] for i in l):
+            return None
+        blocks, nodes, ins, of = [], [], [], {}
+        for k in range(1, nb):
+            l = [i for i in self.b[k][1] if i.op != "ARGS"]; leaf = l[-1].op.startswith("EMIT")
+            fall = self.fall(k)
+            blocks.append((up[k][0] - 1 if k in up else -1, k in up and self.fall(up[k][0]) != k, sum(b[2] >= 0 for b in blocks) if leaf else -1, 1))
+            for i in l:
+                c = CLASS.get(i.op, CLASS.get(i.op + i.q, 0))
+                a = [of[id(x)] for x in i.s if isv(x) and id(x) in of] + ([len(nodes) - 1] if i.op == "BR" else [])
+                nodes.append((c, CLASS[i.two[0]] if i.two else -1, k - 1, list(dict.fromkeys(a)))); ins.append(i)
+                if i.d is not None:
+                    of[id(i.d)] = len(nodes) - 1
+        return blocks, nodes, ins
+
+    def fall(self, k):
+        """the block that follows k in the program"""
+        return k + 1
+
+    def order(self, seconds):
+        """search's order -> (cycles a 1000 quads before, after)"""
+        t = self.tree()
+        if t is None:
+            return None
+        blocks, nodes, ins = t; a, b, o, two = search(blocks, nodes, seconds)
+        for x in two:
+            i = ins[x]; i.op, i.s, i.q = i.two[0], [i.s[j] for j in i.two[1]], i.two[2]
+        for k, l in enumerate(o):
+            args = [i for i in self.b[k + 1][1] if i.op == "ARGS"]
+            self.b[k + 1][1][:] = args + [ins[x] for x in l]
+        return a, b
 
     def dce(self):
         while True:
@@ -69,7 +160,7 @@ class Fn:
                     opt.append(i)
                 elif i.op != "MOV":
                     for x in i.s:
-                        if x[0] in "cf" if isinstance(x, tuple) else False:
+                        if x[0] in "cfk" if isinstance(x, tuple) else False:
                             have[x] = 1
         while opt:
             n = {}
@@ -91,9 +182,9 @@ class Fn:
             for i in l:
                 if i.op != "MOV":
                     for x in i.s:
-                        if isinstance(x, tuple) and x[0] in "cf":
+                        if isinstance(x, tuple) and x[0] in "cfk":
                             use.setdefault(x, {}).setdefault(k, 0); use[x][k] += 1
-        inl = sorted((x for x in use if any(k in self.loop for k in use[x])), key=lambda x: (first is not None and x[0] != {I: 'c', F: 'f'}[first], sum(n for k, n in use[x].items() if k in self.loop), len(fparts(x[1])) if x[0] == "f" else 1))
+        inl = sorted((x for x in use if any(k in self.loop for k in use[x])), key=lambda x: (first is not None and (I if x[0] == "c" else F) != first, sum(n for k, n in use[x].items() if k in self.loop), len(fparts(x[1])) if x[0] == "f" else 1))
         near = set(inl[:remat]); self.nconst = len(inl)
         first = min((k for k in self.loop), default=0)
         for x, ks in use.items():
@@ -119,6 +210,8 @@ class Fn:
         M = self.M
         if x[0] == "c":
             return [M("CONST", v, [], f", #{x[1]}")]
+        if x[0] == "k":
+            t = self.s.new(I); return [M("CONST", t, [], ", #16"), M("LDC.F", v, [t], f", #{x[1] - 16}")]
         p = fparts(x[1]); o = [M("CONST.F", v, [], f", #{p[0]}")]
         for y in p[1:]:
             t = self.s.new(F); o += [M("CONST.F", t, [], f", #{y}"), M("FADD.32", v, [v, t])]
@@ -130,7 +223,7 @@ class Fn:
             j = 0
             while j < len(l):
                 i = l[j]
-                if i.op == "MOV" and isinstance(i.s[0], tuple) and i.s[0][0] in "cf":
+                if i.op == "MOV" and isinstance(i.s[0], tuple) and i.s[0][0] in "cfk":
                     l[j:j + 1] = self.const(i.d, i.s[0])
                 j += 1
             for i in [i for i in l if i.op == "MOV" and isv(i.s[0])]:
@@ -262,12 +355,15 @@ class Fn:
             for x in g[v]:
                 if x in deg:
                     deg[x] -= 1
+        turn = {I: 0, F: 0}                                 # (a shader: every register in turn, so that no write has to wait for an older one)
         while stack:
-            v = stack.pop(); used = {col[x] for x in adj[v] if x in col}
-            r = next((r for r in range(NREG[v.k]) if r not in used), None)
+            v = stack.pop(); used = {col[x] for x in adj[v] if x in col}; n = NREG[v.k]
+            r = next((r for r in ((turn[v.k] + j) % n for j in range(n)) if r not in used), None)
             if r is None:
                 return None
             col[v] = r
+            if self.pixel:
+                turn[v.k] = r + 1
         return {v: col[find(v)] for v in rep}
 
     # ---- output
@@ -290,7 +386,7 @@ class Fn:
                 elif i.op == "BR":
                     t, c = self.succ[k], {"ne": "BRnp", "eq": "BRz", "": "BR"}[i.q]
                     if len(t) == 2:
-                        if t[0] == k + 1:
+                        if t[0] == k + 1 or t[1] <= k < t[0] != k + 1 != t[1]:      # (a loop's way back is the one branch it takes)
                             t, c = t[::-1], {"BRnp": "BRz", "BRz": "BRnp"}[c]
                         out.append(f"        {c} L{t[0]}"); t = t[1:]
                     if t[0] != k + 1:
@@ -302,13 +398,22 @@ class Fn:
         return "\n".join(out) + "\n"
 
 
-def finish(Select, M, fn, args, blocks, lat=None, info=None):
+def finish(Select, M, fn, args, blocks, lat=None, info=None, slots=None):
     lat = lat or ((9, 4, 30) if fn.startswith("px_") else (6, 4, 20)); bias = 24 if fn.startswith("px_") else 0
-    best, tried, full, seen = None, 0, None, set()
+    sec = float(os.environ.get("SHC_SEARCH", "8"))
+    if fn.startswith("px_") and sec >= 0:
+        f = Fn(Select(fn, args, blocks, slots), M)
+        f.dce(); f.sink(); f.constants(0); f.copies(); c = f.order(sec); col = f.color() if c else None
+        if col:
+            t = f.text(col)
+            if info is not None:
+                facts(info, fn, t, slots, cycles=[round(x / 1000, 1) for x in c])
+            return IN_ORDER + "\n" + t
+    best, tried, full, seen, all_ = None, 0, None, set(), []
     for squeeze, first in ((0, F), (0, I), (1, F), (1, I)):
         left = 3                                            # how many variants more once there is one that fits
         for remat in range(40):
-            f = Fn(Select(fn, args, blocks), M)
+            f = Fn(Select(fn, args, blocks, slots), M)
             f.dce(); f.constants(remat, first); f.copies()
             if remat > f.nconst:
                 break
@@ -325,20 +430,31 @@ def finish(Select, M, fn, args, blocks, lat=None, info=None):
             c = sched.cost(w, os.environ, lat, lb.get("main", 0), bias)
             if c is None:
                 full = full or t; continue
+            all_.append((c, len(all_), t, remat, squeeze))
             if best is None or c < best[0]:
                 best = (c, t, remat, squeeze)
             left -= 1
             if not left:
                 break
+    if best and not fn.startswith("px_") and len(all_) > 1 and os.environ.get("SHC_PICK", "1") == "1":      # the best few once more, on the model of the core
+        m = [(sched.turns(asm.assemble(x[2]), os.environ, lat, 400), x) for x in sorted(all_)[:4]]
+        if all(a is not None for a, _ in m):
+            _, x = min(m); best = (x[0], *x[2:])
     if best is None:
         if full:
             best = (0, full, -1, -1)
         else:
             raise Err(f"{fn}: too many values alive at once for {NREG[I]} integer and {NREG[F]} FP registers")
     if info is not None:
-        ins = [x.strip() for x in best[1].split("\n") if x.strip()]
-        k = ins.index("main:") + 1 if "main:" in ins else 0
-        info.update(name=fn[3:], instructions=sum(x[-1] != ":" for x in ins), estimate=round(best[0]), remat=best[2], squeeze=best[3], variants=tried)
-        if k:
-            info["a quad"] = len(ins) - k
-    return best[1]
+        facts(info, fn, best[1], slots, estimate=round(best[0]), remat=best[2], squeeze=best[3], variants=tried)
+    return best[1] if fn.startswith("px_") else SEARCH + "\n" + best[1]
+
+
+def facts(info, fn, text, slots, **more):
+    ins = [x.strip() for x in text.split("\n") if x.strip()]
+    k = ins.index("main:") + 1 if "main:" in ins else 0
+    info.update(name=fn[3:], instructions=sum(x[-1] != ":" for x in ins), **more)
+    if k:
+        info["a quad"] = sum(x[-1] != ":" for x in ins[k:])
+    if slots.at:
+        info["frame"] = {k: b for b, k in sorted(slots.at.items(), key=lambda x: x[1])}

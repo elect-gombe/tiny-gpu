@@ -20,7 +20,8 @@ registers live there survive the end of the program).
 lat / env LFP, LINT, LMEM, LTEX: issue-to-use cycles, tuned per program by simulation; SCHED_HOIST:
 instructions moved at most (0: none); SCHED_LOOP / SCHED_SKIP: how often a loop repeats / a forward
 branch is taken; SCHED_TAIL: cycles of urgency that cross a boundary at most
-(SCHED_CARRY=0: no costs cross); SCHED_BIAS (cycles an old position is worth, in 1/16; shaders 24).
+(SCHED_CARRY=0: no costs cross); SCHED_SEARCH=n: a kernel's loop is searched further with n runs of a model of
+the core (order_loop.py; programs with the line "; search": 6000); SCHED_BIAS (cycles an old position is worth, in 1/16; shaders 24).
 """
 import os
 import sbann
@@ -42,8 +43,8 @@ def fields(w):
         return [(RS, INT, 0), (RT, (w >> 4) & 1, 0)]
     if op == 9:
         return [(RD, (w >> 22) & 1, 1)]
-    if op == 0xC and (w >> 11) & (w >> 6) & 1:      # FMAC: rs * C[k] + C[k - 1]
-        return [(RD, FLT, 1), (RS, FLT, 0)]
+    if op == 0xC and (w >> 11) & (w >> 6) & 1:      # FMAC, FMACI: rs * C[k] + C[k - 1]
+        return [(RD, INT if (w >> 5) & 1 else FLT, 1), (RS, FLT, 0)]
     if op == 0xC and (w >> 11) & (w >> 5) & 1:      # FMAI
         return [(RD, INT, 1), (RS, FLT, 0), (RT, FLT, 0)]
     if op in (0xA, 0xB, 0xC):
@@ -420,7 +421,7 @@ def cost(words, env=os.environ, lat=(9, 4, 30), entry=0, bias=0):
     return b[0] - 0.95 * (g.at_once(P) if once else 0)
 
 
-def schedule(words, env=os.environ, lat=(9, 4, 30), entry=0, bias=0):
+def schedule(words, env=os.environ, lat=(9, 4, 30), entry=0, bias=0, search=0):
     P = params(env, lat, bias)
     for w in words:
         _check(w)
@@ -433,17 +434,44 @@ def schedule(words, env=os.environ, lat=(9, 4, 30), entry=0, bias=0):
         if not c or min(c)[0] >= best[0] - 1e-6:
             break
         _, _, g, best = min(c, key=lambda x: x[:2])
+    if search and not entry:
+        import order_loop
+        lin, lout = g.live(); bl = list(best[1])
+        for k, (ws, o) in enumerate(bl):
+            if g.br[k] == k:                         # a loop of one block
+                try:
+                    new, p, first, _, _ = order_loop.search(ws, lin[k], lout[k], fields, search, k and g.br[k - 1] is None and [q for q in range(len(bl)) if k in g.succ(q)] == [k - 1, k])
+                except ValueError:                   # not a loop it knows, or no registers to spare: the order as it is
+                    continue
+                if first:                            # constants that left the loop
+                    a, b = bl[k - 1]; n = len(g.ix[k - 1]); g.ix[k - 1] = g.ix[k - 1] + [g.ix[k][o[i]] for _, i in first]
+                    bl[k - 1] = a + [w for w, _ in first], b + list(range(n, n + len(first)))
+                bl[k] = new, [o[i] for i in p]
+        return g.emit(bl)
     return g.emit(best[1])
+
+
+def turns(words, env=os.environ, lat=(9, 4, 30), search=0):
+    """cycles of a turn of the 4 warps in the program's loops of one block, by order_loop's model after a search of so many runs (None: no such loop)"""
+    import order_loop
+    g = _Prog(schedule(words, env, lat)[0], 0); lin, lout = g.live(); s = None
+    for k, ws in enumerate(g.ws):
+        if g.br[k] == k:
+            try:
+                s = (s or 0) + order_loop.search(ws, lin[k], lout[k], fields, search)[4]
+            except ValueError:
+                return None
+    return s
 
 
 def for_env(words, src, env, lat=(9, 4, 30), entry=0, bias=0):
     """(words, src, entry) scheduled (SCHED=0: not) on an FPRF build; src: the same lines in the
     new order (registers as written before renaming, for the trace)"""
-    if env.get("SCHED", "1") != "1" or env.get("FPRF") != "1":
+    if env.get("SCHED", "1") != "1" or env.get("FPRF") != "1" or src.startswith("; in order"):         # (tools/shc found an order itself)
         return words, src, entry
     if bias:                                         # a shader next to a kernel: SH_LFP, SH_SCHED_BIAS, ...
         env = {k[3:]: v for k, v in env.items() if k.startswith("SH_")}
-    new, order, entry = schedule(words, env, lat, entry, bias)
+    new, order, entry = schedule(words, env, lat, entry, bias, int(env.get("SCHED_SEARCH", "6000" if "; search" in src else "0")))
     lines = [l.split(";")[0].strip() for l in src.splitlines()]
     ins = [l for l in lines if l and not l.endswith(":")]
     return new, "\n".join(ins[i] for i in order) + "\n", entry

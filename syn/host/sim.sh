@@ -5,6 +5,7 @@
 # SIM=vl (default) builds with Verilator, SIM=iv with Icarus (sim/vcc, sim/vrun); SIM_TIMEOUT (s, default 900) stops the run
 # STATS=1 (from the sources only): the raster unit's quad counters (raster.sv TINYGPU_QSTATS), printed as QUAD lines; run_frame.py shows them
 # NET=prj.vo: simulates that netlist instead of the sources (slow: about 800 cycles a second)
+# Both build steps are kept for the next run with the same sources (sim/memo.py)
 # TEST=2 (run_vtx.py): REFDIR has prog.hex + din.hex; XP passes -P tb.KTHR/KOUT/KOUTN
 H=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$H/../.." && pwd)
 export PATH="$ROOT/.venv/bin:$PATH" YOWASP_CACHE_DIR="$ROOT/.venv/yowasp-cache"
@@ -24,9 +25,10 @@ elif [ -n "${NET:-}" ]; then    # NET=prj.vo: the netlist of Gowin's place and r
     export SIM=iv
     (cd "$ROOT" && python3 syn/gowin/net_tb.py "$NET" "$(cd "$OUT" && pwd)" \
         "${GOWIN:-/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE}/simlib/gw2a/prim_sim.v") || exit 1
-    iverilog -g2012 -s tb -P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-} -o $OUT/sim $OUT/tb_net.v $OUT/net.v $OUT/prims.v $ROOT/sim/sdram/sdram_model.v 2>&1 | grep -iE "error" | grep . && exit 1
+    $ROOT/sim/vcc -g2012 -P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-} -o $OUT/sim $OUT/tb_net.v $OUT/net.v $OUT/prims.v $ROOT/sim/sdram/sdram_model.v 2>&1 | grep -iE "error" | grep . && exit 1
 else
-yowasp-yosys -q -p "read_slang -j 1 -D TINYGPU_STATS ${STATS:+-D TINYGPU_QSTATS} --top band_host_system $G $SRC $H/spi_host.sv ${DMEM:-$H/dmem_sd.sv} $H/band_host_system.sv; hierarchy -top band_host_system; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/sys.v" || exit 1
+python3 $ROOT/sim/memo.py $OUT/sys.v $SRC $H/spi_host.sv ${DMEM:-$H/dmem_sd.sv} $H/band_host_system.sv -- \
+    yowasp-yosys -q -p "read_slang -j 1 -D TINYGPU_STATS ${STATS:+-D TINYGPU_QSTATS} --top band_host_system $G $SRC $H/spi_host.sv ${DMEM:-$H/dmem_sd.sv} $H/band_host_system.sv; hierarchy -top band_host_system; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/sys.v" || exit 1
 $ROOT/sim/vcc -g2012 -P tb.TEST=${TEST:-0} -P tb.HALF=${HALF:-0} ${XP:-} ${XPX:-} -o $OUT/sim $H/tb_host.v $OUT/sys.v $SD/sdram_ctrl.sv $ROOT/sim/sdram/sdram_model.v || exit 1
 fi
 cd $OUT && { $ROOT/sim/vrun ./sim || echo "TIMEOUT/error: sim rc=$?"; } | grep -E "PROG|MARK|^QUAD|RESULT|RDBUF|TIMEOUT|rror|ERROR|KERNEL|KTEST|^C"

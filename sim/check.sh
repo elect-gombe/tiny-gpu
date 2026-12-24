@@ -16,6 +16,11 @@ self      $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/hos
 selfx     $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 EXT=1 HANDS=0 python3 syn/host/run_frame.py
 shc       python3 tools/shc/test.py
 selfc     $HOST SHC=1 SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/host/run_frame.py
+selfb     $HOST SHC=1 CULL=1 SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/host/run_frame.py
+selfh     $HOST CULL=1 SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/host/run_frame.py
+selfs     $HOST SHC=same SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/host/run_frame.py
+toonc     $HOST SHC=1 SHADER=gtoon OUTLINE=1.0 SHADOW=1 HANDS=0 python3 syn/host/run_frame.py
+toonc3    $HOST SHC=1 SHADER=gtoon OUTLINE=1.0 SHADOW=1 HANDS=0 UNION=0 python3 syn/host/run_frame.py
 toon3     $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 HANDS=0 UNION=0 python3 syn/host/run_frame.py
 setup     $HOST SCENE=many NTRI=400 SIZE=6 python3 syn/host/run_setup.py
 single    $HOST PAIRS=0 SCENE=many NTRI=400 SIZE=6 python3 syn/host/run_setup.py

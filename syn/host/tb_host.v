@@ -8,23 +8,34 @@
 // 16 threads, starts the kernel, waits for done and reads C back with MEMRD + RDBUF.
 module tb;
     parameter integer FBW = 320, NPIX = 320 * 240;
-    parameter integer TEST = 0;        // 1: compute kernel (kmatmul.hex) on data in SDRAM, see ktest below
+    // Values of the run, not of the build: +TEST=4 ... (sim/vcc passes -P tb.TEST=4 on like that), so one build serves every scene
+    integer TEST = 0;        // 1: compute kernel (kmatmul.hex) on data in SDRAM, see ktest below
                                        // 2: prog.hex on din.hex (run_vtx.py), see vtest below
-    parameter integer KTHR = 16, KOUT = 0, KOUTN = 0;   // TEST 2: threads, output data word range
+    integer KTHR = 16, KOUT = 0, KOUTN = 0;   // TEST 2: threads, output data word range
                                        // 3: kprog.hex (run_setup.py triangle setup) on din.hex / din1.hex,
                                        //    records -> drec.txt, then the normal replay of cmds.txt
-    parameter integer KREC = 0, KRECN = 0, KY = 0, KRS = 16;    // TEST 3: record base, count, y table base
-    parameter integer KONLY = 0;       // TEST 3: stop after the kernel
-    parameter integer KMAP = 0;        // a frame whose first 64 lines go to map.hex (run_frame.py SELF=1)
-    parameter integer KMIX = 0, KMIXN = 0;    // TEST 4: SDRAM words to write to dmix.hex after the launches (the blended matrices)
-    parameter integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
-    parameter integer KL = 1, KBLK = 0, KCH = 1024;
-    parameter integer FASTM = 1;       // 1: textures skip the SPI upload (most of a run's cycles; TEST 1 and the programs still use it)
-    parameter integer SIMT = 400000000;   // ns until TIMEOUT
+    integer KREC = 0, KRECN = 0, KY = 0, KRS = 16;    // TEST 3: record base, count, y table base
+    integer KONLY = 0;       // TEST 3: stop after the kernel
+    integer KMAP = 0;        // a frame whose first 64 lines go to map.hex (run_frame.py SELF=1)
+    integer KMIX = 0, KMIXN = 0;    // TEST 4: SDRAM words to write to dmix.hex after the launches (the blended matrices)
+    integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
+    integer KC1 = 0, KC2 = 0, LLIST2 = 0;   // the frame's constants (kconst.hex) written before it: KC1 of them; a second list with KC2 others (from 16 on in the file)
+    integer KL = 1, KBLK = 0, KCH = 1024;
+    integer FASTM = 1;       // 1: textures skip the SPI upload (most of a run's cycles; TEST 1 and the programs still use it)
+    integer SIMT = 400000000;   // ns until TIMEOUT
+    initial begin
+        if ($value$plusargs("TEST=%d", TEST)) ; if ($value$plusargs("KTHR=%d", KTHR)) ; if ($value$plusargs("KOUT=%d", KOUT)) ; if ($value$plusargs("KOUTN=%d", KOUTN)) ;
+        if ($value$plusargs("KREC=%d", KREC)) ; if ($value$plusargs("KRECN=%d", KRECN)) ; if ($value$plusargs("KY=%d", KY)) ; if ($value$plusargs("KRS=%d", KRS)) ;
+        if ($value$plusargs("KONLY=%d", KONLY)) ; if ($value$plusargs("KMAP=%d", KMAP)) ; if ($value$plusargs("KMIX=%d", KMIX)) ;
+        if ($value$plusargs("KMIXN=%d", KMIXN)) ; if ($value$plusargs("LISTM=%d", LISTM)) ; if ($value$plusargs("LLIST=%d", LLIST)) ;
+        if ($value$plusargs("KC1=%d", KC1)) ; if ($value$plusargs("KC2=%d", KC2)) ; if ($value$plusargs("LLIST2=%d", LLIST2)) ; if ($value$plusargs("KL=%d", KL)) ;
+        if ($value$plusargs("KBLK=%d", KBLK)) ; if ($value$plusargs("KCH=%d", KCH)) ; if ($value$plusargs("FASTM=%d", FASTM)) ; if ($value$plusargs("SIMT=%d", SIMT)) ;
+    end
     parameter integer LAUNCHT = 0, TRACE = 0, TRC0 = 0, TRC1 = 2000000000;   // trace.txt for cycles TRC0..TRC1 (TRACE = 1; 2: while the band renderer runs, with R / T lines)   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
     localparam [20:0] DBASE = 21'h0A0008;   // compute data base written with CTRL A = 2 (not the reset value)
     localparam [20:0] DBASE1 = 21'h100000;  // region 1 (data words 0x8000..), CTRL A = 3; 2^14-aligned for dmem_sd's DMA
     localparam [31:0] UNSET = 32'hDEADBEEF;   // unused program words (Verilator has no x)
+    localparam [20:0] PBASE2 = 21'h0BDC00;  // the program after a "k" in cmds.txt (run_frame.py): it is there from the start (prog2.hex)
     localparam [20:0] PBASE = 21'h0BF000;   // program (up to 1024 words, 1024-aligned), CTRL A = 6
     reg clk = 0; reg rst = 1;
     parameter integer HALF = 0;        // 1: clk 8 ns (126 MHz), SDRAM 16 ns; 0: 10 ns, the SDRAM too
@@ -286,15 +297,36 @@ module tb;
 
     // ---- TEST = 4 (run_frame.py): vertices and setup as launches in turn. frame.hex: the SDRAM contents (programs,
     // lists, launch descriptors at LLIST). LISTM = 1: the GPU runs the launch list, 0: the host starts every one
+    reg [31:0] kconst [0:31];
+    task frame_const(input integer at, input integer n);
+        integer q;
+        if (n != 0) begin
+            frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
+            reg_wr(5'd0, 32'd0);
+            frame_begin(8'h01, 24'd12); for (q = 0; q < n; q = q + 1) word(kconst[at + q]); frame_end;
+            status; while (st[3]) status;
+            frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+        end
+    endtask
     task ftest;
         integer j, q, n; reg [20:0] a0; reg [31:0] w1;
         begin
             $readmemh("frame.hex", mem.mem);
+            if (KMAP != 0) $readmemh("prog2.hex", mem.mem, PBASE2);
             frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+            if (KC1 != 0 || KC2 != 0) $readmemh("kconst.hex", kconst);
             t0 = cycles; n = 0;
             if (LISTM) begin
+                frame_const(0, KC1);
                 frame_begin(8'h07, 24'd7); word(LLIST); frame_end;
                 status; while (!st[5]) status;
+                if (LLIST2 != 0) begin
+                    $display("KERNEL first list cycles=%0d", cycles - t0);
+                    frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+                    frame_const(16, KC2);
+                    frame_begin(8'h07, 24'd7); word(LLIST2); frame_end;
+                    status; while (!st[5]) status;
+                end
             end else begin
                 a0 = LLIST; w1 = 0;
                 while (!w1[0]) begin
@@ -346,18 +378,21 @@ module tb;
             if (r == 1) begin
                 if (tok == "w") begin tex_flush; status; while (st[0]) status; end
                 else if (tok == "i") begin tex_flush; status; while (st[1] || st[4]) status; end
-                else if (tok == "k") begin       // a launch list, then another shader (prog2.hex)
+                else if (tok == "k") begin       // a launch list, then another shader (at PBASE2)
                     r = $fscanf(f, "%h", d); tex_flush;
                     frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
                     frame_begin(8'h07, 24'd7); word(d); frame_end;
                     status; while (!st[5]) status;
                     frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
-                    for (i = 0; i < 1024; i = i + 1) prog[i] = UNSET;
-                    $readmemh("prog2.hex", prog);
-                    loadprog(0);
+                    frame_begin(8'h07, 24'd6); word({11'd0, PBASE2}); frame_end;
                     frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
                 end
                 else if (tok == "c") begin r = $fscanf(f, "%d", a); $display("MARK cycle=%0d tag=%0d", cycles, a); end
+                else if (tok == "b") begin       // register, count, so many words for it: one REG frame
+                    r = $fscanf(f, "%h %d", a, i); tex_flush; frame_begin(8'h01, a[23:0]);
+                    while (i > 0) begin r = $fscanf(f, "%h", d); word(d); nreg = nreg + 1; i = i - 1; end
+                    frame_end; status; while (st[3]) status;
+                end
                 else begin
                     r = $sscanf(tok, "%h", a); r = $fscanf(f, "%h", d);
                     if (a == 32'h16) begin tbuf[tn] = d; tn = tn + 1; if (tn == 8) begin tex_flush; nmem = nmem + 1; end end
@@ -423,7 +458,7 @@ module tb;
             sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [2]);
 `endif
     initial begin
-        #(SIMT); $display("TIMEOUT");
+        #1; #(SIMT); $display("TIMEOUT");
         $display("TIMEOUT dmem ds=%0d in_p=%0d out_p=%0d mk=%0d run=%0d fbusy=%0d st=%0d", sys.\dmem.ds , sys.\dmem.in_p ,
             sys.\dmem.out_p , sys.\dmem.mk , sys.\dmem.run , sys.\dmem.fbusy , sys.\dmem.st );
         $finish;
@@ -438,6 +473,53 @@ module tb;
     end
     // dmem_sd printed its deadlock error: stop (a run killed from outside loses its output)
     always @(posedge clk) if (sys.\dmem.n_stuck == 15'd20005) $finish;
+    // KERNEL LAUNCH: each launch's program, entries, first cycle, cycles
+    integer lt0 = 0; reg lrun = 0;
+    always @(posedge clk) begin
+        if (sys.ctl_start && !sys.h_done && !lrun) begin lrun = 1; lt0 = cycles; end
+        else if (lrun && !(sys.ctl_start && !sys.h_done)) begin lrun = 0; $display("KERNEL LAUNCH %h %0d %0d %0d", sys.pbase, sys.n_ent, lt0, cycles - lt0); end
+    end
+`ifdef QLOG
+    // XPX=-DQLOG: quads.txt, a line for each quad a warp gets while the frame is drawn: x, y, coverage, slot, x of lanes 0 and 1, y of lanes 0 and 2 from the
+    // first vertex (FP32), the triangle's constants 0 .. 11 (tools/quads.py)
+    integer ql = 0, qk; reg [31:0] qx0, qx1;
+    always @(posedge clk) if (rbusy && sys.\gpu_instance.cores[0].rast.raster_instance.pl_busy && sys.\gpu_instance.cores[0].rast.raster_instance.preload_ok ) begin
+        if (ql == 0) ql = $fopen("quads.txt", "w");
+        if (sys.\gpu_instance.cores[0].rast.raster_instance.pl_k == 0) begin
+            qx0 = sys.\gpu_instance.cores[0].rast.raster_instance.pf0 ; qx1 = sys.\gpu_instance.cores[0].rast.raster_instance.pf1 ;
+        end
+        if (sys.\gpu_instance.cores[0].rast.raster_instance.pl_k == 1) begin
+            $fwrite(ql, "%0d %0d %0d %b %0d %h %h %h %h", cycles, sys.\gpu_instance.cores[0].rast.raster_instance.b_x , sys.\gpu_instance.cores[0].rast.raster_instance.b_y ,
+                sys.\gpu_instance.cores[0].rast.raster_instance.b_mask , sys.\gpu_instance.cores[0].rast.raster_instance.b_slot , qx0, qx1,
+                sys.\gpu_instance.cores[0].rast.raster_instance.pf0 , sys.\gpu_instance.cores[0].rast.raster_instance.pf1 );
+            for (qk = 0; qk < 12; qk = qk + 1) $fwrite(ql, " %h", sys.\gpu_instance.cores[0].rast.raster_instance.cmemg.cmem [{sys.\gpu_instance.cores[0].rast.raster_instance.b_slot , 5'(qk)}]);
+            $fwrite(ql, "\n");
+        end
+    end
+`endif
+`ifdef ITRACE
+    // XPX=-DITRACE=cycle: itrace.txt, 100000 cycles of drawing from that cycle on: cycle, each warp's state (core_pipe_wide.sv tc_st; the digit on the right: warp 0),
+    // issued, warp, address, a quad waits, the launcher writes a warp's registers, texture miss, texture tile being loaded (tools/itrace.py)
+    integer itf = 0;
+    always @(posedge clk) if (rbusy && cycles >= `ITRACE && cycles < `ITRACE + 100000) begin
+        if (itf == 0) itf = $fopen("itrace.txt", "w");
+        $fwrite(itf, "%0d %h %b %0d %0d %b %b %b %b\n", cycles, sys.\gpu_instance.cores[0].wide.core_instance.tc_st , sys.\gpu_instance.cores[0].wide.core_instance.tc_iss ,
+            sys.\gpu_instance.cores[0].wide.core_instance.tc_w , sys.\gpu_instance.cores[0].wide.core_instance.tc_pc , sys.\gpu_instance.cores[0].rast.raster_instance.qf_any ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.pl_busy , sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.a_miss ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.filling );
+    end
+`endif
+`ifdef KTRACE
+    // XPX=-DKTRACE: ktrace.txt, every cycle of the kernels: cycle, program, each warp's state (as in itrace.txt), issued, warp, address, the memory op in the LSUs: there, done, its warp;
+    // the data memory's state, the SDRAM busy (tools/ktrace.py)
+    integer ktf = 0;
+    always @(posedge clk) if (sys.l_busy && sys.ctl_start && !sys.h_done) begin
+        if (ktf == 0) ktf = $fopen("ktrace.txt", "w");
+        $fwrite(ktf, "%0d %h %h %b %0d %0d %b %b %0d %0d %b\n", cycles, sys.pbase[7:0], sys.\gpu_instance.cores[0].wide.core_instance.tc_st , sys.\gpu_instance.cores[0].wide.core_instance.tc_iss ,
+            sys.\gpu_instance.cores[0].wide.core_instance.tc_w , sys.\gpu_instance.cores[0].wide.core_instance.tc_pc , sys.\gpu_instance.cores[0].wide.core_instance.shlsu.q_v ,
+            sys.\gpu_instance.cores[0].wide.core_instance.shlsu.q_end , sys.\gpu_instance.cores[0].wide.core_instance.shlsu.q_w , sys.\dmem.tr_st , sys.\arb.busy );
+    end
+`endif
 `ifdef MON
     // XPX=-DMON (run_frame.py): how busy the units are: 0 while the vertex kernel runs, 1 the setup kernel (the program at
     // PBASE + 0x400), 2 between kernels, 3 the band renderer, 4 the matrix pairs, 5 and 6 the outline's vertices and setup, 7 and 8 the shadow's

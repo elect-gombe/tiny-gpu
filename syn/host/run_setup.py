@@ -571,6 +571,13 @@ def pair_entry(us, vs, addrs):
 NOLINES = 0x80007FFF                       # a y table word without lines
 
 
+SKIP = False                               # the setup program does not write out records with nothing to draw (tools/shc)
+NEAR_ONLY = False                          # the depth is a multiple of 1 / w with nothing added (the far plane at infinity): 1 / depth goes with w (tools/shc)
+EYE_AXES = False                           # self_numbers: the map's y does not depend on the pixel's X, its depth is one product (tools/shc)
+DEPTH = None                               # a vertex's depth from 1 / w alone (tools/shc): a function of the FP32 word
+MARK = None, None                          # the light plane's first number (FP32) of a flat triangle, of one whose three vertices are in the shade (light < 0), if not the light (tools/shc)
+
+
 def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None):
     """bit-exact model of kernel_p: (record words, y word, the triangles to draw). ext: (three lists of 4 numbers, what comes off the last): the record is two then"""
     f = lambda a, b: i2f(a - b)
@@ -592,10 +599,14 @@ def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None):
             gx = fsub(fmul(d[p], p1), fmul(d[q], p2)); gy = fsub(fmul(d[q], p3), fmul(d[p], p4))
             if flat and k:
                 gx = gy = 0
-            planes[t].append((av[0], gx, gy))
+            a0 = av[0]
+            if k == 3:
+                mark = MARK[0] if flat else MARK[1] if all(u16(ls[i]) >> 15 for i in (0, p, q)) else None
+                a0 = a0 if mark is None else mark
+            planes[t].append((a0, gx, gy))
             if t == 0 or (xs[3], ys[3]) != (xs[0], ys[0]):
                 o = 3 * k + (17 if LIT else 14) * t
-                rec[o], rec[o + 1], rec[29 if o == 26 else o + 2] = av[0], gx, gy
+                rec[o], rec[o + 1], rec[29 if o == 26 else o + 2] = a0, gx, gy
     if ext:
         rec2 = {}
         for k, a in enumerate(ext[0]):
@@ -619,6 +630,8 @@ def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None):
         box = draw_box(ex, ey, sg[t])
         if box:
             draws.append(dict(box, gplanes=planes[t], org=(xs[0], ys[0])))
+    if SKIP and all(hid):
+        rec = {}
     return ((rec, rec2) if ext else rec), yw, draws
 
 
@@ -782,6 +795,7 @@ def light_consts(M):
 
 MAP = (184, 132, 52, 56)                  # the shadow map's place in the texture: unused by the model (x, y, width, height; multiples of 4)
 MAPFB = 0x190000                           # where it is drawn, like a frame
+MAPFAR = 0x7FFF                            # ... and what is in it where nothing is
 
 
 def self_numbers(V, M, offs, accs, ext=False):
@@ -791,13 +805,21 @@ def self_numbers(V, M, offs, accs, ext=False):
     B = np.array([M[0], M[1], M[3]], float); Bi = np.linalg.inv(B[:, :3]); t = B[:, 3]
     l = np.array(LIGHT) / np.linalg.norm(LIGHT)
     r = np.cross(l, Bi[:, 1]); r /= np.linalg.norm(r)
-    R = np.stack([r, np.cross(l, r), -l]) @ Bi                    # from (x, y, w) to the light's axes
+    s, d = np.cross(l, r), -l; axis = None
+    if EYE_AXES and not ext:                                      # (both across the light still; the depth: that of X w, Y w, w which grows most along it)
+        q = np.cross(l, Bi[:, 0]); q /= np.linalg.norm(q); s = q if q @ s > 0 else -q
+        f = [B[0] + (V.val18(offs[0]) - 8) * B[2], B[1] + (V.val18(offs[1]) - 8) * B[2], B[2]]      # X w, Y w, w: one product each for a pixel (X, Y)
+        ax = [b[:3] / np.linalg.norm(b[:3]) for b in f]; axis = max(range(3), key=lambda i: abs(ax[i] @ l)); d = ax[axis] * -np.sign(ax[axis] @ l)
+        assert abs(r @ s) < .9, "the map's two axes are nearly the same"
+    R = np.stack([r, s, d]) @ Bi                    # from (x, y, w) to the light's axes
+    if axis is not None:
+        R[0, 1] = R[1, 0] = 0                       # (they are, but for the rounding)
     q = np.array(accs, float); p = q @ R.T; lo, hi = p.min(0), p.max(0)
     mw, mh = MAP[2:]
     k = np.array([16 * (mw - 1) / (hi[0] - lo[0]), 16 * (mh - 1) / (hi[1] - lo[1]), 15000 / (hi[2] - lo[2])])      # 12.4 like a frame's pixels
     R = R * k[:, None]; c = np.array([8, 8, 600]) - lo * k
     gn = [V.f18(float(x)) for r_, c_ in zip(R, c) for x in (*r_, c_)]
-    texel = max(16 / k[0], 16 / k[1]); margin = (1.5 * texel + .15) * k[2]
+    texel = max(16 / k[0], 16 / k[1]); margin = (1.5 * texel + .15) * abs(d @ l) * k[2]
     if ext:                              # x, y as texture coordinates (8.8) of the map's place in the texture, for the triangles' planes
         RR.SELF = dict(ext=True, at=MAP, margin=V.f18(float(margin)) >> 16 << 16)
         s = ((16, 256 * (MAP[0] - 256)), (16, 256 * (MAP[1] - 256)), (1, 0))
@@ -806,8 +828,12 @@ def self_numbers(V, M, offs, accs, ext=False):
     # w = g13 / (z + 1/2 - g12); x w = (16 X + 8 - o0) w
     W_ = lambda r_: [16 * r_[0] * g13, 16 * r_[1] * g13, (r_[2] + r_[0] * (8 - o[0]) + r_[1] * (8 - o[1])) * g13]
     u, v = ([16 * x for x in W_(R[i])] for i in (0, 1)); d = W_(R[2])
-    n = [.5 - g12, u[0], u[2], 16 * c[0] + 256 * (MAP[0] - 256), *v, 16 * c[1] + 256 * (MAP[1] - 256), *d, c[2] - margin]
+    n = [0 if NEAR_ONLY else .5 - g12, u[0], u[2], 16 * c[0] + 256 * (MAP[0] - 256), *v, 16 * c[1] + 256 * (MAP[1] - 256), *d, c[2] - margin]
     assert abs(u[1]) < 1e-3 * abs(u[0])
+    if axis is not None:
+        assert all(abs(x) < 1e-6 * abs(d[axis]) for i, x in enumerate(d) if i != axis), (d, axis)
+        for i in {0, 1, 2} - {axis}:
+            n[8 + i] = 0
     num = []
     for x in n:                          # in two parts of 16 bits each
         a = V.f18(float(x)) >> 16
@@ -818,7 +844,7 @@ def self_numbers(V, M, offs, accs, ext=False):
         t_ = V.R.frcp(V.fadd(V.i2f(z ^ 0x8000), N[0]), 1)
         row = lambda s, c_, d_: V.f2i(V.fadd(V.fmul(V.fadd(s, c_), t_), d_))
         return (row(V.fmul(x, N[1]), N[2], N[3]), row(V.fadd(V.fmul(x, N[4]), V.fmul(y, N[5])), N[6], N[7]), row(V.fadd(V.fmul(x, N[8]), V.fmul(y, N[9])), N[10], N[11]))
-    RR.SELF = dict(num=num, look=look, at=MAP, N=N)
+    RR.SELF = dict(num=num, look=look, at=MAP, N=N, n=n, axis=axis)
     return gn
 
 
@@ -876,7 +902,7 @@ def read_pose(env, M, S, V):
         used = bones + ps                      # bones first: the matrices the host sends
         mix = [(bones.index(x), bones.index(y), V.f18(1 - w / 100), V.f18(w / 100)) for w, x, y in mix]
     if env.get("POSECAM") == "1":
-        near, far = 1.0, 200.0                 # rows x, y, w are the motion's; depth from w like the still camera's
+        near, far = 1.0, 1e18 if NEAR_ONLY else 200.0                 # rows x, y, w are the motion's; depth from w like the still camera's
         C_ = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, far / (far - near)], [0, 0, 0, 1]]
         out = []
         for b in used:
@@ -977,7 +1003,7 @@ def build_mmd(env):
     faces = [tuple(int(x) for x in t) for t in re.findall(r"\{(\d+),(\d+),(\d+)\}", arr("polyvec"))]
     import math
     f = 1 / math.tan(math.radians(30) / 2)
-    near, far = 1.0, 100.0
+    near, far = 1.0, 1e18 if NEAR_ONLY else 100.0
     Pm = [[f / 2 * H / W, 0, 0, 0], [0, -f / 2, 0, 0],
           [0, 0, far / (far - near), -near * far / (far - near)], [0, 0, 1, 0]]
     ry = math.radians(float(env.get("ROTY", "0")))        # the model turned about its y axis
@@ -999,6 +1025,8 @@ def build_mmd(env):
     for (px, py, pz), b in zip(pts, vm):
         acc, rw = V.model_vertex(V.f18(px), V.f18(py), V.f18(pz), mats[b])
         o = [V.f2i(V.fadd(V.fmul(acc[k], rw), offs[k])) for k in range(3)]
+        if DEPTH:
+            o[2] = DEPTH(rw)
         verts.append((o[0], o[1], (o[2] + 32768) & 0xFFFF))
     if env.get("TEXSET") == "0":               # one texture for all, upside down (what the numbers up to docs/speed.md 34 were made with)
         tl = []
@@ -1025,7 +1053,7 @@ def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", mor
     prog, _, entry = sched.for_env(prog, RR.SHADERS[shader], env, RR.SHADER_LAT, labels.get("main", 0), RR.SHADER_BIAS)
     prog = sbann.for_env(prog, env)
     with open(os.path.join(out, f"prog{name}.hex"), "w") as f:
-        f.write("".join(f"{w:08x}\n" for w in prog))
+        f.write("".join(f"{w:08x}\n" for w in prog + [0] * (8 if name else 0)))      # (a second one is in SDRAM from the start: tb_host.v PBASE2)
     if clear is None:
         clear = RR.rgb565(168, 180, 196) if LIT else RR.rgb565(16, 16, 24)     # (light: the shadow on the floor shows)
     base = 0x180000
@@ -1033,9 +1061,8 @@ def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", mor
     if tex is not None:
         cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
     cmds += [f"18 {entry:x}"]
-    if shader == "gself":                 # the frame's constants
-        N = dict(zip(RR.SELF_REG, RR.SELF["N"]), one=0x3F800000)
-        cmds += [f"0c {N[x]:x}" for x in RR.SELF_C]
+    kc = RR.CONSTS.get(shader, ())
+    cmds += [f"b c {len(kc)} " + " ".join(f"{x:x}" for x in kc)] if kc else []         # the frame's constants
     cmds += [f"1c {fb:x}", f"1d {RBASE + (32 if PAIRS else 16) * first:x}", "1e c0000", f"1f {ABASE + first:x}", f"17 {clear:x}", "i", "c 0"]
     cmds += ["01 4", "i", f"01 {(n << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
     with open(os.path.join(out, "cmds.txt"), "a" if name else "w") as f:

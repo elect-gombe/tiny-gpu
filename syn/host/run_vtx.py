@@ -229,6 +229,9 @@ def kernel_mix():
 hi16 = lambda x: f18(x) >> 16             # CONST.F: a number's high half
 
 
+LIGHT0 = 0                                # what comes off the light at once (tools/shc: the shade's threshold, so that the pixel shader only needs the sign)
+
+
 def model_normal(n, m, light=None, width=None):
     """bit-exact model of kernel_f's normal: N . L (int16), or how far the vertex moves (two FP32)"""
     s = [None] * 3
@@ -236,7 +239,7 @@ def model_normal(n, m, light=None, width=None):
         for k, r in enumerate((0, 1, 3)):
             t = fmul(m[4 * c + r], n[c]); s[k] = t if c == 0 else fadd(s[k], t)
     s = [fmul(a, hi16(x) << 16) for a, x in zip(s, light or width)]
-    return f2i(fadd(fadd(s[0], s[1]), s[2])) if light else s
+    return f2i(fadd(fadd(fadd(s[0], i2f(-LIGHT0)) if LIGHT0 else s[0], s[1]), s[2])) if light else s
 
 
 def kernel_l(stride, at):

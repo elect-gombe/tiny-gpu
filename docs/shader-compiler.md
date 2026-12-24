@@ -6,7 +6,7 @@ It needs clang only (Apple's is enough; no LLVM installation). Target: the board
 ```bash
 python3 tools/shc/shc.py shaders/pixel.cpp -f gtoon -v      # assembly, counts to stderr; --ir: clang's output
 SHC=1 ... python3 syn/host/run_frame.py                     # a frame with the programs of shaders/*.cpp
-python3 tools/shc/test.py                                   # every operation against Python, about 5 s
+python3 tools/shc/test.py                                   # every operation and the frame's kernels against Python, about a minute
 ```
 
 ## The language
@@ -35,3 +35,39 @@ KERNEL(copy)() { mem<0, int> s(address); … s[i] … block_id(), thread_id() �
 - Constants get registers set once a warp (pixels) or before the loop; between equal forms (`x - 6` or `x + 65530`, shift or product) it takes the one whose constant is there already.
 - Registers: graph colouring, copies joined. If they run out, constants move into the loop, then the order changes to one with few values alive.
 - Of the variants that fit it takes the one `sim/sched.py`'s estimate finds cheapest.
+- `frame(k)`: numbers the host writes once a frame. Of the source's own numbers those that save most instructions get the free places, in kernels too (`x * number + y` is one instruction then).
+- The order of a pixel shader: a search over orders, each run through a model of 4 warps that share the issue slot (`order.cpp`). `SHC_SEARCH=1` shortens it; results are kept in `syn/build`.
+- A loop's end is one conditional branch.
+- `while (all_differ(j, end))` ends a loop at a position, without a counter beside it: `j` and `end` differ between the threads, the answer must not.
+- A kernel's loop: `sim/sched.py` orders it as before, then `sim/order_loop.py` searches on (simulated annealing on a model of the 4 warps, the LSUs' queue and the wait fields:
+  a load's result waits for all of the warp's loads). It also moves constants out of the loop where the order leaves a register free. `SCHED_SEARCH=n`: so many runs of the model
+  (compiled programs: 6000; 0: off; hand-written ones only when it is set). Answers are kept in `syn/build/shc`.
+- Of the variants with different constants in registers, the best four are compared on that model.
+
+## Against the hand-written programs
+
+`python3 tools/shc/compare.py [-v] [-d DIR]` compiles `shaders/same/*.cpp`, the same computation step by step as the hand-written programs, and compares instructions a loop.
+What the shaders in `shaders/` compute differently is not in it (next section).
+`SHC=same … run_frame.py` runs these in the circuit, in place of the hand-written programs, for the same frame.
+
+## What the programs in shaders/ do differently from the hand-written ones
+
+Bit-exact to a reference model each, but not to each other: depths and shadows are rounded differently, so a few pixels differ.
+
+- Shadow texel: with `1 / depth` in proportion to the distance (the far plane at infinity) nothing is added first; the map's y does not depend on the pixel's X; the depth from the light is
+  one product (`AXIS`, picked by the host for a frame).
+- A triangle with its three vertices in the shade is marked by the setup program; its pixels take a way of 17 instructions instead of 34.
+- A pair with nothing to draw is not written out. The list's entry is laid out like the record, so some of its words stay where they are.
+- Matrices: the third row (depth) is not blended, depth comes from w. Launches are 4 long blocks.
+- `CULL=1` (`run_frame.py`, hand-written programs too): triangles seen from behind are left out, as mmd-idf does.
+
+## Finding what costs time
+
+```bash
+XPX=-DMON    ... | python3 tools/mon.py      # how busy each unit was, by launch
+XPX=-DKTRACE ... ; python3 tools/ktrace.py RUNDIR [d8]      # kernels cycle by cycle; with a program: a line an instruction
+XPX=-DITRACE=cycle ... ; python3 tools/itrace.py RUNDIR/itrace.txt     # drawing, 100,000 cycles
+XPX=-DQLOG   ... ; python3 tools/quads.py RUNDIR/quads.txt     # which quads are dark, lit, of one colour
+```
+
+Simulator builds are kept by content (`sim/memo.py`, `syn/build/cache`): a second run with the same circuit starts at once.
