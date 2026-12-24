@@ -407,7 +407,7 @@ module dmem_sd #(
                     else if (sm_sel) begin
                         // shared memory: a store is done now, a load once its slot is filled
                         if (op_w) st <= S_IDLE;
-                        else if (sm_ready) st <= S_RD;
+                        else if (sm_ready && !qv) st <= S_RD;       // (qv: the bank read the next pick's word in this cycle, not A's: look again)
                     end else if (!hit && te[8] && te[9]) begin
                         // write the old line back first
                         A_save <= A; A[17:10] <= te[7:0]; evict <= 1'b1;

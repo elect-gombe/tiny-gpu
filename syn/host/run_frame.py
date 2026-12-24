@@ -25,6 +25,10 @@ import run_setup as S
 import run_vtx as V
 import asm, sbann, sched
 RR = S.RR
+if os.environ.get("SHC") == "1":                    # the programs compiled from shaders/*.cpp (tools/shc)
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "tools", "shc"))
+    import port
+    port.install(V, S, RR)
 
 PV, PS, PM = 0x0BF000, 0x0BF400, 0x0BE000          # programs (1024-aligned): vertices, setup, matrix pairs
 PX = 0x0BC000                        # the other passes' vertex and setup programs, 0x400 each

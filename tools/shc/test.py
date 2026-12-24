@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Tests of the shader compiler without a circuit: every operation of the language, compiled, before and after sim/sched.py, run by the small interpreter
+below against Python on edge values and random ones. python3 tools/shc/test.py [N random inputs, default 40]"""
+import os
+import random
+import re
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "sim"), os.path.join(HERE, "..", "..", "sim", "fpu")]
+import asm
+import check as C
+import frcp_model
+import sched
+import shc
+
+fop = lambda op, a, b=0, sub=0: C.ref(op, 1, sub, a, b, 1, 0)[1]
+s16 = lambda x: (x & 0xFFFF) - 0x10000 if x & 0x8000 else x & 0xFFFF
+
+
+def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000):
+    """one thread; mem: {(region, address): 16 bits}. Pixels: quads: [(the triangle's constants, x, y, px, py)], like the core: the first one's registers
+    are written before the program starts, the next one's after an EMITR, and the program goes on at entry -> what the EMITs got"""
+    r = [0xDEAD] * 32; f = [0x7FC00000] * 32; r[29], r[31] = block, thread
+    pc = nzp = 0; out = []; tri = None
+    def preload():
+        nonlocal tri
+        tri, f[0], f[1], r[2], r[3] = quads[len(out)]; r[1] = 0
+    if quads:
+        preload()
+    while limit:
+        limit -= 1
+        w = ws[pc]; pc += 1
+        op, sub, d, s, t = w >> 28, w >> 8 & 15, w >> 23 & 31, w >> 18 & 31, w >> 13 & 31
+        a, b = r[s], r[t]; x = y = None
+        if op == 15:
+            return None
+        if op == 1:
+            if w >> 25 & 7 & nzp:
+                pc = (w & 0xFF) | (w >> 12 & 3) << 8
+        elif op == 2:
+            nzp = 2 if a == b else 4                        # HASCMP = 0: equal or not
+        elif op in (3, 4, 5):
+            x = {3: a + b, 4: a - b, 5: a * b}[op]
+        elif op in (7, 8):
+            q = (w >> 11 & 3, (a + (w >> 5 & 63)) & 0xFFFF); q1 = (q[0], q[1] + 1); wide = w >> 4 & 1
+            assert not wide or q[1] % 2 == 0, "a float at an odd address"
+            if op == 7 and wide:
+                y = mem[q] | mem[q1] << 16
+            elif op == 7:
+                x = mem[q]
+            elif wide:
+                mem[q], mem[q1] = f[t] & 0xFFFF, f[t] >> 16
+            else:
+                mem[q] = b
+        elif op == 9:
+            if w >> 22 & 1:
+                y = (w & 0xFFFF) << 16
+            else:
+                x = w & 0xFFFF
+        elif op == 0xC and w >> 11 & 1:
+            k = w >> 7 & 15
+            y = fop(0xA, fop(0xC, f[s], tri[k]), tri[k - 1] if w >> 6 & 1 else f[t])
+            if w >> 5 & 1:
+                x, y = fop(0xE, y, sub=1), None
+        elif op in (0xA, 0xB, 0xC):
+            y = fop(op, f[s], f[t])
+        elif op == 0xE:
+            k = w >> 10 & 3
+            if k == 0:
+                y = fop(0xE, a)
+            elif k == 1:
+                x = fop(0xE, f[s], sub=1)
+            elif k == 2:
+                x = f[s] >> 16
+            else:
+                y = frcp_model.frcp(f[s], 1)
+        elif op == 0 and sub == 2:
+            out.append((a, b ^ (w >> 4 & 1) << 15))
+            if len(out) == len(quads):
+                return out
+            pc = entry; preload()
+        elif op == 0 and sub == 9:
+            y = tri[(w >> 13 & 31) // 2]
+        elif op == 0:
+            assert sub not in (5, 6) or b < 16, "a shift by 16 or more"
+            x = {1: lambda: tex(a, b), 3: lambda: a & b, 4: lambda: a | b, 5: lambda: a << b, 6: lambda: a >> b, 8: lambda: a * b >> 16,
+                 10: lambda: min(s16(a), s16(b)), 11: lambda: max(s16(a), s16(b))}[sub]()
+        else:
+            raise ValueError(f"{w:08x}")
+        if x is not None:
+            r[d] = x & 0xFFFF
+        if y is not None:
+            f[d] = y
+    raise ValueError("does not end")
+
+
+enc = lambda v: C.encode(C.Fraction(v), 1, 1, 0)
+u = lambda x: x & 0xFFFF
+fl = lambda b: float((-1 if C.decode(b, 1, 0)[1] else 1) * C.decode(b, 1, 0)[2])
+F2 = lambda op: lambda x, y, p, q: fop(op, p, q)
+tz = lambda v: int(v)
+# (C++, what it must give: x, y signed; p, q the bits of floats). An int, or a float where the C++ starts with F
+OPS = [
+    ("x + y", lambda x, y, p, q: x + y), ("x - y", lambda x, y, p, q: x - y), ("x * y", lambda x, y, p, q: x * y), ("x - 100", lambda x, y, p, q: x - 100),
+    ("x & y", lambda x, y, p, q: x & y), ("x | y", lambda x, y, p, q: x | y), ("x ^ y", lambda x, y, p, q: x ^ y), ("~x", lambda x, y, p, q: ~x), ("-x", lambda x, y, p, q: -x),
+    ("x ^ 0x8000", lambda x, y, p, q: x ^ 0x8000), ("x << 3", lambda x, y, p, q: x << 3), ("x << 1", lambda x, y, p, q: x << 1), ("x >> 3", lambda x, y, p, q: x >> 3), ("x >> 15", lambda x, y, p, q: x >> 15),
+    ("(uint)x >> 5", lambda x, y, p, q: u(x) >> 5), ("x << (y & 15)", lambda x, y, p, q: x << (y & 15)), ("(uint)x >> (y & 15)", lambda x, y, p, q: u(x) >> (y & 15)),
+    ("mulhu(x, y)", lambda x, y, p, q: u(x) * u(y) >> 16), ("min(x, y)", lambda x, y, p, q: min(x, y)), ("max(x, y)", lambda x, y, p, q: max(x, y)),
+    ("x < y", lambda x, y, p, q: x < y), ("x <= y", lambda x, y, p, q: x <= y), ("x > y", lambda x, y, p, q: x > y), ("x >= y", lambda x, y, p, q: x >= y),
+    ("x == y", lambda x, y, p, q: x == y), ("x != y", lambda x, y, p, q: x != y), ("(uint)x < (uint)y", lambda x, y, p, q: u(x) < u(y)), ("(uint)x >= (uint)y", lambda x, y, p, q: u(x) >= u(y)),
+    ("x < 0", lambda x, y, p, q: x < 0), ("x >= 0", lambda x, y, p, q: x >= 0), ("x < 1000", lambda x, y, p, q: x < 1000), ("x > -7", lambda x, y, p, q: x > -7), ("(uint)x > 40000u", lambda x, y, p, q: u(x) > 40000),
+    ("x == 5", lambda x, y, p, q: x == 5), ("(uint)x >= 32768u", lambda x, y, p, q: u(x) >= 32768),
+    ("x < y ? x : 7", lambda x, y, p, q: x if x < y else 7), ("x > 3 ? 12 : 99", lambda x, y, p, q: 12 if x > 3 else 99), ("x != 0 ? y : 0", lambda x, y, p, q: y if x else 0), ("x != 0 ? 0 : y", lambda x, y, p, q: 0 if x else y),
+    ("x < 0 ? -x : x", lambda x, y, p, q: abs(x)), ("x < 0 || y > 9", lambda x, y, p, q: x < 0 or y > 9), ("x < 0 && y > 9", lambda x, y, p, q: x < 0 and y > 9), ("!(x < y)", lambda x, y, p, q: not x < y),
+    ("(x < 0) != (y < 0)", lambda x, y, p, q: (x < 0) != (y < 0)), ("(uint)x < (uint)y ? x : y", lambda x, y, p, q: min(u(x), u(y))), ("(uint)x > (uint)y ? x : y", lambda x, y, p, q: max(u(x), u(y))),
+    ("(x << 5) | ((uint)x >> 11)", lambda x, y, p, q: u(x) << 5 | u(x) >> 11), ("(x << 4) + 3 | 64", lambda x, y, p, q: (x << 4) + 3 | 64), ("(x & 1) - 1 & y", lambda x, y, p, q: (x & 1) - 1 & y),
+    ("F f + g", F2(0xA)), ("F f - g", F2(0xB)), ("F f * g", F2(0xC)), ("F -f", lambda x, y, p, q: p ^ 0x80000000), ("F f + 0.1f", lambda x, y, p, q: fop(0xA, p, enc(C.Fraction(0.1)))),
+    ("F f * g + f", lambda x, y, p, q: fop(0xA, fop(0xC, p, q), p)), ("F f * g - f", lambda x, y, p, q: fop(0xB, fop(0xC, p, q), p)), ("F rcp(f)", lambda x, y, p, q: frcp_model.frcp(p, 1)), ("F 1.0f / f", lambda x, y, p, q: frcp_model.frcp(p, 1)),
+    ("F g / f", lambda x, y, p, q: fop(0xC, q, frcp_model.frcp(p, 1))), ("F to_float(x)", lambda x, y, p, q: fop(0xE, u(x))), ("F (float)(uint)x", lambda x, y, p, q: enc(u(x))), ("to_int(f)", lambda x, y, p, q: fop(0xE, p, sub=1)),
+    ("hi(f)", lambda x, y, p, q: p >> 16), ("f < g", lambda x, y, p, q: fl(p) < fl(q)), ("f > g", lambda x, y, p, q: fl(p) > fl(q)), ("f < 0", lambda x, y, p, q: fl(p) < 0),
+    ("F f < g ? f : g", lambda x, y, p, q: enc(C.Fraction(min(fl(p), fl(q))))), ("F x < y ? f : 0.0f", lambda x, y, p, q: p if x < y else 0),
+]
+LOOPS = [
+    ("int s = 0; int n = (x & 7) + 1; do { s += y; } while (--n != 0); o[0] = s;", lambda x, y: ((x & 7) + 1) * y),
+    ("int s = 0; for (int i = 0; i < 5; i++) s += a[i & 1] * i; o[0] = s;", lambda x, y: 4 * y + 6 * x),
+    ("int s = 0, n = x & 15; for (int i = 0; i < n; i++) s += i ^ y; o[0] = s;", lambda x, y: sum(i ^ y for i in range(x & 15))),
+    ("int p = x, r = y, n = (y & 3) + 1; while (n) { int t = p; p = r; r = t; n--; } o[0] = p - r;", lambda x, y: (x - y) if (y & 3) + 1 & 1 == 0 else y - x),
+    ("int s = 1; if (x & 1) { s = y * 3; o[1] = 5; } else o[1] = 9; o[0] = s + 2;", lambda x, y: (y * 3 if x & 1 else 1) + 2),
+    ("int s = 0, i = x & 3; do { int j = 3; do s += i + j; while (--j); i--; } while (i > 0); o[0] = s;", lambda x, y: sum(3 * i + 6 for i in range(1, (x & 3) + 1)) if x & 3 else 6),
+]
+BAD = [("KERNEL(t)() { mem<0, int> o(64); if (thread_id() == 1) o[0] = 1; }", "branch depends"), ("KERNEL(t)() { mem<0, int> o(64); o[0] = o[1] / o[2]; }", "not supported"),
+       ("KERNEL(t)() { mem<0, float> f(0); mem<0, int> o(64); o[0] = f[0] == f[1]; }", "compared with")]
+
+
+def compiled(src, defs=()):
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "t.cpp"); open(p, "w").write('#pragma GCC diagnostic ignored "-Wall"\n#include "tgpu.h"\n' + src)
+        return shc.to_ir(p, defs)
+
+
+def forms(t, lat=(6, 4, 20), bias=0):
+    w, lb = asm.assemble(t, want_labels=True); e = lb.get("main", 0)
+    n, _, e2 = sched.schedule(w, {}, lat, e, bias)
+    return (w, e), (n, e2)
+
+
+def pixels(rnd, n):
+    """shaders/pixel.cpp against the hand-written shaders of sim/raster/run_raster.py, both in the interpreter -> (runs, mismatches)"""
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "sim", "raster"))
+    import port
+    import run_raster as RR
+    num = lambda lo, hi: enc(C.Fraction(rnd.choice([1, -1]) * rnd.uniform(lo, hi)))
+    pair = lambda b: (b >> 16, enc(C.Fraction(fl(b)) - C.Fraction(fl(b & 0xFFFF0000))) >> 16)
+    RR.SELF = dict(num=[pair(num(*r)) for r in ((40000, 50000), (1, 90), (900, 9000), (9000, 20000), (1, 9), (1, 90), (900, 9000), (9000, 20000), (1, 90), (1, 90), (900, 9000), (90, 9000))])
+    tex = lambda u, v: (u >> 8) * 40503 + (v >> 8) * 30011 & 0xFFFF
+    ran = bad = 0
+    for name, hand in (("gtexi", RR._gtexi_src()), ("gdepth", RR._gdepth_src()), ("gtoon", RR._gtoon_src()), ("gself", RR._gself_src(RR.SELF["num"]))):
+        P = [f for t in (hand, port.build_px(RR, name)) for f in forms(t, RR.SHADER_LAT, RR.SHADER_BIAS)]
+        for _ in range(n):
+            q = [([num(1, 30000), num(.1, 9), num(.1, 9)] * 4 + [num(1, 30000) for _ in range(4)], num(1, 2000), num(1, 2000), rnd.randrange(320), rnd.randrange(240)) for _ in range(3)]
+            o = [run(w, {}, quads=q, entry=e, tex=tex) for w, e in P]; ran += 4
+            if o != o[:1] * 4:
+                bad += 1; print(f"BAD {name}: {o}") if bad < 5 else None
+    return ran, bad
+
+
+def main():
+    rnd = random.Random(5); n = int(sys.argv[1]) if len(sys.argv) > 1 else 40; bad = 0
+    edge = [0, 1, -1, 5, 7, 8, 1000, 32767, -32768, -7]
+    ints = [(x, y) for x in edge for y in edge] + [(rnd.randint(-32768, 32767), rnd.randint(-32768, 32767)) for _ in range(n)]
+    fval = lambda: enc(C.Fraction(rnd.choice([1, -1]) * rnd.uniform(0.5, 2) * 2.0 ** rnd.randint(-6, 17)))
+    ints = [(x, y, fval(), fval()) for x, y in ints]; ints[0] = (*ints[0][:2], enc(1), enc(1))
+    # every operation on its own, then eight in one program (common parts, registers)
+    head = "mem<0, int> a(0), o(64); mem<0, float> fa(16), fo(128); int x = a[0], y = a[1]; float f = fa[0], g = fa[1]; "
+    st = [f"fo[{i}] = {c[2:]};" if c.startswith("F ") else f"o[{i}] = {c};" for i, (c, _) in enumerate(OPS[:64])]
+    many = [list(range(i, min(i + 8, len(st)))) for i in range(0, len(st), 8)]
+    P = [[i] for i in range(len(st))] + many
+    ir = compiled("".join(f"KERNEL(t{k})() {{ {head}{' '.join(st[i] for i in q)} }}\n" for k, q in enumerate(P)) + "".join(f"KERNEL(l{k})() {{ {head}{s} }}\n" for k, (s, _) in enumerate(LOOPS)))
+    def mem0(v):
+        m = {(0, i): 0xBAD for i in range(300)}
+        m.update({(0, 0): u(v[0]), (0, 1): u(v[1]), (0, 16): v[2] & 0xFFFF, (0, 17): v[2] >> 16, (0, 18): v[3] & 0xFFFF, (0, 19): v[3] >> 16})
+        return m
+    ran = 0
+    for k, q in enumerate(P):
+        for form, (w, _) in zip(("compiled", "scheduled"), forms(shc.compile_ir(ir, f"kn_t{k}"))):
+            for v in ints if len(q) == 1 else ints[::4]:
+                m = mem0(v); run(w, m); ran += 1
+                for i in q:
+                    fl_ = OPS[i][0].startswith("F "); want = int(OPS[i][1](*v)) & (0xFFFFFFFF if fl_ else 0xFFFF)
+                    got = m[0, 128 + 2 * i] | m[0, 129 + 2 * i] << 16 if fl_ else m[0, 64 + i]
+                    if got != want and not (fl_ and (got | want) << 1 & 0xFFFFFFFF == 0):       # (0 and -0 are equal)
+                        bad += 1
+                        if bad < 20:
+                            print(f"BAD {OPS[i][0]} ({form}, {len(q)} together): x {v[0]} y {v[1]} f {v[2]:08x} g {v[3]:08x} -> {got:x}, not {want:x}")
+    for k, (s, ref) in enumerate(LOOPS):
+        for form, (w, _) in zip(("compiled", "scheduled"), forms(shc.compile_ir(ir, f"kn_l{k}"))):
+            for v in ints:
+                m = mem0(v); run(w, m); ran += 1
+                if m[0, 64] != u(ref(v[0], v[1])):
+                    bad += 1; print(f"BAD {s} ({form}): x {v[0]} y {v[1]} -> {m[0, 64]:x}, not {u(ref(v[0], v[1])):x}") if bad < 20 else None
+    for s, why in BAD:
+        try:
+            shc.compile_ir(compiled(s), "kn_t"); bad += 1; print("BAD: compiled", s)
+        except shc.Err as e:
+            if why not in str(e):
+                bad += 1; print(f"BAD: {s}: {e}")
+    r, b = pixels(rnd, n); ran += r; bad += b
+    print(f"{'FAIL' if bad else 'PASS'}: {len(P) + len(LOOPS) + 4} programs, {ran} runs, mismatches={bad}")
+    return bad != 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

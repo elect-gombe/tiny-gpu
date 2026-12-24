@@ -348,6 +348,25 @@ class _Prog:
         cost = sum(f * (b[2] + P["SLOT"] * s) for f, b, s in zip(fr, out, slots))
         return cost, [(b[0], b[1]) for b in out]
 
+    def fit(self, P):
+        """plan; out of registers: keep more of them free, then stay closer to the order as written (P changes with it)"""
+        r0, b0 = P["RES"], P["BIAS"]
+        for bias in (b0, b0 + 4, b0 + 16, b0 + 64):
+            for res in range(r0, 14, 1 if bias == b0 else 4):
+                P["RES"], P["BIAS"] = res, bias
+                b = self.plan(P)
+                if b is not None:
+                    return b
+        return None
+
+    def at_once(self, P):
+        """plan's cost of the blocks before the entry"""
+        lin, lout = self.live(); s = 0
+        for k in range(self.entry):
+            b = _block(self.ws[k], lin[k], lout[k], P, {}, {})
+            s += (b[2] if b else 0) + P["SLOT"] * sum(2 if 0xA <= w >> 28 <= 0xE else 1 for w in self.ws[k])
+        return s
+
     def moves(self):
         """programs with one more instruction moved up over a block boundary"""
         lin, _ = self.live()
@@ -384,18 +403,29 @@ class _Prog:
         return out, order, pos[self.entry] if self.entry is not None else 0
 
 
-def schedule(words, env=os.environ, lat=(9, 4, 30), entry=0, bias=0):
-    P = {"LFP": int(env.get("LFP", lat[0])), "LINT": int(env.get("LINT", lat[1])), "LMEM": int(env.get("LMEM", lat[2])),
+def params(env, lat, bias):
+    return {"LFP": int(env.get("LFP", lat[0])), "LINT": int(env.get("LINT", lat[1])), "LMEM": int(env.get("LMEM", lat[2])),
          "LTEX": int(env.get("LTEX", "20")), "BIAS": float(env.get("SCHED_BIAS", bias)), "RES": int(env.get("SCHED_RES", "2")),
          "HOIST": int(env.get("SCHED_HOIST", "12")), "SLOT": float(env.get("SCHED_SLOT", "1")), "TAIL": int(env.get("SCHED_TAIL", "20")),
          "LOOP": float(env.get("SCHED_LOOP", "4")), "CARRY": env.get("SCHED_CARRY", "1") == "1", "SKIP": float(env.get("SCHED_SKIP", "0.75"))}
+
+
+def cost(words, env=os.environ, lat=(9, 4, 30), entry=0, bias=0):
+    """schedule's estimate without code motion between blocks (None: out of registers), for tools/shc"""
+    P = params(env, lat, bias); g = _Prog(words, entry)
+    b = g.fit(P)
+    if b is None:
+        return None
+    once = [w for ws in g.ws[: g.entry or 0] for w in ws]        # (what a shader does once a warp hardly counts)
+    return b[0] - 0.95 * (g.at_once(P) if once else 0)
+
+
+def schedule(words, env=os.environ, lat=(9, 4, 30), entry=0, bias=0):
+    P = params(env, lat, bias)
     for w in words:
         _check(w)
     g = _Prog(words, entry)
-    best = g.plan(P)
-    while best is None and P["RES"] < 14:            # out of registers: keep more of them free
-        P["RES"] += 1
-        best = g.plan(P)
+    best = g.fit(P)
     if best is None:
         return list(words), list(range(len(words))), entry
     for _ in range(P["HOIST"]):
