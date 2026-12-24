@@ -1725,6 +1725,8 @@ Display off, HANDS=0, SELF=1, 0 mismatches (map, records, pixels):
 | 85 s, before | 851,712 | 690,144 | 1,703,312 | 37.0 |
 | 85 s, SHADE | 851,712 | 632,544 | 1,639,296 | **38.4** |
 
+Without SELF (`gtoon`, outline, shadow on the floor): 25 s 1,302,960 -> 1,187,904 (48.4 -> 53.0), 85 s 1,062,912 (56.9 -> 59.3).
+
 Gowin: Logic 14,743 (+234), registers 6,394, BSRAM 43, DSP 16, 63.039 MHz, 0 violations, 0.010 ns left. The longest path is the choice of the next instruction (ibuf -> ibuf), not SHADE.
 
 What else the circuit could do, compared on a cycle model of the core with an endless supply of quads (cycles a quad, `gtoon` / a mix with `gself`; the order of the instructions searched anew for each):
