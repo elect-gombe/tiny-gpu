@@ -20,11 +20,11 @@ fop = lambda op, a, b=0, sub=0: C.ref(op, 1, sub, a, b, 1, 0)[1]
 s16 = lambda x: (x & 0xFFFF) - 0x10000 if x & 0x8000 else x & 0xFFFF
 
 
-def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000):
+def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000, const=None):
     """one thread; mem: {(region, address): 16 bits}. Pixels: quads: [(the triangle's constants and the frame's, x, y, px, py)], like the core: the first one's
     registers are written before the program starts, the next one's after an EMITR, and the program goes on at entry -> what the EMITs got"""
     r = [0xDEAD] * 32; f = [0x7FC00000] * 32; r[29], r[31] = block, thread
-    pc = nzp = 0; out = []; tri = None
+    pc = nzp = 0; out = []; tri = const                    # (const: the frame's constants for a kernel, 0 .. 31)
     def preload():
         nonlocal tri
         tri, f[0], f[1], r[2], r[3] = quads[len(out)]; r[1] = 0
@@ -45,7 +45,7 @@ def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000):
         elif op in (3, 4, 5):
             x = {3: a + b, 4: a - b, 5: a * b}[op]
         elif op in (7, 8):
-            q = (w >> 11 & 3, (a + (w >> 5 & 63)) & 0xFFFF); q1 = (q[0], q[1] + 1); wide = w >> 4 & 1
+            q = (w >> 11 & 3, (a + (w >> 5 & 63)) & (0x1FFF if w >> 11 & 3 == 2 else 0xFFFF)); q1 = (q[0], q[1] + 1); wide = w >> 4 & 1
             assert not wide or q[1] % 2 == 0, "a float at an odd address"
             if op == 7 and wide:
                 y = mem[q] | mem[q1] << 16
@@ -128,18 +128,38 @@ OPS = [
     ("x < 0 ? -x : x", lambda x, y, p, q: abs(x)), ("x < 0 || y > 9", lambda x, y, p, q: x < 0 or y > 9), ("x < 0 && y > 9", lambda x, y, p, q: x < 0 and y > 9), ("!(x < y)", lambda x, y, p, q: not x < y),
     ("(x < 0) != (y < 0)", lambda x, y, p, q: (x < 0) != (y < 0)), ("(uint)x < (uint)y ? x : y", lambda x, y, p, q: min(u(x), u(y))), ("(uint)x > (uint)y ? x : y", lambda x, y, p, q: max(u(x), u(y))),
     ("(x << 5) | ((uint)x >> 11)", lambda x, y, p, q: u(x) << 5 | u(x) >> 11), ("(x << 4) + 3 | 64", lambda x, y, p, q: (x << 4) + 3 | 64), ("(x & 1) - 1 & y", lambda x, y, p, q: (x & 1) - 1 & y),
+    # what opt.py rewrites: masks made of signs, two signs in a word, sums with numbers that cancel
+    ("(x >> 15) & y", lambda x, y, p, q: y if x < 0 else 0), ("((uint)x >> 15) - 1 & y", lambda x, y, p, q: 0 if x < 0 else y), ("(x >> 15 | y >> 15) & 100", lambda x, y, p, q: 100 if x < 0 or y < 0 else 0),
+    ("((x >> 15 | y >> 15) & 1) | 2 | (x >> 15 & y & 0x70)", lambda x, y, p, q: 2 + (x < 0 or y < 0) | (y & 0x70 if x < 0 else 0)), ("(x >> 15) + (x >> 15 & y)", lambda x, y, p, q: y - 1 if x < 0 else 0),
+    ("(x & 0x8000) | (uint)(y & 0x8000) >> 1 | 1", lambda x, y, p, q: x & 0x8000 | (y & 0x8000) >> 1 | 1),
+    ("((x & 0x8000) | (uint)(y & 0x8000) >> 1) + (((uint)x >> 15) * 5 ^ ((uint)y >> 15))", lambda x, y, p, q: (x & 0x8000 | (y & 0x8000) >> 1) + (u(x) >> 15) * 5 - (u(y) >> 15) + 2 * (~(u(x) >> 15) & u(y) >> 15)),
+    ("[&] { int r = x + (y & 255) - 128; return (y + ((uint)x >> 8) - 128 - r) * r; }()", lambda x, y, p, q: (y + (u(x) >> 8) - x - (y & 255)) * (x + (y & 255) - 128)),
     ("F f + g", F2(0xA)), ("F f - g", F2(0xB)), ("F f * g", F2(0xC)), ("F -f", lambda x, y, p, q: p ^ 0x80000000), ("F f + 0.1f", lambda x, y, p, q: fop(0xA, p, enc(C.Fraction(0.1)))),
     ("F f * g + f", lambda x, y, p, q: fop(0xA, fop(0xC, p, q), p)), ("F f * g - f", lambda x, y, p, q: fop(0xB, fop(0xC, p, q), p)), ("F rcp(f)", lambda x, y, p, q: frcp_model.frcp(p, 1)), ("F 1.0f / f", lambda x, y, p, q: frcp_model.frcp(p, 1)),
     ("F g / f", lambda x, y, p, q: fop(0xC, q, frcp_model.frcp(p, 1))), ("F to_float(x)", lambda x, y, p, q: fop(0xE, u(x))), ("F (float)(uint)x", lambda x, y, p, q: enc(u(x))), ("to_int(f)", lambda x, y, p, q: fop(0xE, p, sub=1)),
     ("hi(f)", lambda x, y, p, q: p >> 16), ("f < g", lambda x, y, p, q: fl(p) < fl(q)), ("f > g", lambda x, y, p, q: fl(p) > fl(q)), ("f < 0", lambda x, y, p, q: fl(p) < 0),
     ("F f < g ? f : g", lambda x, y, p, q: enc(C.Fraction(min(fl(p), fl(q))))), ("F x < y ? f : 0.0f", lambda x, y, p, q: p if x < y else 0),
 ]
+def walk(at, x, y):
+    s = 0
+    for k in range(at, at + 9):
+        s = s * 3 + {0: x, 1: y}.get(k, 0xBAD)
+    return s
+
+
+def walk2(x, y):
+    m = {70 + (x & 1) + 2 * k: 5 - k for k in range(5)}; m.update({80 + k: y for k in range(5)})
+    return m.get(70, 0xBAD) * 100 + m.get(78, 0xBAD)
+
+
 LOOPS = [
     ("int s = 0; int n = (x & 7) + 1; do { s += y; } while (--n != 0); o[0] = s;", lambda x, y: ((x & 7) + 1) * y),
     ("int s = 0; for (int i = 0; i < 5; i++) s += a[i & 1] * i; o[0] = s;", lambda x, y: 4 * y + 6 * x),
     ("int s = 0, n = x & 15; for (int i = 0; i < n; i++) s += i ^ y; o[0] = s;", lambda x, y: sum(i ^ y for i in range(x & 15))),
     ("int p = x, r = y, n = (y & 3) + 1; while (n) { int t = p; p = r; r = t; n--; } o[0] = p - r;", lambda x, y: (x - y) if (y & 3) + 1 & 1 == 0 else y - x),
     ("int i = thread_id() + (x & 7), e = i + 5 * 3, s = 0; do { s += i * y; i += 3; } while (all_differ(i, e)); o[0] = s;", lambda x, y: y * (5 * (x & 7) + 30)),
+    ("mem<0, int> t(x & 1); int s = 0, n = 9; do { s = s * 3 + t[0]; t = t + 1; } while (--n != 0); o[0] = s;", lambda x, y: walk(x & 1, x, y)),
+    ("mem<0, int> t(70 + (x & 1)); mem<0, int> v(80); int n = 5; do { t[0] = n; t = t + 2; v[0] = y; v = v + 1; } while (--n != 0); o[0] = o[6] * 100 + o[14];", lambda x, y: walk2(x, y)),
     ("int s = 1; if (x & 1) { s = y * 3; o[1] = 5; } else o[1] = 9; o[0] = s + 2;", lambda x, y: (y * 3 if x & 1 else 1) + 2),
     ("int s = 0, i = x & 3; do { int j = 3; do s += i + j; while (--j); i--; } while (i > 0); o[0] = s;", lambda x, y: sum(3 * i + 6 for i in range(1, (x & 3) + 1)) if x & 3 else 6),
 ]
@@ -159,12 +179,12 @@ def forms(t, lat=(6, 4, 20), bias=0, search=False):
     return ((w, e), (n, e2)) + (((sched.schedule(w, {}, lat, search=300)[0], 0),) if search else ())
 
 
-KERNELS = [("setup.cpp", "pairs", {"YBIT": 0, "HR": 1, "HB": 0, "CULL": c, "FLAT": f, "PART": p, "LIT": 1, "AWAY": 64, "MARK": 1}) for c, f, p in ((-1, 0, 0), (1, 0, 0), (0, 1, 1), (0, 1, 2))] + \
-    [("vertex.cpp", n, {"STRIDE": 8, "VIEW": 32, "LA": "0x3f000000UL", "LB": "0x3e000000UL", "LC": "0xbe800000UL", "WX": "0x3f400000UL", "WY": "0x3f200000UL", "THR": "1638.f"}) for n in ("plain", "lit", "all", "light", "mix")]
+KERNELS = [("setup.cpp", "pairs", {"YBIT": 0, "HR": 1, "HB": 0, "CULL": c, "FLAT": f, "PART": p, "LIT": 1, "AWAY": 64, "MARK": 1}) for c, f, p in ((-1, 0, 0), (1, 0, 0), (0, 1, 1), (0, 1, 2), (1, 1, 0))] + \
+    [("vertex.cpp", n, {"STRIDE": 8, "VIEW": 32, "LA": "0x3f000000UL", "LB": "0x3e000000UL", "LC": "0xbe800000UL", "WX": "0x3f400000UL", "WY": "0x3f200000UL", "THR": "1638.f"}) for n in ("plain", "lit", "all", "light", "mix")] + [("vertex.cpp", "copy", {"COPY_W": 52, "COPY_H": 56, "COPY_TU": 46, "COPY_TV": 33, "COPY_S": 384})]
 
 
 def kernels(rnd, n):
-    """the frame's own kernels: memory after the search's order of the loop as after the compiler's -> (runs, differences)"""
+    """the frame's own kernels: memory after the search's order of the loop as after the compiler's, and as without opt.py's rewrites -> (runs, differences)"""
     with multiprocessing.Pool(int(os.environ.get("JOBS", "4"))) as pool:
         r = pool.map(kernel, [(k, n, rnd.random()) for k in range(len(KERNELS))], 1)
     return sum(a for a, _ in r), sum(b for _, b in r)
@@ -173,17 +193,21 @@ def kernels(rnd, n):
 def kernel(a):
     k, n, seed = a; rnd = random.Random(seed); ran = bad = 0
     for f, name, d in KERNELS[k:k + 1]:
-        P = forms(shc.compile_shader(os.path.join(HERE, "..", "..", "shaders", f), name, d), (9, 5, 34) if f[0] == "s" else (6, 4, 20), search=True)
+        one = shc.Slots(2, range(16, 30)); one.at.update({0x3F800000: 30, 0xBF800000: 31}); const = [0] * 30 + [0x3F800000, 0xBF800000]      # (as port.py has them)
+        P = forms(shc.compile_shader(os.path.join(HERE, "..", "..", "shaders", f), name, d, slots=one), (9, 5, 34) if f[0] == "s" else (6, 4, 20), search=True)
+        o = os.environ.get("SHC_OPT"); os.environ["SHC_OPT"] = "0"      # and the same without opt.py and without constants of the frame
+        P += forms(shc.compile_shader(os.path.join(HERE, "..", "..", "shaders", f), name, d))[:1]
+        os.environ.pop("SHC_OPT") if o is None else os.environ.update(SHC_OPT=o)
         for _ in range(max(1, n // 10)):
             data = {}; out = []; seed = rnd.random()
             for w, _ in P:
                 g = random.Random(seed); m = Memory(data, g)
                 for k, v in {0: 3, 1: 2, 2: 4, 3: 16, 4: 0x8000, 5: 4, 12: 32}.items():        # (the header: 3 turns)
                     m[1, k] = v
-                run(w, m, 1, 2); out.append(dict(m)); ran += 1
-            for k in out[0].keys() | out[1].keys() | out[2].keys():
+                run(w, m, 1, 2, const=const); out.append(dict(m)); ran += 1
+            for k in set().union(*out):
                 a = [o.get(k, data.get(k)) for o in out]
-                if not a[0] == a[1] == a[2]:
+                if any(x != a[0] for x in a):
                     bad += 1; print(f"BAD {name} {d}: word {k}: {a}") if bad < 20 else None
     return ran, bad
 

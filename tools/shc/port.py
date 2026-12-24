@@ -18,7 +18,7 @@ def build(file, name, defs, lat, slots=None):
     """compile_shader, with what was compiled before from the same sources kept in syn/build/shc -> (text, info)"""
     h = hashlib.sha256(repr((file, name, sorted(defs.items()), lat, slots and (slots.n, sorted(slots.at.items()), sorted(slots.host)),
                              sorted((k, v) for k, v in os.environ.items() if k[:3] in ("LFP", "LIN", "LME", "SCH", "SHC")))).encode())
-    for f in [os.path.join(D, file)] + [os.path.join(HERE, x) for x in ("tgpu.h", "irread.py", "shc.py", "backend.py", "order.cpp", "../../sim/sched.py", "../../sim/order_loop.py", "../../sim/order_loop.cpp", "../../sim/asm.py")]:
+    for f in [os.path.join(D, file)] + [os.path.join(HERE, x) for x in ("tgpu.h", "irread.py", "opt.py", "shc.py", "backend.py", "order.cpp", "../../sim/sched.py", "../../sim/order_loop.py", "../../sim/order_loop.cpp", "../../sim/asm.py")]:
         h.update(open(f, "rb").read())
     c = os.path.join(HERE, "..", "..", "syn", "build", "shc", h.hexdigest()[:24] + ".json")
     if os.path.exists(c):
@@ -73,9 +73,11 @@ def install(V, S, RR):
     own = os.environ.get("SELF") == "1"; lat = (6, 4, 20); hand = V.kernel_f, S.kernel_p, V.kernel_copy
     V.LONG = True
     model(V, S, RR, own)
-    # the frame's constants while the vertex programs run (SHC_KC=0: none): 0 .. 13 the shadow's numbers and 2 of the compiler's; then the light's view (12), written in between
+    # the frame's constants while the kernels run (SHC_KC=0: none): 0 .. 13 the shadow's numbers and 1, -1; then the light's view (12) and the same two, written in between
     use = os.environ.get("SHC_KC", "1") == "1" and os.environ.get("LISTM", "1") == "1"
     first = Slots(2 if use else 0, range(16, 30))
+    if use:                                                 # 1 and -1: sums and differences as x 1 + y (backend.py ones), in the setup programs too
+        first.at.update({0x3F800000: 30, 0xBF800000: 31})
     def frame_constants(sn, gn):
         rows = lambda g: [g[4 * r + j] for r in range(3) for j in (3, 0, 1, 2)]
         if not use:
@@ -83,7 +85,7 @@ def install(V, S, RR):
         a = (rows(sn) if sn else [0] * 12) + depth() + [next((b for b, k in first.at.items() if k == j), 0) for j in (30, 31)]
         while a and not a[-1]:
             a.pop()
-        return a, rows(gn) if gn else []
+        return a, rows(gn) + [0, 0] + a[14:] if gn else []
     V.frame_constants = frame_constants
     depth = lambda: S.shadow_numbers(V, S.mmd_eff["cam"], S.mmd_input[4])[12:14]        # a point's depth is the first + the second / w
     if use:
@@ -105,7 +107,7 @@ def install(V, S, RR):
         return build("vertex.cpp", "all" if union else "lit" if light else "plain", d, lat, first)[0]
     def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=None):
         return build("setup.cpp", "pairs", dict(YBIT=ybit, HR=1 if "@1" in hdr else 0, HB=hb, CULL=-1 if cull is None else cull, FLAT=int(flat), PART={None: 0, "outline": 1, "shadow": 2}[part],
-                                                LIT=int(S.LIT), AWAY=S.OUT_AWAY, MARK=int(own)), (9, 5, 34))[0]
+                                                LIT=int(S.LIT), AWAY=S.OUT_AWAY, MARK=int(own)), (9, 5, 34), first)[0]
     V.kernel_f = kernel_f; S.kernel_p = kernel_p
     hand_entry = S.pair_entry
     def pair_entry(us, vs, ad):
@@ -115,8 +117,8 @@ def install(V, S, RR):
         r = {0: a, 1: b, 2: v2, 3: u0, 4: u1, 5: u2, 6: v0, 7: v1, 16: u3, 18: v3, t + 3: u0, t + 6: v0}
         return [h for i in (*range(8), *range(16, 24)) for h in (r.get(i, 0) & 0xFFFF, r.get(i, 0) >> 16)]
     S.pair_entry = pair_entry
-    V.kernel_l = lambda stride, at: build("vertex.cpp", "light", {"STRIDE": stride, "VIEW": at, **({"FRAME": 1} if use else {})}, lat)[0]
-    V.kernel_mix = lambda: build("vertex.cpp", "mix", {"OUT": 3 if V.WINDOWS else 0, **({} if V.MIXZ() else {"FRAME": 1})}, lat)[0]
+    V.kernel_l = lambda stride, at: build("vertex.cpp", "light", {"STRIDE": stride, "VIEW": at, **({"FRAME": 1} if use else {})}, lat, first)[0]
+    V.kernel_mix = lambda: build("vertex.cpp", "mix", {"OUT": 3 if V.WINDOWS else 0, **({} if V.MIXZ() else {"FRAME": 1})}, lat, first)[0]
     def copy_plan(at):
         """-> where the frame's address starts so that its lines and the texture's never share a cache line (its number: address bits 9:4), threads"""
         x, y, w, h = at; assert x % 8 == 0

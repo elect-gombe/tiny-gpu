@@ -136,7 +136,30 @@ def annotate(words, fr=False):
             if op == 0xF or (op == 0x1 and (w >> 25) & 7 == 7) or (op == 0 and (w >> 8) & 15 == 2 and (w >> 12) & 1):
                 st = None
         if into == before:
-            return out
+            return _count8(out)
+
+
+def _count8(words):
+    """The core counts a warp's FP instructions in flight with 3 bits (core_pipe_wide.sv sb_fpc), but a multiply takes 8 cycles and FMAI 9, so 8 of them, issued one a
+    cycle, count as 0 and the next instruction does not wait. Where an instruction with a wait can come right after 8, an earlier one waits until 2 are left"""
+    mul = lambda w: w >> 28 == 0xC
+    wait = lambda w: (w >> _field_pos(w)) & 3
+    out = list(words); i = 0; most = []                      # most[i]: how many may be in flight when instruction i comes up
+    while i < len(out):
+        n = 0
+        for j in range(i - 1, max(i - 10, -1), -1):
+            if out[j] >> 28 in (1, 15) or out[j] >> 28 == 0 and (out[j] >> 8) & 15 == 2:      # (a branch, the end: more than 9 cycles, or everything is done)
+                break
+            n += mul(out[j])
+            if wait(out[j]) < 3:
+                n += wait(out[j]); break
+        most[i:] = [n]
+        if n > 7 and wait(out[i]) < 3 and out[i] >> 28 not in (0xA, 0xB, 0xE):      # (other FP instructions come 4 cycles after a multiply at the soonest: 6 at most)
+            j = next(j for j in range(i - 1, -1, -1) if most[j] < 8)
+            out[j] = out[j] & ~(3 << _field_pos(out[j])) | 2 << _field_pos(out[j])
+            i = j
+        i += 1
+    return out
 
 
 def for_env(words, env):
