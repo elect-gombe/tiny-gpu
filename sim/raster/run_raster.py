@@ -417,6 +417,26 @@ def _gtexi_src():
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
+TOON_THR = 0.2                       # N . L below which a pixel is in the shade
+TOON_K = (0x39E7, 0x00E3)            # what the shade takes off: 1/4 of every colour, 1/8 more of green and blue
+
+
+def _gtoon_src():
+    """gtexi with a fourth plane, the light N . L worked out at the vertices (2^13 = 1): against a threshold; the shade is darker and warmer.
+    Ordinary instructions only"""
+    L = [f"CONST R24, #{int(TOON_THR * 8192)}", "CONST R25, #15", f"CONST R26, #{TOON_K[0]}", f"CONST R27, #{TOON_K[1]}", "CONST R28, #2", "CONST R23, #3",
+         "main:", "FMAC.32 F11, F0, #1", "FMAC.32 F12, F0, #4", "FMAC.32 F15, F0, #7", "FMAC.32 F10, F0, #10",
+         "FMAI.32 R14, F1, F11, #2", "FMAI.32 R12, F1, F12, #5", "FMAI.32 R13, F1, F15, #8", "FMAI.32 R15, F1, F10, #11",
+         "TEX R12, R12, R13", "SUB R15, R15, R24", "SHR R15, R15, R25",
+         "SHR R16, R12, R28", "AND R16, R16, R26", "SHR R17, R12, R23", "AND R17, R17, R27", "ADD R16, R16, R17", "MUL R16, R16, R15",
+         "SUB R12, R12, R16", "EMITRZ R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+def toon_model(texel, light):
+    return (texel - (((texel >> 2) & TOON_K[0]) + ((texel >> 3) & TOON_K[1])) * (((light - int(TOON_THR * 8192)) & 0xFFFF) >> 15)) & 0xFFFF
+
+
 def _gtexf_src(cached=False):
     """gtex for FPRF (FP registers F0..F31): every constant in its own F register (LDC.F), the
     three planes interleaved; cached: the nine constants stay while R0 == R1. Same FP ops per
@@ -453,6 +473,7 @@ def gen_shaders():
     SHADERS["gtexf"] = _gtexf_src(False)
     SHADERS["gtexq"] = _gtexq_src()
     SHADERS["gtexi"] = _gtexi_src()
+    SHADERS["gtoon"] = _gtoon_src()
     # gtexcf (and gtexc, gtexcs): R1 is the slot (one of 8) of the constants, so R1 == R0 can also be
     # another triangle in the same slot: right only while a warp never sits out 8 triangles
     SHADERS["gtexcf"] = _gtexf_src(True)
@@ -491,11 +512,11 @@ def gen_attrs(gp, px, py, org=None):
             t = C.ref(0xA, 1, 0, t1, t2, 1, 0)[1]
             t = C.ref(0xA, 1, 0, t, a0, 1, 0)[1]
         out.append(C.ref(0xE, 1, 1, t, 0, 1, 0)[1] & 0xFFFF)
-    return (out[0] + 0x8000) & 0xFFFF, out[1], out[2]
+    return ((out[0] + 0x8000) & 0xFFFF, *out[1:])               # (and the light, gtoon's fourth plane)
 
 
 def shade_model(name, texel, z):
-    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexi", "gtexcf", "gslow"):
+    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexi", "gtoon", "gtexcf", "gslow"):          # (gtoon: toon_model does the rest)
         return texel
     if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
@@ -531,7 +552,7 @@ def model(tris, tex, shader, clear=0x0000, ties=None):
                 if not inside:
                     continue
                 if GEN:
-                    z, u, v = gen_attrs(t['gplanes'], px, py, t.get('org'))
+                    z, u, v, *li = gen_attrs(t['gplanes'], px, py, t.get('org'))
                 else:
                     vals = [(o + a * dx + b * dy) & M32 for (o, a, b) in t['planes']]
                     z = vals[0] >> 16
@@ -541,6 +562,8 @@ def model(tris, tex, shader, clear=0x0000, ties=None):
                     u, v, z = persp_model(z, u, v, 5 if shader == "persp8" else 3)
                 texel = tex[(((v >> 8) & ((1 << TEXLH) - 1)) << TEXLW) | ((u >> 8) & ((1 << TEXLW) - 1))]
                 c = texel if shader in ("persp", "persp8") else shade_model(shader, texel, z)
+                if shader == "gtoon":
+                    c = toon_model(c, li[0])
                 i = py * W + px
                 if z < zb[i]:
                     zb[i] = z
@@ -696,7 +719,7 @@ def main():
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = rgb565(16, 16, 24)
-    npre = int(env.get("NPRE", "2" if shader in ("gtexq", "gtexi") else "3"))                  # shaders read R1 z, R2 u, R3 v only
+    npre = int(env.get("NPRE", "2" if shader in ("gtexq", "gtexi", "gtoon") else "3"))                  # shaders read R1 z, R2 u, R3 v only
     cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
     if texc:                                          # texture to SDRAM in tile order
         base = 0x180000

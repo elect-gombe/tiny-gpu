@@ -36,6 +36,7 @@ module band_host_system #(
     parameter WRD = 1,              // dmem answers both words of an even address (LDR.F in one access)
     parameter HASCMP = 1,
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
+    parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
     parameter FMA = 0               // with ATTR = 0: FMA with a triangle constant
 ) (
     input wire clk,
@@ -112,7 +113,7 @@ module band_host_system #(
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
     wire vm_we, vm_we2; wire [11:0] vm_a, vm_a2; wire [15:0] vm_d, vm_q, vm_d2, vm_q2;
-    dmem_sd #(.PAR(PAR), .CH(DCH), .VM(VM), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
+    dmem_sd #(.PAR(PAR), .CH(DCH), .VM(VM), .PAIRS(PAIRS), .LIT(LIT)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
         .flush(g_done && !done_d), .busy(dm_busy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .ww(d_wwide), .wd_hi(d_wdata_hi),
@@ -182,7 +183,7 @@ module band_host_system #(
 
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
-        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(256), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)

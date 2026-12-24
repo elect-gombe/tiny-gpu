@@ -1564,3 +1564,86 @@ It missed the clock at first (build t1: 61.53 MHz, 31 endpoints), on paths that 
 | motion at 25 s | 780,240 | 778,080 | 81.0 |
 | motion at 85 s | 671,088 | 670,656 | 93.9 |
 | still pose, 0 degrees | 629,184 | 623,424 | 101.1 |
+
+## 38. Toon light, outline and a shadow on the floor, in ordinary shader programs (2026-12-24)
+
+Everything is done by the programs; the hardware only carries one more number per vertex (`LIT` = 1: 12 constants a triangle instead of 9, records of 32 words, all of them used):
+**+162 logic cells, no registers, BSRAM or DSP** (build l1 of this day, not section 28's: 63.015 MHz, no violation, slack 0.004 ns; Logic 14,744, 72%).
+
+    SHADER=gtoon [OUTLINE=1.0] [SHADOW=1] [HANDS=0] python3 syn/host/run_frame.py
+
+- **Light** (`kernel_f(light=)`): the normal goes through rows 0, 1 and 3 of the vertex's matrix. These are a rotation times one factor a row, so no further matrix is needed;
+  N . L goes to word 3 of the vertex, which was free. `gtoon` interpolates it as a fourth plane, compares it with a threshold and takes 1/4 off the texel, 1/8 more off green and blue (20 instructions, `gtexi` 8).
+  The normals come from the PMX file (model1052.h has none).
+- **Outline**: a second pass over the vertices, moved along the normal by a constant width on the screen (same two rows), drawing only the triangles seen from behind (`kernel_p(cull=)`), in one dark texel.
+- **Shadow**: a third pass with matrices that flatten the model onto y = 0 along the light, in another texel; needs its own blended matrices.
+- A pass's y table starts at a multiple of 8 records (base3): empty records in between. Without it most of the shadow was missing.
+
+Early Z and the outline (motion at 25 s; quads the outline adds to the warps): 5,518; drawn after everything else: 5,531 (no gain, it is behind the body anyway);
+moved back by 8 of 65,536 in depth: **2,392**, and the dots where the cloth's lining lies on the cloth are gone. Taken.
+The eyes, the teeth and the linings (a second copy of the cloth) have neither outline nor shadow; HANDS=0 leaves out the hands too (2,092 of 4,784 triangles).
+
+Display off, 63 MHz, all with 0 mismatches:
+
+| motion at 25 s | geometry | drawing | sum | frames/s |
+|---|---|---|---|---|
+| gtexi | 389,328 | 354,624 | 743,952 | 84.7 |
+| toon | 449,664 | 517,056 | 966,720 | 65.2 |
+| toon, outline | 774,528 | 606,192 | 1,380,720 | 45.6 |
+| toon, outline, HANDS=0 | 611,664 | 572,928 | 1,184,592 | 53.2 |
+| toon, outline, shadow | 1,125,168 | 637,296 | 1,762,464 | 35.7 |
+| toon, outline, shadow, HANDS=0 | 806,496 | 599,136 | 1,405,632 | 44.8 |
+
+Where the last one's cycles go (`XPX=-DMON`, tools/mon.py: now one column a stage, and a line every 8,192 cycles):
+
+| | pairs (twice) | vertices | setup | outline v / s | shadow v / s | drawing |
+|---|---|---|---|---|---|---|
+| cycles | 85,982 | 199,752 | 206,253 | 83,462 / 78,346 | 73,420 / 77,978 | 598,408 |
+| warps running, of 4 | 3.82 | 3.91 | 3.71 | 3.92 / 3.74 | 3.92 / 3.74 | 2.98 |
+| an instruction issued | 16.6% | 63.2% | 62.6% | 64.6 / 70.9% | 57.1 / 71.2% | 63.5% |
+| FP lanes | 7.1% | 34.7% | 27.7% | 33.6 / 28.5% | 26.5 / 28.7% | 26.7% |
+| SDRAM | 50.7% | 40.7% | 76.5% | 41.1 / 78.8% | 46.1 / 79.0% | 53.4% |
+
+Drawing: 79,948 lanes went to the warps, 42.6% wrote a pixel, 34.1% were outside the triangle, 23.3% behind. Of 40,777 covered quads early Z dropped 20,790.
+
+## 39. One program for a vertex, its outline and its shadow (2026-12-24)
+
+Section 38 went over the vertices three times. Now one program (`kernel_f(union=)`) loads the vertex and its matrix once and writes 8 words: x, y, depth, light;
+how far the outline's vertex moves (two bytes); the shadow's x, y, depth. The shadow is a linear map of the point, so it is worked out from the vertex's own x, y, w
+before the division (14 numbers for the frame, `shadow_numbers`): no matrices of its own, no second blending. Three setup programs read their part (`part=`);
+outline and shadow have one texel, so only the depth has a plane (`flat=`). Shader programs only, no logic. `UNION=0`: section 38's passes.
+
+- 8 words a vertex: only 512 fit into the vertex memory, but 965 were needed at a time in the model's order. **The vertices now go along the mesh** (`mesh_order`, reverse
+  Cuthill-McKee, worked out once a model by the host; `MESH=0/1`), the triangles after them: **229**. By itself this changes nothing (805,920 cycles).
+- Of 5,036 vertices 2,636 need an outline or a shadow; the others get section 38's body program (runs of 16 vertices).
+- Before a stretch without outline the triangle list is filled up to a multiple of 8, or the last few triangles hold on to old vertices.
+
+HANDS=0, display off, all with 0 mismatches:
+
+| | geometry | drawing | sum | frames/s |
+|---|---|---|---|---|
+| 25 s, three passes | 806,496 | 599,136 | 1,405,632 | 44.8 |
+| **25 s, one program** | **692,016** | 610,944 | **1,302,960** | **48.4** |
+| 85 s, one program | 692,016 | 414,816 | 1,106,832 | 56.9 |
+| 25 s, with the hands, three passes | 1,125,168 | 637,296 | 1,762,464 | 35.7 |
+| 25 s, with the hands, one program | 900,816 | 648,672 | 1,549,488 | 40.7 |
+
+Pairs 85,982 -> 42,665, vertices 356,634 -> 270,354, setup 362,577 -> 377,421 (more, smaller launches).
+
+Tried, not taken: a thread keeps its matrix when its next group of 4 vertices has the same ones: only 33% of the groups do; 806,496 -> 835,152.
+
+### Higher resolution: bands or tiles (counted, not built)
+
+How often a record is fetched, all three passes of the frame at 25 s (3,814 records on the screen), by the shape of the piece in BSRAM:
+
+| | 640 x 8 (twice the BSRAM) | 640 x 4 | 320 x 8 | 160 x 16 | 80 x 32 | 64 x 40 |
+|---|---|---|---|---|---|---|
+| 640 x 240 | 5,999 | 8,950 | 6,675 | 5,104 | 4,867 | **4,527** |
+| 640 x 480 | 8,950 | 14,844 | 10,103 | 6,911 | 5,791 | **5,543** |
+
+Today, 320 x 240 in bands of 320 x 8: 5,999 (tiles of 64 x 40: 3,945).
+
+Pieces of 64 x 64 need no further BSRAM: colour and Z are in four banks of 1,024 words, of which a band of 320 x 8 uses 640. Record visits at 25 s:
+3,829 (320 x 240), 4,349 (640 x 240), 4,939 (640 x 480).
+
+Section 38's passes ran on the placed netlist too (build l1, 96 triangles of the frame at 25 s, all three passes): 0 mismatches in matrices, records and pixels.

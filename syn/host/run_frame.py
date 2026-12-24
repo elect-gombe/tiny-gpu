@@ -11,6 +11,11 @@ triangles that have all their vertices; the next batch stops short of the oldest
 
 Usage: python3 syn/host/run_frame.py [VM=1] [LISTM=1] [KONLY=1] [VB=1008] [CHUNK=512] [SHADER=gtexf] [OUT=dir] [STATS=1: how full the 2 x 2 quads are]
        [POSE=file [POSECAM=1] [GPUMIX=0: the host blends the BDEF2 pairs]: a frame of a motion with its bone matrices (run_setup.py read_pose)] [VSORT=128] [TRIS=96: few triangles, for NET=prj.vo]
+       [SHADER=gtoon: light at the vertices (LIT)  [OUTLINE=1.0: a second pass, the back faces moved out by so many pixels]  [SHADOW=1: a third one, on the floor]
+       [HANDS=0: neither for the hands]
+       [UNION=0: with both, a pass each over the vertices instead of one program that works out all three]]
+
+A pass is a run over the vertices and the triangles with its own two programs, matrices and colours; the records of all passes are drawn together.
 """
 import os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +26,7 @@ import asm, sbann, sched
 RR = S.RR
 
 PV, PS, PM = 0x0BF000, 0x0BF400, 0x0BE000          # programs (1024-aligned): vertices, setup, matrix pairs
+PX = 0x0BC000                        # the other passes' vertex and setup programs, 0x400 each
 HS = 0x0BFC00                        # the setup launches' headers (8 SDRAM words each)
 MATS = 0x0A0000                      # region 0 of the vertex kernel: the matrix; VM = 0: then the vertices
 MAT0 = 32                            # the matrix at region 0 word 32: not in the cache lines of region 1's header
@@ -30,6 +36,30 @@ VL, TL = 0x100018, 0x120018          # vertex lists, triangle lists (region 1: 1
 HB = 62 * 16                         # the setup kernel's header: region 0 word 992, cache line 62; the y table's lines are
                                      # 0 .. 61 (at most 496 triangles a launch), written without a fill (region 3's upper half)
 LL = 0x0BF800                        # launch list
+
+
+def mesh_order(tl, nv):
+    """an order of the vertices along the mesh (reverse Cuthill-McKee), so that a triangle's are close together and few have to be kept at a time.
+    A host does it once a model."""
+    nb = [set() for _ in range(nv)]
+    for idx, _, _ in tl:
+        for a in idx:
+            nb[a].update(b for b in idx if b != a)
+    def walk(s, seen):
+        q = [s]; seen.add(s); i = 0
+        while i < len(q):
+            for b in sorted(nb[q[i]] - seen, key=lambda b: (len(nb[b]), b)):
+                seen.add(b); q.append(b)
+            i += 1
+        return q
+    out, done = [], set()
+    for s in range(nv):
+        if s in done:
+            continue
+        for _ in range(4):                   # start from one end of the piece
+            s = walk(s, set())[-1]
+        out.append(walk(s, done)[::-1])
+    return [v for p in out for v in p]
 
 
 def plan(tris, nv, ring, vb, chunk):
@@ -57,6 +87,53 @@ def plan(tris, nv, ring, vb, chunk):
         while t < e:
             c = min(chunk, e - t)
             out.append(("t", t, c)); t += c
+    return out
+
+
+def plan_union(lists, nv, ring, vb, chunk, need):
+    """like plan for several triangle lists over the same vertices: ("u" or "v", first, count, 0): vertices with or without outline and shadow
+    (need: a flag a vertex; runs of 16, short ones without are taken along), ("t", first, count, list)"""
+    kind = [any(need[k: k + 16]) for k in range(0, nv, 16)]
+    k = 0
+    while k < len(kind):
+        e = k
+        while e < len(kind) and kind[e] == kind[k]:
+            e += 1
+        if not kind[k] and e - k < 8:
+            kind[k:e] = [True] * (e - k)
+        k = e
+    low = []
+    for l in lists:
+        w = [0] * len(l) + [nv]
+        for i in range(len(l) - 1, -1, -1):
+            w[i] = min(w[i + 1], min(l[i]))
+        low.append(w)
+    out, made, t = [], 0, [0] * len(lists)
+    while any(t[i] < len(l) for i, l in enumerate(lists)):
+        old = min(low[i][t[i]] for i in range(len(lists)))
+        m = min(nv, made + vb, (old + ring) & ~15)
+        if m == nv and -(-nv // 16) * 16 > old + ring:
+            m = (nv - 1) & ~15
+        e = made
+        while e < m and kind[e // 16] == kind[made // 16]:
+            e += 16
+        whole = e < m                    # (the run of this kind ends here)
+        m = min(m, e)
+        go = m > made and (whole or m - made >= 128 or m == nv)
+        if not go and made:              # the triangles that have their vertices, then more vertices
+            for i, l in enumerate(lists):
+                e = t[i]
+                while e < len(l) and max(l[e]) < made:
+                    e += 1
+                if e < len(l):
+                    e &= ~7
+                while t[i] < e:
+                    c = min(chunk, e - t[i])
+                    out.append(("t", t[i], c, i)); t[i] += c; go = None
+            if go is None:
+                continue
+        assert m > made, "the vertices of one triangle are too far apart for the ring"
+        out.append(("u" if kind[made // 16] else "v", made, m - made, 0)); made = m
     return out
 
 
@@ -109,47 +186,145 @@ def main():
     vb = int(env.get("VB", "1008")); chunk = min(496, S.CHUNK)
     verts, tl, tex, tlog = S.build_scene(dict(env, SCENE="mmd"))
     pts, uvs, mats, vmat, offs = S.mmd_input
+    nid = list(range(len(verts)))
+    tm = S.tri_mat or [0] * len(tl)      # each triangle's material
     few = int(env.get("TRIS", "0"))      # for the netlist: only so many of the triangles, two neighbours at a time from all over those with a blended matrix
     if few:
         nm = len(mats) - len(S.mmd_mix)
         c = [i for i in range(0, len(tl) - 1, 2) if any(vmat[v] >= nm for t in tl[i:i + 2] for v in t[0])]
-        tl = [t for k in range(few // 2) for t in tl[c[k * len(c) // (few // 2)]:][:2]]
+        c = [j for k in range(few // 2) for i in (c[k * len(c) // (few // 2)],) for j in (i, i + 1)]
+        tl, tm = [tl[j] for j in c], [tm[j] for j in c]
         keep = sorted({v for t in tl for v in t[0]}); new = {v: k for k, v in enumerate(keep)}
+        nid = keep
         verts, pts, vmat = [verts[v] for v in keep], [pts[v] for v in keep], [vmat[v] for v in keep]
         tl = [([new[v] for v in idx], us, vs_) for (idx, us, vs_) in tl]
         print(f"TRIS {len(tl)} triangles, {len(keep)} vertices, {sum(m >= nm for m in vmat)} of them with {len({m for m in vmat if m >= nm})} different blended matrices")
     vs = int(env.get("VSORT", "0"))      # the host's order: every VSORT vertices sorted by matrix, so the 4 lanes of a warp share one more often
-    if vs:
-        o = sorted(range(len(verts)), key=lambda i: (i // vs, vmat[i], i))
+    mesh = env.get("MESH", "1" if env.get("OUTLINE") and env.get("SHADOW") == "1" else "0") == "1"      # the vertices along the mesh, the triangles after them
+    if vs or mesh:
+        at = mesh_order(tl, len(verts)) if mesh else list(range(len(verts)))
+        o = [at[k] for k in sorted(range(len(at)), key=lambda k: (k // vs if vs else k, vmat[at[k]], k))]
         new = {i: k for k, i in enumerate(o)}
+        nid = [nid[i] for i in o]
         verts, pts, vmat = [verts[i] for i in o], [pts[i] for i in o], [vmat[i] for i in o]
         tl = [([new[i] for i in idx], us, vs_) for (idx, us, vs_) in tl]
-    S.set_depth_classes([d for (_, _, d) in verts])
+        if mesh:
+            s = sorted(range(len(tl)), key=lambda t: min(tl[t][0]))
+            tl, tm = [tl[t] for t in s], [tm[t] for t in s]
     pairs = S.PAIRS
+    nrm = None
+    if S.LIT:                            # the normals in the vertices' new order (nid: of each vertex)
+        nrm = [[V.f18(x) for x in S.mmd_eff["nrm"][i]] for i in nid]
+    pairs_of = lambda l: sorted(S.make_pairs(l), key=lambda x: min(x[0])) if mesh else S.make_pairs(l)
+    tri = tl                             # the triangles one by one
     if pairs:
-        tl = S.make_pairs(tl); chunk = int(env.get("PCHUNK", "496"))       # (S.CHUNK is for run_setup.py's fixed 128 threads)
-    nv, n = len(verts), len(tl)          # n: records
+        tl = pairs_of(tl); chunk = int(env.get("PCHUNK", "496"))       # (S.CHUNK is for run_setup.py's fixed 128 threads)
+    nv = len(verts)
     rw = 32 if pairs else 16             # SDRAM words a record
-    L = plan([t[0] for t in tl], nv, ring, vb, chunk)
     mix = S.mmd_mix
-    if mix:
-        L.insert(0, ("m", 0, len(mix)))
-    nb = len(mats) - len(mix)            # the matrices the host sends; the pairs' come after them
+    nm = len(mats)                       # matrices a set; the last len(mix) of them are the pairs'
+    nb = nm - len(mix)                   # the ones the host sends
+    # passes: verts (x, y, depth, word 3), triangles, first matrix, the two programs' addresses and sources
+    st = 4 if vm else 3
+    K = S.kernel_p if pairs else S.kernel_f
+    setup = lambda **a: K(0x4000, "#{}", HB, **a)
+    sets = [mats]
+    away = float(env.get("AWAY", "8"))   # the outline so far back in depth (of 65536), so what lies against the surface behind stays hidden
+    skip = {*S.INNER, *([S.HANDS] if env.get("HANDS", "1") == "0" else [])}      # materials without outline and shadow (HANDS=0: the hands too)
+    every = list(range(nv))
+    def another(ms, m0, uv, k, width=None):      # pass k: the vertices again, with other matrices or moved out along their normals; the triangles seen from behind
+        sel = [x for x, m in zip(tri, tm) if m not in skip]
+        ids = sorted({v for x in sel for v in x[0]}); new = {v: i for i, v in enumerate(ids)}
+        q = pairs_of([([new[v] for v in idx], us, vs) for idx, us, vs in sel])
+        o = []
+        for v in ids:
+            m = ms[vmat[v]]
+            acc, rwv = V.model_vertex(*(V.f18(x) for x in pts[v]), m)
+            a = [V.fadd(V.fmul(acc[i], rwv), offs[i]) for i in range(3)]
+            if width:
+                a[:2] = [V.fadd(x, d) for x, d in zip(a, V.model_normal(nrm[v], m, width=width))]
+                a[2] = V.fadd(a[2], V.hi16(away) << 16)
+            o.append((V.f2i(a[0]), V.f2i(a[1]), (V.f2i(a[2]) + 32768) & 0xFFFF, 0))
+        return dict(ids=ids, verts=o, tl=[(idx, [uv[0]] * 4, [uv[1]] * 4) for idx, _, _ in q], m0=m0, pv=PX + 0x800 * k, ps=PX + 0x800 * k + 0x400,
+                    vsrc=V.kernel_f(st, width=width, away=away, plain=True), ssrc=setup(cull=front), cull=front)
+    union = False
+    if S.LIT:
+        assert pairs and vm, "LIT: PAIRS=1 VM=1"
+        cam = S.mmd_eff["cam"]; lc = S.light_consts(cam)
+        verts = [(*v[:3], V.model_normal(q, mats[b], light=lc)) for v, q, b in zip(verts, nrm, vmat)]
+        passes = [dict(ids=every, verts=verts, tl=tl, m0=0, pv=PV, ps=PS, vsrc=V.kernel_f(st, light=lc), ssrc=setup(), cull=None)]
+        front = int(env.get("FRONT", "0"))                  # the sign of the area of a triangle seen from the front
+        union = bool(float(env.get("OUTLINE", "0"))) and env.get("SHADOW") == "1" and env.get("UNION", "1") == "1"
+        if union:                                           # one program for a vertex, its outline and its shadow: 8 words, 512 of them
+            st, ring = 8, 512
+            w = tuple(16 * float(env["OUTLINE"]) / S.row_scale(cam, r) for r in (0, 1))
+            passes[0]["vsrc"] = V.kernel_f(st, light=lc)
+            sn = S.shadow_numbers(V, cam, offs)
+            sel = pairs_of([(idx, us, vs) for (idx, us, vs), m in zip(tri, tm) if m not in skip])
+            q, sel = sel, []                 # before a stretch of the mesh without outline empty records up to a multiple of 8, or the last few would hold on to old vertices
+            for x in q:
+                if sel and min(x[0]) - min(sel[-1][0]) > 32:
+                    sel += [([sel[-1][0][0]] * 4, [0] * 4, [0] * 4)] * (-len(sel) % 8)
+                sel.append(x)
+            need = [False] * nv
+            ol, sh = [None] * nv, [None] * nv
+            for v in {v for x in sel for v in x[0]}:
+                need[v] = True
+                m = mats[vmat[v]]; x, y, d, _ = verts[v]
+                dx, dy = ((V.f2i(a) ^ 0x8000) - 0x8000 for a in V.model_normal(nrm[v], m, width=w)[:2])
+                assert -128 <= dx < 128 and -128 <= dy < 128, (v, dx, dy, nrm[v], w)
+                ol[v] = ((x + dx) & 0xFFFF, (y + dy) & 0xFFFF, (d + S.OUT_AWAY) & 0xFFFF, 0)
+                s = V.model_shadow(V.model_vertex(*(V.f18(a) for a in pts[v]), m)[0], sn, offs)
+                sh[v] = (s[0], s[1], (s[2] + 32768) & 0xFFFF, 0)
+            for k, part, vv in ((0, "outline", ol), (1, "shadow", sh)):
+                uv = S.plain_uv[k]
+                passes.append(dict(ids=every, verts=vv, tl=[(idx, [uv[0]] * 4, [uv[1]] * 4) for idx, _, _ in sel], m0=0, pv=PX, ps=PX + 0x800 * k + 0x400,
+                                   vsrc=V.kernel_f(st, light=lc, union=w), ssrc=setup(cull=front, flat=True, part=part), cull=front, flat=True))
+        elif float(env.get("OUTLINE", "0")):
+            w = tuple(16 * float(env["OUTLINE"]) / S.row_scale(cam, r) for r in (0, 1))
+            passes.append(another(mats, 0, S.plain_uv[0], 0, w))
+        if env.get("SHADOW") == "1" and not union:
+            sm = S.shadow_matrices(V, cam, S.mmd_eff["skin"], mix)
+            assert len(sm) == nm
+            passes.append(another(sm, nm, S.plain_uv[1], 1))
+            sets.append(sm)
+    else:
+        passes = [dict(ids=every, verts=verts, tl=tl, m0=0, pv=PV, ps=PS, vsrc=V.kernel_f(st), ssrc=setup(), cull=None)]
+    S.set_depth_classes([v[2] for p in passes for v in p["verts"] if v])
+    for p in passes[:-1]:                # the next pass's records start at a multiple of 8 (base3): empty ones in between
+        v = p["tl"][-1][0][0]
+        p["tl"] = p["tl"] + [([v] * 4, [0] * 4, [0] * 4)] * (-len(p["tl"]) % 8)
+    n = sum(len(p["tl"]) for p in passes)          # records
+    L, r0 = [], 0                        # launches: (kind, first, count, pass, first record of the pass)
+    for p in passes:
+        assert r0 % 8 == 0
+        if mix and p["m0"] not in [q["m0"] for q in passes[: passes.index(p)]]:
+            L.append(("m", 0, len(mix), p, r0))
+        p["r0"] = r0
+        if not union:
+            L += [(k, a, c, p, r0) for k, a, c in plan([x[0] for x in p["tl"]], len(p["ids"]), ring, vb, chunk)]
+        r0 += len(p["tl"])
+    if union:
+        L += [(k, a, c, dict(passes[i], pv=PX if k == "u" else PV), passes[i]["r0"]) for k, a, c, i in plan_union([[x[0] for x in p["tl"]] for p in passes], nv, ring, min(vb, ring), chunk, need)]
+    assert S.RBASE + rw * n <= MATS and S.ABASE + n <= 0x100000
     mem = {}
     def put(sd, words):              # 16-bit words from SDRAM word address sd
         words = list(words) + [0] * (len(words) & 1)
         for i in range(len(words) // 2):
             mem[sd + i] = (words[2 * i] & 0xFFFF) | ((words[2 * i + 1] & 0xFFFF) << 16)
     half = lambda x: [x & 0xFFFF, x >> 16]
-    put(MATS + MAT0 // 2, [h for m in mats[:nb] for x in m for h in half(x)])
-    assert MAT0 + 32 * len(mats) <= (0x8000 if vm else VOUT0) or len(mats) == 1, "too many matrices for region 0"
+    if union:
+        put(MATS, [h for x in sn for h in half(x)])
+    for k, ms in enumerate(sets):
+        put(MATS + MAT0 // 2 + 16 * nm * k, [h for m in ms[:nb] for x in m for h in half(x)])
+    assert MAT0 + 32 * nm * len(sets) <= (0x8000 if vm else VOUT0) or len(mats) == 1, "too many matrices for region 0"
     if not vm:
         assert VOUT0 + 3 * (nv + 1008) <= 0x8000
-    vaddr = lambda v: (0x8000 + 4 * (v % ring)) if vm else (VOUT0 + 3 * v)
-    st = 4 if vm else 3
+    vaddr = lambda v: (0x8000 + st * (v % ring)) if vm else (VOUT0 + 3 * v)
     vl, tr, hs = VL, TL, HS
     desc = []
-    for (k, a, c) in L:
+    for (k, a, c, p, r0) in L:
+        m0, ptl = MAT0 + 32 * p["m0"], p["tl"]
         thr, it = shape(c, int(env.get("PIT", "2")) if pairs and k == "t" else 4)
         assert thr <= 252
         if k == "m":
@@ -157,39 +332,40 @@ def main():
             h[0], h[5] = it, 4 * it
             for j in range(thr * it):
                 i = min(j, c - 1)
-                h += [MAT0 + 32 * x for x in (mix[i][0], mix[i][1], nb + i)] + [0] + half(mix[i][2]) + half(mix[i][3]) + [0] * 8
+                h += [m0 + 32 * x for x in (mix[i][0], mix[i][1], nb + i)] + [0] + half(mix[i][2]) + half(mix[i][3]) + [0] * 8
             put(vl, h)
             desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, 0, PM, 0]); vl += (len(h) // 2 + 31) & ~31
-        elif k == "v":
+        elif k in ("v", "u"):
             h = [0] * 16
             h[0], h[4], h[5], h[12] = it, vaddr(a), 4 * it, 4 * st
             h[6:12] = [w for o in offs for w in half(o)]
             for j in range(thr * it):
-                i = a + j if j < c else nv - 1
-                h += [w for x in pts[i] for w in half(V.f18(x))] + [MAT0 + 32 * vmat[i]] + [0] * 9
+                i = p["ids"][a + j] if j < c else p["ids"][-1]
+                h += [w for x in pts[i] for w in half(V.f18(x))] + [m0 + 32 * vmat[i], 0] + ([w for x in nrm[i] for w in half(x)] + [0, 0] if nrm else [0] * 8)
             put(vl, h)
-            desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, 0, PV, 0]); vl += (len(h) // 2 + 31) & ~31
+            desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, 0, p["pv"], 0]); vl += (len(h) // 2 + 31) & ~31
         else:
             put(hs, [it, thr, 4 * it, 4, S.ZC[0], S.ZC[1]])
             h = [0] * 16
             for j in range(thr * it):
-                idx, us, vs = tl[a + j] if j < c else ([tl[a][0][0]] * 4, [0] * 4, [0] * 4)
+                idx, us, vs = ptl[a + j] if j < c else ([ptl[a][0][0]] * 4, [0] * 4, [0] * 4)
                 if pairs:
                     h += S.pair_entry(us, vs, [vaddr(i) for i in idx])
                 else:
                     h += S.uv_entry(us[:3], vs[:3]) + [vaddr(i) for i in idx[:3]] + [0]
             put(tr, h)
-            desc.append([0, thr | (thr * it * (2 if pairs else 1)) << 16, hs - HB // 2, tr, S.RBASE + rw * a, S.ABASE + a - 0x4000, PS, 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
-    assert vl <= TL and tr <= 0x180000
+            desc.append([0, thr | (thr * it * (2 if pairs else 1)) << 16, hs - HB // 2, tr, S.RBASE + rw * (r0 + a), S.ABASE + r0 + a - 0x4000, p["ps"], 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
+    assert vl <= TL and tr <= 0x180000 and hs <= 0xC0000 and LL + 8 * len(desc) <= HS
     desc[-1][0] = 1
     for i, d in enumerate(desc):
         for j, w in enumerate(d):
             mem[LL + 8 * i + j] = w
     out = env.get("OUT", os.path.join(S.ROOT, "syn", "build", "host_frame"))
     os.makedirs(out, exist_ok=True)
-    for base, src, lat, nm in ((PM, V.kernel_mix(), (6, 4, 20), "kmix.s"), (PV, V.kernel_f(st), (6, 4, 20), "kvtx.s"), (PS, (S.kernel_p if pairs else S.kernel_f)(0x4000, "#{}", HB), (9, 5, 34), "kset.s")):
+    for base, src, lat, nm in ((PM, V.kernel_mix(), (6, 4, 20), "kmix.s"), *(x for k, p in enumerate(passes) for x in ((p["pv"], p["vsrc"], (6, 4, 20), f"kvtx{k or ''}.s"), (p["ps"], p["ssrc"], (9, 5, 34), f"kset{k or ''}.s")))):
         words, src, _ = sched.for_env(asm.assemble(src), src, env, lat)
         open(os.path.join(out, nm), "w").write(src)
+        assert len(words) + 8 <= 0x400
         for i, w in enumerate(sbann.for_env(words, env)):
             mem[base + i] = w
         for i in range(len(words), len(words) + 8):
@@ -200,10 +376,12 @@ def main():
             if last is None or a != last + 1:
                 f.write(f"@{a:x}\n")
             f.write(f"{mem[a]:08x}\n"); last = a
-    print(f"FRAME vertices={nv} triangles={n} VM={vm} LISTM={listm} launches={len(L)} (vertices {sum(k == 'v' for k, _, _ in L)}, triangles {sum(k == 't' for k, _, _ in L)})")
+    print(f"FRAME vertices={nv} triangles={n} VM={vm} LISTM={listm} launches={len(L)} (vertices {sum(k in 'uv' for k, *_ in L)}, triangles {sum(k == 't' for k, *_ in L)})" + (f" passes={len(passes)}" if len(passes) > 1 else ""))
     recs, ytab, draws = [], [], []
-    for (idx, us, vs) in tl:
-        r, yw, d = (S.model_pair if pairs else S.model_tri)([S.s16(verts[i][0]) for i in idx], [S.s16(verts[i][1]) for i in idx], [verts[i][2] & 0xFFFF for i in idx], us, vs)
+    for p, (idx, us, vs) in ((p, x) for p in passes for x in p["tl"]):
+        vv = [p["verts"][i] for i in idx]
+        a = [S.s16(v[0]) for v in vv], [S.s16(v[1]) for v in vv], [v[2] & 0xFFFF for v in vv], us, vs
+        r, yw, d = S.model_pair(*a, [S.u16(v[3]) for v in vv] if S.LIT else None, p["cull"], p.get("flat")) if pairs else S.model_tri(*a)
         recs.append(r); ytab.append(yw)
         if d:
             draws += d if pairs else [d]

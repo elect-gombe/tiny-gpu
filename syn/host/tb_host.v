@@ -423,12 +423,24 @@ module tb;
     always @(posedge clk) if (sys.\dmem.n_stuck == 15'd20005) $finish;
 `ifdef MON
     // XPX=-DMON (run_frame.py): how busy the units are: 0 while the vertex kernel runs, 1 the setup kernel (the program at
-    // PBASE + 0x400), 2 between kernels, 3 the band renderer. tools/mon.py prints the lines
-    integer mc[0:3][0:69]; integer mx, my, mw, mz; reg [3:0] mo;
-    initial for (mx = 0; mx < 4; mx = mx + 1) for (my = 0; my < 70; my = my + 1) mc[mx][my] = 0;
+    // PBASE + 0x400), 2 between kernels, 3 the band renderer, 4 the matrix pairs, 5 and 6 the outline's vertices and setup, 7 and 8 the shadow's
+    // (run_frame.py's program addresses). MONT: the same sums every 8192 cycles. tools/mon.py prints the lines
+    integer mc[0:8][0:69]; integer mt[0:9]; integer mtn = 0; integer mx, my, mw, mz; reg [3:0] mo;
+    initial begin for (mx = 0; mx < 9; mx = mx + 1) for (my = 0; my < 70; my = my + 1) mc[mx][my] = 0; for (mx = 0; mx < 10; mx = mx + 1) mt[mx] = 0; end
     always @(posedge clk) begin
-        mw = sys.l_busy ? ((sys.ctl_start && !sys.h_done) ? (sys.pbase[2] ? 1 : 0) : 2) : rbusy ? 3 : -1;
+        mw = sys.l_busy ? ((sys.ctl_start && !sys.h_done) ? (sys.pbase[7:2] == 6'h38 ? 4 : sys.pbase[7:4] == 4'hc ? 5 + sys.pbase[3:2] : sys.pbase[2] ? 1 : 0) : 2) : rbusy ? 3 : -1;
         if (mw >= 0) begin
+            mt[0] = mt[0] + sys.\gpu_instance.cores[0].wide.core_instance.tc_iss ; mo = sys.\gpu_instance.cores[0].wide.core_instance.tc_op ;
+            mt[1] = mt[1] + (sys.\gpu_instance.cores[0].wide.core_instance.tc_iss && mo >= 10 && mo <= 14);
+            mt[2] = mt[2] + (sys.\dmem.tr_st != 0); mt[3] = mt[3] + sys.\arb.busy ;
+            for (mx = 0; mx < 4; mx = mx + 1) begin
+                my = sys.\gpu_instance.cores[0].wide.core_instance.tc_st >> (4 * mx) & 15;
+                mt[4] = mt[4] + (my != 0); mt[5] = mt[5] + (my == 3); mt[6] = mt[6] + (my == 4 || my == 5); mt[7] = mt[7] + (my == 7); mt[8] = mt[8] + (my == 2);
+            end
+            mtn = mtn + 1;
+            if (mtn[12:0] == 0) begin
+                $write("KERNEL MONT %0d %0d", mtn, mw); for (mx = 0; mx < 9; mx = mx + 1) begin $write(" %0d", mt[mx]); mt[mx] = 0; end $write("\n");
+            end
             mc[mw][0] = mc[mw][0] + 1;
             if (sys.\gpu_instance.cores[0].wide.core_instance.tc_iss ) begin
                 mc[mw][1] = mc[mw][1] + 1; mo = sys.\gpu_instance.cores[0].wide.core_instance.tc_op ;
@@ -476,7 +488,7 @@ module tb;
             for (mx = 0; mx < 4; mx = mx + 1) begin my = 35 + (sys.\gpu_instance.cores[0].wide.core_instance.tc_st >> (4 * mx) & 15); mc[mw][my] = mc[mw][my] + 1; end   // each warp's state
         end
     end
-    final for (mx = 0; mx < 4; mx = mx + 1) begin
+    final for (mx = 0; mx < 9; mx = mx + 1) begin
         $write("KERNEL MON %0d", mx); for (my = 0; my < 70; my = my + 1) $write(" %0d", mc[mx][my]); $write("\n");
     end
 `endif

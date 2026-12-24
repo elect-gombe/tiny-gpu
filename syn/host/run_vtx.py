@@ -99,14 +99,19 @@ def kernel():
     return "\n".join(L) + "\n"
 
 
-def kernel_f(stride=3):
+def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
     """the vertex kernel for FPRF (F0..F31, LDR.F): the same FP ops in the same order (bit-exact).
     Positions F0..F2, accumulators F3..F6, offsets F7..F9 (loaded once), the 16 matrix words
     F10..F25, products F26..F31 in turn. The vertex record comes from dmem_sd's shared memory
     (region 2): block b takes vertices 4 (b iters + it) + threadIdx (header word 5: 4 iters),
     vertex j's record is in slot (j % 256) * 32 (bit 12: j bit 7; filled by the DMA), and word 25 = 2 gives the
     slot back once it is read. The header (words 0..13) is in region 1, before the vertex list, so a launch
-    only moves base1; stride: output words a vertex (4 for dmem_sd's vertex memory)."""
+    only moves base1; stride: output words a vertex (4 for dmem_sd's vertex memory).
+    light, width: the vertex has a normal n (words 8 .. 13). n goes through the matrix's rows 0, 1 and 3, a rotation times one factor a row
+    (right, down, away from the eye). light = (a, b, c): word 3 is a n0 + b n1 + c n3, N . L; width = (a, b): the vertex moves by a n0, b n1 on the screen (12.4), and away in depth.
+    union (with light) = (a, b): one program for the vertex, its outline and its shadow, 8 words out: 0 .. 3 as above; 4: how far the outline's vertex moves,
+    {b n1 + 128, a n0 + 128}; 5 .. 7 the shadow's x, y, depth, worked out from this vertex's x, y, w before the division (14 numbers at region 0, run_setup.py shadow_numbers)."""
+    nrm = light is not None or width is not None
     L = ["CONST R25, #1", "CONST R24, #0",
          "LDR R1, R24, #0, @1", "LDR R2, R24, #5, @1", "LDR R4, R24, #12, @1", "LDR R3, R24, #4, @1",
          "LDR.F F7, R24, #6, @1", "LDR.F F8, R24, #8, @1", "LDR.F F9, R24, #10, @1",
@@ -116,7 +121,9 @@ def kernel_f(stride=3):
          "LOOP:",
          "CONST R0, #255", "AND R0, R6, R0", "CONST R26, #5", "SHL R0, R0, R26",
          "LDR.F F0, R0, #0, @2", "LDR.F F1, R0, #2, @2", "LDR.F F2, R0, #4, @2", "LDR R5, R0, #6, @2",
+         *(["LDR.F F29, R0, #8, @2", "LDR.F F30, R0, #10, @2", "LDR.F F31, R0, #12, @2"] if nrm else []),
          "STR R0, R7, #25, @2"]
+    nt = 3 if nrm else 6                  # products in turn
     acc = {0: 3, 1: 4, 2: 5, 3: 6}
     tmp = 26
     ld = lambda c: [f"LDR.F F{10 + 4 * c + r}, R5, #{2 * (4 * c + r)}" for r in range(4)]
@@ -139,14 +146,43 @@ def kernel_f(stride=3):
                 L += [f"FMUL.32 F{acc[r]}, F{t}, F{c}"]
             elif c < 3:
                 L += [f"FMUL.32 F{tmp}, F{t}, F{c}", f"FADD.32 F{acc[r]}, F{acc[r]}, F{tmp}"]
-                tmp = 26 + (tmp - 25) % 6
+                tmp = 26 + (tmp - 25) % nt
             else:
                 L += [f"FADD.32 F{acc[r]}, F{acc[r]}, F{t}"]
-                if vil and r == 3:
+                if vil and r == 3 and not union:
                     L += ["FRCP.32 F6, F6"]
+    def normal():
+        o = []
+        rows = (0, 1, 3) if light else (0, 1)
+        for c in range(3):
+            for k, r in enumerate(rows):
+                o += [f"FMUL.32 F{k}, F{10 + 4 * c + r}, F29"] if c == 0 else [f"FMUL.32 F{26 + k}, F{10 + 4 * c + r}, F{29 + c}", f"FADD.32 F{k}, F{k}, F{26 + k}"]
+        for k, x in enumerate(light or width):
+            o += [f"CONST.F F{29 + k}, #{hi16(x)}", f"FMUL.32 F{k}, F{k}, F{29 + k}"]          # (the normal is not needed any more)
+        return o + (["FADD.32 F0, F0, F1", "FADD.32 F0, F0, F2", "FCVT.32 R8, F0, 1", "STR R3, R8, #3"] if light else [])
+    if nrm:
+        assert vil and stride >= (8 if union else 4)
+        L += normal()
+    if union:                            # (sched.py renames the registers and mixes these with the rest)
+        n = L.index("CONST.F F29, #%d" % hi16(light[0]))       # n0, n1 before the light multiplies them
+        L[n:n] = [f"CONST.F F27, #{hi16(union[0])}", f"CONST.F F28, #{hi16(union[1])}", "FMUL.32 F27, F0, F27", "FMUL.32 F28, F1, F28", "FCVT.32 R10, F27, 1", "FCVT.32 R11, F28, 1",
+                  "CONST R12, #32896", "CONST R13, #8", "SHL R11, R11, R13", "ADD R10, R10, R11", "ADD R10, R10, R12", "STR R3, R10, #4"]
+        L += [f"LDR.F F{10 + i}, R24, #{2 * i}" for i in range(14)]
+        for r in range(3):
+            L += [f"FMUL.32 F{26 + r}, F{10 + 4 * r}, F3"]
+            for k, a in ((1, 4), (2, 6)):
+                L += [f"FMUL.32 F29, F{10 + 4 * r + k}, F{a}", f"FADD.32 F{26 + r}, F{26 + r}, F29"]
+            L += [f"FADD.32 F{26 + r}, F{26 + r}, F{13 + 4 * r}"]
+        L += ["FRCP.32 F28, F28", "FMUL.32 F26, F26, F28", "FMUL.32 F27, F27, F28", "FMUL.32 F28, F28, F23",
+              "FADD.32 F26, F26, F7", "FADD.32 F27, F27, F8", "FADD.32 F28, F28, F22"]
+        L += [f"FCVT.32 R{10 + k}, F{26 + k}, 1" for k in range(3)] + [f"STR R3, R{10 + k}, #{5 + k}" for k in range(3)] + ["FRCP.32 F6, F6"]
     if vil:      # x, y, z side by side: each waits for its own result while the others run
         L += [f"FMUL.32 F{acc[k]}, F{acc[k]}, F6" for k in range(3)]
         L += [f"FADD.32 F{acc[k]}, F{acc[k]}, F{7 + k}" for k in range(3)]
+        if width:
+            L += ["FADD.32 F3, F3, F0", "FADD.32 F4, F4, F1"] + ([f"CONST.F F31, #{hi16(away)}", "FADD.32 F5, F5, F31"] if away else [])
+        if plain:
+            L += ["STR R3, R24, #3"]          # (word 3 is 0)
         L += [f"FCVT.32 R{26 + k}, F{acc[k]}, 1" for k in range(3)]
         L += [f"STR R3, R{26 + k}, #{k}" for k in range(3)]
     else:
@@ -176,6 +212,31 @@ def kernel_mix():
         L += [f"FADD.32 F{a + k}, F{a + k}, F{b + k}" for k in range(n)] + [f"STR.F R12, F{a + k}, #{2 * (c + k)}" for k in range(n)]
     L += ["ADD R6, R6, R4", "SUB R1, R1, R25", "CMP R1, R24", "BRn LOOP", "RET"]
     return "\n".join(L) + "\n"
+
+
+hi16 = lambda x: f18(x) >> 16             # CONST.F: a number's high half
+
+
+def model_normal(n, m, light=None, width=None):
+    """bit-exact model of kernel_f's normal: N . L (int16), or how far the vertex moves (two FP32)"""
+    s = [None] * 3
+    for c in range(3):
+        for k, r in enumerate((0, 1, 3)):
+            t = fmul(m[4 * c + r], n[c]); s[k] = t if c == 0 else fadd(s[k], t)
+    s = [fmul(a, hi16(x) << 16) for a, x in zip(s, light or width)]
+    return f2i(fadd(fadd(s[0], s[1]), s[2])) if light else s
+
+
+def model_shadow(acc, g, offs):
+    """bit-exact model of the union's shadow: x, y, depth (int16) from the vertex before the division"""
+    s = []
+    for r in range(3):
+        t = fmul(g[4 * r], acc[0])
+        for k, a in ((1, acc[1]), (2, acc[3])):
+            t = fadd(t, fmul(g[4 * r + k], a))
+        s.append(fadd(t, g[4 * r + 3]))
+    w = R.frcp(s[2], 1)
+    return [f2i(fadd(fmul(s[0], w), offs[0])), f2i(fadd(fmul(s[1], w), offs[1])), f2i(fadd(fmul(w, g[13]), g[12]))]
 
 
 def model_mix(a, b, wa, wb):

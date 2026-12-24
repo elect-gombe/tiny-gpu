@@ -46,6 +46,7 @@ module dmem_sd #(
     parameter PAR = 2,                      // lanes answered at once: the vertex memory (1), the shared memory's two banks too (2); 0: one
     parameter VM = 1,                       // 1: the vertex memory (vm_*)
     parameter PAIRS = 0,                    // 1: a thread uses two slots (2 p, 2 p + 1) for one record of 24 SDRAM words, 32 apart; it finishes the second first
+    parameter LIT = 0,                      // PAIRS: 1: all 32 words of a record are written out
     parameter ERD = 1                       // the memories are read with the address being picked, so a load
                                             // answers in S_LOOK (no S_RD) when that read is good
 ) (
@@ -311,7 +312,7 @@ module dmem_sd #(
                 D_W2: ds <= D_CHK2;
                 D_CHK2: begin                    // the record after it too?
                     n_req <= 1'b1; n_we <= 1'b1; n_addr <= base2 + {4'd0, out_p, 4'd0};
-                    if (!out_p[0] && sb_hi[0] && fill_n[12:1] != 12'd0) begin two <= 1'b1; n_nb <= PAIRS ? 6'd3 : 6'd4; end
+                    if (!out_p[0] && sb_hi[0] && fill_n[12:1] != 12'd0) begin two <= 1'b1; n_nb <= (PAIRS && !LIT) ? 6'd3 : 6'd4; end
                     else n_nb <= 6'd2;
                     sb_i <= {out_p[6:0], 4'd0}; ds <= D_OUT;
                 end

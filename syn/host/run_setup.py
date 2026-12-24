@@ -51,6 +51,7 @@ TL0 = 16
 # triangles a launch. A block does CHUNK / 128 iterations of 4 triangles, and the warps' blocks must stay
 # within dmem_sd's 128 slots, or a load waits for a slot that only a blocked warp can free (docs/speed.md 21)
 PAIRS = int(os.environ.get("PAIRS", "0"))     # 1: kernel_p, two triangles a record
+LIT = int(os.environ.get("LIT", "1" if os.environ.get("SHADER") == "gtoon" else "0"))       # PAIRS: 1: a fourth plane, the light at the vertices (word 3 of a vertex)
 CHUNK = int(os.environ.get("CHUNK", "256" if PAIRS else "512"))       # (pairs take two slots each)
 LBLK = 1 << 14        # SDRAM words between launches' triangle-list blocks (dmem_sd's DMA needs base1, base2 on 2^14)
 
@@ -298,14 +299,18 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
     return L
 
 
-def kernel_p(ybit=0, hdr="#{}, @1", hb=0):
+def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None):
     """The setup kernel for pairs of triangles that share an edge: (v0, v1, v2) and (v0, v2, v3). One thread a pair, two of
     dmem_sd's slots (2 p, 2 p + 1), one record of 23 SDRAM words (stride 32), one y table word. Block b takes pairs
     4 (b iters + it) + threadIdx.
     In: slot 2 p: u0, u1 - u0, u2 - u0, the same of v (FP32), the 4 vertices' addresses; slot 2 p + 1: u3 - u0, v3 - v0.
     Record: 0..8 z, u, v at v0 with d/dx, d/dy of the first triangle; 9..11 {y, x} of v0 .. v2;
     12 {bit 31, 30: the areas' signs, bit 16: done, least depth of the four - 32768}; 13 {y, x} of v3;
-    14..22 like 0..8 for the second triangle. No second triangle: v3 = v0."""
+    14..22 like 0..8 for the second triangle. No second triangle: v3 = v0.
+    LIT = 1: 0 .. 11, 17 .. 27 and 29 the planes of z, u, v and the vertices' word 3; 13 .. 16 v0 .. v3 (28: the slot's flag).
+    cull = 0 or 1: triangles whose area has this sign are not drawn (v1 = v0, or v3 = v0; both: no lines in the y table).
+    flat: one texel and no light for the whole triangle: only the depth has a plane.
+    part: which vertex of kernel_f's union: "outline" (moved by word 4, OUT_AWAY further back) or "shadow" (words 5 .. 7)."""
     L = f"""
         CONST R21, #0
         CONST R2, #{hb}
@@ -338,7 +343,7 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0):
         LDR.F F26, R26, #10, @2
         LDR.F F27, R26, #32, @2
         LDR.F F28, R26, #34, @2
-        LDR R5, R1, #0
+""" + ("".join(f"        LDR R{16 + i}, R{1 + i}, #3\n" for i in range(4)) + "".join(f"        FCVT.32 F{f}, R{16 + i}, 0\n" for i, f in enumerate((15, 29, 30, 31))) if LIT and not flat else "") + """        LDR R5, R1, #0
         LDR R6, R1, #1
         LDR R16, R1, #2
         LDR R7, R2, #0
@@ -385,7 +390,14 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0):
         SHL R17, R17, R14
         SHR R17, R17, R15
         OR R4, R4, R17
-        STR R0, R4, #1, @3
+""" + ("" if cull is None else f"""        CONST R19, #15
+        SHR R18, R1, R19
+        SHR R17, R2, R19
+        SUB R18, {"R18, R20" if cull else "R21, R18"}
+        SUB R17, {"R17, R20" if cull else "R21, R17"}
+        OR R19, R17, R18
+        AND R4, R4, R19
+""" + "".join(f"        SUB R{r}, R{r}, R{o}\n        AND R{r}, R{r}, R{m}\n        ADD R{r}, R{r}, R{o}\n" for r, o, m in ((7, 5, 18), (8, 6, 18), (11, 5, 17), (12, 6, 17)))) + """        STR R0, R4, #1, @3
         CONST R3, #32768
         AND R1, R1, R3
         AND R2, R2, R3
@@ -405,8 +417,32 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0):
         FMUL.32 F14, F14, F20
 """
     # per attribute (a0, d1, d2, d3): first triangle d1, d2 with (dy2, dy1, dx1, dx2) / area, second d2, d3 with (dy3, dy2, dx2, dx3) / area
-    for k, (a, p, q, s, o1, o2) in enumerate(((0, 1, 2, 3, 0, 30), (21, 22, 23, 27, 6, 36), (24, 25, 26, 28, 12, 42))):
+    if LIT and not flat:
+        L += "".join(f"        FSUB.32 F{f}, F{f}, F15\n" for f in (29, 30, 31))
+    if flat:
+        for f, o in ((22, 2), (23, 4), (25, 8), (26, 10), (27, 32), (28, 34)):
+            L = L.replace(f"        LDR.F F{f}, R26, #{o}, @2\n", "")
+    if part == "shadow":
+        for i in range(4):
+            for k, r in enumerate((5 + 2 * i, 6 + 2 * i, 16 + i)):
+                L = L.replace(f"LDR R{r}, R{1 + i}, #{k}\n", f"LDR R{r}, R{1 + i}, #{5 + k}\n")
+    if part == "outline":
+        a = "        LDR R19, R4, #2\n"
+        L = L.replace(a, a + "        CONST R0, #255\n        CONST R21, #128\n" + "".join(f"        LDR R{i}, R{i}, #4\n" for i in (1, 2, 3, 4)) +
+            "".join(f"        AND R15, R{i}, R0\n        SHR R{i}, R{i}, R25\n        ADD R{x}, R{x}, R15\n        SUB R{x}, R{x}, R21\n"
+                    f"        ADD R{x + 1}, R{x + 1}, R{i}\n        SUB R{x + 1}, R{x + 1}, R21\n" for i, x in ((1, 5), (2, 7), (3, 9), (4, 11))) + "        CONST R21, #0\n        CONST R15, #12\n")
+        L = L.replace("        SUB R17, R16, R13\n", f"        CONST R17, #{OUT_AWAY}\n        ADD R16, R16, R17\n        SUB R17, R16, R13\n")
+        L += f"        CONST R17, #{OUT_AWAY}\n        FCVT.32 F4, R17, 0\n        FADD.32 F0, F0, F4\n"
+    at = ((0, 1, 2, 3, 0, 30), (21, 22, 23, 27, 6, 36), (24, 25, 26, 28, 12, 42))
+    if LIT:
+        at = tuple((*x[:4], 6 * k, 36 + 6 * k) for k, x in enumerate(at + ((15, 29, 30, 31),)))
+    if flat:
+        L += "        FCVT.32 F15, R21, 0\n"
+    for k, (a, p, q, s, o1, o2) in enumerate(at):
         L += f"        STR.F R26, F{a}, #{o1}, @2\n        STR.F R26, F{a}, #{o2 - 2}, @2\n"
+        if flat and k:
+            L += "".join(f"        STR.F R26, F15, #{58 if o == 56 else o}, @2\n" for o in (o1 + 2, o1 + 4, o2, o2 + 2))
+            continue
         for (m, n, py1, py2, px1, px2, off) in ((p, q, 16, 12, 10, 14, o1 + 2), (q, s, 18, 11, 13, 17, o2)):
             L += f"""        FMUL.32 F4, F{m}, F{py1}
         FMUL.32 F5, F{n}, F{py2}
@@ -415,13 +451,13 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0):
         FMUL.32 F8, F{m}, F{px2}
         FSUB.32 F9, F7, F8
         STR.F R26, F6, #{off}, @2
-        STR.F R26, F9, #{off + 2}, @2
+        STR.F R26, F9, #{58 if off == 54 else off + 2}, @2
 """
     for i, r in enumerate((5, 6, 7, 8, 9, 10)):
-        L += f"        STR R26, R{r}, #{18 + i}, @2\n"
-    L += """        STR R26, R11, #26, @2
-        STR R26, R12, #27, @2
-        STR R26, R16, #24, @2
+        L += f"        STR R26, R{r}, #{(26 if LIT else 18) + i}, @2\n"
+    L += f"""        STR R26, R11, #{32 if LIT else 26}, @2
+        STR R26, R12, #{33 if LIT else 27}, @2
+""" + """        STR R26, R16, #24, @2
         STR R26, R20, #57, @2
         STR R26, R1, #25, @2
         ADD R27, R27, R22
@@ -492,33 +528,39 @@ def pair_entry(us, vs, addrs):
     return o + [0] * (32 - len(o))
 
 
-def model_pair(xs, ys, ds, us, vs):
+def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False):
     """bit-exact model of kernel_p: (record words, y word, the triangles to draw)"""
     f = lambda a, b: i2f(a - b)
     dx = [0] + [f(xs[i], xs[0]) for i in (1, 2, 3)]; dy = [0] + [f(ys[i], ys[0]) for i in (1, 2, 3)]
-    rec = {9 + i: u16(xs[i]) | (u16(ys[i]) << 16) for i in range(3)}
-    rec[13] = u16(xs[3]) | (u16(ys[3]) << 16)
     tri, sg = [], []
     for (p, q) in ((1, 2), (2, 3)):
         area = fsub(fmul(dx[p], dy[q]), fmul(dy[p], dx[q])); r = frcp(area)
         sg.append(area >> 31)
         tri.append((p, q, fmul(dy[q], r), fmul(dy[p], r), fmul(dx[p], r), fmul(dx[q], r)))
+    hid = [s == cull for s in sg]
+    ey = list(ys)
+    xs = [xs[0], xs[0] if hid[0] else xs[1], xs[2], xs[0] if hid[1] else xs[3]]; ys = [ys[0], ys[0] if hid[0] else ys[1], ys[2], ys[0] if hid[1] else ys[3]]
+    rec = {([13, 14, 15, 16] if LIT else [9, 10, 11, 13])[i]: u16(xs[i]) | (u16(ys[i]) << 16) for i in range(4)}
     planes = [[], []]
-    for k, a in enumerate((ds, us, vs)):
+    for k, a in enumerate((ds, us, vs, ls)[: 3 + LIT]):
         av = [i2f((v + 0x8000) & 0xFFFF if k == 0 else u16(v)) for v in a]
         d = [0] + [fsub(av[i], av[0]) for i in (1, 2, 3)]
         for t, (p, q, p1, p2, p3, p4) in enumerate(tri):
             gx = fsub(fmul(d[p], p1), fmul(d[q], p2)); gy = fsub(fmul(d[q], p3), fmul(d[p], p4))
+            if flat and k:
+                gx = gy = 0
             planes[t].append((av[0], gx, gy))
             if t == 0 or (xs[3], ys[3]) != (xs[0], ys[0]):
-                o = 3 * k + 14 * t
-                rec[o], rec[o + 1], rec[o + 2] = av[0], gx, gy
+                o = 3 * k + (17 if LIT else 14) * t
+                rec[o], rec[o + 1], rec[29 if o == 26 else o + 2] = av[0], gx, gy
     rec[12] = u16(min(ds) - 32768) | (sg[0] << 31) | (sg[1] << 30)
-    yw = u16(min(ys)) | ((u16(max(ys) - 8) & 0xFFF0 | depth_class(min(ds))) << 16)
+    yw = u16(min(ey)) | (0 if all(hid) else (u16(max(ey) - 8) & 0xFFF0 | depth_class(min(ds))) << 16)
     draws = []
     for t, (p, q) in enumerate(((1, 2), (2, 3))):
         if t and (xs[3], ys[3]) == (xs[0], ys[0]):
             break
+        if hid[t]:
+            continue
         ex, ey = [xs[0], xs[p], xs[q]], [ys[0], ys[p], ys[q]]
         box = draw_box(ex, ey, sg[t])
         if box:
@@ -654,6 +696,66 @@ def build_scene(env):
 mmd_mix = []
 
 
+def model_normals(pts, uvs):
+    """the PMX file's normals for model1052.h's vertices (pmx2h.py made it from that file but left them out), found by position and u"""
+    import glob
+    top = os.path.dirname(os.path.realpath(__file__))
+    while not os.path.isdir(os.path.join(top, "mmd-idf")):
+        assert top != "/", "mmd-idf not found"
+        top = os.path.dirname(top)
+    sys.path.insert(0, os.path.join(top, "mmd-idf", "tools"))
+    import pmx
+    by = {}
+    key = lambda p: tuple(float("%.6g" % x) for x in p)
+    for v in pmx.load(glob.glob(os.path.join(top, "mmd-idf", "model_src", "*", "*1.032.pmx"))[0])["vertices"]:
+        by.setdefault(key(v["pos"]), []).append(v)
+    return [tuple(min(by[key(p)], key=lambda v: abs(v["uv"][0] % 1 - t[0] % 1))["nrm"]) for p, t in zip(pts, uvs)]
+
+
+LIGHT = (-0.45, 0.75, -0.6)                # towards the light, model space (y up, the model looks towards -z)
+mmd_eff = None                             # for run_frame.py's passes: camera (with the screen's scale), skin matrices, normals, plain colours
+
+
+def row_scale(M, r):
+    return sum(x * x for x in M[r][:3]) ** 0.5
+
+
+def light_consts(M):
+    """kernel_f's light: M's rows 0, 1, 3 are a rotation times one factor a row; 2^13 = 1"""
+    n = sum(x * x for x in LIGHT) ** 0.5
+    return tuple(8192 * sum(a * b for a, b in zip(M[r], LIGHT)) / n / row_scale(M, r) ** 2 for r in (0, 1, 3))
+
+
+OUT_AWAY = 8                               # the outline so far back in depth (of 65536): what lies against the surface behind stays hidden
+
+
+def shadow_numbers(V, M, offs):
+    """kernel_f's union: the shadow's x, y, w before the division are 3 x 3 numbers times the vertex's own x, y, w and 3 more added; its depth is
+    the 13th + the 14th / w. (x, y, w and 1 give back the point on the model: M's rows 0, 1, 3.)"""
+    from fractions import Fraction as Q
+    x, y, z = LIGHT
+    T = V.matmul(M, [[1, -x / y, 0, 0], [0, 0, 0, 0], [0, -z / y, 1, 0], [0, 0, 0, 1]])
+    B = [M[0], M[1], M[3], [0, 0, 0, 1]]
+    g = []
+    for r in (0, 1, 3):                    # g B = T[r]
+        a = [[Q(B[j][i]) for j in range(4)] + [Q(T[r][i])] for i in range(4)]
+        for i in range(4):
+            p = max(range(i, 4), key=lambda j: abs(a[j][i])); a[i], a[p] = a[p], a[i]
+            a[i] = [v / a[i][i] for v in a[i]]
+            a = [row if j == i else [v - row[i] * w for v, w in zip(row, a[i])] for j, row in enumerate(a)]
+        g += [float(row[4]) for row in a]
+    al = max(((abs(M[3][k]), M[2][k] / M[3][k]) for k in range(3) if M[3][k]))[1]
+    return [V.f18(v) for v in g + [al + V.val18(offs[2]), M[2][3] - al * M[3][3]]]
+
+
+def shadow_matrices(V, M, skin, mix):
+    """the skin matrices followed by a projection along the light onto the floor, y = 0, then the camera"""
+    x, y, z = LIGHT
+    F = [[1, -x / y, 0, 0], [0, 0, 0, 0], [0, -z / y, 1, 0], [0, 0, 0, 1]]
+    ms = [[V.f18(T[r][c]) for c in range(4) for r in range(4)] for T in (V.matmul(M, V.matmul(F, s)) for s in skin)]
+    return ms + [V.model_mix(ms[a], ms[b], wa, wb) for a, b, wa, wb in mix]
+
+
 def read_pose(env, M, S, V):
     """POSE=file: a frame of a motion from the PC build of mmd-idf: a line "bones pairs vertices size", its camera matrix, the skin
     matrices (bones, then the mixed pairs; 16 numbers a line, column-major) in model space, the same behind its camera, and a line
@@ -684,6 +786,8 @@ def read_pose(env, M, S, V):
         for b in used:
             T = V.matmul(C_, mat(L[2 + n + b])); T[2][3] -= near * far / (far - near)
             out.append(V.matmul(S, T))
+        T = V.matmul(C_, mat(L[1])); T[2][3] -= near * far / (far - near)
+        M = V.matmul(S, T)
     else:
         out = [V.matmul(M, mat(L[2 + b])) for b in used]
     ms = [[V.f18(T[r][c]) for c in range(4) for r in range(4)] for T in out]
@@ -698,9 +802,17 @@ def read_pose(env, M, S, V):
                 d = max([d] + [abs(V.val18(V.fmul(p[i], pw)) - V.val18(V.fmul(r[i], rw))) / 16 for i in (0, 1)])
         print(f"MIX {len(mix)} pairs from {k} bones on the GPU; a vertex moves by at most {d:.3f} pixels against blending at full precision")
         ms[k:] = gm
-    global mmd_mix
+    global mmd_mix, mmd_eff
     mmd_mix = mix
+    mmd_eff = dict(cam=M, skin=[mat(L[2 + b]) for b in used[: len(used) - len(mix)]])
     return [tuple(float(a) for a in x[1:4]) for x in v], ms, [used.index(int(x[0])) for x in v]
+
+
+PLAIN = (0x18C3, 0x6B90)                   # outline, shadow on the floor
+plain_uv = None
+tri_mat = None                             # each triangle's material
+INNER = (0, 1, 2, 3, 5, 14, 18, 20)        # materials an outline or a shadow does not need: eyes, teeth, the nose's line, the linings (a second copy of the cloth)
+HANDS = 15
 
 
 def mmd_textures(txt, uvs, faces):
@@ -713,6 +825,8 @@ def mmd_textures(txt, uvs, faces):
     mats = [(int(a), int(b)) for a, b in re.findall(r"\{(\d+),(\d+)\}", txt[i: txt.index("};", i)])]
     assert sum(n for n, _ in mats) == len(faces)
     of = [k for n, k in mats for _ in range(n)]
+    global tri_mat
+    tri_mat = [m for m, (n, _) in enumerate(mats) for _ in range(n)]
     pos = [(-128 + 128 * (k & 1), -128 + 128 * (k >> 1)) for k in range(4)]
     tex = [0] * 65536
     for k, (x0, y0) in enumerate(pos):
@@ -733,6 +847,21 @@ def mmd_textures(txt, uvs, faces):
             tex[((y0 + y) & 255) * 256 + ((x0 + x) & 255)] = c
     cl = lambda o, f: int(round((o + min(127.5, max(0.5, f * 128))) * 256))       # (half a texel inside: no neighbour's texels)
     tl = [(list(f), [cl(pos[k][0], uvs[i][0]) for i in f], [cl(pos[k][1], 1 - uvs[i][1]) for i in f]) for f, k in zip(faces, of)]
+    if LIT:                                    # two plain texels where no triangle samples: the outline's colour and the shadow's
+        used = set()
+        for _, us, vs in tl:
+            p = [(u / 256, v / 256) for u, v in zip(us, vs)]
+            ar = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0])
+            for y in range(int(min(b for _, b in p)) - 2, int(max(b for _, b in p)) + 3):
+                for x in range(int(min(a for a, _ in p)) - 2, int(max(a for a, _ in p)) + 3):
+                    if ar == 0 or all(((b[0] - a[0]) * (y + .5 - a[1]) - (b[1] - a[1]) * (x + .5 - a[0])) * (1 if ar > 0 else -1) >= -2 * ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** .5 for a, b in zip(p, p[1:] + p[:1])):
+                        used.add((x & 255, y & 255))
+        free = [(x, y) for y in range(256) for x in range(256) if (x, y) not in used]
+        assert len(free) >= len(PLAIN), "no free texels"
+        global plain_uv
+        plain_uv = [(((x + 128) % 256 - 128) * 256 + 128, ((y + 128) % 256 - 128) * 256 + 128) for x, y in free[: len(PLAIN)]]
+        for (x, y), c in zip(free, PLAIN):
+            tex[y * 256 + x] = c
     return tl, tex, 8
 
 
@@ -760,11 +889,16 @@ def build_mmd(env):
     S = [[16 * W, 0, 0, 0], [0, 16 * H, 0, 0], [0, 0, 16384, 0], [0, 0, 0, 1]]
     M = V.matmul(S, V.matmul(Pm, Vm))
     mats, vm = [[V.f18(M[r][c]) for c in range(4) for r in range(4)]], [0] * len(pts)     # matrices, the one of every vertex
+    global mmd_eff
+    mmd_eff = dict(cam=M, skin=[[[float(r == c) for c in range(4)] for r in range(4)]])
+    header = pts
     if env.get("POSE"):                        # a frame of a motion: bones and mixed pairs instead of the one matrix
         pts, mats, vm = read_pose(env, M, S, V)
     offs = [V.f18(8 * W), V.f18(8 * H), V.f18(-16384)]
     global mmd_input
     mmd_input = (pts, uvs, mats, vm, offs)   # for run_frame.py
+    if LIT:
+        mmd_eff["nrm"] = model_normals(header, uvs)
     verts = []
     for (px, py, pz), b in zip(pts, vm):
         acc, rw = V.model_vertex(V.f18(px), V.f18(py), V.f18(pz), mats[b])
@@ -796,9 +930,9 @@ def render_files(out, env, tex, tlog, n):
     prog = sbann.for_env(prog, env)
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
-    clear = RR.rgb565(16, 16, 24)
+    clear = RR.rgb565(168, 180, 196) if LIT else RR.rgb565(16, 16, 24)     # (light: the shadow on the floor shows)
     base = 0x180000
-    cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi') else 3) << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
+    cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi', 'gtoon') else 3) << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
     cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
     cmds += [f"18 {entry:x}"]
     cmds += [f"1c 0", f"1d {RBASE:x}", "1e c0000", f"1f {ABASE:x}", f"17 {clear:x}", "i", "c 0"]
