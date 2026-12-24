@@ -73,6 +73,7 @@ module core_pipe_wide #(
     parameter MSHIFT = 1,          // 1: SHL / SHR go through the lane's multiplier (no barrel shifters)
     parameter TEX_AB = 12,         // texture address bits ({v, u}, 6 + 6 = 64 x 64 texels)
     parameter TEXC = 0,            // 1: TEX goes to the texture cache (tq / tr ports), which may take longer
+    parameter TEXQ = 1,            // TEXC: texture requests at once (1 to 3; tex_cache's NS)
     parameter CSCALE = 1,          // with LOGIC: 0 drops CSCALE (returns 0)
     parameter HASCMP = 1,          // 0: no FCMP
     parameter FP_IREG = 1,         // fp_exec IREG / FPIPE: 1 / 2 add a cycle each for timing; 0 / 1 shorten FP to 6 cycles
@@ -352,7 +353,7 @@ module core_pipe_wide #(
     wire mul_recent = (FMA != 0) && (|mul_hist);
 
     reg tex_pending;                   // a TEX issued in the last cycle (TEX issues every 2 cycles at most)
-    reg [1:0] tex_credit;              // TEXC: free request slots in the cache (3)
+    reg [1:0] tex_credit;              // TEXC: free request slots in the cache (TEXQ)
     wire mem_claim;                    // SHLSU: the LSU pipeline takes no further memory op
     function automatic is_mem(input [IW-1:0] ins);
         is_mem = (ins[31:28] == OP_LDR) || (ins[31:28] == OP_STR);
@@ -389,6 +390,18 @@ module core_pipe_wide #(
                         issue_w = WB'((s + k) % WARPS);
                         iss_oh[(s + k) % WARPS] = 1'b1;
                     end
+    end
+
+    // the write-port cycles the issuing instruction reserves: worked out for every warp's next one, then picked (timing)
+    reg [RSVN-1:0] rsv_ni, rsv_nf;
+    always @(*) begin
+        rsv_ni = '0; rsv_nf = '0;
+        for (int w = 0; w < WARPS; w = w + 1) if (iss_oh[w]) begin
+            rsv_ni = rsv_ni | ((w_int(ibuf[w]) && !wb_f(ibuf[w])) ? RSVN'(1) << (L_INT - 1) : '0)
+                            | (fp_i(ibuf[w]) ? RSVN'(1) << (l_fpi(ibuf[w]) - 4'd1) : '0);
+            rsv_nf = rsv_nf | (wb_f(ibuf[w]) ? RSVN'(1) << (L_INT - 1) : '0)
+                            | ((w_fp(ibuf[w]) && !fp_i(ibuf[w])) ? RSVN'(1) << ((is_fmul(ibuf[w]) ? L_FPM : L_FP) - 1) : '0);   // FMA: 2 late
+        end
     end
 
     // Pipeline registers
@@ -482,7 +495,7 @@ module core_pipe_wide #(
                 assign fetch_target[gw] = sb_br[gw] ? pc[gw] + PB'(1) : pc[gw];
                 assign can_issue[gw] = running[gw] && sb_ok[gw] && ibuf_valid[gw] && ib_pc[gw];
                 assign next_target[gw] = (s3_valid && s3_w == gw && s3_br && s3_tk) ? s3_next_pc :
-                                         ((issue_fire && issue_w == gw) || sb_br[gw]) ? pc[gw] + PB'(1) : pc[gw];
+                                         (iss_oh[gw] || sb_br[gw]) ? pc[gw] + PB'(1) : pc[gw];
             end else begin : nsb
                 wire [IW-1:0] in = ibuf[gw];
                 assign st_op[gw] = 1'b0; assign st_fpw[gw] = 1'b0; assign st_mem[gw] = 1'b0;
@@ -755,11 +768,8 @@ module core_pipe_wide #(
             // ---- ISSUE -> READ
             s1_valid <= issue_fire;
             if (FR) begin
-                rsv_i <= (rsv_i >> 1) | ((issue_fire && w_int(ibuf[issue_w]) && !wb_f(ibuf[issue_w])) ? RSVN'(1) << (L_INT - 1) : '0)
-                                      | ((issue_fire && fp_i(ibuf[issue_w])) ? RSVN'(1) << (l_fpi(ibuf[issue_w]) - 4'd1) : '0);
-                rsv_f <= (rsv_f >> 1) | ((issue_fire && wb_f(ibuf[issue_w])) ? RSVN'(1) << (L_INT - 1) : '0)
-                                      | ((issue_fire && w_fp(ibuf[issue_w]) && !fp_i(ibuf[issue_w])) ?
-                                         RSVN'(1) << ((is_fmul(ibuf[issue_w]) ? L_FPM : L_FP) - 1) : '0);   // FMA: 2 late
+                rsv_i <= (rsv_i >> 1) | rsv_ni;
+                rsv_f <= (rsv_f >> 1) | rsv_nf;
             end
             fp_hist <= {fp_hist[FPP-1:0], iss_fp};
             mul_hist <= {mul_hist[1:0], iss_fmul};
@@ -914,7 +924,7 @@ module core_pipe_wide #(
         if (reset || !RASTER) begin
             t2_valid <= 1'b0; tex_done_b <= 1'b0;
             tex_pending <= 1'b0; emit_valid <= 1'b0;
-            tex_credit <= 2'd3;
+            tex_credit <= 2'(TEXQ);
         end else begin
             t2_valid <= tex_now && !TEXC;
             tex_credit <= tex_credit - ((TEXC && iss_tex) ? 2'd1 : 2'd0)
@@ -1034,13 +1044,13 @@ module core_pipe_wide #(
     function automatic tgt_eq(input [WB-1:0] w, input [PB-1:0] p);
         if (SB) begin
             if (s3_valid && s3_w == w && s3_br && s3_tk) tgt_eq = (p == s3_next_pc);
-            else if ((issue_fire && issue_w == w) || sb_br[w]) tgt_eq = (p == pc[w] + PB'(1));
+            else if (iss_oh[w] || sb_br[w]) tgt_eq = (p == pc[w] + PB'(1));
             else tgt_eq = (p == pc[w]);
         end else tgt_eq = (p == next_target[w]);
     endfunction
     // IPF: p is the word after ibuf, which stays (no issue this cycle)
     function automatic pf_eq(input [WB-1:0] w, input [PB-1:0] p);
-        pf_eq = PF && ibuf_valid[w] && !(issue_fire && issue_w == w) && !sb_br[w] && !nbuf_valid[w] &&
+        pf_eq = PF && ibuf_valid[w] && !iss_oh[w] && !sb_br[w] && !nbuf_valid[w] &&
                 ib_pc[w] && p == pc[w] + PB'(1) && ibuf[w][31:28] != OP_BR && !is_last(ibuf[w]);
     endfunction
 
@@ -1129,7 +1139,7 @@ module core_pipe_wide #(
         wire tx_go = RASTER && tex_done && !iw_rsv;
         wire ld_any = mem_complete[mw] && ml_ld[mw];
         wire ld_i = ld_any && !ml_f[mw] && !iw_rsv && !tx_go;
-        wire ld_f = ld_any && ml_f[mw] && !wb_f2 && !fp_fw;
+        wire ld_f = ld_any && ml_f[mw] && !rsv_f[0];       // (the reservation, a register, instead of wb_f2 || fp_fw: timing)
         wire pl_any = RASTER && (|preload_we);
         wire pl_go = pl_any && preload_ok;
         reg [WB-1:0] pl_w;
@@ -1227,7 +1237,7 @@ module core_pipe_wide #(
                     regfile_pair_bram #(.WIDTH(D), .DEPTH(32), .RS_BRAM(RF_BRAM_RS), .RT_BRAM(gw < RF_BRAM_RT)) rf_instance (
                         .clk(clk), .we(we), .wide(pl_hit ? preload_wide : (fp_hit && fp_done_wide)), .wa(wa), .wd(wd),
                         .wd_hi(pl_hit ? preload_d_hi[gl] : fp_res[gl][31:16]),
-                        .rd_early_en(issue_fire && issue_w == gw),
+                        .rd_early_en(iss_oh[gw]),
                         .ra1_early(ibuf[issue_w][22:18]), .ra2_early(ibuf[issue_w][17:13]),
                         .ra1(s1_ins[22:18]), .rd1(rf_rs[L]), .rd1_hi(rf_rs_hi[L]),
                         .ra2(s1_ins[17:13]), .rd2(rf_rt[L]), .rd2_hi(rf_rt_hi[L])
@@ -1321,7 +1331,7 @@ module core_pipe_wide #(
                     // ---- issue
                     // RET / EMIT.R finish the warp as they issue: nothing after them needs it,
                     // and they don't write back (EMIT.R still reaches the ROP from EXEC)
-                    if (issue_fire && issue_w == gw) begin
+                    if (iss_oh[gw]) begin
                         // IPF: the next word moves up (nbuf), or arrives this cycle (ic_deliver, pc + 1)
                         if (PF && nbuf_valid[gw]) begin
                             ibuf[gw] <= nbuf[gw]; ibuf_pc[gw] <= pc[gw] + PB'(1); nbuf_valid[gw] <= 1'b0;
@@ -1403,7 +1413,7 @@ module core_pipe_wide #(
                         automatic reg [IW-1:0] in;
                         automatic reg iss;
                         in = ibuf[gw];
-                        iss = issue_fire && (issue_w == gw) && !is_last(in);
+                        iss = iss_oh[gw] && !is_last(in);
                         bset = 32'd0; bclr = 32'd0; rnew = '0;
                         if (iss && w_reg(in)) begin
                             bset[in[27:23]] = 1'b1;
@@ -1453,7 +1463,7 @@ module core_pipe_wide #(
     always @(posedge clk) begin
         tc_iss <= issue_fire; tc_w <= issue_w; tc_op <= ibuf[issue_w][31:28]; tc_pc <= 16'(pc[issue_w]); tc_mc <= mem_claim;
         for (int w = 0; w < WARPS; w = w + 1)
-            tc_st[4 * w +: 4] <= !running[w] ? 4'd0 : (issue_fire && issue_w == w) ? 4'd1 :
+            tc_st[4 * w +: 4] <= !running[w] ? 4'd0 : iss_oh[w] ? 4'd1 :
                 !(ibuf_valid[w] && ib_pc[w]) ? 4'd2 : st_mem[w] ? 4'd3 : st_fpw[w] ? 4'd4 :
                 st_op[w] ? 4'd5 : !can_issue[w] ? 4'd6 : issue_fire ? 4'd7 :
                 (is_fp(ibuf[w]) && fp_recent) ? 4'd8 : (is_fp(ibuf[w]) && !is_fmul(ibuf[w]) && mul_recent) ? 4'd9 :
@@ -1467,7 +1477,7 @@ module core_pipe_wide #(
             if (mem_claim) n_mc = n_mc + 1;
             if (issue_fire && is_mem(ibuf[issue_w])) n_mops = n_mops + 1;
             for (int w = 0; w < WARPS; w = w + 1) if (running[w]) begin
-                if (issue_fire && issue_w == w) n_iss = n_iss + 1;
+                if (iss_oh[w]) n_iss = n_iss + 1;
                 else if (!(ibuf_valid[w] && ib_pc[w])) n_fetch = n_fetch + 1;
                 else if (st_mem[w]) n_memw = n_memw + 1;
                 else if (st_fpw[w]) n_fpw = n_fpw + 1;

@@ -26,7 +26,7 @@ module tex_cache #(
     parameter WB = 2,
     parameter T = 4,
     parameter D = 16,
-    parameter NS = 3,                  // request slots (the core's TEX credits)
+    parameter NS = 1,                  // request slots (the core's TEX credits, its TEXQ)
     parameter TS = 2,                  // log2 tile side
     parameter WAYS = 1
 ) (

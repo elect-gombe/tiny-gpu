@@ -1522,3 +1522,45 @@ On the placed netlist (gowin_p1, Gowin's cell models, no delays) with `TRIS=96`:
 picture, for the motion at 10 s and at 25 s: 0 mismatches in the 3,904 numbers of the matrices, the records and the pixels. 74,256 cycles for the launches; the sources with the display
 running took 76,560 at 25 s. run_frame.py now compares the blended matrices themselves in every run with GPUMIX=1; a kernel with a wrong weight gives 3,280 mismatches there.
 The whole frame has not been run on the netlist, and the kernel has not been run on the board.
+
+## 37. One texture request at a time: 967 logic cells less, no slower (2026-12-24)
+
+Which parts are poor value for their logic? One taken out at a time: Gowin's synthesis against p1's sources (15,448; numbers move by some hundreds between near-identical designs),
+and the frame of the motion at 25 s (36), display off, 746,112 cycles. All with 0 mismatches.
+
+| taken out | logic | cycles |
+|---|---|---|
+| **texture requests at once: 1 instead of 3** | **-1,105** | **-0.3%** |
+| texture requests at once: 2 instead of 3 | -554 | -0.04% |
+| textures always 256 x 256 | -542 | 0 |
+| instructions the four programs in use do not need (MULHU, LDC, LDC.F) | -279 | 0 |
+| quads waiting for a warp: 2 instead of 4 | -220 | +0.06% |
+| MEMQ (EXEC asks the data memory directly) | -442 | +0.8% |
+| hit queue of 16 instead of 32 | -159 | +1.3% |
+| IPF (the instruction after the next one is fetched too) | -578 | +1.6% |
+| the shared memory's second answer a cycle (PAR = 1) | -439 | +5.5% |
+| both second answers (PAR = 0) | -844 | +9.5% |
+| ISSP (the same warp issues while it can) | -391 | +12.6% |
+| ERD (memories read with the address being picked) | -278 | +13.1% |
+| MPW (a warp's memory operations overlap) | -358 | +19.7% |
+
+Upper bounds from synthesis alone, on top of one texture request: float-to-integer converters in 2 lanes instead of 4: -84; FRCP in 2 lanes: -120 and a BSRAM. Not worth it.
+The savings do not add up: one texture request, no MULHU / LDC and 2 waiting quads together gave -938, less than the first alone.
+
+Taken: only the first (`TEXQ` in gpu.sv, 1; 2 and 3 still work). It costs no function. In section 31 three requests were worth 3.5%; with `gtexi` they no longer are.
+
+It missed the clock at first (build t1: 61.53 MHz, 31 endpoints), on paths that do not touch it; p1 had 0.084 ns to spare. Three paths are shorter now, with the same cycles:
+
+- the write-port reservations are worked out for each warp's next instruction and then picked, not from the picked instruction;
+- the pixel's x and y are turned into floats a cycle ahead, into registers;
+- a load into the F file looks at the port's reservation, not at what the FP unit delivers.
+
+**Placed** (build t2): **63.66 MHz**, no setup or hold violation, worst slack 0.166 ns, Logic **14,582 (71%**, p1: 15,549), registers 6,386, BSRAM 43, DSP 16.
+`sim/check.sh` 16 of 16; on the placed netlist `nsmall` and the motion at 25 s with TRIS=96: 0 mismatches. With the display's reads:
+
+| frame | p1 | t2 | frames/s |
+|---|---|---|---|
+| motion at 10 s | 780,672 | 773,616 | 81.4 |
+| motion at 25 s | 780,240 | 778,080 | 81.0 |
+| motion at 85 s | 671,088 | 670,656 | 93.9 |
+| still pose, 0 degrees | 629,184 | 623,424 | 101.1 |

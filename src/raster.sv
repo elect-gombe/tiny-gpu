@@ -54,6 +54,7 @@ module raster #(
     parameter ZS = 1,              // with BAND and PP: one Z buffer (half the Z BSRAMs), cleared before each band
     parameter TCTS = 2,            // with TEXC: log2 texture tile side (2: 4 x 4, 3: 8 x 8)
     parameter TCWAYS = 1,          // with TEXC: cache ways
+    parameter TEXQ = 1,            // with TEXC: texture requests at once
     parameter HALF = 0,            // the SDRAM runs at half of clk
     parameter TEXUP = 1,           // TEXC: 0 no texture upload through TEXDATA (the host writes the texture to SDRAM)
     parameter SUBMIT = 1,          // BAND: 0 no host triangle submit (a GPU program writes the records)
@@ -290,7 +291,7 @@ module raster #(
         wire c_req, c_busy; wire [20:0] c_addr; wire [5:0] c_nb;
         (* keep *) wire [31:0] n_look, n_fill;
         reg u_busy;                    // a chunk is going out
-        tex_cache #(.WB(WB), .T(T), .D(D), .TS(TCTS), .WAYS(TCWAYS)) cache (
+        tex_cache #(.WB(WB), .T(T), .D(D), .TS(TCTS), .WAYS(TCWAYS), .NS(TEXQ)) cache (
             .clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval),
             .busy(c_busy), .q_valid(tq_valid), .q_w(tq_w), .q_rd(tq_rd), .q_a(tq_a), .q_pop(tq_pop),
             .r_valid(tr_valid), .r_ready(tr_ready), .r_w(tr_w), .r_rd(tr_rd), .r_d(tr_d),
@@ -558,7 +559,7 @@ module raster #(
     localparam QE = 32 + 4 + SLB + 2 * CB;
     // the quad's first pixel centre from the vertex
     wire [15:0] q_fx = 16'({qx, 4'b1000}) - s_org[15:0], q_fy = 16'({qy, 4'b1000}) - s_org[31:16];
-    reg [15:0] b_fx, b_fy;
+    reg [15:0] b_fy;
     wire qf_any; wire [QE-1:0] qh;
     wire [SLB-1:0] qh_slot = qh[QE-33 -: SLB];
     wire accept = qf_any && free_any && (!pl_busy || pl_end);
@@ -638,8 +639,11 @@ module raster #(
     endfunction
     assign preload_f_we = FPIN && pl_busy && (pl_k < 3'd2);
     assign preload_fa = {4'd0, pl_k[0]};
-    wire [15:0] pf_b = pl_k[0] ? b_fy : b_fx;
-    wire [31:0] pf0 = s2f(pf_b), pf1 = s2f(pf_b + 16'd16);
+    // (converted a cycle ahead, into registers: x while its quad is taken, y while x is written)
+    wire pf_y = pl_busy && (pl_k == 3'd0);
+    wire [15:0] pf_b = pf_y ? b_fy : qh[QE-17 -: 16];
+    reg [31:0] pf0, pf1;
+    always @(posedge clk) if (accept || (pf_y && preload_ok)) begin pf0 <= s2f(pf_b); pf1 <= s2f(pf_b + 16'd16); end
     for (genvar gp = 0; gp < T; gp = gp + 1) begin : pfl
         assign preload_fd[gp] = (pl_k[0] ? (gp >> 1) & 1 : gp & 1) ? pf1 : pf0;
     end
@@ -680,7 +684,7 @@ module raster #(
 
     always @(posedge clk) begin
         if (accept) begin
-            b_x <= qh[CB-1:0]; b_y <= qh[2*CB-1:CB]; b_mask <= qh[2*CB +: 4]; b_slot <= qh_slot; {b_fy, b_fx} <= qh[QE-1 -: 32];
+            b_x <= qh[CB-1:0]; b_y <= qh[2*CB-1:CB]; b_mask <= qh[2*CB +: 4]; b_slot <= qh_slot; b_fy <= qh[QE-1 -: 16];
             for (int l = 0; l < T; l = l + 1) begin
                 b_z[l] <= al[l][0][31:16];
                 b_u[l] <= al[l][1][23:8];
