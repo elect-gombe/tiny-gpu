@@ -26,6 +26,7 @@ extern "C" {
 [[gnu::const, gnu::nothrow]] int __tg_block();
 [[gnu::const, gnu::nothrow]] int __tg_thread();
 [[gnu::const, gnu::nothrow]] int __tg_same(int a);
+[[gnu::const, gnu::nothrow]] int __tg_all(int a);
 [[gnu::nothrow]] void __tg_emit(int c, int z, int raw);
 }
 #define PIXEL(n) extern "C" void px_##n
@@ -52,6 +53,8 @@ INL int block_id() { return __tg_block(); }
 INL int thread_id() { return __tg_thread(); }
 // a != b, for a branch: a and b may differ between the threads, but the answer is the same for the 4 threads of a block (the program sees to it; thread 0's counts)
 INL bool all_differ(int a, int b) { return __tg_same(a) != __tg_same(b); }
+// all four threads have a < 0, for a branch (one comparison: BRp): what a warp may skip because none of its threads needs it
+INL bool all_negative(int a) { return __tg_all(a) != 0; }
 INL void emit(int c, int z) { __tg_emit(c, z, 0); }            // z: signed depth
 INL void emit_raw(int c, int z) { __tg_emit(c, z, 1); }        // z: unsigned depth
 

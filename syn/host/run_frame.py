@@ -299,7 +299,7 @@ def main():
             for k, part, vv in ((0, "outline", ol), (1, "shadow", sh)):
                 uv = S.plain_uv[k]
                 passes.append(dict(ids=every, verts=vv, tl=[(idx, [uv[0]] * 4, [uv[1]] * 4) for idx, _, _ in sel], m0=0, pv=PX, ps=PX + 0x800 * k + 0x400,
-                                   vsrc=V.kernel_f(st, light=lc, union=w, view=view), ssrc=setup(cull=front, flat=True, part=part), cull=front, flat=True))
+                                   vsrc=V.kernel_f(st, light=lc, union=w, view=view), ssrc=setup(cull=front, flat=True, part=part), cull=front, flat=True, part=part))
             if env.get("SELF") == "1":                      # a map of depths seen from the light: drawn first, copied into the texture, looked up by the pixels
                 global MAT0
                 MAT0 = 64
@@ -454,7 +454,7 @@ def main():
         vv = [p["verts"][i] for i in idx]
         a = [S.s16(v[0]) for v in vv], [S.s16(v[1]) for v in vv], [v[2] & 0xFFFF for v in vv], us, vs
         r, yw, d = S.model_pair(*a, [S.u16(v[3]) for v in vv] if S.LIT else None, p["cull"], p.get("flat"),
-                                 (list(zip(*(p["ext"][i] for i in idx))), S.RR.SELF["margin"]) if "ext" in p else None) if pairs else S.model_tri(*a)
+                                 (list(zip(*(p["ext"][i] for i in idx))), S.RR.SELF["margin"]) if "ext" in p else None, p.get("part")) if pairs else S.model_tri(*a)
         recs += r if "ext" in p else [r]; ytab += [yw, S.NOLINES] if "ext" in p else [yw]
         if d:
             (ldraws if p is lit else draws).extend(d if pairs else [d])

@@ -400,9 +400,9 @@ class Fn:
                     if d != s:
                         out += [f"        OR {d}, {s}, {s}"] if i.d.k == I else [f"        CONST.F {d}, #32768", f"        FADD.32 {d}, {s}, {d}"]
                 elif i.op == "BR":
-                    t, c = self.succ[k], {"ne": "BRnp", "eq": "BRz", "": "BR"}[i.q]
+                    t, c = self.succ[k], {"ne": "BRnp", "eq": "BRz", "all": "BRp", "": "BR"}[i.q]
                     if len(t) == 2:
-                        if t[0] == k + 1 or t[1] <= k < t[0] != k + 1 != t[1]:      # (a loop's way back is the one branch it takes)
+                        if c != "BRp" and (t[0] == k + 1 or t[1] <= k < t[0] != k + 1 != t[1]):      # (a loop's way back is the one branch it takes)
                             t, c = t[::-1], {"BRnp": "BRz", "BRz": "BRnp"}[c]
                         out.append(f"        {c} L{t[0]}"); t = t[1:]
                     if t[0] != k + 1:

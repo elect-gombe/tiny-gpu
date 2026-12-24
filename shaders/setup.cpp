@@ -5,6 +5,11 @@
 // The list's entry (tools/shc/port.py pair_entry) is laid out as the record, whose place in the shared memory it comes to: u0 and v0 are where they stay, a flat
 // triangle's zeros too; the vertices' addresses and the differences are in words that get their own numbers later.
 // MARK: a triangle with its three vertices in the shade gets -32768 as the light plane's first number, so that the pixel shader can tell (its slopes stay)
+// SKIP: a group of 4 pairs with nothing to draw (turned away, off the screen, no pixel's centre in the box) leaves the rest out. It is a branch, so sim/order_loop.py does not
+// search an order for this loop; the outline is faster without (port.py)
+#ifndef SKIP
+#define SKIP 0
+#endif
 #ifndef MARK
 #define MARK 0
 #endif
@@ -37,6 +42,24 @@ KERNEL(pairs)() {
         mem<2, int> s((j & 127) << 6);
         mem<2, float> f = s.as<float>();
         mem<0, int> v0(s[0]), v1(s[1]), v2(s[2]), v3(s[3]);
+        point a = fetch(v0), b = fetch(v1), c = fetch(v2), d = fetch(v3);
+
+        float dx1 = to_float(b.x - a.x), dy1 = to_float(b.y - a.y);
+        float dx2 = to_float(c.x - a.x), dy2 = to_float(c.y - a.y);
+        float dx3 = to_float(d.x - a.x), dy3 = to_float(d.y - a.y);
+        float area1 = dx1 * dy2 - dy1 * dx2, area2 = dx2 * dy3 - dy2 * dx3;
+        int sign1 = hi(area1), sign2 = hi(area2);
+        mem<3, int> yt(j << 1);
+        int top = min(min(min(a.y, b.y), c.y), d.y), low = max(max(max(a.y, b.y), c.y), d.y) - 8 & 0xFFF0;
+        int none = 0;                            // below 0: nothing of the pair is drawn: turned away, off the screen, or no pixel's centre in its box
+        if (CULL >= 0 && SKIP) {
+            int left = min(min(min(a.x, b.x), c.x), d.x), right = max(max(max(a.x, b.x), c.x), d.x) - 8 & 0xFFF0;
+            none = (CULL ? sign1 & sign2 : ~(sign1 | sign2)) | low | right | (low + 8 - top) | (right + 8 - left) | (239 * 16 + 8 - top) | (319 * 16 + 8 - left);
+        }
+        if (CULL >= 0 && SKIP && all_negative(none)) {
+            yt[0] = top; yt[1] = 0x8000;
+            s[57] = 2; s[25] = 2;
+        } else {
         float u1 = 0, u2 = 0, u3 = 0, t1 = 0, t2 = 0, t3 = 0, l1 = 0, l2 = 0, l3 = 0, first1 = MARK ? -32768 : -1, first2 = first1;
         if (!FLAT) {
             u1 = f[4]; u2 = f[5]; t1 = f[7]; t2 = f[2]; u3 = f[16]; t3 = f[18];
@@ -48,29 +71,23 @@ KERNEL(pairs)() {
                 first1 = MARK ? first(i0 & i2 & i1) : l0; first2 = MARK ? first(i0 & i2 & i3) : l0;
             }
         }
-        point a = fetch(v0), b = fetch(v1), c = fetch(v2), d = fetch(v3);
-
-        float dx1 = to_float(b.x - a.x), dy1 = to_float(b.y - a.y);
-        float dx2 = to_float(c.x - a.x), dy2 = to_float(c.y - a.y);
-        float dx3 = to_float(d.x - a.x), dy3 = to_float(d.y - a.y);
-        float area1 = dx1 * dy2 - dy1 * dx2, area2 = dx2 * dy3 - dy2 * dx3;
-        int sign1 = hi(area1), sign2 = hi(area2);
         float r1 = rcp(area1), r2 = rcp(area2);
         slopes s1 = {dy2 * r1, dy1 * r1, dx1 * r1, dx2 * r1}, s2 = {dy3 * r2, dy2 * r2, dx2 * r2, dx3 * r2};
 
         // the y table: the lines and a depth class. A pair with nothing to draw has none, and its record stays in the shared memory (word 25 = 2)
         int done = 1;
-        mem<3, int> yt(j << 1);
-        yt[0] = min(min(min(a.y, b.y), c.y), d.y);
-        int low = max(max(max(a.y, b.y), c.y), d.y) - 8 & 0xFFF0;
+        yt[0] = top;
         int z = min(min(min(a.z, b.z), c.z), d.z);
         if (PART == 1) z += AWAY;
         low |= (uint)((z - zc0) << zc1) >> 12;
         if (CULL >= 0) {
             int m1 = CULL ? (int)((uint)sign1 >> 15) - 1 : -(int)((uint)sign1 >> 15);
             int m2 = CULL ? (int)((uint)sign2 >> 15) - 1 : -(int)((uint)sign2 >> 15);
-            low &= m1 | m2;
-            done = ((m1 | m2) & 1) | 2;
+            int m = m1 | m2;
+            if (SKIP) m = (int)((uint)none >> 15) - 1;
+            low &= m;
+            if (SKIP) low |= none & 0x8000;
+            done = (m & 1) | 2;
             b.x = (b.x - a.x & m1) + a.x; b.y = (b.y - a.y & m1) + a.y;
             d.x = (d.x - a.x & m2) + a.x; d.y = (d.y - a.y & m2) + a.y;
         }
@@ -97,6 +114,7 @@ KERNEL(pairs)() {
         s[24] = z;
         s[57] = done;                            // the slot's two halves are done
         s[25] = (sign1 & 0x8000) | (uint)(sign2 & 0x8000) >> 1 | done;
+        }
         j += step;
     } while (all_differ(j, end));
 }

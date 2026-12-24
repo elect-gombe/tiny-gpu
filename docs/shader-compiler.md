@@ -47,6 +47,8 @@ KERNEL(copy)() { mem<0, int> s(address); … s[i] … block_id(), thread_id() �
 - The order of a pixel shader: a search over orders, each run through a model of 4 warps that share the issue slot (`order.cpp`). `SHC_SEARCH=n`: 4 searches side by side, each with 1000 n runs of the model (8; 1 is quick), never a time, so that a busy computer gives the same program; results are kept in `syn/build`.
 - A loop's end is one conditional branch.
 - `while (all_differ(j, end))` ends a loop at a position, without a counter beside it: `j` and `end` differ between the threads, the answer must not.
+- `if (all_negative(k))` is taken when `k < 0` in all four threads: one comparison and one branch (`BRp`). For work that a warp may leave out because none of its threads needs it.
+  A loop with such a branch in it is ordered by `sim/sched.py` only; the search takes loops of one block.
 - A kernel's loop: `sim/sched.py` orders it as before, then `sim/order_loop.py` searches on: simulated annealing on a model of the core and its data memory, cycle by cycle, for a
   whole launch of 4 warps (`sim/order_loop.cpp`: which warp issues, the LSUs, the cache's lines and what they drive out, the shared memory and the DMA that fills and empties it, the
   SDRAM's requests). It also moves constants out of the loop where the order leaves a register free. `SCHED_SEARCH=n`: so many runs of the model (compiled programs: 3000; 0: off;
@@ -92,6 +94,13 @@ Bit-exact to a reference model each, but not to each other: depths and shadows a
   one product (`AXIS`, picked by the host for a frame).
 - A triangle with its three vertices in the shade is marked by the setup program; its pixels take a way of 17 instructions instead of 34.
 - A pair with nothing to draw is not written out. The list's entry is laid out like the record, so some of its words stay where they are.
+- With `CULL=1`, and for shadows always, a warp whose four pairs have nothing to draw (turned away, off the screen, or without a pixel's centre in their box) skips the rest of the
+  setup (`SKIP` in `shaders/setup.cpp`; `EMPTY=0`: not). Not in the outline's setup: there the search's order is worth more than the skipping.
+
+  | Cycles of a frame, `CULL=1`, `VSORT=128` | 25 s | 85 s |
+  |---|---|---|
+  | `EMPTY=0` | 1,250,416 (50.4) | 1,105,552 (57.0) |
+  | skipped | 1,214,560 (51.9), -2.9 % | 1,078,480 (58.4), -2.4 % |
 - Matrices: the third row (depth) is not blended, depth comes from w. Launches are 4 long blocks.
 - `CULL=1` (`run_frame.py`, hand-written programs too): triangles seen from behind are left out, as mmd-idf does.
 

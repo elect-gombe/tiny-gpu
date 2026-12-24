@@ -41,7 +41,7 @@ def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000, 
             if w >> 25 & 7 & nzp:
                 pc = (w & 0xFF) | (w >> 12 & 3) << 8
         elif op == 2:
-            nzp = 2 if a == b else 4                        # HASCMP = 0: equal or not
+            nzp = 2 if a == b else 4 | a >> 15              # HASCMP = 0: equal or not; p: not equal and rs < 0 (in all threads: the others are taken to be like this one)
         elif op in (3, 4, 5):
             x = {3: a + b, 4: a - b, 5: a * b}[op]
         elif op in (7, 8):
@@ -162,6 +162,10 @@ LOOPS = [
     ("mem<0, int> t(70 + (x & 1)); mem<0, int> v(80); int n = 5; do { t[0] = n; t = t + 2; v[0] = y; v = v + 1; } while (--n != 0); o[0] = o[6] * 100 + o[14];", lambda x, y: walk2(x, y)),
     ("int s = 1; if (x & 1) { s = y * 3; o[1] = 5; } else o[1] = 9; o[0] = s + 2;", lambda x, y: (y * 3 if x & 1 else 1) + 2),
     ("int s = 0, i = x & 3; do { int j = 3; do s += i + j; while (--j); i--; } while (i > 0); o[0] = s;", lambda x, y: sum(3 * i + 6 for i in range(1, (x & 3) + 1)) if x & 3 else 6),
+    ("if (all_negative(x)) o[0] = 7; else o[0] = y;", lambda x, y: 7 if x < 0 else y),
+    ("if (!all_negative(x | y)) o[0] = x - y; else { o[1] = 3; o[0] = 9; }", lambda x, y: 9 if x < 0 or y < 0 else x - y),
+    ("int s = 0, n = 5; do { int k = x + n * 3000; if (all_negative(k)) s += 2; else { s += k & y; o[2] = s; } } while (--n != 0); o[0] = s;",
+     lambda x, y: sum(2 if s16(x + n * 3000) < 0 else (x + n * 3000) & u(y) for n in range(1, 6))),
 ]
 BAD = [("KERNEL(t)() { mem<0, int> o(64); if (thread_id() == 1) o[0] = 1; }", "branch depends"), ("KERNEL(t)() { mem<0, int> o(64); o[0] = o[1] / o[2]; }", "not supported"),
        ("KERNEL(t)() { mem<0, float> f(0); mem<0, int> o(64); o[0] = f[0] == f[1]; }", "compared with")]
@@ -179,7 +183,7 @@ def forms(t, lat=(6, 4, 20), bias=0, search=False):
     return ((w, e), (n, e2)) + (((sched.schedule(w, {}, lat, search=300)[0], 0),) if search else ())
 
 
-KERNELS = [("setup.cpp", "pairs", {"YBIT": 0, "HR": 1, "HB": 0, "CULL": c, "FLAT": f, "PART": p, "LIT": 1, "AWAY": 64, "MARK": 1}) for c, f, p in ((-1, 0, 0), (1, 0, 0), (0, 1, 1), (0, 1, 2), (1, 1, 0))] + \
+KERNELS = [("setup.cpp", "pairs", {"YBIT": 0, "HR": 1, "HB": 0, "CULL": c, "FLAT": f, "PART": p, "LIT": 1, "AWAY": 64, "MARK": 1, "SKIP": s}) for c, f, p, s in ((-1, 0, 0, 0), (1, 0, 0, 0), (1, 0, 0, 1), (0, 1, 1, 0), (0, 1, 1, 1), (0, 1, 2, 0), (0, 1, 2, 1), (1, 1, 0, 0), (1, 1, 0, 1))] + \
     [("vertex.cpp", n, {"STRIDE": 8, "VIEW": 32, "LA": "0x3f000000UL", "LB": "0x3e000000UL", "LC": "0xbe800000UL", "WX": "0x3f400000UL", "WY": "0x3f200000UL", "THR": "1638.f"}) for n in ("plain", "lit", "all", "light", "mix")] + [("vertex.cpp", "copy", {"COPY_W": 52, "COPY_H": 56, "COPY_TU": 46, "COPY_TV": 33, "COPY_S": 384})]
 
 

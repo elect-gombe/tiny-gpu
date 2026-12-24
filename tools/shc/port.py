@@ -92,6 +92,7 @@ def install(V, S, RR):
         def of_w(rw):
             a, b = depth.k if hasattr(depth, "k") else depth.__dict__.setdefault("k", depth()); return V.f2i(V.fadd(V.fmul(rw, b), a))
         S.DEPTH = of_w
+    S.EMPTY = os.environ.get('EMPTY', '1') == '1'
     S.SKIP = S.NEAR_ONLY = S.EYE_AXES = True
     b32 = lambda x: f"{hex(V.hi16(x) << 16)}UL"
     row2 = []                                               # somebody reads the matrices' third row
@@ -107,7 +108,7 @@ def install(V, S, RR):
         return build("vertex.cpp", "all" if union else "lit" if light else "plain", d, lat, first)[0]
     def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=None):
         return build("setup.cpp", "pairs", dict(YBIT=ybit, HR=1 if "@1" in hdr else 0, HB=hb, CULL=-1 if cull is None else cull, FLAT=int(flat), PART={None: 0, "outline": 1, "shadow": 2}[part],
-                                                LIT=int(S.LIT), AWAY=S.OUT_AWAY, MARK=int(own)), (9, 5, 34), first)[0]
+                                                LIT=int(S.LIT), AWAY=S.OUT_AWAY, MARK=int(own), SKIP=int(S.EMPTY and part != 'outline')), (9, 5, 34), first)[0]
     V.kernel_f = kernel_f; S.kernel_p = kernel_p
     hand_entry = S.pair_entry
     def pair_entry(us, vs, ad):

@@ -144,7 +144,7 @@ class Select:
         while True:
             n = len(dv)
             for i in self.ir.values():
-                if i.op == "call" and i.x in ("__tg_thread", "__tg_tex") or not (i.op == "call" and i.x == "__tg_same") and any(isinstance(a, str) and (a in dv or a not in self.ir) for a in i.a):
+                if i.op == "call" and i.x in ("__tg_thread", "__tg_tex") or not (i.op == "call" and i.x in ("__tg_same", "__tg_all")) and any(isinstance(a, str) and (a in dv or a not in self.ir) for a in i.a):
                     dv.add(i.name)
             if len(dv) == n:
                 break
@@ -434,7 +434,7 @@ class Select:
     def ins(self, i):
         op, a = i.op, i.a
         G = self.g
-        if op == "phi" or op == "call" and i.x in ("__tg_frame", "__tg_same"):
+        if op == "phi" or op == "call" and i.x in ("__tg_frame", "__tg_same", "__tg_all"):
             return
         if op in ("icmp", "fcmp"):
             if op == "icmp" and self.ir_i1(a[0]):
@@ -442,6 +442,11 @@ class Select:
             self.cond[i.name] = (i.x, G(a[0]), G(a[1])); return
         if op == "br":
             if a:
+                x = next((x for x in self.ir.values() if x.name == a[0]), None); y = x is not None and x.op == "icmp" and isinstance(x.a[0], str) and self.ir.get(x.a[0])
+                if y and y.op == "call" and y.x == "__tg_all":            # rs != rt (thread 0's number: 0) and rs < 0 in all threads
+                    assert x.a[1] == 0 and x.x in ("eq", "ne"), x.a
+                    self.out.append(M("CMP", None, [G(y.a[0]), ("r", 31)])); self.out.append(M("BR", None, [], "all", to=list(i.x) if x.x == "ne" else list(i.x)[::-1]))
+                    return
                 c = self.cond.get(a[0]) or ("ne", G(a[0]), ("c", 0)); c = ("ne", c[1], ("c", 0)) if c[0] == "v" else c
                 if c[0] not in ("eq", "ne") or self.isf(c[1], c[2]):      # the core compares for equality only (HASCMP = 0)
                     c = ("ne", self.bool(c), ("c", 0))

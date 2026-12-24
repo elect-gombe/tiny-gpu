@@ -571,6 +571,7 @@ def pair_entry(us, vs, addrs):
 NOLINES = 0x80007FFF                       # a y table word without lines
 
 
+EMPTY = False                              # ... nor, but for the outline's, those off the screen or without a pixel's centre in the box of the pair
 SKIP = False                               # the setup program does not write out records with nothing to draw (tools/shc)
 NEAR_ONLY = False                          # the depth is a multiple of 1 / w with nothing added (the far plane at infinity): 1 / depth goes with w (tools/shc)
 EYE_AXES = False                           # self_numbers: the map's y does not depend on the pixel's X, its depth is one product (tools/shc)
@@ -578,7 +579,7 @@ DEPTH = None                               # a vertex's depth from 1 / w alone (
 MARK = None, None                          # the light plane's first number (FP32) of a flat triangle, of one whose three vertices are in the shade (light < 0), if not the light (tools/shc)
 
 
-def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None):
+def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None, part=None):
     """bit-exact model of kernel_p: (record words, y word, the triangles to draw). ext: (three lists of 4 numbers, what comes off the last): the record is two then"""
     f = lambda a, b: i2f(a - b)
     dx = [0] + [f(xs[i], xs[0]) for i in (1, 2, 3)]; dy = [0] + [f(ys[i], ys[0]) for i in (1, 2, 3)]
@@ -588,7 +589,7 @@ def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None):
         sg.append(area >> 31)
         tri.append((p, q, fmul(dy[q], r), fmul(dy[p], r), fmul(dx[p], r), fmul(dx[q], r)))
     hid = [s == cull for s in sg]
-    ey = list(ys)
+    ey = list(ys); ex0, ey0 = list(xs), list(ys)
     xs = [xs[0], xs[0] if hid[0] else xs[1], xs[2], xs[0] if hid[1] else xs[3]]; ys = [ys[0], ys[0] if hid[0] else ys[1], ys[2], ys[0] if hid[1] else ys[3]]
     rec = {([13, 14, 15, 16] if LIT else [9, 10, 11, 13])[i]: u16(xs[i]) | (u16(ys[i]) << 16) for i in range(4)}
     planes = [[], []]
@@ -630,6 +631,9 @@ def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None):
         box = draw_box(ex, ey, sg[t])
         if box:
             draws.append(dict(box, gplanes=planes[t], org=(xs[0], ys[0])))
+    if EMPTY and part != "outline" and cull is not None and (all(hid) or (max(ey0) - 8 & ~15) + 8 < min(ey0) or (max(ex0) - 8 & ~15) + 8 < min(ex0) or max(ey0) < 8 or max(ex0) < 8 or min(ey0) > 3832 or min(ex0) > 5112):
+        assert max(map(abs, ex0 + ey0)) < 16384, (ex0, ey0)
+        yw = u16(min(ey0)) | 0x80000000; draws = []; rec = {}
     if SKIP and all(hid):
         rec = {}
     return ((rec, rec2) if ext else rec), yw, draws
