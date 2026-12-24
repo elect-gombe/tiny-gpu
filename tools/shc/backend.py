@@ -141,6 +141,14 @@ class Fn:
             self.b[k + 1][1][:] = args + [ins[x] for x in l]
         return a, b
 
+    def ones(self):
+        """a kernel's sums and differences as x 1 + y and y (-1) + x where the frame's constants have 1 and -1: a sum may not come in the 3 cycles after any warp's multiply,
+        so while the others multiply it waits; another multiply may (a shader's: order.cpp picks them one by one)"""
+        for _, l in self.b:
+            for i in l:
+                if i.two:
+                    i.op, i.s, i.q, i.two = i.two[0], [i.s[j] for j in i.two[1]], i.two[2], None
+
     def dce(self):
         while True:
             u = {id(x) for _, l in self.b for i in l for x in i.s if isv(x)}
@@ -422,6 +430,8 @@ def finish(Select, M, fn, args, blocks, lat=None, info=None, slots=None):
         left = 3                                            # how many variants more once there is one that fits
         for remat in range(40):
             f = Fn(Select(fn, args, blocks, slots), M)
+            if not f.pixel:
+                f.ones()
             f.dce(); f.constants(remat, first); f.copies()
             if remat > f.nconst:
                 break
