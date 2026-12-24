@@ -56,7 +56,7 @@ def same(V, S, RR):
     def gen_shaders():
         gen()
         for n in ("gtexi", "gdepth", "gtoon") + (("gself",) if RR.SELF else ()):
-            d = {"TOON_THR": int(RR.TOON_THR * 8192), "TOON_K0": RR.TOON_K[0], "TOON_K1": RR.TOON_K[1]}
+            d = {"TOON_THR": int(RR.TOON_THR * 8192)}
             if n == "gself":                                # (its products' numbers: the frame's constants as the hand-written one has them)
                 N = dict(zip(RR.SELF_REG, RR.SELF["N"])); d.update(SELF=1, **{k.upper(): f"{hex(N[k])}UL" for k in ("g", "ud", "vd", "dd")})
             s_ = Slots(16 if n != "gself" else 7, range(16, 25) if n == "gself" else ()); t, i = build("same/pixel.cpp", n, d, RR.SHADER_LAT, s_)
@@ -135,7 +135,7 @@ def install(V, S, RR):
 
 def build_px(RR, n):
     """-> a pixel shader's text, the frame's constants from 16 on"""
-    s = Slots(); t, i = build("pixel.cpp", n, {"TOON_K0": RR.TOON_K[0], "TOON_K1": RR.TOON_K[1], **({"AXIS": RR.SELF["axis"]} if n == "gself" else {})}, RR.SHADER_LAT, s)
+    s = Slots(); t, i = build("pixel.cpp", n, {"AXIS": RR.SELF["axis"]} if n == "gself" else {}, RR.SHADER_LAT, s)
     k = dict(i["frame"])
     if n == "gself":
         N = numbers_of(RR); k.update({16 + j: N[x] for j, x in enumerate(FRAME)})

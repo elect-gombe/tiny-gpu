@@ -15,18 +15,7 @@ PIXEL(gdepth)(float x, float y) {
     emit(z, z);
 }
 
-#ifndef TOON_K0
-#define TOON_K0 0x39E7
-#define TOON_K1 0x00E3
-#endif
-
-// The shade takes 1/4 off, and 1/8 more off green and blue. The light has the threshold taken off already: below 0 is in the shade
-INL int shade(int c, int light) {                // light: -16384 .. 16383, so bit 14 is the sign too: one multiply shifts and selects
-    int m = mulhu(c, light & 0x4000);
-    return c - ((m & TOON_K0) + ((uint)m >> 1 & TOON_K1));
-}
-INL int shaded(int c) { return c - (((uint)c >> 2 & TOON_K0) + ((uint)c >> 3 & TOON_K1)); }
-
+// The light has the threshold taken off already: below 0 is in the shade
 PIXEL(gtoon)(float x, float y) {
     int z = plane(0, x, y), u = plane(3, x, y), v = plane(6, x, y), light = plane(9, x, y);
     emit(shade(tex(u, v), light), z);
@@ -45,7 +34,7 @@ PIXEL(gself)(float x, float y, int px, int py) {
     float depth = at(0, x, y);
     int z = to_int(depth), c = tex(plane(3, x, y), plane(6, x, y));
     if (hi(tri(9)) == (int)ALL_DARK) {
-        emit(shaded(c), z);
+        emit(shade(c, (int)ALL_DARK), z);          // (any number below 0: this one is in a register)
         return;
     }
     int light = plane(9, x, y);

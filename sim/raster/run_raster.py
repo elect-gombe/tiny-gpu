@@ -418,18 +418,15 @@ def _gtexi_src():
 
 
 TOON_THR = 0.2                       # N . L below which a pixel is in the shade
-TOON_K = (0x39E7, 0x00E3)            # what the shade takes off: 1/4 of every colour, 1/8 more of green and blue
+TOON_K = (0x39E7, 0x00E3)            # what the shade takes off: 1/4 of every colour, 1/8 more of green and blue (SHADE in core_pipe_wide.sv)
 
 
 def _gtoon_src():
-    """gtexi with a fourth plane, the light N . L worked out at the vertices (2^13 = 1): against a threshold; the shade is darker and warmer.
-    Ordinary instructions only"""
-    L = [f"CONST R24, #{int(TOON_THR * 8192)}", "CONST R25, #15", f"CONST R26, #{TOON_K[0]}", f"CONST R27, #{TOON_K[1]}", "CONST R28, #2", "CONST R23, #3",
+    """gtexi with a fourth plane, the light N . L worked out at the vertices (2^13 = 1): against a threshold; the shade is darker and warmer (SHADE)"""
+    L = [f"CONST R24, #{int(TOON_THR * 8192)}",
          "main:", "FMAC.32 F11, F0, #1", "FMAC.32 F12, F0, #4", "FMAC.32 F15, F0, #7", "FMAC.32 F10, F0, #10",
          "FMAI.32 R14, F1, F11, #2", "FMAI.32 R12, F1, F12, #5", "FMAI.32 R13, F1, F15, #8", "FMAI.32 R15, F1, F10, #11",
-         "TEX R12, R12, R13", "SUB R15, R15, R24", "SHR R15, R15, R25",
-         "SHR R16, R12, R28", "AND R16, R16, R26", "SHR R17, R12, R23", "AND R17, R17, R27", "ADD R16, R16, R17", "MUL R16, R16, R15",
-         "SUB R12, R12, R16", "EMITRZ R12, R14"]
+         "TEX R12, R12, R13", "SUB R15, R15, R24", "SHADE R12, R12, R15", "EMITRZ R12, R14"]
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
@@ -443,27 +440,27 @@ SELF_C = ("uc", "ua", "vc", "va", "vb", "dc", "da", "db", "one")       # the fra
 def _gself_src(num):
     """gtoon and a look into a map of depths seen from the light, in an unused part of the texture. num: 12 numbers (FP32 words) of the frame:
     t = 1 / (depth + g) goes back to the eye's distance; u = (ua X + uc) t + ud, v and d = (a X + b Y + c) t + d: the pixel's texel in the map and its
-    own depth from the light, less a margin (the map lies so that u does not need Y). Ordinary instructions only (FPIN: R2, R3 are X, Y); the products'
+    own depth from the light, less a margin (the map lies so that u does not need Y). No instruction of its own (FPIN: R2, R3 are X, Y); the products'
     numbers and 1 are constants 16 .. 24 of the frame (SELF_C), so a product and a sum are one instruction"""
     n = dict(zip(SELF_REG, num)); c = lambda x: 16 + SELF_C.index(x); L = []
     reg = {"g": "F16", "ud": "F17", "vd": "F18", "dd": "F19"}
     for k, f in reg.items():
         L += [f"CONST.F {f}, #{n[k][0]}", f"CONST.F F28, #{n[k][1]}", f"FADD.32 {f}, {f}, F28"]
     t = [x.strip() for x in _gtoon_src().strip().split("\n")]
-    k = next(k for k, x in enumerate(t) if x.startswith("SHR R15"))
+    k = next(k for k, x in enumerate(t) if x.startswith("SUB R15"))
     L += t[:k + 1] + ["FCVT.32 F2, R2, 0", "FCVT.32 F3, R3, 0", "FCVT.32 F4, R14, 0", "FADD.32 F4, F4, F16", "FRCP.32 F4, F4"]
     for f, x, r in (("F5", "u", "R5"), ("F6", "v", "R6"), ("F7", "d", "R7")):
         L += [f"FMAC.32 {f}, F2, #{c(x + 'a')}"] + ([f"FMA.32 {f}, F3, {f}, #{c(x + 'b')}"] if x != "u" else []) + [f"FMUL.32 {f}, {f}, F4", f"FMAI.32 {r}, {f}, {reg[x + 'd']}, #{c('one')}"]
-    L += ["TEX R8, R5, R6", "SUB R8, R8, R7", "SHR R8, R8, R25", "OR R15, R15, R8", *t[k + 1:]]
+    L += ["TEX R8, R5, R6", "SUB R8, R8, R7", "OR R15, R15, R8", *t[k + 1:]]
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
 def _gselfx_src():
     """gself with the texel and the depth from the light as three planes more of the triangle (constants 16 .. 24: band_ctl ext)"""
     t = [x.strip() for x in _gtoon_src().strip().split("\n")]
-    j = t.index("TEX R12, R12, R13"); k = next(k for k, x in enumerate(t) if x.startswith("SHR R15"))
+    j = t.index("TEX R12, R12, R13"); k = next(k for k, x in enumerate(t) if x.startswith("SUB R15"))
     L = t[:j] + ["FMAC.32 F2, F0, #17", "FMAC.32 F3, F0, #20", "FMAC.32 F4, F0, #23", "FMAI.32 R5, F1, F2, #18", "FMAI.32 R6, F1, F3, #21", "FMAI.32 R7, F1, F4, #24"]
-    L += t[j:k + 1] + ["TEX R8, R5, R6", "SUB R8, R8, R7", "SHR R8, R8, R25", "OR R15, R15, R8", *t[k + 1:]]
+    L += t[j:k + 1] + ["TEX R8, R5, R6", "SUB R8, R8, R7", "OR R15, R15, R8", *t[k + 1:]]
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 

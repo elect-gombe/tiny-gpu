@@ -91,7 +91,7 @@ def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000):
         elif op == 0:
             assert sub not in (5, 6) or b < 16, "a shift by 16 or more"
             x = {1: lambda: tex(a, b), 3: lambda: a & b, 4: lambda: a | b, 5: lambda: a << b, 6: lambda: a >> b, 8: lambda: a * b >> 16,
-                 10: lambda: min(s16(a), s16(b)), 11: lambda: max(s16(a), s16(b))}[sub]()
+                 10: lambda: min(s16(a), s16(b)), 11: lambda: max(s16(a), s16(b)), 12: lambda: darker(a) if b >> 15 else a}[sub]()
         else:
             raise ValueError(f"{w:08x}")
         if x is not None:
@@ -99,6 +99,12 @@ def run(ws, mem, block=0, thread=0, quads=None, entry=0, tex=None, limit=20000):
         if y is not None:
             f[d] = y
     raise ValueError("does not end")
+
+
+def darker(c):
+    """SHADE: an RGB565 colour less 1/4 of red, 1/4 + 1/8 of green and of blue, each part rounded down"""
+    r, g, b = c >> 11, c >> 5 & 63, c & 31
+    return r - r // 4 << 11 | g - g // 4 - g // 8 << 5 | b - b // 4 - b // 8
 
 
 enc = lambda v: C.encode(C.Fraction(v), 1, 1, 0)
@@ -113,6 +119,7 @@ OPS = [
     ("x ^ 0x8000", lambda x, y, p, q: x ^ 0x8000), ("x << 3", lambda x, y, p, q: x << 3), ("x << 1", lambda x, y, p, q: x << 1), ("x >> 3", lambda x, y, p, q: x >> 3), ("x >> 15", lambda x, y, p, q: x >> 15),
     ("(uint)x >> 5", lambda x, y, p, q: u(x) >> 5), ("x << (y & 15)", lambda x, y, p, q: x << (y & 15)), ("(uint)x >> (y & 15)", lambda x, y, p, q: u(x) >> (y & 15)),
     ("mulhu(x, y)", lambda x, y, p, q: u(x) * u(y) >> 16), ("min(x, y)", lambda x, y, p, q: min(x, y)), ("max(x, y)", lambda x, y, p, q: max(x, y)),
+    ("shade(x, y)", lambda x, y, p, q: darker(u(x)) if y < 0 else x), ("shade(x, -1)", lambda x, y, p, q: darker(u(x))),
     ("x < y", lambda x, y, p, q: x < y), ("x <= y", lambda x, y, p, q: x <= y), ("x > y", lambda x, y, p, q: x > y), ("x >= y", lambda x, y, p, q: x >= y),
     ("x == y", lambda x, y, p, q: x == y), ("x != y", lambda x, y, p, q: x != y), ("(uint)x < (uint)y", lambda x, y, p, q: u(x) < u(y)), ("(uint)x >= (uint)y", lambda x, y, p, q: u(x) >= u(y)),
     ("x < 0", lambda x, y, p, q: x < 0), ("x >= 0", lambda x, y, p, q: x >= 0), ("x < 1000", lambda x, y, p, q: x < 1000), ("x > -7", lambda x, y, p, q: x > -7), ("(uint)x > 40000u", lambda x, y, p, q: u(x) > 40000),

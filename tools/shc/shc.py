@@ -35,6 +35,9 @@ class V:
     def __init__(self, k, n, fix=None):
         self.k, self.n, self.fix = k, n, fix
 
+    def __hash__(self):                                     # (not the address: sets in the same order, so the same registers, every time)
+        return self.n
+
     def __repr__(self):
         return f"{self.k}{self.n}"
 
@@ -42,10 +45,11 @@ class V:
 class M:
     """a machine instruction: d: the register written or None, s: V, ("r", special register), ("c", 16-bit number), ("f", 32 bits) or ("k", word of the constant memory);
     q: the text after the operands; two: another form that does the same, (op, which operands, q)"""
-    __slots__ = ("op", "d", "s", "q", "alts", "to", "two")
+    __slots__ = ("op", "d", "s", "q", "alts", "to", "two", "line", "was")
+    now = None                                               # the source line of what is being translated (SHC_LINES=1)
 
     def __init__(self, op, d, s, q="", alts=None, to=None):
-        self.op, self.d, self.s, self.q, self.alts, self.to, self.two = op, d, list(s), q, alts, to, None
+        self.op, self.d, self.s, self.q, self.alts, self.to, self.two, self.line, self.was = op, d, list(s), q, alts, to, None, M.now, None
 
     def __repr__(self):
         return f"{self.op} {self.d} {self.s} {self.q}"
@@ -128,8 +132,9 @@ class Select:
         for b in blocks:
             self.out = []; self.near = {}
             for i in b.ins:
-                self.ins(i)
+                M.now = i.line; self.ins(i)
             self.blocks.append([b.name, self.out])
+        M.now = None
         self.phis(blocks)
 
     # ---- what may differ between the lanes of a warp: no branch may depend on it
@@ -601,8 +606,8 @@ class Select:
                 self.hi(G(a[0]), d)
             else:                                           # half a word of the constant memory
                 self.e("LDC", [self.base if k < 16 else ("c", 16)], I, f", #{2 * (k & 15) + 1}", d=d)
-        elif n in ("__tg_mulhu", "__tg_min", "__tg_max"):
-            self.e({"__tg_mulhu": "MULHU", "__tg_min": "MIN", "__tg_max": "MAX"}[n], [G(a[0]), G(a[1])], d=d)
+        elif n in ("__tg_mulhu", "__tg_min", "__tg_max", "__tg_shade"):
+            self.e({"__tg_mulhu": "MULHU", "__tg_min": "MIN", "__tg_max": "MAX", "__tg_shade": "SHADE"}[n], [G(a[0]), G(a[1])], d=d)
         elif n in ("llvm.umin.i16", "llvm.umax.i16"):
             self.addc(self.e("MIN" if "min" in n else "MAX", [self.addc(G(a[0]), 0x8000), self.addc(G(a[1]), 0x8000)]), 0x8000, d)
         elif n == "llvm.usub.sat.i16":
@@ -650,7 +655,7 @@ from backend import finish                                  # noqa: E402  (regis
 
 
 def to_ir(path, defs=()):
-    r = subprocess.run([CLANG, *FLAGS, "-I", HERE, *(f"-D{d}" for d in defs), "-S", "-emit-llvm", "-o", "-", path], capture_output=True, text=True)
+    r = subprocess.run([CLANG, *FLAGS, *(["-gline-tables-only"] if os.environ.get("SHC_LINES") == "1" else []), "-I", HERE, *(f"-D{d}" for d in defs), "-S", "-emit-llvm", "-o", "-", path], capture_output=True, text=True)
     if r.returncode:
         raise Err(r.stderr)
     if r.stderr.strip():

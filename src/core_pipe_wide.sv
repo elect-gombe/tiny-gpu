@@ -28,6 +28,7 @@
 //   7 CSCALE rd, rs, rt: each RGB565 channel of rs times rt[5:0] / 32 (rt = 0..32),
 //   8 MULHU rd, rs, rt: high half of the unsigned product rs * rt.
 //   10 MIN, 11 MAX rd, rs, rt: signed 16-bit.
+//   12 SHADE rd, rs, rt: rt < 0: the RGB565 colour rs less 1/4 of red, 1/4 + 1/8 of green and of blue; else rs.
 //   EMIT with ins[12] set (EMIT.R) also ends the warp, like a RET after it. RET and EMIT.R
 //   mark the warp done as they issue.
 //   Fragment warps get their inputs written into their registers before they start
@@ -190,7 +191,7 @@ module core_pipe_wide #(
         is_fp = HAS_FP && (ins[31:28] >= OP_FADD) && (ins[31:28] <= OP_FCVT);
     endfunction
     localparam SUB_TEX = 4'd1, SUB_EMIT = 4'd2, SUB_AND = 4'd3, SUB_OR = 4'd4, SUB_SHL = 4'd5, SUB_SHR = 4'd6,
-               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8, SUB_LDC = 4'd9, SUB_MIN = 4'd10, SUB_MAX = 4'd11;
+               SUB_CSCALE = 4'd7, SUB_MULHU = 4'd8, SUB_LDC = 4'd9, SUB_MIN = 4'd10, SUB_MAX = 4'd11, SUB_SHADE = 4'd12;
     // the warp is finished once this issues: RET, or EMIT with ins[12] set (EMIT.R)
     function automatic is_last(input [IW-1:0] ins);
         is_last = (ins[31:28] == OP_RET) || (RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT) && ins[12]);
@@ -202,7 +203,7 @@ module core_pipe_wide #(
         is_emit = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT);
     endfunction
     function automatic is_logic(input [IW-1:0] ins);
-        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (((ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_MULHU)) || ins[11:8] == SUB_MIN || ins[11:8] == SUB_MAX);
+        is_logic = LOGIC && (ins[31:28] == OP_NOP) && (((ins[11:8] >= SUB_AND) && (ins[11:8] <= SUB_MULHU)) || ins[11:8] == SUB_MIN || ins[11:8] == SUB_MAX || ins[11:8] == SUB_SHADE);
     endfunction
 
     // Scoreboard (SB = 1): what an instruction reads and writes
@@ -728,6 +729,13 @@ module core_pipe_wide #(
     wire s2_and = LOGIC && s2_nop && (s2_ins[11:8] == SUB_AND), s2_or = LOGIC && s2_nop && (s2_ins[11:8] == SUB_OR);
     wire s2_lsh = LOGIC && s2_nop && ((s2_ins[11:8] == SUB_SHL) || (s2_ins[11:8] == SUB_SHR));
     wire s2_mul = (s2_op == OP_MUL) || (LOGIC && s2_nop && (s2_ins[11:8] == SUB_MULHU)) || s2_lsh;
+    // SHADE: each part of the colour is less than its channel, so no borrow goes from one to the next
+    wire s2_shade = LOGIC && s2_nop && (s2_ins[11:8] == SUB_SHADE);
+    function automatic [15:0] shade(input [15:0] c, input s);
+        shade = {c[15:11] - {2'b0, c[15:13] & {3{s}}},
+                 c[10:5] - ({2'b0, c[10:7] & {4{s}}} + {3'b0, c[10:8] & {3{s}}}),
+                 c[4:0] - ({2'b0, c[4:2] & {3{s}}} + {3'b0, c[4:3] & {2{s}}})};
+    endfunction
     wire s2_mhi = s2_nop && !s2_ins[8];                                  // of a multiply: SHR, MULHU
     wire [D-1:0] s2_cmn = (s2_op == OP_CONST) ? ((FR && s2_ins[22]) ? {D{1'b0}} : s2_ins[D-1:0]) :
                           s2_ldc ? (s2_ins[13] ? c_q[31:16] : c_q[15:0]) : {D{1'b0}};
@@ -742,7 +750,7 @@ module core_pipe_wide #(
         wire [D-1:0] sh = (LOGIC && !MSHIFT && s2_lsh) ? (s2_mhi ? (s2_rs[gl] >> s2_rt[gl][3:0]) : (s2_rs[gl] << s2_rt[gl][3:0])) : {D{1'b0}};
         wire [D-1:0] ot = (HAS_DIV && s2_op == OP_DIV) ? s2_rs[gl] / s2_rt[gl] :
                           (LOGIC && CSCALE && s2_nop && s2_ins[11:8] == SUB_CSCALE) ? cscale(s2_rs[gl], s2_rt[gl][5:0]) : {D{1'b0}};
-        assign alu[gl] = (as & {D{s2_add}}) | (pr & {D{s2_mul && !(s2_lsh && !MSHIFT)}}) | lg | s2_cmn | sh | ot;
+        assign alu[gl] = (as & {D{s2_add}}) | (pr & {D{s2_mul && !(s2_lsh && !MSHIFT)}}) | lg | s2_cmn | sh | ot | (shade(s2_rs[gl], s2_rt[gl][15]) & {D{s2_shade}});
     end endgenerate
     // CMP (lane 0; branches use lane 0): {rs != rt, rs == rt, 0} (rs - rt against 0 as unsigned numbers)
     wire s2_eq = (s2_rs[0] == s2_rt[0]);

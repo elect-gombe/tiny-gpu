@@ -1,4 +1,5 @@
 """Reads the text of clang's LLVM IR (the part of it that shaders use): one function -> blocks of instructions."""
+import os
 import re
 import struct
 
@@ -9,10 +10,10 @@ class Err(Exception):
 
 class Ins:
     """op, type of the result, operands (values or numbers), extra (predicate, callee, phi's blocks, targets)"""
-    __slots__ = ("op", "ty", "a", "x", "name", "blk")
+    __slots__ = ("op", "ty", "a", "x", "name", "blk", "line")
 
     def __init__(self, op, ty, a, x=None, name=None):
-        self.op, self.ty, self.a, self.x, self.name, self.blk = op, ty, a, x, name, None
+        self.op, self.ty, self.a, self.x, self.name, self.blk, self.line = op, ty, a, x, name, None, None
 
     def __repr__(self):
         return f"{self.name or ''}={self.op}:{self.ty} {self.a} {self.x or ''}"
@@ -67,7 +68,23 @@ def typed(t):
 FLAGS = r"(?:(?:nuw|nsw|exact|disjoint|nneg|samesign|nnan|ninf|nsz|arcp|contract|afn|reassoc|fast)\s+)*"
 
 
+def lines(text):
+    """!dbg number -> the line of the source itself (of the innermost call that is in it, not in a header); empty without -g"""
+    md = dict(re.findall(r"^(!\d+) = (?:distinct )?(![A-Z]\w+\(.*\))$", text, re.M)); ref = lambda m, k: (re.search(rf"\b{k}: (!\d+)", md.get(m, "")) or [None, None])[1]
+    cu = next((m for m, t in md.items() if t.startswith("!DICompileUnit")), None); main = ref(cu, "file"); part = lambda f, k: (re.search(rf'\b{k}: "([^"]*)"', md.get(f, "")) or [None, ""])[1]
+    name = lambda f: os.path.normpath(os.path.join(part(f, "directory"), part(f, "filename")))
+    out = {}
+    for m, t in md.items():
+        at = m
+        while at and md[at].startswith("!DILocation"):
+            if name(ref(ref(at, "scope"), "file")) == name(main):
+                out[m] = int(re.search(r"line: (\d+)", md[at])[1]); break
+            at = ref(at, "inlinedAt")
+    return out
+
+
 def parse(text, fn):
+    at = lines(text)
     text = re.sub(r'%"([^"]*)"', lambda m: "%" + re.sub(r"[^\w.$-]", "_", m[1]), text)
     text = re.sub(r'^"([^"]*)":', lambda m: re.sub(r"[^\w.$-]", "_", m[1]) + ":", text, flags=re.M)
     m = re.search(r"^define [^\n]*@" + re.escape(fn) + r"\((.*?)\)[^\n]*\{\n(.*?)^\}", text, re.M | re.S)
@@ -87,7 +104,7 @@ def parse(text, fn):
             blocks.append(Block("entry"))
         i = _ins(l.strip())
         if i:
-            i.blk = blocks[-1]; blocks[-1].ins.append(i)
+            i.blk = blocks[-1]; blocks[-1].ins.append(i); d = re.search(r"!dbg (!\d+)", raw); i.line = d and at.get(d[1])
     return args, blocks
 
 

@@ -339,7 +339,7 @@ no-fill for overwritten lines.
 | ADD / SUB / MUL / DIV / CMP | 12:0 unused | |
 | LDR / STR | region 12:11, offset #k 10:5 | bits 4:0 unused |
 | FP ops | .32 (FP32-18 pair) 12, FCVT kind / FRCP 11:10, FMA 11 + constant k 10:7 | FCVT kind 0 int16->float, 1 float->int16, 2 the other format, 3 FRCP |
-| 0 group | sub-op 11:8 (1 TEX, 2 EMIT, 3 AND, 4 OR, 5 SHL, 6 SHR, 7 CSCALE, 8 MULHU, 9 LDC, 10 MIN, 11 MAX) | EMIT.R 12; LDC word k 17:14, high half 13, bit 12 unused; sub-ops 12..15 free |
+| 0 group | sub-op 11:8 (1 TEX, 2 EMIT, 3 AND, 4 OR, 5 SHL, 6 SHR, 7 CSCALE, 8 MULHU, 9 LDC, 10 MIN, 11 MAX) | EMIT.R 12; LDC word k 17:14, high half 13, bit 12 unused; 12 SHADE (section 41); sub-ops 13..15 free |
 
 New instructions go into the 0 group or into unused bits of existing ones.
 
@@ -1709,3 +1709,34 @@ simulation check compares the address of every answer.
 
 - Tried, not taken: skipping the look-up for outline and floor pixels (their light plane is 0) with a branch: drawing 4% slower.
 - The F registers do not keep the low 6 bits of a word (FP32-18), so `kernel_copy` moves the map through integer registers. With LDR.F / STR.F every other texel was up to 63 too near.
+
+## 41. The shade in one instruction (2026-12-24)
+
+The pixel shaders worked out the darker colour with 7 ordinary instructions (two shifts, two masks, an addition, a product, a subtraction) and one more for the light's sign. Now `SHADE rd, rs, rt`
+(sub-op 12): rt < 0: the RGB565 colour rs less 1/4 of red and 1/4 + 1/8 of green and of blue; else rs. The amounts are fixed in the circuit (`TOON_K` in run_raster.py is the model's copy).
+Instructions a quad: `gtoon` 19 -> 12, `gself` 39 -> 31, `gselfx` 29 -> 21.
+
+Display off, HANDS=0, SELF=1, 0 mismatches (map, records, pixels):
+
+| | geometry | drawing | sum | frames/s |
+|---|---|---|---|---|
+| 25 s, before | 851,712 | 1,273,056 | 2,290,832 | 27.5 |
+| 25 s, SHADE | 851,712 | 1,134,816 | 2,146,176 | **29.4** |
+| 85 s, before | 851,712 | 690,144 | 1,703,312 | 37.0 |
+| 85 s, SHADE | 851,712 | 632,544 | 1,639,296 | **38.4** |
+
+Gowin: Logic 14,743 (+234), registers 6,394, BSRAM 43, DSP 16, 63.039 MHz, 0 violations, 0.010 ns left. The longest path is the choice of the next instruction (ibuf -> ibuf), not SHADE.
+
+What else the circuit could do, compared on a cycle model of the core with an endless supply of quads (cycles a quad, `gtoon` / a mix with `gself`; the order of the instructions searched anew for each):
+
+| | cycles a quad | |
+|---|---|---|
+| section 40's core | 19.3 / 35.8 | |
+| SHADE | 13.3 / 29.8 | taken |
+| 6 warps | 17.9 / 33.7 | did not finish routing before |
+| an FP and an integer instruction of two warps at once | 18.1 / 35.4 | the instruction buffers run empty |
+| the same, two instructions a look-up | 17.9 / 31.4 | cost not known, surely large |
+| FP results a cycle earlier | 18.5 / 36.0 | |
+
+The kernels wait for memory, not for the lanes: with a product and a sum of registers in one instruction (timing only, the numbers were wrong) they took 3.5% less. Records of half the size for the
+outline and the shadow on the floor, which need the depth's plane only, would take 53,000 cycles off the setup (timing only, not built).

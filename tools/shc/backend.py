@@ -37,7 +37,7 @@ SEARCH = "; search"                        # one whose loop sim/sched.py searche
 IN_ORDER = "; in order"                    # a program with this line is not for sim/sched.py
 
 
-def search(blocks, nodes, seconds, seed=1, miss=(3, 55)):
+def search(blocks, nodes, budget, seed=1, miss=(3, 55)):
     """the order of a pixel shader's instructions with the fewest cycles on the model of the core in order.cpp -> (cycles a 1000 quads before, after, per block: nodes).
     blocks: (parent, taken?, leaf or -1, weight); nodes: (class, class of its other form or -1, block, operands: nodes) -> also the nodes that take their other form"""
     here = os.path.dirname(os.path.abspath(__file__)); src = os.path.join(here, "order.cpp")
@@ -45,7 +45,7 @@ def search(blocks, nodes, seconds, seed=1, miss=(3, 55)):
     if not os.path.exists(exe):
         os.makedirs(os.path.dirname(exe), exist_ok=True)
         subprocess.run([os.environ.get("CXX", "clang++"), "-O3", "-std=c++20", "-o", f"{exe}.{os.getpid()}", src], check=True); os.replace(f"{exe}.{os.getpid()}", exe)
-    text = [f"{seconds} {seed} {miss[0]} {miss[1]} {sum(b[2] >= 0 for b in blocks)} {len(blocks)} {len(nodes)}"]
+    text = [f"{budget} {seed} {miss[0]} {miss[1]} {sum(b[2] >= 0 for b in blocks)} {len(blocks)} {len(nodes)}"]
     text += [f"{p} {int(t)} {l} {w}" for p, t, l, w in blocks] + [" ".join(map(str, (c, c2, b, len(a), *a))) for c, c2, b, a in nodes]
     r = subprocess.run([exe], input="\n".join(text) + "\n", capture_output=True, text=True, check=True).stdout.split("\n")
     a, b, _ = map(int, r[0].split())
@@ -126,12 +126,14 @@ class Fn:
         """the block that follows k in the program"""
         return k + 1
 
-    def order(self, seconds):
+    def order(self, budget):
         """search's order -> (cycles a 1000 quads before, after)"""
         t = self.tree()
         if t is None:
             return None
-        blocks, nodes, ins = t; a, b, o, two = search(blocks, nodes, seconds)
+        blocks, nodes, ins = t; a, b, o, two = search(blocks, nodes, budget)
+        for k, i in enumerate(ins):
+            i.was = k
         for x in two:
             i = ins[x]; i.op, i.s, i.q = i.two[0], [i.s[j] for j in i.two[1]], i.two[2]
         for k, l in enumerate(o):
@@ -372,11 +374,17 @@ class Fn:
             if isv(x):
                 return ("R" if x.k == I else "F") + str(col[x])
             return {29: "%blockIdx", 31: "%threadIdx"}[x[1]]
-        out = []
+        out, note = [], os.environ.get("SHC_LINES") == "1"
         for k, (n, l) in enumerate(self.b):
             if k:
                 out.append(f"    {'main' if self.pixel and k == 1 else f'L{k}'}:")
-            for i in l:
+            e, at = len(out), None
+            for i in l + [None]:
+                if note and at:                              # SHC_LINES=1: "; @ line of the source, place before the search (a pixel shader's; in its part after main:)"
+                    out[e:] = [f"{x}   ; @{at.line or ''},{'' if at.was is None else at.was}" for x in out[e:]]
+                e, at = len(out), i
+                if i is None:
+                    break
                 if i.op == "ARGS":
                     continue
                 if i.op == "MOV":

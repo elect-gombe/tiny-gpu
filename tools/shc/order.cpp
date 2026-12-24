@@ -2,12 +2,11 @@
 // launches them). The model follows the circuit cycle by cycle: round robin issue, the wait fields as sim/sbann.py sets them, write port reservations, the gap after
 // multiplies, the texture unit's one request, branches, the instruction buffers and the one look-up a cycle that fills them, the launcher's register writes.
 // Not in it: where quads come from (there is always one waiting), texture misses other than at random.
-// stdin:  "seconds seed miss% misscycles leaves blocks nodes", a block a line: "parent taken? leaf-or--1 weight", a node a line: "class other-class block n operands..":
+// stdin:  "budget (x 1000 runs of the model) seed miss% misscycles leaves blocks nodes", a block a line: "parent taken? leaf-or--1 weight", a node a line: "class other-class block n operands..":
 //         other-class: an instruction of that class does the same (-1: none). Classes below. A node is an instruction, named by its number; an operand is the node
 //         that makes it. Nodes are in a valid order.
 // stdout: "cycles-before cycles-after a 1000 quads", then a line a block: its nodes; the nodes that take their other class
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -271,22 +270,21 @@ int main() {
     if (before > 1e17) { fprintf(stderr, "order: the program is not in a valid order\n"); return 1; }
     std::uniform_real_distribution<double> u(0, 1);
     vector<std::pair<double, Order>> found{{before, o}};
-    auto t0 = std::chrono::steady_clock::now(); auto spent = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
-    long evals = 0; const int ROUNDS = 3;
-    for (int r = 0; r < ROUNDS && sec > 0; r++) {        // each from the best so far
+    double evals = 0, budget = sec * 1000; const int ROUNDS = 3;      // (runs of the model, not seconds: the same answer on a busy computer)
+    for (int r = 0; r < ROUNDS && budget > 0; r++) {        // each from the best so far
         Order cur = std::min_element(found.begin(), found.end(), [](auto& a, auto& b) { return a.first < b.first; })->second, best = cur; double c = cost(cur, train), bc = c, T0 = c * .012, T1 = c * .0004, f;
-        while ((f = (spent() - sec * r / ROUNDS) / (sec / ROUNDS)) < 1) {
+        while ((f = evals * ROUNDS / budget - r) < 1) {
             double T = T0 * std::pow(T1 / T0, f);
             for (int k = 0; k < 50; k++) {
-                Order x = cur; if (!move(x, g)) continue;
-                double d = cost(x, train); evals++;
+                Order x = cur; evals += .02; if (!move(x, g)) continue;
+                double d = cost(x, train); evals += d < 1e17 ? 1 : 0;
                 if (d <= c || u(g) < std::exp((c - d) / T)) { std::swap(cur, x); c = d; if (c < bc) { bc = c; best = cur; } }
             }
         }
         found.push_back({cost(best, test), best}); found.push_back({cost(cur, test), cur});
     }
     auto& w = *std::min_element(found.begin(), found.end(), [](auto& a, auto& b) { return a.first < b.first; });
-    printf("%.0f %.0f %ld\n", before, w.first, evals);
+    printf("%.0f %.0f %.0f\n", before, w.first, evals);
     for (auto& v : w.second.b) { for (int x : v) printf("%d ", x); printf("\n"); }
     for (int x = 0; x < nn; x++) if (w.second.alt[x]) printf("%d ", x);
     printf("\n");

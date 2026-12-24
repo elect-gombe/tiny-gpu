@@ -21,6 +21,7 @@ extern "C" {
 [[gnu::const, gnu::nothrow]] uint __tg_mulhu(uint a, uint b);
 [[gnu::const, gnu::nothrow]] int __tg_min(int a, int b);
 [[gnu::const, gnu::nothrow]] int __tg_max(int a, int b);
+[[gnu::const, gnu::nothrow]] int __tg_shade(int c, int l);
 [[gnu::const, gnu::nothrow]] int __tg_block();
 [[gnu::const, gnu::nothrow]] int __tg_thread();
 [[gnu::const, gnu::nothrow]] int __tg_same(int a);
@@ -44,6 +45,7 @@ INL float bits(uint32 b) { return __builtin_bit_cast(float, b); }
 INL uint mulhu(uint a, uint b) { return __tg_mulhu(a, b); }
 INL int min(int a, int b) { return __tg_min(a, b); }           // signed
 INL int max(int a, int b) { return __tg_max(a, b); }
+INL int shade(int c, int light) { return __tg_shade(c, light); }      // light < 0: the RGB565 colour c less 1/4 of red, 1/4 + 1/8 of green and of blue; else c (one instruction, SHADE)
 INL int below(int a, int b) { return (uint)(a - b) >> 15; }    // 1 if a < b (a - b within 16 bits), else 0: 2 instructions
 INL int block_id() { return __tg_block(); }
 INL int thread_id() { return __tg_thread(); }

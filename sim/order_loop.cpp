@@ -3,7 +3,7 @@
 // finished at most), the branch, the instruction buffers and the one look-up a cycle that fills them. The pixel shaders' counterpart: tools/shc/order.cpp.
 // Not in it: the slot DMA (records are always there), instruction cache misses, the SDRAM's other users.
 // stdin:  "evaluations seed nodes int-registers fp-registers", then a node a line: "class time group miss% misscycles file const nops ops.. nprec prec..", in a valid order.
-//         time: a memory op's cycles; group: loads of one cache line (-1: always hits); file: of its result, 0 int, 1 FP, -1: none that needs a register of its own
+//         time: a memory op's cycles x 100, on average; group: loads of one cache line (-1: always hits); file: of its result, 0 int, 1 FP, -1: none that needs a register of its own
 //         const: a constant's number (-1: something else): it may leave the loop for a register of its own, shared by the nodes with this number
 //         ops: nodes whose result it reads (x + nodes: the one of the turn before); prec: nodes that have to come first
 // stdout: "cycles-before cycles-after evaluations" (a turn of the 4 warps, x 100), the order, the nodes that left the loop
@@ -140,7 +140,7 @@ static double run(const Prog& p, const vector<uint8_t>& u, int from, int to) {  
             if (IPORT[c]) pi |= 1u << (DONE[c] - 1);
             if (FPORT[c]) pf |= 1u << (DONE[c] - 1);
             if (c >= LD) {
-                const Node& q = node[p.id[i]]; int s = p.s[i];
+                const Node& q = node[p.id[i]]; int s = p.s[i] / 100 + (u[nu++ % u.size()] < p.s[i] % 100);
                 if (q.missp && !(q.g >= 0 && a.seen >> q.g & 1)) { if (u[nu++ % u.size()] < q.missp) s += q.misst; if (q.g >= 0) a.seen |= 1ull << q.g; }
                 int e = (fr + fn) & 7; fifo[e] = {iw, s, c}; arr[e] = t + 2; fn++; cnt++; if (c != ST) a.ld++;
             }

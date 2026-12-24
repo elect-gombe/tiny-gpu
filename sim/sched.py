@@ -54,7 +54,7 @@ def fields(w):
     if op == 0xE:
         k = (w >> 10) & 3
         return [(RD, INT if k in (1, 2) else FLT, 1), (RS, INT if k == 0 else FLT, 0)]
-    if op == 0 and (3 <= sub <= 8 or sub in (10, 11)):
+    if op == 0 and (3 <= sub <= 8 or sub in (10, 11, 12)):
         return [(RD, INT, 1), (RS, INT, 0), (RT, INT, 0)]
     if op == 0 and sub == 9:
         return [(RD, f, 1), (RS, INT, 0)]

@@ -1,6 +1,6 @@
 """The order of a kernel's loop, searched on a model of the core (order_loop.cpp) -> sched.py calls it for programs with the line "; search" (tools/shc) or with
 SCHED_SEARCH=evaluations. What may pass what: values as in sched.py; memory: accesses of a region with the same base register and other offsets are independent, but
-nothing passes a shared-memory marker (region 2, words 25 and 57)."""
+nothing passes a shared-memory marker (region 2, words 25 and 57), and the cached loads and stores keep their order."""
 import hashlib
 import os
 import subprocess
@@ -77,15 +77,21 @@ def graph(ws, live_in, live_out, fields):
                 (b, x, l), (c, y, m) = at(i), at(j)
                 if mark(i) or mark(j) or b != c or x < y + m and y < x + l:
                     prec[j].add(i)
+    for i, j in zip(c := [i for i in mem if region(ws[i]) != 2], c[1:]):                  # the cache's lines are used one after another, as sched.py has them: the model does not
+        prec[j].add(i)                                                                   # see a line that another one drives out
     if ws[-1] >> 28 == 1:
         prec[n - 1] |= set(range(n - 1)); ops[n - 1] |= {i for i, w in enumerate(ws) if w >> 28 == 2}
-    nodes, groups, const = [], {}, {}
+    nodes, groups, const = [], {}, {}; still = {v for r, v in first.items() if cur[r] == v}      # (values that stay as they are from turn to turn)
     for i, w in enumerate(ws):
         c = classof(w); t, g, p, m = 0, -1, 0, 0
         if c >= CLS["LD"]:
-            t = 2; r = region(w)
-            if c == CLS["LDF"] and r == 1:                                               # a matrix: two addresses among the 4 lanes now and then, a line's first load may miss
-                t, p, m = 3, 18, 40; g = groups.setdefault((at(i)[0], at(i)[1] >> 4), len(groups)) % 64
+            t = 285; r = region(w); b = at(i)[0]                                         # (measured: tools/ktrace.py)
+            if c == CLS["LDF"] and r == 1 and b not in still:                            # a matrix: two addresses among the 4 lanes now and then, a line's first load may miss
+                t, p, m = 420, 45, 33; g = groups.setdefault((b, at(i)[1] >> 4), len(groups)) % 64
+            elif c == CLS["ST"] and r == 1 and w >> 4 & 1:                               # a matrix, 4 addresses
+                t, p, m = 900, 50, 100; g = groups.setdefault((b, at(i)[1] >> 4), len(groups)) % 64
+            elif c == CLS["ST"] and r == 3:
+                t = 860
             elif r == 3:
                 p, m = 13, 45; g = groups.setdefault((3, at(i)[0]), len(groups)) % 64
         v = next((v for _, v, wr in opnd[i] if wr), None)
@@ -108,8 +114,8 @@ def search(ws, live_in, live_out, fields, evals, out=True, seed=1):
             raise ValueError(r.stderr)
         tmp = f"{c}.{os.getpid()}"; open(tmp, "w").write(r.stdout); os.replace(tmp, c)
     l = open(c).read().split("\n"); a, b, _ = map(int, l[0].split()); order = [int(x) for x in l[1].split()]; gone = {int(x) for x in l[2].split()}; order = [i for i in order if i not in gone]
-    if not evals:
-        return list(ws), order, [], a / 100, b / 100
+    if not evals or 400 * len(ws) < a / 3:                                               # (it only waits for the memory: another order gains nothing, and the model does not see all it may lose)
+        return list(ws), list(range(len(ws))), [], a / 100, a / 100
     own, before = {}, []                                                                 # constants that leave the loop: a register each
     for i in sorted(gone):
         v = next(v for _, v, wr in opnd[i] if wr); f = vals[v][1][0]

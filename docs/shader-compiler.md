@@ -24,6 +24,7 @@ KERNEL(copy)() { mem<0, int> s(address); … s[i] … block_id(), thread_id() �
 - `int` has 16 bits, `float` is FP32-18 on the core (the low 6 bits are not kept). Templates, structs, lambdas and inline functions cost nothing.
 - `mem<region, T> p(address)`: addresses count 16-bit words; `p[i]` with a constant `i` needs no instruction (offsets 0 .. 63).
 - The 4 threads of a warp go one way: a branch on `thread_id()` or on a pixel is refused with a message. `c ? a : b`, `min`, `max` and `below` work everywhere.
+- `shade(c, light)`: the RGB565 colour `c`, darker where `light < 0` (1/4 of red, 1/4 + 1/8 of green and of blue less): one instruction, SHADE. The parts are fixed in the circuit.
 - Accesses of one region keep their order at a store, and regions 0 and 1 count as one: read what is needed first, then write.
 - `UNROLL` / `NO_UNROLL` before a loop; clang unrolls short ones by itself. `do … while (--n != 0)` is the cheapest loop: the core compares for equality only.
 - Not there: division of integers, `long`, `double`, arrays in memory other than `mem`, recursion, function pointers, FP `==`.
@@ -36,19 +37,39 @@ KERNEL(copy)() { mem<0, int> s(address); … s[i] … block_id(), thread_id() �
 - Registers: graph colouring, copies joined. If they run out, constants move into the loop, then the order changes to one with few values alive.
 - Of the variants that fit it takes the one `sim/sched.py`'s estimate finds cheapest.
 - `frame(k)`: numbers the host writes once a frame. Of the source's own numbers those that save most instructions get the free places, in kernels too (`x * number + y` is one instruction then).
-- The order of a pixel shader: a search over orders, each run through a model of 4 warps that share the issue slot (`order.cpp`). `SHC_SEARCH=1` shortens it; results are kept in `syn/build`.
+- The order of a pixel shader: a search over orders, each run through a model of 4 warps that share the issue slot (`order.cpp`). `SHC_SEARCH=n`: 1000 n runs of the model (8; 1 is quick), never a time, so that a busy computer gives the same program; results are kept in `syn/build`.
 - A loop's end is one conditional branch.
 - `while (all_differ(j, end))` ends a loop at a position, without a counter beside it: `j` and `end` differ between the threads, the answer must not.
 - A kernel's loop: `sim/sched.py` orders it as before, then `sim/order_loop.py` searches on (simulated annealing on a model of the 4 warps, the LSUs' queue and the wait fields:
   a load's result waits for all of the warp's loads). It also moves constants out of the loop where the order leaves a register free. `SCHED_SEARCH=n`: so many runs of the model
-  (compiled programs: 6000; 0: off; hand-written ones only when it is set). Answers are kept in `syn/build/shc`.
+  (compiled programs: 6000; 0: off; hand-written ones only when it is set).
+  A pair's record has two slots of the shared memory: a load from either waits until both are filled (`syn/host/dmem_sd.sv`), so that a store into the second one may go
+  anywhere after a load from the first. Simulations report a store that comes too early (`ERROR dmem_sd: a store to slot`).
+  Answers are kept in `syn/build/shc`.
+  The model's memory times are measured ones (`tools/ktrace.py`): with loads that look too cheap it scatters them among the arithmetic, and each use of one then waits for more
+  of them. It does not see which cache lines drive each other out, so accesses to the cache keep `sim/sched.py`'s order; a loop that issues in less than a third of
+  the cycles (the matrix blend) stays as it is. Small changes of an order move a program's cycles by a few % either way (how it meets the
+  SDRAM's other users): do not read much into 1 or 2 %.
 - Of the variants with different constants in registers, the best four are compared on that model.
+- The same source gives the same program every time, on a busy computer too.
+- `SHC_LINES=1`: `; @line,place` after each instruction: the line of the source it comes from (for a function of a header, the line that calls it) and, in a pixel shader, its place before the
+  search. The program itself does not change. `sim/sched.py`'s `schedule` returns the same for kernels: the old place of every instruction.
 
 ## Against the hand-written programs
 
 `python3 tools/shc/compare.py [-v] [-d DIR]` compiles `shaders/same/*.cpp`, the same computation step by step as the hand-written programs, and compares instructions a loop.
 What the shaders in `shaders/` compute differently is not in it (next section).
 `SHC=same … run_frame.py` runs these in the circuit, in place of the hand-written programs, for the same frame.
+
+Cycles of a frame (4 warps, SHADE, `CULL=0`; fps at 63 MHz; every frame equals its reference model to the last pixel):
+
+| | 25 s | 85 s |
+|---|---|---|
+| hand-written | 2,133,824 (29.5) | 1,626,944 (38.7) |
+| the same computation, compiled (`SHC=same`) | 2,042,496 (30.8), -4.3 % | 1,578,528 (39.9), -3.0 % |
+| `shaders/`, computed differently too (`SHC=1`) | 1,620,624 (38.9), -24.1 % | 1,322,256 (47.6), -18.7 % |
+| hand-written, `CULL=1` | 1,655,312 (38.1) | 1,415,696 (44.5) |
+| `shaders/`, `CULL=1` | 1,323,840 (47.6) | 1,178,256 (53.5) |
 
 ## What the programs in shaders/ do differently from the hand-written ones
 

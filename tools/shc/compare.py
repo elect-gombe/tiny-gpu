@@ -29,7 +29,7 @@ def programs():
     S.LIT = True
     d = lambda part=0, flat=0, cull=-1: dict(YBIT=0, HR=1, HB=0, CULL=cull, FLAT=flat, PART=part, LIT=1, AWAY=S.OUT_AWAY)
     num = [(0x3F80 + k, 0x40 * k) for k in range(12)]
-    px = {"TOON_THR": int(RR.TOON_THR * 8192), "TOON_K0": RR.TOON_K[0], "TOON_K1": RR.TOON_K[1]}
+    px = {"TOON_THR": int(RR.TOON_THR * 8192)}
     two = lambda p: hex(V.fadd(p[0] << 16, p[1] << 16)) + "UL"; n = dict(zip(RR.SELF_REG, num))
     return {"plain": (V.kernel_f(4), "vertex.cpp", "plain", {"STRIDE": 4}, v),
             "lit": (V.kernel_f(4, L), "vertex.cpp", "lit", {"STRIDE": 4, **li}, v),
