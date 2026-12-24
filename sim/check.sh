@@ -28,7 +28,8 @@ setupm    $HOST SCENE=mmd python3 syn/host/run_setup.py
 small     $HOST SCENE=many NTRI=40 SIZE=12 python3 syn/host/run_setup.py
 spi       $HOST SCENE=many NTRI=40 SIZE=12 XPX=-P,tb.FASTM=0 python3 syn/host/run_setup.py
 vtx       $HOST N=500 python3 syn/host/run_vtx.py
-quick     $HOST PAIRS=0 ICFILL=1 TESTS=vtxf,setupf,gtexf,gtexcf python3 sim/quick/run_quick.py
+quick     $HOST PAIRS=0 ICFILL=1 TESTS=vtxf,setupf,gtexf,gtexcf,vote python3 sim/quick/run_quick.py
+hangs     $HOST python3 sim/hangs/run_hangs.py
 rast      A=1 $R
 rband     BAND=1 $R
 rmany     SCENE=many BAND=1 $R

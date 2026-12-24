@@ -64,6 +64,7 @@ module band_ctl #(
     input wire cmd_bin,
     input wire cmd_frame,
     input wire cmd_render,
+    input wire [4:0] cmd_last,      // with cmd_render: the last band to draw (0: all); the rest of the frame stays as it is
     input wire cmd_count,           // next_id <= count (records and y table written by a program)
     input wire [15:0] count,
     output wire bin_busy,           // the shadow registers are being written to SDRAM
@@ -239,7 +240,7 @@ module band_ctl #(
     localparam ZSE = ZS && PP;                  // R_NEXT goes through a Z clear (R_ZW)
     localparam [3:0] R_GO = ZSE ? R_ZW : R_NEXT;
     reg [3:0] rs;
-    reg [NBB-1:0] band;
+    reg [NBB-1:0] band, lastb;
     reg go_render;
     localparam HQB = 5;                         // log2 entries of the hit queue
     // hit queue: {depth class, id, by1, by0}; id = next_id ends a band. While submitting, the same memory
@@ -490,7 +491,7 @@ module band_ctl #(
                 end else if (!hq_full) begin
                     wtri <= 16'd0;
                     wband <= wband + 1'b1; wy0 <= wy0 + BH;
-                    if ({1'b0, wband} == NB - 1) wrun <= 1'b0;
+                    if (wband == lastb) wrun <= 1'b0;
                 end
             end
         end
@@ -561,6 +562,7 @@ module band_ctl #(
                         kset <= 1'b0;
                         c3_req <= 1'b1; rk <= 5'd0; bs <= B_REC;
                     end else if (cmd_render) begin
+                        lastb <= cmd_last == 5'd0 ? NBB'(NB - 1) : NBB'(cmd_last);
                         // the last y burst (if not full) first
                         if (SUBMIT && next_id[2:0] != 3'd0 && !kset) begin ywr <= 1'b1; c3_req <= 1'b1; yk <= 3'd0; y_flush <= 1'b1; end
                         else go_render <= 1'b1;
@@ -680,7 +682,7 @@ module band_ctl #(
                 end
                 R_END: if (!fl_busy) begin
                     fl_busy <= 1'b1; fl_req <= 1'b1; fl_set <= band_set; fl_y0 <= band_y0; fl_line <= 0; fl_k <= 0;
-                    if ({1'b0, band} == NB - 1) rs <= R_DONE;
+                    if (band == lastb) rs <= R_DONE;
                     else begin
                         band <= band + 1'b1; band_y0 <= band_y0 + BH;
                         if (PP) begin band_set <= !band_set; rs <= R_GO; zclr_go <= ZSE; end

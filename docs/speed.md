@@ -1750,3 +1750,49 @@ simulation check reports a store that comes too early.
 The two frames with SELF: 2,150,496 (29.3 frames a second) and 1,643,616 (38.3), 0 mismatches.
 
 Gowin with it: Logic 14,854, registers 6,393, BSRAM 43, DSP 16, 64.945 MHz, 0 violations, 0.475 ns left (the placement differs: the choice of the next instruction is not the longest path here).
+
+## 42. Three bugs, what a frame does not need, and sites for the block RAMs (2026-12-24)
+
+**Bugs in the core and its data memory** (GitHub issues 11 to 13, found by the shader compiler's work; no program of the frames so far met the first two). `sim/hangs/run_hangs.py` runs the three
+small programs of the issues; each failed before and passes now (`sim/check.sh hangs`).
+
+- 11: a warp's count of FP instructions in flight had 3 bits. 8 products in a row made it 0, and an instruction that should wait for them read an old register. It has 4 bits now; the
+  comparison of the wait field still sees 3 (4 and more are 4 .. 7), so the issue path is as long as before.
+- 12: the lane answered last was never chosen while the data memory was idle: a launch of 1 thread stopped at its first load. Now it is chosen when no other lane asks. (Chosen like the others, it
+  was asked again and again while its result had no place to go: 1.2% more cycles for vertices and setup.)
+- 13: the data memory answers in order, so a load of a slot 128 ahead of the oldest one in use waited for ever, and with it everybody else, the warp that had to finish that slot included. A warp whose
+  last slot is 65 or more ahead (in steps of 32) now issues no memory instruction until the others are nearer (`SMH`). No slower: 686,960 cycles for vertices and setup without, 687,680 with it.
+
+**`BRp`: may the whole warp skip this?** `CMP rs, rt` now sets the free p bit when rs != rt and rs is negative in all four threads. A program can leave out work none of its threads needs with
+`CMP rs, %threadIdx; BRp`. The setup program of the shader compiler skips a group of 4 pairs that are turned away, off the screen or without a pixel's centre in their box. That is how bug 13 came up in
+a real frame: warps that skip get ahead of the others.
+
+**Bands nobody needs.** The render command takes the number of the last band (bits 20:16, 0: all). The shadow map uses 5 of the 20 bands; the others were cleared and written to SDRAM for nothing.
+
+| compiled programs, `CULL=1`, display off | 25 s | 85 s |
+|---|---|---|
+| before | 1,323,840 (47.6) | 1,178,256 (53.5) |
+| bands left out | 1,278,192 (49.3) | 1,132,032 (55.7) |
+| and groups of empty pairs skipped | 1,249,392 (50.4) | 1,112,592 (56.6) |
+
+All with 0 mismatches. Skipping gives less than the 5 to 6% estimated: a group is left out only if all 4 pairs are empty, and the others pay for the question.
+
+**Less logic.** The two TMDS encoders with 260 LUTs became two block RAMs (`src/tmds_tab.sv`, written by `syn/gen_tmds_tab.py`; the symbols of 840,010 lines are the same), and the quad queue has 2 entries
+instead of 4. Not taken: `MEMQ=0` (about 280 less, 0.8% more cycles).
+
+**Sites for the block RAMs and multipliers.** `syn/gowin/place/` (after the 138K board's scripts) reads a placed build of Gowin's, searches a placement of all cells by simulated annealing in a minute
+(wire length 28% shorter than Gowin's own in its measure) and writes the sites of the block RAMs and multipliers to `syn/gowin/sites.cst`. `RTL=1 syn/gowin/run.sh` uses them (`SITES=0`: not); everything else
+stays with Gowin's placer. On section 41's circuit that took the routing from 4:02 to 1:39 and the slack from 0.475 to 0.556 ns. With every cell held in a window of +- 1 tile the router did not end.
+
+Gowin's figures of this section's circuit, all with 0 violations at 63 MHz (clk_gpu):
+
+| | Logic | routing | slack |
+|---|---|---|---|
+| section 41 | 14,854 | 4:02 | 0.475 ns |
+| now, no sites | 14,523 (71%) | 4:06 | 0.056 ns |
+| now, with sites found on a build shortly before | 14,522 (71%) | 1:05 | 0.027 ns |
+| now, with sites found on this circuit (`sites.cst`) | 14,522 (71%) | 1:02 | 0.055 ns (63.221 MHz) |
+
+Registers 6,384, BSRAM 45 of 46, CLS 85%. So the sites make the routing faster, but not the clock: the slack is as thin as in section 41's first build. The longest path goes from the instruction in EXEC to the
+FP lanes' exponent difference. The synthesis gives the same result for the same sources, but small changes elsewhere move it by up to 300 cells (14,413 to 14,726 for three ways to write the fixes).
+Not simulated on the placed netlist.

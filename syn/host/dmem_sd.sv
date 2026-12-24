@@ -92,6 +92,7 @@ module dmem_sd #(
     output wire [31:0] n_wdata,
     input wire n_rd_valid,
     input wire n_done,
+    output wire [2:0] sm_out,               // SM: the oldest slot in use (mod 256) / 32
     // VM: the vertex memory, 4096 x 16, read data a cycle after the address
     output wire vm_we, output wire [11:0] vm_a, output wire [15:0] vm_d, input wire [15:0] vm_q,
     output wire vm_we2, output wire [11:0] vm_a2, output wire [15:0] vm_d2, input wire [15:0] vm_q2      // its second port
@@ -181,17 +182,18 @@ module dmem_sd #(
     always @(posedge clk) if (!reset && (st == S_LOOK || st == S_RD))
         for (int c = 0; c < CH; c = c + 1) if (rv[c] && raq[c] != ra[c]) $display("ERROR dmem_sd: read address not registered, t=%0t", $time);
 `endif
-    reg pick, pick2; reg [CB-1:0] pc, pc2;
+    reg pick, pick2, any; reg [CB-1:0] pc, pc2;
     always @(*) begin
         // (the lowest channel first: all channels of one instruction are answered before the next one's come, so none starves)
-        pick = 1'b0; pc = '0; pick2 = 1'b0; pc2 = '0;
+        // (in S_IDLE the channel answered last comes after the others: alone it is chosen, too)
+        pick = FAST && st == S_IDLE && (rv[cur] || wv[cur]); pc = cur; pick2 = 1'b0; pc2 = '0; any = 1'b0;
         for (int c = 0; c < CH; c = c + 1) begin
             // rr / wr high: that channel was answered last cycle and its valid drops this cycle
             // (answered assumes a hit: after a miss the choice is not used; so it does not wait for the tag, timing)
             // (the second channel is left out here even if it was not answered after all: it is chosen a cycle later then)
             if ((rv[c] || wv[c]) && !(st == S_LOOK && op_w ? ans[c] : (st == S_RD || st == S_LOOK) && (same_a[c] || ans[c])) &&
                 !(FAST && ans[c]) && !(FAST && st == S_LOOK && ans2[c])) begin
-                if (!pick) begin pick = 1'b1; pc = c[CB-1:0]; end
+                if (!any) begin any = 1'b1; pick = 1'b1; pc = c[CB-1:0]; end
                 else if (!pick2) begin pick2 = 1'b1; pc2 = c[CB-1:0]; end
             end
         end
@@ -250,6 +252,7 @@ module dmem_sd #(
     reg [7:0] mk;                       // finished records not written out yet
     reg run;                            // a kernel runs (inv .. flush): the DMA may fill slots
     wire [12:0] fill_n = in_p - out_p;  // 0..128
+    assign sm_out = out_p[7:5];
     // a slot's address carries j's bit 7 in A[12] ((j % 256) * 32): a load of j >= out_p + 128 waits
     // filled = j < in_p. The low 8 bits decide: j - in_p is -128 .. -1 (the 128 slots) or, not filled yet, 0 .. a few
     // (only the threads in flight are ahead of the filling), so its bit 7 is the answer.

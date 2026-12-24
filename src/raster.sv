@@ -26,6 +26,7 @@
 //             bit 4 (PAIRS, LIT): records of 56 words, three planes more a triangle (constants 16 .. 24); 0: constants 16 .. 31 are
 //             the frame's: register 12 writes them one after the other, from 16 on after a write to CTRL, while nothing is drawn
 //   1 CMD     1: draw the triangle set up in 2..20, 2: clear colour (reg 23) and Z (to FFFF)
+//             BAND: bit 2 a new frame, bit 4 the count (31:16), bit 3 render (20:16: the last band, 0: all) (band_ctl)
 //   2 BBOX    x0[7:0] x1[15:8] y0[23:16] y1[31:24] (inclusive, x0 and y0 even)
 //   3..5   E0..E2 at (x0, y0)       6..8 E per pixel in x      9..11 E per pixel in y
 //   12..14 Z, U, V at (x0, y0) (16.16)   15..17 per pixel in x   18..20 per pixel in y
@@ -33,7 +34,7 @@
 //   24 ENTRY  PC where a warp starts from its second quad on (the first starts at 0), so a
 //             shader can load its constants once per warp; registers stay between quads
 module raster #(
-    parameter QF = 4,              // quads waiting for a warp (ATTR = 0; a power of two; 0: none)
+    parameter QF = 2,              // quads waiting for a warp (ATTR = 0; a power of two; 0: none)
     parameter FPIN = 0,            // 1 (ATTR = 0, FPRF core): x, y also as FP32 to F0, F1; a second read port on the constants (one BSRAM)
     parameter WARPS = 4,
     parameter T = 4,
@@ -985,7 +986,7 @@ module raster #(
         wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
         band_ctl #(.CB(CB), .BHB(BHB), .H12(H12), .RQ(RQ), .PAIRS(PAIRS), .LIT(LIT), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
             .clk(clk), .reset(reset), .ext(ext), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
-            .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]),
+            .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
             .bin_busy(bin_busy), .render_busy(render_busy),
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
