@@ -268,6 +268,13 @@ module dmem_sd #(
     always @(posedge clk) if (!reset && st == S_LOOK && sm_sel && !op_w && sm_ready != ({5'd0, ck_rel} < fill_n))
         $display("ERROR dmem_sd: slot ready wrong, j = %0d (mod 256) in %0d out %0d, t=%0t", A[12:5], in_p, out_p, $time);
 `endif
+`ifdef TINYGPU_STATS
+    reg [17:0] nA_d;                    // a read is answered with the word the bank was asked for a cycle before
+    always @(posedge clk) begin
+        nA_d <= nA;
+        if (!reset && sm_sel && !op_w && (st == S_RD || early) && nA_d != A) $display("ERROR dmem_sd: shared memory read of %h answered with %h's word, t=%0t", A, nA_d, $time);
+    end
+`endif
     // qv: S_LOOK's q / sq hold A's word (read in the pick cycle): not after a fill, not when the pick
     // cycle also stored (the cache's read of the same word gives the old value, the SM port reads A)
     always @(posedge clk)
@@ -407,7 +414,7 @@ module dmem_sd #(
                     else if (sm_sel) begin
                         // shared memory: a store is done now, a load once its slot is filled
                         if (op_w) st <= S_IDLE;
-                        else if (sm_ready) st <= S_RD;
+                        else if (sm_ready && !qv) st <= S_RD;       // (qv: the bank read the next pick's word in this cycle, not A's: look again)
                     end else if (!hit && te[8] && te[9]) begin
                         // write the old line back first
                         A_save <= A; A[17:10] <= te[7:0]; evict <= 1'b1;

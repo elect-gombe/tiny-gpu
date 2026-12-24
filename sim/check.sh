@@ -13,6 +13,7 @@ frame180  $HOST ROTY=180 python3 syn/host/run_frame.py
 frame270  $HOST ROTY=270 python3 syn/host/run_frame.py
 toon      $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 HANDS=0 python3 syn/host/run_frame.py
 self      $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/host/run_frame.py
+selfx     $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 EXT=1 HANDS=0 python3 syn/host/run_frame.py
 toon3     $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 HANDS=0 UNION=0 python3 syn/host/run_frame.py
 setup     $HOST SCENE=many NTRI=400 SIZE=6 python3 syn/host/run_setup.py
 single    $HOST PAIRS=0 SCENE=many NTRI=400 SIZE=6 python3 syn/host/run_setup.py

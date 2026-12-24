@@ -299,7 +299,7 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
     return L
 
 
-def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None):
+def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=None):
     """The setup kernel for pairs of triangles that share an edge: (v0, v1, v2) and (v0, v2, v3). One thread a pair, two of
     dmem_sd's slots (2 p, 2 p + 1), one record of 23 SDRAM words (stride 32), one y table word. Block b takes pairs
     4 (b iters + it) + threadIdx.
@@ -310,7 +310,10 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None):
     LIT = 1: 0 .. 11, 17 .. 27 and 29 the planes of z, u, v and the vertices' word 3; 13 .. 16 v0 .. v3 (28: the slot's flag).
     cull = 0 or 1: triangles whose area has this sign are not drawn (v1 = v0, or v3 = v0; both: no lines in the y table).
     flat: one texel and no light for the whole triangle: only the depth has a plane.
-    part: which vertex of kernel_f's union: "outline" (moved by word 4, OUT_AWAY further back) or "shadow" (words 5 .. 7)."""
+    part: which vertex of kernel_f's union: "outline" (moved by word 4, OUT_AWAY further back) or "shadow" (words 5 .. 7) or "light" (8 .. 10, x and y / 16).
+    ext (LIT): three planes more, of the vertices' words 8 .. 10 (a texel of the map in 8.8, the depth from the light less ext, an FP32 word): each pair has two
+    numbers, 2 j as above and 2 j + 1 for these: 0 .. 8 the first triangle's, 13 .. 21 the second one's, and a y table word without lines. Its list entry has the
+    addresses again, the last one in the second half."""
     L = f"""
         CONST R21, #0
         CONST R2, #{hb}
@@ -326,6 +329,7 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None):
         CONST R25, #8
         MUL R27, %blockIdx, R1
         ADD R27, R27, %threadIdx
+        {'SHL R27, R27, R20' if ext is not None else ''}
         {'CONST R0, #%d' % ybit if ybit else ''}
         {'ADD R27, R27, R0' if ybit else ''}
     LOOP:
@@ -426,6 +430,12 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None):
         for i in range(4):
             for k, r in enumerate((5 + 2 * i, 6 + 2 * i, 16 + i)):
                 L = L.replace(f"LDR R{r}, R{1 + i}, #{k}\n", f"LDR R{r}, R{1 + i}, #{5 + k}\n")
+    if part == "light":
+        for i in range(4):
+            for k, r in enumerate((5 + 2 * i, 6 + 2 * i, 16 + i)):
+                L = L.replace(f"LDR R{r}, R{1 + i}, #{k}\n", f"LDR R{r}, R{1 + i}, #{8 + k}\n")
+        a = "        LDR R19, R4, #10\n"
+        L = L.replace(a, a + "        CONST R0, #4\n" + "".join(f"        SHR R{r}, R{r}, R0\n" for r in range(5, 13)))
     if part == "outline":
         a = "        LDR R19, R4, #2\n"
         L = L.replace(a, a + "        CONST R0, #255\n        CONST R21, #128\n" + "".join(f"        LDR R{i}, R{i}, #4\n" for i in (1, 2, 3, 4)) +
@@ -460,7 +470,37 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None):
 """ + """        STR R26, R16, #24, @2
         STR R26, R20, #57, @2
         STR R26, R1, #25, @2
-        ADD R27, R27, R22
+"""
+    if ext is not None:
+        L += """        CONST R1, #32767
+        STR R0, R1, #2, @3
+        CONST R1, #32768
+        STR R0, R1, #3, @3
+        CONST R1, #64
+        ADD R26, R26, R1
+        LDR R1, R26, #12, @2
+        LDR R2, R26, #13, @2
+        LDR R3, R26, #14, @2
+        LDR R4, R26, #32, @2
+""".replace("STR R0", "STR R19") .replace("        CONST R1, #32767\n", "        SHL R19, R27, R20\n        CONST R1, #32767\n")
+        for k in range(3):
+            L += "".join(f"        LDR R{5 + i}, R{1 + i}, #{8 + k}\n" for i in range(4)) + "".join(f"        FCVT.32 F{i}, R{5 + i}, 0\n" for i in range(4))
+            L += "".join(f"        FSUB.32 F{i}, F{i}, F0\n" for i in (1, 2, 3))
+            if k == 2:
+                L += f"        CONST.F F4, #{ext >> 16}\n        FSUB.32 F0, F0, F4\n"
+            L += f"        STR.F R26, F0, #{6 * k}, @2\n        STR.F R26, F0, #{26 + 6 * k}, @2\n"
+            for (m, n, py1, py2, px1, px2, off) in ((1, 2, 16, 12, 10, 14, 6 * k + 2), (2, 3, 18, 11, 13, 17, 6 * k + 28)):
+                L += f"""        FMUL.32 F4, F{m}, F{py1}
+        FMUL.32 F5, F{n}, F{py2}
+        FSUB.32 F6, F4, F5
+        FMUL.32 F7, F{n}, F{px1}
+        FMUL.32 F8, F{m}, F{px2}
+        FSUB.32 F9, F7, F8
+        STR.F R26, F6, #{off}, @2
+        STR.F R26, F9, #{off + 2}, @2
+"""
+        L += "        STR R26, R20, #57, @2\n        STR R26, R20, #25, @2\n"
+    L += """        ADD R27, R27, R22
         SUB R28, R28, R20
         CMP R28, R21
         BRn LOOP
@@ -528,8 +568,11 @@ def pair_entry(us, vs, addrs):
     return o + [0] * (32 - len(o))
 
 
-def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False):
-    """bit-exact model of kernel_p: (record words, y word, the triangles to draw)"""
+NOLINES = 0x80007FFF                       # a y table word without lines
+
+
+def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None):
+    """bit-exact model of kernel_p: (record words, y word, the triangles to draw). ext: (three lists of 4 numbers, what comes off the last): the record is two then"""
     f = lambda a, b: i2f(a - b)
     dx = [0] + [f(xs[i], xs[0]) for i in (1, 2, 3)]; dy = [0] + [f(ys[i], ys[0]) for i in (1, 2, 3)]
     tri, sg = [], []
@@ -553,6 +596,17 @@ def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False):
             if t == 0 or (xs[3], ys[3]) != (xs[0], ys[0]):
                 o = 3 * k + (17 if LIT else 14) * t
                 rec[o], rec[o + 1], rec[29 if o == 26 else o + 2] = av[0], gx, gy
+    if ext:
+        rec2 = {}
+        for k, a in enumerate(ext[0]):
+            av = [i2f(u16(v)) for v in a]
+            d = [0] + [fsub(av[i], av[0]) for i in (1, 2, 3)]
+            a0 = fsub(av[0], ext[1]) if k == 2 else av[0]
+            for t, (p, q, p1, p2, p3, p4) in enumerate(tri):
+                gx = fsub(fmul(d[p], p1), fmul(d[q], p2)); gy = fsub(fmul(d[q], p3), fmul(d[p], p4))
+                planes[t].append((a0, gx, gy))
+                if t == 0 or (xs[3], ys[3]) != (xs[0], ys[0]):
+                    rec2.update({3 * k + 13 * t: a0, 3 * k + 13 * t + 1: gx, 3 * k + 13 * t + 2: gy})
     rec[12] = u16(min(ds) - 32768) | (sg[0] << 31) | (sg[1] << 30)
     yw = u16(min(ey)) | (0 if all(hid) else (u16(max(ey) - 8) & 0xFFF0 | depth_class(min(ds))) << 16)
     draws = []
@@ -565,7 +619,7 @@ def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False):
         box = draw_box(ex, ey, sg[t])
         if box:
             draws.append(dict(box, gplanes=planes[t], org=(xs[0], ys[0])))
-    return rec, yw, draws
+    return ((rec, rec2) if ext else rec), yw, draws
 
 
 def draw_box(ex, ey, neg):
@@ -730,7 +784,7 @@ MAP = (184, 132, 52, 56)                  # the shadow map's place in the textur
 MAPFB = 0x190000                           # where it is drawn, like a frame
 
 
-def self_numbers(V, M, offs, accs):
+def self_numbers(V, M, offs, accs, ext=False):
     """self-shadow: the light's view, without perspective, over the points accs (kernel_f's x, y, w): -> 12 numbers for kernel_l; RR.SELF for the pixel shader.
     The map is turned about the light so that its x does not depend on the pixel's Y."""
     import numpy as np
@@ -744,6 +798,10 @@ def self_numbers(V, M, offs, accs):
     R = R * k[:, None]; c = np.array([8, 8, 600]) - lo * k
     gn = [V.f18(float(x)) for r_, c_ in zip(R, c) for x in (*r_, c_)]
     texel = max(16 / k[0], 16 / k[1]); margin = (1.5 * texel + .15) * k[2]
+    if ext:                              # x, y as texture coordinates (8.8) of the map's place in the texture, for the triangles' planes
+        RR.SELF = dict(ext=True, at=MAP, margin=V.f18(float(margin)) >> 16 << 16)
+        s = ((16, 256 * (MAP[0] - 256)), (16, 256 * (MAP[1] - 256)), (1, 0))
+        return [V.f18(float(x)) for r_, c_, (m, a) in zip(R, c, s) for x in (*(m * y for y in r_), m * c_ + a)]
     sn = shadow_numbers(V, M, offs); g12, g13 = V.val18(sn[12]), V.val18(sn[13]); o = [V.val18(x) for x in offs]
     # w = g13 / (z + 1/2 - g12); x w = (16 X + 8 - o0) w
     W_ = lambda r_: [16 * r_[0] * g13, 16 * r_[1] * g13, (r_[2] + r_[0] * (8 - o[0]) + r_[1] * (8 - o[1])) * g13]
@@ -760,7 +818,7 @@ def self_numbers(V, M, offs, accs):
         t_ = V.R.frcp(V.fadd(V.i2f(z ^ 0x8000), N[0]), 1)
         row = lambda s, c_, d_: V.f2i(V.fadd(V.fmul(V.fadd(s, c_), t_), d_))
         return (row(V.fmul(x, N[1]), N[2], N[3]), row(V.fadd(V.fmul(x, N[4]), V.fmul(y, N[5])), N[6], N[7]), row(V.fadd(V.fmul(x, N[8]), V.fmul(y, N[9])), N[10], N[11]))
-    RR.SELF = dict(num=num, look=look, at=MAP)
+    RR.SELF = dict(num=num, look=look, at=MAP, N=N)
     return gn
 
 
@@ -971,10 +1029,13 @@ def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", mor
     if clear is None:
         clear = RR.rgb565(168, 180, 196) if LIT else RR.rgb565(16, 16, 24)     # (light: the shadow on the floor shows)
     base = 0x180000
-    cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi', 'gtoon', 'gdepth') else 3) << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
+    cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi', 'gtoon', 'gdepth', 'gselfx') else 3) << 1) | (16 if env.get('SHADER') == 'gselfx' else 0):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
     if tex is not None:
         cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
     cmds += [f"18 {entry:x}"]
+    if shader == "gself":                 # the frame's constants
+        N = dict(zip(RR.SELF_REG, RR.SELF["N"]), one=0x3F800000)
+        cmds += [f"0c {N[x]:x}" for x in RR.SELF_C]
     cmds += [f"1c {fb:x}", f"1d {RBASE + (32 if PAIRS else 16) * first:x}", "1e c0000", f"1f {ABASE + first:x}", f"17 {clear:x}", "i", "c 0"]
     cmds += ["01 4", "i", f"01 {(n << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
     with open(os.path.join(out, "cmds.txt"), "a" if name else "w") as f:

@@ -1651,13 +1651,13 @@ The merged program of section 39 ran on the same placed netlist (the same 96 tri
 
 ## 40. Shadows of the model on itself (2026-12-24)
 
-`SELF=1` with section 39's options. **No change to the circuit**: everything is ordinary instructions, on the build of section 38.
+`SELF=1` with section 39's options: ordinary instructions, first on the build of section 38 (commit 3c53076); then two small changes to the circuit made the pixel shader shorter.
 
 1. The points are seen from the light, without perspective: a linear map of the vertex's x, y, w (`kernel_l`, 12 numbers a frame, `self_numbers`), only for the vertices of
    triangles that cast a shadow. Triangles turned away from the light are left out (1,372 -> 705 at 25 s; one texel of the two frames differs).
 2. They are drawn like a frame of their own, 52 x 56 pixels, with a shader of 3 instructions whose colour is the depth (`gdepth`).
 3. `kernel_copy` puts that map into an unused part of the model's texture (184, 132), in the texture's order.
-4. The pixel shader (`gself`, 47 instructions, `gtoon` 19) goes back from X, Y and the depth to the light's view (12 numbers a frame), looks the map up and compares.
+4. The pixel shader (`gself`, 47 instructions at first, now 39; `gtoon` 19) goes back from X, Y and the depth to the light's view (12 numbers a frame), looks the map up and compares.
    So a triangle needs no more planes. The map is turned about the light so that its x does not depend on Y (two instructions less).
 
 52 x 56 is enough at 320 x 240: in a floating-point sketch 64 x 64 and 256 x 256 look the same. The margin is 1.5 texels and 0.15 units: with 1 texel 78 pixels of the frame at
@@ -1668,10 +1668,29 @@ Display off, HANDS=0, all with 0 mismatches (map, records, pixels):
 | | geometry | map drawn | map copied, shader changed | drawing | sum | frames/s |
 |---|---|---|---|---|---|---|
 | 25 s, without | 692,016 | - | - | 610,944 | 1,302,960 | 48.4 |
-| 25 s, SELF=1 | 851,712 | 95,568 | 71,328 | 1,512,816 | 2,534,400 | 24.9 |
-| 85 s, SELF=1 | 851,712 | 91,104 | 71,184 | 791,088 | 1,808,064 | 34.8 |
+| 25 s, programs only | 851,712 | 95,568 | 71,328 | 1,512,816 | 2,534,400 | 24.9 |
+| 25 s, **constants of the frame** | 851,712 | 95,568 | 67,520 | 1,273,056 | 2,290,832 | **27.5** |
+| 25 s, `EXT=1` | 1,143,312 | 94,272 | 57,104 | 1,034,880 | 2,332,544 | 27.0 |
+| 85 s, programs only | 851,712 | 91,104 | 71,184 | 791,088 | 1,808,064 | 34.8 |
+| 85 s, **constants of the frame** | 851,712 | 91,104 | 67,376 | 690,144 | 1,703,312 | **37.0** |
+| 85 s, `EXT=1` | 1,143,312 | 89,952 | 57,104 | 661,488 | 1,954,832 | 32.2 |
 
 (The sum is from the first launch to the last pixel, with the register writes in between.) While drawing no warp is free 78% of the time: the shader's length decides.
+
+The two changes (constants have numbers 0 .. 31 now: FMA, FMAC, FMAI bits 10:7 and 4; a slot is 32 words, the block RAM was half empty):
+
+- **Constants of the frame** (the default): with CTRL bit 4 = 0 the numbers 16 .. 31 are the same words for every triangle. Host register 12 writes them one after the other
+  (a write to CTRL starts at 16 again) while nothing is drawn. A product and a sum with them are one instruction: 47 -> 39.
+- **Three planes more a triangle** (`EXT=1`, CTRL bit 4 = 1): the raster unit reads 56 words a pair instead of 32; the record after the pair's, whose y word has no lines, holds the
+  planes 16 .. 24. Here: the texel in the map and the depth from the light, which the one vertex program works out as well (words 8 .. 10, 12 a vertex, 336 in the ring). The pixel shader
+  has 29 instructions, but the setup is 34% longer (SDRAM busy 78% of it), so it loses here; it should pay with few, large triangles (not measured).
+  Such a launch does one iteration a thread: with two, 16 threads need more than dmem_sd's 128 slots and wait for ever.
+
+Gowin, both in: Logic 14,509 (section 38's build 14,744: the constants' address needs no adder any more), registers 6,394, BSRAM 43, DSP 16, 63.246 MHz, 0 violations.
+
+**A bug found on the way** (dmem_sd.sv, in all builds since the early answer of shared-memory reads, l1 included): a load whose slot was filled in just the cycle of its first look was
+answered with the word of the next pick's address, another lane's. About one load a frame; here one record of 8,473 had another vertex. Such a load looks again now, a cycle later; a
+simulation check compares the address of every answer.
 
 - Tried, not taken: skipping the look-up for outline and floor pixels (their light plane is 0) with a branch: drawing 4% slower.
 - The F registers do not keep the low 6 bits of a word (FP32-18), so `kernel_copy` moves the map through integer registers. With LDR.F / STR.F every other texel was up to 63 too near.

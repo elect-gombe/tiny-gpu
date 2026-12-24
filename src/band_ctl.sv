@@ -39,7 +39,9 @@ module band_ctl #(
                                     // 0..8 the first one's constants, 9..11, 13 the vertices, 12 {bit 31, 30: the areas' signs, depth},
                                     // 14..22 the second one's constants. v3 = v0: no second one. The y table has a word a pair
     parameter LIT = 0,              // PAIRS: 1: a fourth plane a triangle (the light at the vertices), 32 words: 0 .. 11 the first one's constants,
-                                    // 12 the signs and the depth, 13 .. 16 the vertices v0 .. v3, 17 .. 27 and 29 the second one's constants
+                                    // 12 the signs and the depth, 13 .. 16 the vertices v0 .. v3, 17 .. 27 and 29 the second one's constants.
+                                    // ext (host register 0, bit 4): 24 words more are read, three planes more a triangle: the record after it (its own
+                                    // y word: no lines) has them, 0 .. 8 the first one's constants 16 .. 24, 13 .. 21 the second one's
     parameter H12 = 0,              // 1: 12 lines instead (BHB = 3)
     parameter FB_W = 320,
     parameter FB_H = 240,
@@ -54,6 +56,7 @@ module band_ctl #(
     input wire clk,
     input wire reset,
 
+    input wire ext,
     input wire [20:0] fb_base,
     input wire [20:0] r_base,
     input wire [20:0] b_base,       // unused (kept for the host register map)
@@ -78,7 +81,7 @@ module band_ctl #(
     output reg [15:0] zmin,                      // ATTR = 0: of the triangle tri_go announces
     output wire rec_start,                       // a record's words 0.. come next
     // ATTR = 0: a record's constants (words 0 .. 8), its end (word 12), the edge unit takes it: raster.sv moves its slot numbers
-    output reg bc_we, output reg [3:0] bc_k, output reg [31:0] bc_d,
+    output reg bc_we, output reg [4:0] bc_k, output reg bc_n, output reg [31:0] bc_d,
     output reg rec_got, output wire rec_take,
     // ATTR = 0: the drawn box and an edge a cycle, straight to the shadow registers
     output wire box_we, output wire [4*CB-1:0] box,
@@ -204,7 +207,7 @@ module band_ctl #(
     reg c2_req;
     reg rf_ahead;                                // the queue head's record is asked for already
     always @(*) begin
-        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = r_base + ((ATTR || PAIRS) ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0}); c_nb[1] = (PAIRS && LIT) ? 6'd4 : (ATTR || PAIRS) ? 6'd3 : 6'd2; c_wdata[1] = 32'd0;
+        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = r_base + ((ATTR || PAIRS) ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0}); c_nb[1] = (PAIRS && LIT) ? (ext ? 6'd7 : 6'd4) : (ATTR || PAIRS) ? 6'd3 : 6'd2; c_wdata[1] = 32'd0;
     end
 
     // record word -> shadow register (address 0: none)
@@ -255,7 +258,7 @@ module band_ctl #(
     wire hq_any = sel_v;
     wire hq_full = hq_n[HQB];
     wire hq_pop;
-    reg [4:0] fk;                              // record word (fetch)
+    reg [5:0] fk;                              // record word (fetch)
     reg [3:0] wk;                              // word 1..7 (corrected fields to write back); !ATTR: 1, then 3 per edge
 
     // fields captured from the current record. The start values (words 2..7: E0..E2, Z U V
@@ -309,18 +312,22 @@ module band_ctl #(
     reg [RQB-1:0] n_aw, n_cw, n_ct;                        // entry: next request's, next words', next to be taken
     reg [31:0] n_base [0:RQ-1][0:2]; reg [RQ-1:0] n_neg; reg [15:0] n_zmin [0:RQ-1]; reg [CB-1:0] n_by0 [0:RQ-1], n_by1 [0:RQ-1];
     wire f_w = !ATTR && c_rd_valid[1];
-    wire f_fl = f_w && (PAIRS ? fk == 5'd12 : fk[3:0] == 4'd12);      // (the signs and the depth)
-    wire f_end1 = f_w && (PAIRS ? fk == (LIT ? 5'd15 : 5'd12) : fk[3:0] == 4'd12);
-    wire f_end2 = PAIRS && f_w && fk == (LIT ? 5'd29 : 5'd22);
+    wire f_fl = f_w && (PAIRS ? fk == 6'd12 : fk[3:0] == 4'd12);      // (the signs and the depth)
+    wire f_ext = PAIRS && LIT && ext;             // (a triangle waits for its last constant)
+    wire f_end1 = f_w && (PAIRS ? fk == (f_ext ? 6'd40 : LIT ? 6'd15 : 6'd12) : fk[3:0] == 4'd12);
+    wire f_end2 = PAIRS && f_w && fk == (f_ext ? 6'd53 : LIT ? 6'd29 : 6'd22);
     wire f_end = f_end1 || f_end2;
-    wire f_c2 = PAIRS && (LIT ? fk >= 5'd17 && fk <= 5'd29 && fk != 5'd28 : fk >= 5'd14 && fk <= 5'd22);            // the second triangle's constants
+    wire f_c2 = PAIRS && (LIT ? fk >= 6'd17 && fk <= 6'd29 && fk != 6'd28 : fk >= 6'd14 && fk <= 6'd22);            // the second triangle's constants
+    wire f_x1 = PAIRS && LIT && fk[5] && fk[4:0] <= 5'd8, f_x2 = PAIRS && LIT && fk[5] && fk[4:0] >= 5'd13 && fk[4:0] <= 5'd21;
     wire p_free = PAIRS ? (rec_take && n_2nd) : f_end;          // (a place in the queue is free; not PAIRS: nc has it then)
     wire skip2nd = PAIRS && n_2nd && n_no2[n_ct];
     assign rec_take = !ATTR && (rs == R_BAND) && (nc != '0);
     wire f_go = !ATTR && render_busy && hq_any && !hq_end && ((PAIRS ? {1'b0, nf} : {1'b0, nf} + nc) < (RQB+2)'(RQ)) && !c2_req && slot_ok;
     reg take_d; reg [15:0] t_zmin;
     always @(posedge clk) begin
-        bc_we <= f_w && (PAIRS ? (fk <= (LIT ? 5'd11 : 5'd8) || f_c2) : (fk[3:0] <= 4'd8)); bc_k <= f_c2 ? (LIT ? fk[3:0] - (fk[3:0] == 4'd13 ? 4'd2 : 4'd1) : fk[3:0] + 4'd2) : fk[3:0]; bc_d <= m_rdata;
+        bc_we <= f_w && (PAIRS ? (fk <= (LIT ? 6'd11 : 6'd8) || f_c2 || f_x1 || f_x2) : (fk[3:0] <= 4'd8)); bc_d <= m_rdata;
+        bc_k <= {PAIRS && LIT && fk[5], f_c2 ? (LIT ? fk[3:0] - (fk[3:0] == 4'd13 ? 4'd2 : 4'd1) : fk[3:0] + 4'd2) : f_x2 ? fk[3:0] + 4'd3 : fk[3:0]};
+        bc_n <= f_ext && f_c2;                    // (the slot after pslot: the first triangle is not complete yet)
         rec_got <= f_end;
         take_d <= rec_take;
         if (reset || ATTR || rs == R_IDLE) begin nf <= '0; nc <= '0; n_aw <= '0; n_cw <= '0; n_ct <= '0; n_2nd <= 1'b0; end
@@ -328,11 +335,11 @@ module band_ctl #(
             nf <= nf + (RQB+1)'(f_go) - (RQB+1)'(p_free);
             nc <= nc + (RQB+2)'(f_end) - (RQB+2)'(rec_take);
             if (c2_req && c_ack[1]) begin n_by0[n_aw] <= ye[CB-1:0]; n_by1[n_aw] <= ye[2*CB-1:CB]; n_aw <= n_aw + 1'b1; end
-            if (f_w && !fk[4] && (LIT ? fk[3:0] >= 4'd13 : fk[3:0] >= 4'd9 && fk[3:0] <= 4'd11)) n_base[n_cw][fk[1:0] - 2'd1] <= m_rdata;
+            if (f_w && !fk[5] && !fk[4] && (LIT ? fk[3:0] >= 4'd13 : fk[3:0] >= 4'd9 && fk[3:0] <= 4'd11)) n_base[n_cw][fk[1:0] - 2'd1] <= m_rdata;
             if (f_fl) begin
                 n_neg[n_cw] <= m_rdata[31]; n_neg2[n_cw] <= m_rdata[30]; n_zmin[n_cw] <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
             end
-            if (PAIRS && f_w && fk == (LIT ? 5'd16 : 5'd13)) begin n_v3[n_cw] <= m_rdata; n_no2[n_cw] <= m_rdata == n_base[n_cw][0]; end
+            if (PAIRS && f_w && fk == (LIT ? 6'd16 : 6'd13)) begin n_v3[n_cw] <= m_rdata; n_no2[n_cw] <= m_rdata == n_base[n_cw][0]; end
             if (PAIRS ? f_end2 : f_end1) n_cw <= n_cw + 1'b1;
             if (rec_take && (!PAIRS || n_2nd)) n_ct <= n_ct + 1'b1;
             if (PAIRS && rec_take) n_2nd <= !n_2nd;
@@ -526,7 +533,7 @@ module band_ctl #(
     reg rc_tail = 1'b0;                          // words after the last one needed still come
     always @(posedge clk) begin
         if (c_done[1]) rc_tail <= 1'b0;
-        else if (rs == R_FETCH && c_rd_valid[1] && fk == 5'd12) rc_tail <= !ATTR;
+        else if (rs == R_FETCH && c_rd_valid[1] && fk == 6'd12) rc_tail <= !ATTR;
         if (ATTR && !reset && c_rd_valid[1] && rs != R_FETCH && !rc_tail) $display("ERROR band_ctl: record word outside R_FETCH");
     end
 `endif
@@ -542,7 +549,7 @@ module band_ctl #(
             c3_req <= 1'b0; c2_req <= 1'b0; fl_req <= 1'b0; fl_busy <= 1'b0; fl_clr <= 1'b0;
             band_set <= 1'b0; band <= 0; band_y0 <= 0;
             n_tri_bands <= 0; n_carry <= 0;    // statistics: counted only with TINYGPU_STATS (simulation)
-            rk <= 5'd0; fk <= 5'd0; wk <= 4'd0; ph <= 2'd0;
+            rk <= 5'd0; fk <= 6'd0; wk <= 4'd0; ph <= 2'd0;
             ywr <= 1'b0; y_flush <= 1'b0; kset <= 1'b0; rf_ahead <= 1'b0;
         end else begin
             // ---------------- submit phase: one record per cmd_bin ----------------
@@ -602,14 +609,14 @@ module band_ctl #(
             // stream the record into the shadow registers and capture the fields needed for
             // the band-start correction
             if (!ATTR) begin
-                if (f_w) fk <= PAIRS ? (!LIT && fk == 5'd23 ? 5'd0 : fk + 5'd1) : {1'b0, fk[3:0] + 4'd1};
-                if (rs == R_IDLE) fk <= 5'd0;
+                if (f_w) fk <= PAIRS ? (fk == (!LIT ? 6'd23 : ext ? 6'd55 : 6'd31) ? 6'd0 : fk + 6'd1) : {2'b0, fk[3:0] + 4'd1};
+                if (rs == R_IDLE) fk <= 6'd0;
                 if (f_go) c2_req <= 1'b1;
             end
             if (ATTR && rs == R_FETCH && c_rd_valid[1]) begin
-                fk <= fk + 5'd1;
-                if (wreg(fk) != 5'd0) begin
-                    hw_we <= 1'b1; hw_addr <= wreg(fk); hw_data <= m_rdata;
+                fk <= fk + 6'd1;
+                if (wreg(fk[4:0]) != 5'd0) begin
+                    hw_we <= 1'b1; hw_addr <= wreg(fk[4:0]); hw_data <= m_rdata;
                 end
             end
             if (rs == R_FETCH) rf_ahead <= 1'b0;
@@ -638,7 +645,7 @@ module band_ctl #(
                     else if (!c2_req && slot_ok && (!ATTR || (!tri_pend && !tri_go))) begin
                         // (ATTR = 0: the record goes to the constant memory and t_*, so it may come
                         // while the shadow registers still wait for the scanner)
-                        fk <= 5'd0; c2_req <= 1'b1; rs <= R_FETCH;
+                        fk <= 6'd0; c2_req <= 1'b1; rs <= R_FETCH;
                     end
                 end
                 R_FETCH: ;                       // streamed above
