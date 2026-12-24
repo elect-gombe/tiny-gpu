@@ -19,6 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "sim")]
 import irread
+import opt
 from irread import Err
 
 CLANG = os.environ.get("SHC_CLANG", "clang")
@@ -672,7 +673,7 @@ def names(ir):
 
 def compile_ir(ir, fn, lat=None, info=None, slots=None):
     """slots: the frame's constants the shader may use (Slots). None: all 16 for a pixel shader, none for a kernel"""
-    args, blocks = irread.parse(ir, fn)
+    args, blocks = irread.parse(ir, fn); blocks = opt.run(blocks)
     return finish(Select, M, fn, args, blocks, lat, info, slots or Slots(16 if fn.startswith("px_") else 0))
 
 

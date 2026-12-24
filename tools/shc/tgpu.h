@@ -5,6 +5,7 @@
 //   frame(k), k = 0 .. 15: a number the host writes before the frame (register 12), the same for all; x * frame(k) + y and x * tri(k) + y are one instruction.
 //   KERNEL(name)(): one call a thread; block_id(), thread_id(). Loops run the same number of times in the 4 threads of a block.
 //   mem<R, T> p(address): data region R (0 .. 3), T = int or float; p[i] reads and writes; addresses count 16-bit words, a float has an even one.
+//       Region 2 is the shared memory: addresses count modulo 8192, and a loop walks through at most 8191 slots of 32 words.
 #pragma once
 typedef unsigned int uint;
 typedef unsigned long uint32;

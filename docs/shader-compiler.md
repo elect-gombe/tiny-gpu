@@ -33,6 +33,11 @@ KERNEL(copy)() { mem<0, int> s(address); … s[i] … block_id(), thread_id() �
 
 - `a * tri(k) + b` becomes FMA, FMAC (`b` = `tri(k - 1)`) or FMAI (`to_int` around it). These round twice, so results do not change; nothing else is contracted or reordered.
 - Conditions without branches: signs and 0 / 1 factors. Exclusive or, arithmetic shifts, unsigned comparisons: 2 to 4 instructions.
+- `opt.py` rewrites integers with what clang does not know about this core (`SHC_OPT=0`: not; `SHC_OPT=slots,sums`: only these):
+  an address of region 2 needs no mask (the shared memory has 8192 words); masks made of signs become 0 / 1 factors; numbers that cancel between two sums go; two signs side by side
+  in a word take one instruction less; a loop with a known number of turns ends at a pointer's last value; a counter that is only read times 2^n is kept that way.
+  The last one relies on the hardware's limit of 8191 slots a run of a kernel (`dmem_sd.sv`): a loop that walks through region 2 may not go on for longer.
+- `sim/sbann.py` keeps an instruction that waits for FP results from coming right after 8 multiplies: the core counts them with 3 bits, so 8 look like none.
 - Constants get registers set once a warp (pixels) or before the loop; between equal forms (`x - 6` or `x + 65530`, shift or product) it takes the one whose constant is there already.
 - Registers: graph colouring, copies joined. If they run out, constants move into the loop, then the order changes to one with few values alive.
 - Of the variants that fit it takes the one `sim/sched.py`'s estimate finds cheapest.

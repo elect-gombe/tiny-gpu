@@ -18,7 +18,7 @@ def build(file, name, defs, lat, slots=None):
     """compile_shader, with what was compiled before from the same sources kept in syn/build/shc -> (text, info)"""
     h = hashlib.sha256(repr((file, name, sorted(defs.items()), lat, slots and (slots.n, sorted(slots.at.items()), sorted(slots.host)),
                              sorted((k, v) for k, v in os.environ.items() if k[:3] in ("LFP", "LIN", "LME", "SCH", "SHC")))).encode())
-    for f in [os.path.join(D, file)] + [os.path.join(HERE, x) for x in ("tgpu.h", "irread.py", "shc.py", "backend.py", "order.cpp", "../../sim/sched.py", "../../sim/order_loop.py", "../../sim/order_loop.cpp", "../../sim/asm.py")]:
+    for f in [os.path.join(D, file)] + [os.path.join(HERE, x) for x in ("tgpu.h", "irread.py", "opt.py", "shc.py", "backend.py", "order.cpp", "../../sim/sched.py", "../../sim/order_loop.py", "../../sim/order_loop.cpp", "../../sim/asm.py")]:
         h.update(open(f, "rb").read())
     c = os.path.join(HERE, "..", "..", "syn", "build", "shc", h.hexdigest()[:24] + ".json")
     if os.path.exists(c):
