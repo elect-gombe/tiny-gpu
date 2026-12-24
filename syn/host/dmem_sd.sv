@@ -26,7 +26,7 @@
 //   SDRAM base1 + 8 + 8 j (triangle-list entry j: words 0..15), the kernel reads them, writes its
 //   record into the same slot and finally data word 25 = any odd number; the DMA then writes the slot's 32 words to
 //   SDRAM base2 + 16 j, in order of j, and clears word 25. A load from a slot the DMA has not
-//   filled yet waits. Kernels address slot j as (j % 256) * 32 (A[12] = j's bit 7, not stored):
+//   filled yet waits (PAIRS: of either slot of its pair). Kernels address slot j as (j % 256) * 32 (A[12] = j's bit 7, not stored):
 //   a load of j >= out_p + 128 (the slot still holds j - 128) then waits too. j counts from 0 at inv; the DMA fills at most 128 slots ahead of the oldest
 //   record not written out, so the kernel must work on triangles about in order (within 128).
 //   busy stays high while a finished record waits to be written out. Word 25 = 2 instead
@@ -253,18 +253,27 @@ module dmem_sd #(
     // a slot's address carries j's bit 7 in A[12] ((j % 256) * 32): a load of j >= out_p + 128 waits
     // filled = j < in_p. The low 8 bits decide: j - in_p is -128 .. -1 (the 128 slots) or, not filled yet, 0 .. a few
     // (only the threads in flight are ahead of the filling), so its bit 7 is the answer.
-    wire [7:0] a_rel = A[12:5] - in_p[7:0];
+    // (PAIRS: until both slots of a pair are filled: a thread stores into its second slot, too, after loads from the first one only,
+    // and the filling of the second one may come much later, after records written out)
+    localparam [7:0] PR = PAIRS ? 8'd1 : 8'd0;
+    wire [7:0] a_rel = (A[12:5] | PR) - in_p[7:0];
     wire sm_ready = a_rel[7];
     // A's slot was filled already in the pick cycle (before S_LOOK's word was read): the pointers of
     // that cycle against A, so the compare is not behind the pick (timing)
     reg [7:0] in_d;
     always @(posedge clk) in_d <= in_p[7:0];
-    wire [7:0] pa_rel = A[12:5] - in_d;
+    wire [7:0] pa_rel = (A[12:5] | PR) - in_d;
     wire pa_ready = pa_rel[7];
-    wire [7:0] pa_rel2 = A2[12:5] - in_d;
+    wire [7:0] pa_rel2 = (A2[12:5] | PR) - in_d;
     assign pa_ready2 = pa_rel2[7];
 `ifdef TINYGPU_STATS
-    wire [7:0] ck_rel = A[12:5] - out_p[7:0];
+    // a store does not wait for the filling: one that comes first is written over by the list's entry
+    wire [7:0] cs_rel = A[12:5] - in_p[7:0], cs_rel2 = A2[12:5] - in_p[7:0];
+    always @(posedge clk) if (!reset && run) begin
+        if (sa_we && A[4:0] < 5'd16 && !cs_rel[7]) $display("ERROR dmem_sd: a store to slot %0d (mod 256), word %0d, before it is filled (in %0d out %0d), t=%0t", A[12:5], A[4:0], in_p, out_p, $time);
+        if (sa_we2 && A2[4:0] < 5'd16 && !cs_rel2[7]) $display("ERROR dmem_sd: a store to slot %0d (mod 256), word %0d, before it is filled (in %0d out %0d), t=%0t", A2[12:5], A2[4:0], in_p, out_p, $time);
+    end
+    wire [7:0] ck_rel = (A[12:5] | PR) - out_p[7:0];
     always @(posedge clk) if (!reset && st == S_LOOK && sm_sel && !op_w && sm_ready != ({5'd0, ck_rel} < fill_n))
         $display("ERROR dmem_sd: slot ready wrong, j = %0d (mod 256) in %0d out %0d, t=%0t", A[12:5], in_p, out_p, $time);
 `endif
@@ -291,7 +300,7 @@ module dmem_sd #(
     wire [20:0] in_a = base1 + 21'd8 + {5'd0, in_p, 3'd0};
     wire in4 = (in_a[4:3] == 2'd0) && !(&fill_n[6:2]);          // (fill_n < 124)
     reg in_end;                         // all read (4 at a time: maybe a few more)
-    always @(posedge clk) in_end <= !inv && (n_ent != 13'd0) && (in_p >= n_ent);
+    always @(posedge clk) in_end <= !inv && (n_ent != 13'd0) && (in_p >= n_ent) && !(PAIRS && in_p[0]);
     always @(posedge clk) begin
         sb_we_lo <= 1'b0; sb_we_hi <= 1'b0; in_inc <= 1'b0;
         if (reset || inv) begin
