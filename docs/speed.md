@@ -1641,10 +1641,25 @@ How often a record is fetched, all three passes of the frame at 25 s (3,814 reco
 | 640 x 240 | 5,999 | 8,950 | 6,675 | 5,104 | 4,867 | **4,527** |
 | 640 x 480 | 8,950 | 14,844 | 10,103 | 6,911 | 5,791 | **5,543** |
 
-Today, 320 x 240 in bands of 320 x 8: 5,999 (tiles of 64 x 40: 3,945).
+Today, 320 x 240 in bands of 320 x **12** (section 33; earlier versions of this text said 8): 5,052 at 25 s, 5,268 at 85 s.
 
-Pieces of 64 x 64 need no further BSRAM: colour and Z are in four banks of 1,024 words, of which a band of 320 x 8 uses 640. Record visits at 25 s:
-3,829 (320 x 240), 4,349 (640 x 240), 4,939 (640 x 480).
+Tiles of 64 x 64 need no further BSRAM: colour and Z are in four banks of 1,024 words, of which a band of 320 x 12 uses 960 and a tile all. Record visits, 25 s / 85 s:
+3,829 / 4,133 (320 x 240), 4,349 / 4,449 (640 x 240), 4,939 / 4,972 (640 x 480). So at 320 x 240 tiles save 22 to 24% of the visits, and 640 x 240 has 14 to 16% fewer than 320 x 240 today.
+
+What tiles would take in logic (an estimate from the sources, **not synthesized**), logic cells:
+
+| | |
+|---|---|
+| the walk in two directions, a tile's x and y | + 30 |
+| the y table word: first and last tile in x and y (4 x 4 bits) and the depth class, instead of lines; the setup kernel works them out | - 20 to 0 |
+| the triangle's box clipped to the tile in x too | + 40 to 60 |
+| the pixel's place in the bank: joined bits instead of 160 r + x / 2 | - 20 to - 10 |
+| the write-out in pieces of 64 pixels, x in its address | + 20 to 30 |
+| 640 wide: line distance in the frame, scan-out of 640 pixels | + 40 to 80 |
+| together | about + 100 to 200 (0.5 to 1% of the chip) |
+
+Not in it: the setup kernel gets about 12 instructions a pair longer, writing a line in 5 or 10 pieces costs about 10 SDRAM cycles more each (some 10,000 to 25,000 cycles a frame),
+and twice the pixels are nearly twice the drawing: the shader's length decides (section 40), not the visits.
 
 Section 38's passes ran on the placed netlist too (build l1, 96 triangles of the frame at 25 s, all three passes): 0 mismatches in matrices, records and pixels.
 The merged program of section 39 ran on the same placed netlist (the same 96 triangles): 0 mismatches as well.
