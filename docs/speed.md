@@ -1725,6 +1725,8 @@ Display off, HANDS=0, SELF=1, 0 mismatches (map, records, pixels):
 | 85 s, before | 851,712 | 690,144 | 1,703,312 | 37.0 |
 | 85 s, SHADE | 851,712 | 632,544 | 1,639,296 | **38.4** |
 
+Without SELF (`gtoon`, outline, shadow on the floor): 25 s 1,302,960 -> 1,187,904 (48.4 -> 53.0), 85 s 1,062,912 (56.9 -> 59.3).
+
 Gowin: Logic 14,743 (+234), registers 6,394, BSRAM 43, DSP 16, 63.039 MHz, 0 violations, 0.010 ns left. The longest path is the choice of the next instruction (ibuf -> ibuf), not SHADE.
 
 What else the circuit could do, compared on a cycle model of the core with an endless supply of quads (cycles a quad, `gtoon` / a mix with `gself`; the order of the instructions searched anew for each):
@@ -1740,3 +1742,11 @@ What else the circuit could do, compared on a cycle model of the core with an en
 
 The kernels wait for memory, not for the lanes: with a product and a sum of registers in one instruction (timing only, the numbers were wrong) they took 3.5% less. Records of half the size for the
 outline and the shadow on the floor, which need the depth's plane only, would take 53,000 cycles off the setup (timing only, not built).
+
+**A second race in dmem_sd.sv** (found by the shader compiler's search for other orders of instructions): with PAIRS a thread has two slots, but the setup programs of the outline and the floor's shadow load
+from the first one only. Loads wait until their slot is filled, stores do not, so a store into the second slot could come before its filling and be written over by the list's entry. With one such order
+9 stores a frame came too early and 4 words of a record were wrong; none with this section's programs. Now a load waits for both slots of the pair (geometry 851,712 -> 856,032 cycles, 0.5% more), and a
+simulation check reports a store that comes too early.
+The two frames with SELF: 2,150,496 (29.3 frames a second) and 1,643,616 (38.3), 0 mismatches.
+
+Gowin with it: Logic 14,854, registers 6,393, BSRAM 43, DSP 16, 64.945 MHz, 0 violations, 0.475 ns left (the placement differs: the choice of the next instruction is not the longest path here).
