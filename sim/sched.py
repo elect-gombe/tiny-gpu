@@ -21,7 +21,7 @@ lat / env LFP, LINT, LMEM, LTEX: issue-to-use cycles, tuned per program by simul
 instructions moved at most (0: none); SCHED_LOOP / SCHED_SKIP: how often a loop repeats / a forward
 branch is taken; SCHED_TAIL: cycles of urgency that cross a boundary at most
 (SCHED_CARRY=0: no costs cross); SCHED_SEARCH=n: a kernel's loop is searched further with n runs of a model of
-the core (order_loop.py; programs with the line "; search": 6000); SCHED_BIAS (cycles an old position is worth, in 1/16; shaders 24).
+the core (order_loop.py; programs with the line "; search": 3000), SCHED_SEED (another start of it: another order); SCHED_BIAS (cycles an old position is worth, in 1/16; shaders 24).
 """
 import os
 import sbann
@@ -458,9 +458,11 @@ def turns(words, env=os.environ, lat=(9, 4, 30), search=0):
     for k, ws in enumerate(g.ws):
         if g.br[k] == k:
             try:
-                s = (s or 0) + order_loop.search(ws, lin[k], lout[k], fields, search)[4]
+                s = (s or 0) + order_loop.search(ws, lin[k], lout[k], fields, search, known=False)[4]
             except ValueError:
                 return None
+            except order_loop.Unsafe:
+                return 1e9
     return s
 
 
@@ -471,7 +473,7 @@ def for_env(words, src, env, lat=(9, 4, 30), entry=0, bias=0):
         return words, src, entry
     if bias:                                         # a shader next to a kernel: SH_LFP, SH_SCHED_BIAS, ...
         env = {k[3:]: v for k, v in env.items() if k.startswith("SH_")}
-    new, order, entry = schedule(words, env, lat, entry, bias, int(env.get("SCHED_SEARCH", "6000" if "; search" in src else "0")))
+    new, order, entry = schedule(words, env, lat, entry, bias, int(env.get("SCHED_SEARCH", "3000" if "; search" in src else "0")))
     lines = [l.split(";")[0].strip() for l in src.splitlines()]
     ins = [l for l in lines if l and not l.endswith(":")]
     return new, "\n".join(ins[i] for i in order) + "\n", entry

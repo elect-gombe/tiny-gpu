@@ -44,19 +44,25 @@ KERNEL(copy)() { mem<0, int> s(address); … s[i] … block_id(), thread_id() �
 - Registers: graph colouring, copies joined. If they run out, constants move into the loop, then the order changes to one with few values alive.
 - Of the variants that fit it takes the one `sim/sched.py`'s estimate finds cheapest.
 - `frame(k)`: numbers the host writes once a frame. Of the source's own numbers those that save most instructions get the free places, in kernels too (`x * number + y` is one instruction then).
-- The order of a pixel shader: a search over orders, each run through a model of 4 warps that share the issue slot (`order.cpp`). `SHC_SEARCH=n`: 1000 n runs of the model (8; 1 is quick), never a time, so that a busy computer gives the same program; results are kept in `syn/build`.
+- The order of a pixel shader: a search over orders, each run through a model of 4 warps that share the issue slot (`order.cpp`). `SHC_SEARCH=n`: 4 searches side by side, each with 1000 n runs of the model (8; 1 is quick), never a time, so that a busy computer gives the same program; results are kept in `syn/build`.
 - A loop's end is one conditional branch.
 - `while (all_differ(j, end))` ends a loop at a position, without a counter beside it: `j` and `end` differ between the threads, the answer must not.
-- A kernel's loop: `sim/sched.py` orders it as before, then `sim/order_loop.py` searches on (simulated annealing on a model of the 4 warps, the LSUs' queue and the wait fields:
-  a load's result waits for all of the warp's loads). It also moves constants out of the loop where the order leaves a register free. `SCHED_SEARCH=n`: so many runs of the model
-  (compiled programs: 6000; 0: off; hand-written ones only when it is set).
+- A kernel's loop: `sim/sched.py` orders it as before, then `sim/order_loop.py` searches on: simulated annealing on a model of the core and its data memory, cycle by cycle, for a
+  whole launch of 4 warps (`sim/order_loop.cpp`: which warp issues, the LSUs, the cache's lines and what they drive out, the shared memory and the DMA that fills and empties it, the
+  SDRAM's requests). It also moves constants out of the loop where the order leaves a register free. `SCHED_SEARCH=n`: so many runs of the model (compiled programs: 3000; 0: off;
+  hand-written ones only when it is set), in 4 threads.
   A pair's record has two slots of the shared memory: a load from either waits until both are filled (`syn/host/dmem_sd.sv`), so that a store into the second one may go
   anywhere after a load from the first. Simulations report a store that comes too early (`ERROR dmem_sd: a store to slot`).
   Answers are kept in `syn/build/shc`.
-  The model's memory times are measured ones (`tools/ktrace.py`): with loads that look too cheap it scatters them among the arithmetic, and each use of one then waits for more
-  of them. It does not see which cache lines drive each other out, so accesses to the cache keep `sim/sched.py`'s order; a loop that issues in less than a third of
-  the cycles (the matrix blend) stays as it is. Small changes of an order move a program's cycles by a few % either way (how it meets the
-  SDRAM's other users): do not read much into 1 or 2 %.
+  A warp 65 or more slots of the shared memory ahead issues no memory instruction (`SMH`, docs/speed.md 42); the model has that too, so orders that let the warps drift apart look as slow as
+  they are. For a circuit without it `SMH=0` in the environment makes the search strict: such a circuit stops when a warp gets 128 slots ahead, so only orders are taken that stay within 88
+  in 120 made-up launches of 1024 slots, half of them made to push the warps apart. That is a margin, not a proof: no order of a loop bounds the drift by itself. If there is none after 8
+  tries, the build fails.
+  Orders in which 8 FP instructions of a warp can be in flight before one that waits cost more, because `sim/sbann.py` puts a wait there.
+  A loop with an address whose cache lines the model does not know (`copy`) stays as `sim/sched.py` has it.
+- `tools/shc/pick.py`: the model does not see everything, so orders it finds equally good are up to 1 % (a frame's kernels) apart in the circuit. This finds several (`SCHED_SEED`), runs the
+  frame's kernels with each and keeps the fastest of every loop in `tools/shc/orders.txt`, where `sim/order_loop.py` looks first: an ordinary compile needs no simulator and gives the
+  same programs. A loop that is not in the file, because the compiler or the shader changed, is searched as ever; run `pick.py` again then.
 - Of the variants with different constants in registers, the best four are compared on that model.
 - The same source gives the same program every time, on a busy computer too.
 - `SHC_LINES=1`: `; @line,place` after each instruction: the line of the source it comes from (for a function of a header, the line that calls it) and, in a pixel shader, its place before the
