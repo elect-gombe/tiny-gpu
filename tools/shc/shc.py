@@ -654,8 +654,11 @@ class Select:
 from backend import finish                                  # noqa: E402  (registers and output)
 
 
-def to_ir(path, defs=()):
-    r = subprocess.run([CLANG, *FLAGS, *(["-gline-tables-only"] if os.environ.get("SHC_LINES") == "1" else []), "-I", HERE, *(f"-D{d}" for d in defs), "-S", "-emit-llvm", "-o", "-", path], capture_output=True, text=True)
+MORE = ["-mllvm", "-unroll-threshold=4000"]                   # unrolls longer loops too (some versions of clang stop at one that others unroll)
+
+
+def to_ir(path, defs=(), more=()):
+    r = subprocess.run([CLANG, *FLAGS, *more, *(["-gline-tables-only"] if os.environ.get("SHC_LINES") == "1" else []), "-I", HERE, *(f"-D{d}" for d in defs), "-S", "-emit-llvm", "-o", "-", path], capture_output=True, text=True)
     if r.returncode:
         raise Err(r.stderr)
     if r.stderr.strip():
@@ -681,6 +684,8 @@ def compile_shader(path, name=None, defs=(), lat=None, info=None, slots=None):
     fn = next((x for x in n if x[3:] == name), None) if name else n[0] if len(n) == 1 else None
     if fn is None:
         raise Err(f"{path}: which one? {', '.join(x[3:] for x in n) or 'no PIXEL or KERNEL in it'}")
+    if re.search(r"^define [^\n]*@" + fn + r"\((?:(?!^\}).)*= alloca ", ir, re.M | re.S):      # an array is left: only a loop that is not unrolled keeps one
+        ir = to_ir(path, [f"{k}={v}" for k, v in defs.items()] if isinstance(defs, dict) else defs, MORE)
     return compile_ir(ir, fn, lat, info, slots)
 
 
