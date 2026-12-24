@@ -49,6 +49,7 @@ def val18(b):
 
 def fmul(a, b): return C.ref(0xC, 1, 0, a, b, 1, 0)[1]
 def fadd(a, b): return C.ref(0xA, 1, 0, a, b, 1, 0)[1]
+def i2f(i): return C.ref(0xE, 1, 0, i & 0xFFFF, 0, 1, 0)[1]
 def f2i(a): return C.ref(0xE, 1, 1, a, 0, 1, 0)[1] & 0xFFFF
 
 
@@ -225,6 +226,53 @@ def model_normal(n, m, light=None, width=None):
             t = fmul(m[4 * c + r], n[c]); s[k] = t if c == 0 else fadd(s[k], t)
     s = [fmul(a, hi16(x) << 16) for a, x in zip(s, light or width)]
     return f2i(fadd(fadd(s[0], s[1]), s[2])) if light else s
+
+
+def kernel_l(stride, at):
+    """like kernel_f, but x, y and depth are seen from the light: 3 rows of 4 numbers (region 0, word at) times this vertex's x, y, w and 1 (no division)"""
+    L = kernel_f(stride, plain=True).split("\n")
+    import re
+    i = next(k for k, x in enumerate(L) if x.startswith("FRCP"))
+    skip = {f"F{12 + 4 * c}" for c in range(4)}                  # the matrix's row 2 is not needed
+    a = L[:i] + L[i + 1:next(k for k, x in enumerate(L) if x.startswith("FMUL.32 F3, F3, F6"))]
+    o = []; dead = set()
+    for x in a:
+        d = re.match(r"\S+ (F\d+), (.*)", x)
+        if d and (d[1] in skip or d[1] == "F5" or any(s in d[2].split(", ") for s in skip)):
+            continue
+        o.append(x)
+    o += [f"LDR.F F{10 + k}, R24, #{at + 2 * k}" for k in range(12)]
+    for r in range(3):
+        o += [f"FMUL.32 F{26 + r}, F{10 + 4 * r}, F3"]
+        for k, s in ((1, 4), (2, 6)):
+            o += [f"FMUL.32 F29, F{10 + 4 * r + k}, F{s}", f"FADD.32 F{26 + r}, F{26 + r}, F29"]
+        o += [f"FADD.32 F{26 + r}, F{26 + r}, F{13 + 4 * r}", f"FCVT.32 R{10 + r}, F{26 + r}, 1", f"STR R3, R{10 + r}, #{r}"]
+    return "\n".join(o + ["STR R3, R24, #3"] + L[next(k for k, x in enumerate(L) if x.startswith("ADD R6, R6, R2")):])
+
+
+def model_light(acc, g):
+    """bit-exact model of kernel_l's x, y, depth"""
+    o = []
+    for r in range(3):
+        t = fmul(g[4 * r], acc[0])
+        for k, a in ((1, acc[1]), (2, acc[3])):
+            t = fadd(t, fmul(g[4 * r + k], a))
+        o.append(f2i(fadd(t, g[4 * r + 3])))
+    return o
+
+
+def kernel_copy(w, h, tu, tv):
+    """w x h pixels of a frame (region 0: 512 a line) to the texture (region 1: tiles of 8 x 8, 4 words a row) from (4 tu, 4 tv) on, 4 x 4 at a time: a block 4 lines.
+    Integer registers: the F registers do not keep a word's low 6 bits"""
+    n = w // 4
+    L = ["CONST R20, #1", "CONST R21, #4", "CONST R22, #512", "CONST R23, #2048", "CONST R24, #64", "CONST R18, #32", f"CONST R25, #{n - 1}", f"CONST R1, #{-(-n // 4)}",
+         "MUL R2, %blockIdx, R21", "MUL R3, R2, R22", f"CONST R4, #{tv}", "ADD R4, R4, %blockIdx", "AND R5, R4, R20", "SHR R4, R4, R20", "MUL R4, R4, R23", "MUL R5, R5, R18", "ADD R4, R4, R5",
+         f"CONST R17, #{tu}", "OR R6, %threadIdx, %threadIdx", "CONST R19, #0",
+         "LOOP:", "MIN R7, R6, R25", "MUL R8, R7, R21", "ADD R8, R8, R3",
+         "ADD R7, R7, R17", "AND R10, R7, R20", "SHR R7, R7, R20", "MUL R7, R7, R24", "MUL R10, R10, R21", "ADD R9, R4, R7", "ADD R9, R9, R10"]
+    for r in range(4):
+        L += [f"LDR R{11 + k}, R8, #{k}" for k in range(4)] + [f"STR R9, R{11 + k}, #{8 * r + k}, @1" for k in range(4)] + (["ADD R8, R8, R22"] if r < 3 else [])
+    return "\n".join(L + ["ADD R6, R6, R21", "SUB R1, R1, R20", "CMP R1, R19", "BRn LOOP", "RET"]) + "\n"
 
 
 def model_shadow(acc, g, offs):

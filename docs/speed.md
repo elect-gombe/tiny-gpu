@@ -1573,7 +1573,7 @@ Everything is done by the programs; the hardware only carries one more number pe
     SHADER=gtoon [OUTLINE=1.0] [SHADOW=1] [HANDS=0] python3 syn/host/run_frame.py
 
 - **Light** (`kernel_f(light=)`): the normal goes through rows 0, 1 and 3 of the vertex's matrix. These are a rotation times one factor a row, so no further matrix is needed;
-  N . L goes to word 3 of the vertex, which was free. `gtoon` interpolates it as a fourth plane, compares it with a threshold and takes 1/4 off the texel, 1/8 more off green and blue (20 instructions, `gtexi` 8).
+  N . L goes to word 3 of the vertex, which was free. `gtoon` interpolates it as a fourth plane, compares it with a threshold and takes 1/4 off the texel, 1/8 more off green and blue (19 instructions, `gtexi` 8).
   The normals come from the PMX file (model1052.h has none).
 - **Outline**: a second pass over the vertices, moved along the normal by a constant width on the screen (same two rows), drawing only the triangles seen from behind (`kernel_p(cull=)`), in one dark texel.
 - **Shadow**: a third pass with matrices that flatten the model onto y = 0 along the light, in another texel; needs its own blended matrices.
@@ -1648,3 +1648,30 @@ Pieces of 64 x 64 need no further BSRAM: colour and Z are in four banks of 1,024
 
 Section 38's passes ran on the placed netlist too (build l1, 96 triangles of the frame at 25 s, all three passes): 0 mismatches in matrices, records and pixels.
 The merged program of section 39 ran on the same placed netlist (the same 96 triangles): 0 mismatches as well.
+
+## 40. Shadows of the model on itself (2026-12-24)
+
+`SELF=1` with section 39's options. **No change to the circuit**: everything is ordinary instructions, on the build of section 38.
+
+1. The points are seen from the light, without perspective: a linear map of the vertex's x, y, w (`kernel_l`, 12 numbers a frame, `self_numbers`), only for the vertices of
+   triangles that cast a shadow. Triangles turned away from the light are left out (1,372 -> 705 at 25 s; one texel of the two frames differs).
+2. They are drawn like a frame of their own, 52 x 56 pixels, with a shader of 3 instructions whose colour is the depth (`gdepth`).
+3. `kernel_copy` puts that map into an unused part of the model's texture (184, 132), in the texture's order.
+4. The pixel shader (`gself`, 47 instructions, `gtoon` 19) goes back from X, Y and the depth to the light's view (12 numbers a frame), looks the map up and compares.
+   So a triangle needs no more planes. The map is turned about the light so that its x does not depend on Y (two instructions less).
+
+52 x 56 is enough at 320 x 240: in a floating-point sketch 64 x 64 and 256 x 256 look the same. The margin is 1.5 texels and 0.15 units: with 1 texel 78 pixels of the frame at
+85 s were dark by mistake (stripes on the hair), with 1.5 42; shadows next to what casts them get lost instead (348 -> 377 pixels).
+
+Display off, HANDS=0, all with 0 mismatches (map, records, pixels):
+
+| | geometry | map drawn | map copied, shader changed | drawing | sum | frames/s |
+|---|---|---|---|---|---|---|
+| 25 s, without | 692,016 | - | - | 610,944 | 1,302,960 | 48.4 |
+| 25 s, SELF=1 | 851,712 | 95,568 | 71,328 | 1,512,816 | 2,534,400 | 24.9 |
+| 85 s, SELF=1 | 851,712 | 91,104 | 71,184 | 791,088 | 1,808,064 | 34.8 |
+
+(The sum is from the first launch to the last pixel, with the register writes in between.) While drawing no warp is free 78% of the time: the shader's length decides.
+
+- Tried, not taken: skipping the look-up for outline and floor pixels (their light plane is 0) with a branch: drawing 4% slower.
+- The F registers do not keep the low 6 bits of a word (FP32-18), so `kernel_copy` moves the map through integer registers. With LDR.F / STR.F every other texel was up to 63 too near.

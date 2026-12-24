@@ -726,6 +726,44 @@ def light_consts(M):
     return tuple(8192 * sum(a * b for a, b in zip(M[r], LIGHT)) / n / row_scale(M, r) ** 2 for r in (0, 1, 3))
 
 
+MAP = (184, 132, 52, 56)                  # the shadow map's place in the texture: unused by the model (x, y, width, height; multiples of 4)
+MAPFB = 0x190000                           # where it is drawn, like a frame
+
+
+def self_numbers(V, M, offs, accs):
+    """self-shadow: the light's view, without perspective, over the points accs (kernel_f's x, y, w): -> 12 numbers for kernel_l; RR.SELF for the pixel shader.
+    The map is turned about the light so that its x does not depend on the pixel's Y."""
+    import numpy as np
+    B = np.array([M[0], M[1], M[3]], float); Bi = np.linalg.inv(B[:, :3]); t = B[:, 3]
+    l = np.array(LIGHT) / np.linalg.norm(LIGHT)
+    r = np.cross(l, Bi[:, 1]); r /= np.linalg.norm(r)
+    R = np.stack([r, np.cross(l, r), -l]) @ Bi                    # from (x, y, w) to the light's axes
+    q = np.array(accs, float); p = q @ R.T; lo, hi = p.min(0), p.max(0)
+    mw, mh = MAP[2:]
+    k = np.array([16 * (mw - 1) / (hi[0] - lo[0]), 16 * (mh - 1) / (hi[1] - lo[1]), 15000 / (hi[2] - lo[2])])      # 12.4 like a frame's pixels
+    R = R * k[:, None]; c = np.array([8, 8, 600]) - lo * k
+    gn = [V.f18(float(x)) for r_, c_ in zip(R, c) for x in (*r_, c_)]
+    texel = max(16 / k[0], 16 / k[1]); margin = (1.5 * texel + .15) * k[2]
+    sn = shadow_numbers(V, M, offs); g12, g13 = V.val18(sn[12]), V.val18(sn[13]); o = [V.val18(x) for x in offs]
+    # w = g13 / (z + 1/2 - g12); x w = (16 X + 8 - o0) w
+    W_ = lambda r_: [16 * r_[0] * g13, 16 * r_[1] * g13, (r_[2] + r_[0] * (8 - o[0]) + r_[1] * (8 - o[1])) * g13]
+    u, v = ([16 * x for x in W_(R[i])] for i in (0, 1)); d = W_(R[2])
+    n = [.5 - g12, u[0], u[2], 16 * c[0] + 256 * (MAP[0] - 256), *v, 16 * c[1] + 256 * (MAP[1] - 256), *d, c[2] - margin]
+    assert abs(u[1]) < 1e-3 * abs(u[0])
+    num = []
+    for x in n:                          # in two parts of 16 bits each
+        a = V.f18(float(x)) >> 16
+        num.append((a, V.f18(float(x) - V.val18(a << 16)) >> 16))
+    N = [V.fadd(a << 16, b << 16) for a, b in num]
+    def look(px, py, z):
+        x, y = V.i2f(px), V.i2f(py)
+        t_ = V.R.frcp(V.fadd(V.i2f(z ^ 0x8000), N[0]), 1)
+        row = lambda s, c_, d_: V.f2i(V.fadd(V.fmul(V.fadd(s, c_), t_), d_))
+        return (row(V.fmul(x, N[1]), N[2], N[3]), row(V.fadd(V.fmul(x, N[4]), V.fmul(y, N[5])), N[6], N[7]), row(V.fadd(V.fmul(x, N[8]), V.fmul(y, N[9])), N[10], N[11]))
+    RR.SELF = dict(num=num, look=look, at=MAP)
+    return gn
+
+
 OUT_AWAY = 8                               # the outline so far back in depth (of 65536): what lies against the surface behind stays hidden
 
 
@@ -920,25 +958,27 @@ def build_mmd(env):
     return verts, tl, tex, lw
 
 
-def render_files(out, env, tex, tlog, n):
-    """prog.hex and cmds.txt for the render of n triangles; -> clear colour"""
+def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", more=()):
+    """prog.hex and cmds.txt for the render of n triangles from record first on; -> clear colour. tex: None: it is there already"""
     # the render: shader, texture, bases, the count from the kernel, render
     RR.gen_shaders()
     shader = env.get("SHADER", "gtex")
     prog, labels = asm.assemble(RR.SHADERS[shader], want_labels=True)
     prog, _, entry = sched.for_env(prog, RR.SHADERS[shader], env, RR.SHADER_LAT, labels.get("main", 0), RR.SHADER_BIAS)
     prog = sbann.for_env(prog, env)
-    with open(os.path.join(out, "prog.hex"), "w") as f:
+    with open(os.path.join(out, f"prog{name}.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
-    clear = RR.rgb565(168, 180, 196) if LIT else RR.rgb565(16, 16, 24)     # (light: the shadow on the floor shows)
+    if clear is None:
+        clear = RR.rgb565(168, 180, 196) if LIT else RR.rgb565(16, 16, 24)     # (light: the shadow on the floor shows)
     base = 0x180000
-    cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi', 'gtoon') else 3) << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
-    cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
+    cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi', 'gtoon', 'gdepth') else 3) << 1):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
+    if tex is not None:
+        cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
     cmds += [f"18 {entry:x}"]
-    cmds += [f"1c 0", f"1d {RBASE:x}", "1e c0000", f"1f {ABASE:x}", f"17 {clear:x}", "i", "c 0"]
+    cmds += [f"1c {fb:x}", f"1d {RBASE + (32 if PAIRS else 16) * first:x}", "1e c0000", f"1f {ABASE + first:x}", f"17 {clear:x}", "i", "c 0"]
     cmds += ["01 4", "i", f"01 {(n << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
-    with open(os.path.join(out, "cmds.txt"), "w") as f:
-        f.write("\n".join(cmds) + "\n")
+    with open(os.path.join(out, "cmds.txt"), "a" if name else "w") as f:
+        f.write("\n".join([*cmds, *more]) + "\n")
     return clear
 
 

@@ -15,6 +15,7 @@ module tb;
                                        //    records -> drec.txt, then the normal replay of cmds.txt
     parameter integer KREC = 0, KRECN = 0, KY = 0, KRS = 16;    // TEST 3: record base, count, y table base
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
+    parameter integer KMAP = 0;        // a frame whose first 64 lines go to map.hex (run_frame.py SELF=1)
     parameter integer KMIX = 0, KMIXN = 0;    // TEST 4: SDRAM words to write to dmix.hex after the launches (the blended matrices)
     parameter integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
@@ -345,6 +346,17 @@ module tb;
             if (r == 1) begin
                 if (tok == "w") begin tex_flush; status; while (st[0]) status; end
                 else if (tok == "i") begin tex_flush; status; while (st[1] || st[4]) status; end
+                else if (tok == "k") begin       // a launch list, then another shader (prog2.hex)
+                    r = $fscanf(f, "%h", d); tex_flush;
+                    frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+                    frame_begin(8'h07, 24'd7); word(d); frame_end;
+                    status; while (!st[5]) status;
+                    frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+                    for (i = 0; i < 1024; i = i + 1) prog[i] = UNSET;
+                    $readmemh("prog2.hex", prog);
+                    loadprog(0);
+                    frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
+                end
                 else if (tok == "c") begin r = $fscanf(f, "%d", a); $display("MARK cycle=%0d tag=%0d", cycles, a); end
                 else begin
                     r = $sscanf(tok, "%h", a); r = $fscanf(f, "%h", d);
@@ -367,6 +379,11 @@ module tb;
         for (i = 0; i < 8; i = i + 1) begin rword; if (rw !== mem.mem[100 * 256 + 80 + i]) k = k + 1; end
         frame_end;
         $display("RDBUF mismatches=%0d (last word %h)", k, rw);
+        if (KMAP != 0) begin
+            f = $fopen("map.hex", "w");
+            for (i = 0; i < 64 * 256; i = i + 1) $fdisplay(f, "%h", mem.mem[KMAP + i]);
+            $fclose(f);
+        end
         f = $fopen("fb.hex", "w");
         for (i = 0; i < NPIX; i = i + 1) begin
             d = mem.mem[(i / FBW) * 256 + (i % FBW) / 2];

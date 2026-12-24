@@ -13,6 +13,7 @@ Usage: python3 syn/host/run_frame.py [VM=1] [LISTM=1] [KONLY=1] [VB=1008] [CHUNK
        [POSE=file [POSECAM=1] [GPUMIX=0: the host blends the BDEF2 pairs]: a frame of a motion with its bone matrices (run_setup.py read_pose)] [VSORT=128] [TRIS=96: few triangles, for NET=prj.vo]
        [SHADER=gtoon: light at the vertices (LIT)  [OUTLINE=1.0: a second pass, the back faces moved out by so many pixels]  [SHADOW=1: a third one, on the floor]
        [HANDS=0: neither for the hands]
+       [SELF=1: with both, shadows on the model itself: a map of depths from the light, 52 x 56 texels in an unused part of the texture]
        [UNION=0: with both, a pass each over the vertices instead of one program that works out all three]]
 
 A pass is a run over the vertices and the triangles with its own two programs, matrices and colours; the records of all passes are drawn together.
@@ -60,6 +61,10 @@ def mesh_order(tl, nv):
             s = walk(s, set())[-1]
         out.append(walk(s, done)[::-1])
     return [v for p in out for v in p]
+
+
+PC = PX + 0x1800                      # SELF=1: kernel_copy, and its launch
+LL2 = LL + 8 * 100
 
 
 def plan(tris, nv, ring, vb, chunk):
@@ -280,6 +285,17 @@ def main():
                 uv = S.plain_uv[k]
                 passes.append(dict(ids=every, verts=vv, tl=[(idx, [uv[0]] * 4, [uv[1]] * 4) for idx, _, _ in sel], m0=0, pv=PX, ps=PX + 0x800 * k + 0x400,
                                    vsrc=V.kernel_f(st, light=lc, union=w), ssrc=setup(cull=front, flat=True, part=part), cull=front, flat=True))
+            if env.get("SELF") == "1":                      # a map of depths seen from the light: drawn first, copied into the texture, looked up by the pixels
+                global MAT0
+                MAT0 = 64
+                accs = [V.model_vertex(*(V.f18(a) for a in pts[v]), mats[vmat[v]])[0] for v in range(nv)]
+                gn = S.self_numbers(V, cam, offs, [[V.val18(a[i]) for i in (0, 1, 3)] for a in accs])
+                lv = []
+                for a in accs:
+                    o = V.model_light(a, gn); lv.append((o[0], o[1], (o[2] + 32768) & 0xFFFF, 0))
+                ids = sorted({v for x in sel for v in x[0]}); at = {v: k for k, v in enumerate(ids)}
+                passes.append(dict(ids=ids, verts=[lv[v] for v in ids], tl=[([at[v] for v in idx], [0] * 4, [0] * 4) for idx, _, _ in sel], m0=0, pv=PX + 0x1000, ps=PX + 0x1400, st=4, ring=1024,
+                                   vsrc=V.kernel_l(4, 32), ssrc=setup(flat=True, cull=1), cull=1, flat=True))
         elif float(env.get("OUTLINE", "0")):
             w = tuple(16 * float(env["OUTLINE"]) / S.row_scale(cam, r) for r in (0, 1))
             passes.append(another(mats, 0, S.plain_uv[0], 0, w))
@@ -294,6 +310,10 @@ def main():
     for p in passes[:-1]:                # the next pass's records start at a multiple of 8 (base3): empty ones in between
         v = p["tl"][-1][0][0]
         p["tl"] = p["tl"] + [([v] * 4, [0] * 4, [0] * 4)] * (-len(p["tl"]) % 8)
+    lit = passes[-1] if "ring" in passes[-1] else None      # the light's view: records for a render of their own (32: the y table)
+    if lit:
+        k = sum(len(p["tl"]) for p in passes[:-1]); p = passes[-2]; v = p["tl"][-1][0][0]
+        p["tl"] = p["tl"] + [([v] * 4, [0] * 4, [0] * 4)] * (-k % 32)
     n = sum(len(p["tl"]) for p in passes)          # records
     L, r0 = [], 0                        # launches: (kind, first, count, pass, first record of the pass)
     for p in passes:
@@ -305,7 +325,9 @@ def main():
             L += [(k, a, c, p, r0) for k, a, c in plan([x[0] for x in p["tl"]], len(p["ids"]), ring, vb, chunk)]
         r0 += len(p["tl"])
     if union:
-        L += [(k, a, c, dict(passes[i], pv=PX if k == "u" else PV), passes[i]["r0"]) for k, a, c, i in plan_union([[x[0] for x in p["tl"]] for p in passes], nv, ring, min(vb, ring), chunk, need)]
+        L += [(k, a, c, dict(passes[i], pv=PX if k == "u" else PV), passes[i]["r0"]) for k, a, c, i in plan_union([[x[0] for x in p["tl"]] for p in passes if p is not lit], nv, ring, min(vb, ring), chunk, need)]
+    if lit:
+        L += [(k, a, c, lit, lit["r0"]) for k, a, c in plan([x[0] for x in lit["tl"]], len(lit["ids"]), lit["ring"], vb, chunk)]
     assert S.RBASE + rw * n <= MATS and S.ABASE + n <= 0x100000
     mem = {}
     def put(sd, words):              # 16-bit words from SDRAM word address sd
@@ -315,16 +337,18 @@ def main():
     half = lambda x: [x & 0xFFFF, x >> 16]
     if union:
         put(MATS, [h for x in sn for h in half(x)])
+    if lit:
+        put(MATS + 16, [h for x in gn for h in half(x)])
     for k, ms in enumerate(sets):
         put(MATS + MAT0 // 2 + 16 * nm * k, [h for m in ms[:nb] for x in m for h in half(x)])
     assert MAT0 + 32 * nm * len(sets) <= (0x8000 if vm else VOUT0) or len(mats) == 1, "too many matrices for region 0"
     if not vm:
         assert VOUT0 + 3 * (nv + 1008) <= 0x8000
-    vaddr = lambda v: (0x8000 + st * (v % ring)) if vm else (VOUT0 + 3 * v)
+    vaddr = lambda v, st=st, ring=ring: (0x8000 + st * (v % ring)) if vm else (VOUT0 + 3 * v)
     vl, tr, hs = VL, TL, HS
     desc = []
     for (k, a, c, p, r0) in L:
-        m0, ptl = MAT0 + 32 * p["m0"], p["tl"]
+        m0, ptl = MAT0 + 32 * p["m0"], p["tl"]; vm_ = (p.get("st", st), p.get("ring", ring))
         thr, it = shape(c, int(env.get("PIT", "2")) if pairs and k == "t" else 4)
         assert thr <= 252
         if k == "m":
@@ -337,7 +361,7 @@ def main():
             desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, 0, PM, 0]); vl += (len(h) // 2 + 31) & ~31
         elif k in ("v", "u"):
             h = [0] * 16
-            h[0], h[4], h[5], h[12] = it, vaddr(a), 4 * it, 4 * st
+            h[0], h[4], h[5], h[12] = it, vaddr(a, *vm_), 4 * it, 4 * vm_[0]
             h[6:12] = [w for o in offs for w in half(o)]
             for j in range(thr * it):
                 i = p["ids"][a + j] if j < c else p["ids"][-1]
@@ -350,19 +374,24 @@ def main():
             for j in range(thr * it):
                 idx, us, vs = ptl[a + j] if j < c else ([ptl[a][0][0]] * 4, [0] * 4, [0] * 4)
                 if pairs:
-                    h += S.pair_entry(us, vs, [vaddr(i) for i in idx])
+                    h += S.pair_entry(us, vs, [vaddr(i, *vm_) for i in idx])
                 else:
                     h += S.uv_entry(us[:3], vs[:3]) + [vaddr(i) for i in idx[:3]] + [0]
             put(tr, h)
             desc.append([0, thr | (thr * it * (2 if pairs else 1)) << 16, hs - HB // 2, tr, S.RBASE + rw * (r0 + a), S.ABASE + r0 + a - 0x4000, p["ps"], 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
     assert vl <= TL and tr <= 0x180000 and hs <= 0xC0000 and LL + 8 * len(desc) <= HS
     desc[-1][0] = 1
+    if lit:                              # the map into the texture: a list of one launch
+        x0, y0, mw, mh = S.MAP
+        for j, w in enumerate([1, mh // 4 * 4, S.MAPFB, 0x180000, 0, 0, PC, 0]):
+            mem[LL2 + j] = w
+        assert LL + 8 * len(desc) <= LL2
     for i, d in enumerate(desc):
         for j, w in enumerate(d):
             mem[LL + 8 * i + j] = w
     out = env.get("OUT", os.path.join(S.ROOT, "syn", "build", "host_frame"))
     os.makedirs(out, exist_ok=True)
-    for base, src, lat, nm in ((PM, V.kernel_mix(), (6, 4, 20), "kmix.s"), *(x for k, p in enumerate(passes) for x in ((p["pv"], p["vsrc"], (6, 4, 20), f"kvtx{k or ''}.s"), (p["ps"], p["ssrc"], (9, 5, 34), f"kset{k or ''}.s")))):
+    for base, src, lat, nm in ((PM, V.kernel_mix(), (6, 4, 20), "kmix.s"), *([(PC, V.kernel_copy(mw, mh, x0 // 4, y0 // 4), (6, 4, 20), "kcopy.s")] if lit else []), *(x for k, p in enumerate(passes) for x in ((p["pv"], p["vsrc"], (6, 4, 20), f"kvtx{k or ''}.s"), (p["ps"], p["ssrc"], (9, 5, 34), f"kset{k or ''}.s")))):
         words, src, _ = sched.for_env(asm.assemble(src), src, env, lat)
         open(os.path.join(out, nm), "w").write(src)
         assert len(words) + 8 <= 0x400
@@ -377,19 +406,30 @@ def main():
                 f.write(f"@{a:x}\n")
             f.write(f"{mem[a]:08x}\n"); last = a
     print(f"FRAME vertices={nv} triangles={n} VM={vm} LISTM={listm} launches={len(L)} (vertices {sum(k in 'uv' for k, *_ in L)}, triangles {sum(k == 't' for k, *_ in L)})" + (f" passes={len(passes)}" if len(passes) > 1 else ""))
-    recs, ytab, draws = [], [], []
+    recs, ytab, draws, ldraws = [], [], [], []
     for p, (idx, us, vs) in ((p, x) for p in passes for x in p["tl"]):
         vv = [p["verts"][i] for i in idx]
         a = [S.s16(v[0]) for v in vv], [S.s16(v[1]) for v in vv], [v[2] & 0xFFFF for v in vv], us, vs
         r, yw, d = S.model_pair(*a, [S.u16(v[3]) for v in vv] if S.LIT else None, p["cull"], p.get("flat")) if pairs else S.model_tri(*a)
         recs.append(r); ytab.append(yw)
         if d:
-            draws += d if pairs else [d]
-    clear = S.render_files(out, env, tex, tlog, n)
+            (ldraws if p is lit else draws).extend(d if pairs else [d])
+    renv = env
+    if lit:
+        RR.TEXLW = RR.TEXLH = tlog
+        r0 = lit["r0"]; renv = dict(env, SHADER="gself")
+        S.render_files(out, dict(env, SHADER="gdepth"), tex, tlog, n - r0, first=r0, fb=S.MAPFB, clear=0x7FFF, more=[f"k {LL2:x}"])
+        clear = S.render_files(out, renv, None, tlog, r0, name="2")
+        mp = RR.model(ldraws, tex, "gdepth", 0x7FFF); tex = list(tex)
+        for y in range(mh):
+            for x in range(mw):
+                tex[(y0 + y) * 256 + x0 + x] = mp[y * S.W + x]
+    else:
+        clear = S.render_files(out, env, tex, tlog, n)
     if env.get("NOSIM"):
         return 0
     konly = int(env.get("KONLY", "0"))
-    xp = (f"-P tb.KREC={S.RBASE} -P tb.KRECN={n} -P tb.KRS={rw} -P tb.KY={S.ABASE} -P tb.KONLY={konly} -P tb.LISTM={listm} -P tb.LLIST={LL} -P tb.KMIX={MATS + MAT0 // 2 + 16 * nb} -P tb.KMIXN={16 * len(mix)} " + env.get("XPX", ""))
+    xp = (f"-P tb.KREC={S.RBASE} -P tb.KRECN={n} -P tb.KRS={rw} -P tb.KY={S.ABASE} -P tb.KONLY={konly} -P tb.LISTM={listm} -P tb.LLIST={LL} -P tb.KMIX={MATS + MAT0 // 2 + 16 * nb} -P tb.KMIXN={16 * len(mix)} -P tb.KMAP={S.MAPFB if lit else 0} " + env.get("XPX", ""))
     for x in ("drec.txt", "fb.hex", "dmix.hex"):
         if os.path.exists(os.path.join(out, x)):
             os.remove(os.path.join(out, x))
@@ -402,7 +442,11 @@ def main():
         wrong = sum(a != b for a, b in zip(got, want)) + abs(len(want) - len(got))
         print(f"CHECK blended matrices={len(mix)} numbers={len(want)} mismatches={wrong}")
         bad = bad or wrong > 0
-    return S.check(out, env, recs, ytab, draws, tex, tlog, clear, konly) or bad
+    if lit and not konly:                # the map itself
+        f = os.path.join(out, "map.hex"); got = [int(x, 16) if "x" not in x else -1 for x in open(f).read().split()] if os.path.exists(f) else [-1] * 16384
+        wrong = sum((got[y * 256 + x // 2] >> (16 * (x & 1))) & 0xFFFF != mp[y * S.W + x] for y in range(mh) for x in range(mw))
+        print(f"CHECK map={mw * mh} filled={sum(mp[y * S.W + x] != 0x7FFF for y in range(mh) for x in range(mw))} mismatches={wrong}"); bad = bad or wrong > 0
+    return S.check(out, renv, recs, ytab, draws, tex, tlog, clear, konly) or bad
 
 
 if __name__ == "__main__":

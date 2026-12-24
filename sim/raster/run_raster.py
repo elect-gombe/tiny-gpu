@@ -433,6 +433,39 @@ def _gtoon_src():
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
+SELF = None                           # the self-shadow (syn/host/run_frame.py SELF=1): the shader's 12 numbers, what a pixel looks up, the map's place in the texture
+SELF_REG = ("g", "ua", "uc", "ud", "va", "vb", "vc", "vd", "da", "db", "dc", "dd")
+
+
+def _gself_src(num):
+    """gtoon and a look into a map of depths seen from the light, in an unused part of the texture. num: 12 numbers (FP32 words) of the frame:
+    t = 1 / (depth + g) goes back to the eye's distance; u = (ua X + uc) t + ud, v and d = (a X + b Y + c) t + d: the pixel's texel in the map and its
+    own depth from the light, less a margin (the map lies so that u does not need Y). Ordinary instructions only. (FPIN: R2, R3 are X, Y)"""
+    f = {n: f"F{16 + i}" for i, n in enumerate(SELF_REG)}
+    L = []
+    for (hi, lo), n in zip(num, SELF_REG):
+        L += [f"CONST.F {f[n]}, #{hi}", f"CONST.F F28, #{lo}", f"FADD.32 {f[n]}, {f[n]}, F28"]
+    t = [x.strip() for x in _gtoon_src().strip().split("\n")]
+    i = t.index("main:")
+    L += t[:i + 1]
+    t = t[i + 1:]
+    j = next(k for k, x in enumerate(t) if x.startswith("TEX"))
+    k = next(k for k, x in enumerate(t) if x.startswith("SHR R15"))
+    L += t[:k + 1]
+    L += ["FCVT.32 F2, R2, 0", "FCVT.32 F3, R3, 0", "FCVT.32 F4, R14, 0", f"FADD.32 F4, F4, {f['g']}", "FRCP.32 F4, F4",
+          f"FMUL.32 F5, F2, {f['ua']}", f"FADD.32 F5, F5, {f['uc']}", "FMUL.32 F5, F5, F4", f"FADD.32 F5, F5, {f['ud']}", "FCVT.32 R5, F5, 1"]
+    for x, (a, b, r) in {"v": ("F6", "F7", "R6"), "d": ("F8", "F9", "R7")}.items():
+        L += [f"FMUL.32 {a}, F2, {f[x + 'a']}", f"FMUL.32 {b}, F3, {f[x + 'b']}", f"FADD.32 {a}, {a}, {b}", f"FADD.32 {a}, {a}, {f[x + 'c']}",
+              f"FMUL.32 {a}, {a}, F4", f"FADD.32 {a}, {a}, {f[x + 'd']}", f"FCVT.32 {r}, {a}, 1"]
+    L += ["TEX R8, R5, R6", "SUB R8, R8, R7", "SHR R8, R8, R25", "OR R15, R15, R8", *t[k + 1:]]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+def _gdepth_src():
+    """the depth as the colour (int16), for the map"""
+    return "    main:\n        FMAC.32 F11, F0, #1\n        FMAI.32 R14, F1, F11, #2\n        EMITRZ R14, R14\n"
+
+
 def toon_model(texel, light):
     return (texel - (((texel >> 2) & TOON_K[0]) + ((texel >> 3) & TOON_K[1])) * (((light - int(TOON_THR * 8192)) & 0xFFFF) >> 15)) & 0xFFFF
 
@@ -474,6 +507,9 @@ def gen_shaders():
     SHADERS["gtexq"] = _gtexq_src()
     SHADERS["gtexi"] = _gtexi_src()
     SHADERS["gtoon"] = _gtoon_src()
+    SHADERS["gdepth"] = _gdepth_src()
+    if SELF:
+        SHADERS["gself"] = _gself_src(SELF["num"])
     # gtexcf (and gtexc, gtexcs): R1 is the slot (one of 8) of the constants, so R1 == R0 can also be
     # another triangle in the same slot: right only while a warp never sits out 8 triangles
     SHADERS["gtexcf"] = _gtexf_src(True)
@@ -516,7 +552,7 @@ def gen_attrs(gp, px, py, org=None):
 
 
 def shade_model(name, texel, z):
-    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexi", "gtoon", "gtexcf", "gslow"):          # (gtoon: toon_model does the rest)
+    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexi", "gtoon", "gself", "gdepth", "gtexcf", "gslow"):          # (gtoon: toon_model does the rest)
         return texel
     if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
@@ -564,6 +600,13 @@ def model(tris, tex, shader, clear=0x0000, ties=None):
                 c = texel if shader in ("persp", "persp8") else shade_model(shader, texel, z)
                 if shader == "gtoon":
                     c = toon_model(c, li[0])
+                elif shader == "gself":
+                    tu, tv = (u >> 8) & 255, (v >> 8) & 255; x0, y0, mw, mh = SELF["at"]
+                    assert not (x0 <= tu < x0 + mw and y0 <= tv < y0 + mh), f"texel {tu}, {tv} is in the map"
+                    mu, mv, md = SELF["look"](px, py, z)
+                    c = toon_model(c, 0 if ((tex[(mv >> 8) << 8 | mu >> 8] - md) & 0xFFFF) >> 15 else li[0])
+                elif shader == "gdepth":
+                    c = z ^ 0x8000
                 i = py * W + px
                 if z < zb[i]:
                     zb[i] = z
