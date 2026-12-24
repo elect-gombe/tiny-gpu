@@ -1647,3 +1647,4 @@ Pieces of 64 x 64 need no further BSRAM: colour and Z are in four banks of 1,024
 3,829 (320 x 240), 4,349 (640 x 240), 4,939 (640 x 480).
 
 Section 38's passes ran on the placed netlist too (build l1, 96 triangles of the frame at 25 s, all three passes): 0 mismatches in matrices, records and pixels.
+The merged program of section 39 ran on the same placed netlist (the same 96 triangles): 0 mismatches as well.
