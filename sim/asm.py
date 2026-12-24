@@ -29,6 +29,12 @@ def reg(t):
         raise ValueError(f"bad register {t}")
     return int(m.group(1))
 
+def kf(s, b):
+    """a constant's number 0 .. 31: bits 10:7 and 4"""
+    k = int(s, b)
+    assert 0 <= k < 32
+    return (k & 15) << 7 | (k >> 4) << 4
+
 def assemble(src, want_labels=False):
     lines, labels = [], {}
     for raw in src.splitlines():
@@ -56,11 +62,11 @@ def assemble(src, want_labels=False):
             elif m == "FCVT":
                 word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (int(args[2], 0) << 10)
             elif m == "FMAI":
-                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (1 << 11) | ((int(args[3].lstrip("#"), 0) & 15) << 7) | (1 << 5)
+                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (1 << 11) | kf(args[3].lstrip("#"), 0) | (1 << 5)
             elif m == "FMA":   # rd = rs * C[k] + rt, C: the warp's triangle constant words
-                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (1 << 11) | ((int(args[3].lstrip("#"), 0) & 15) << 7)
+                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (reg(args[2]) << 13) | (1 << 11) | kf(args[3].lstrip("#"), 0)
             elif m == "FMAC":  # rd = rs * C[k] + C[k - 1]
-                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (1 << 11) | ((int(args[2].lstrip("#"), 0) & 15) << 7) | (1 << 6)
+                word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (1 << 11) | kf(args[2].lstrip("#"), 0) | (1 << 6)
             elif m == "FRCP":
                 word = op | (reg(args[0]) << 23) | (reg(args[1]) << 18) | (3 << 10)
             else:

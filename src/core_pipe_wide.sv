@@ -710,13 +710,13 @@ module core_pipe_wide #(
         end
     end
     // LDC: the constant word address is lane 0's rs plus k (bits 17:14), read in READ
-    // FMA's constant: word k (bits 10:7) of the warp's constant block (base from the R1 preload)
+    // FMA's constant: word k (bits 4, 10:7) of the warp's constant block (base from the R1 preload: a multiple of the block, 16 or 32)
     reg [8:0] wt_base [WARPS-1:0];
     always @(posedge clk)
         for (int w = 0; w < WARPS; w = w + 1)
             if (RASTER && FMA && preload_we[w] && preload_ra == 5'd1) wt_base[w] <= preload_d[0][8:0];
     wire s1_fma = (FMA != 0) && (s1_ins[31:28] == OP_FMUL) && s1_ins[11];
-    assign c_raddr = !RASTER ? 9'd0 : s1_fma ? (wt_base[s1_w] + {5'b00000, s1_ins[10:7]}) :
+    assign c_raddr = !RASTER ? 9'd0 : s1_fma ? (wt_base[s1_w] | {4'b0000, s1_ins[4], s1_ins[10:7]}) :
                      (rf_rs[s1_w * T][8:0] + {5'b00000, s1_ins[17:14]});
     wire s2_ldc = RASTER && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_LDC);
     // The integer result, per lane: the adder, the product's low / high half, AND / OR, or a word all

@@ -100,7 +100,7 @@ def kernel():
     return "\n".join(L) + "\n"
 
 
-def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
+def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None, view=None):
     """the vertex kernel for FPRF (F0..F31, LDR.F): the same FP ops in the same order (bit-exact).
     Positions F0..F2, accumulators F3..F6, offsets F7..F9 (loaded once), the 16 matrix words
     F10..F25, products F26..F31 in turn. The vertex record comes from dmem_sd's shared memory
@@ -111,7 +111,8 @@ def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
     light, width: the vertex has a normal n (words 8 .. 13). n goes through the matrix's rows 0, 1 and 3, a rotation times one factor a row
     (right, down, away from the eye). light = (a, b, c): word 3 is a n0 + b n1 + c n3, N . L; width = (a, b): the vertex moves by a n0, b n1 on the screen (12.4), and away in depth.
     union (with light) = (a, b): one program for the vertex, its outline and its shadow, 8 words out: 0 .. 3 as above; 4: how far the outline's vertex moves,
-    {b n1 + 128, a n0 + 128}; 5 .. 7 the shadow's x, y, depth, worked out from this vertex's x, y, w before the division (14 numbers at region 0, run_setup.py shadow_numbers)."""
+    {b n1 + 128, a n0 + 128}; 5 .. 7 the shadow's x, y, depth, worked out from this vertex's x, y, w before the division (14 numbers at region 0, run_setup.py shadow_numbers).
+    view: words 8 .. 10: x, y, depth seen from the light, 3 rows of 4 numbers (region 0, word view) times this vertex's x, y, w and 1 (no division)."""
     nrm = light is not None or width is not None
     L = ["CONST R25, #1", "CONST R24, #0",
          "LDR R1, R24, #0, @1", "LDR R2, R24, #5, @1", "LDR R4, R24, #12, @1", "LDR R3, R24, #4, @1",
@@ -150,7 +151,7 @@ def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
                 tmp = 26 + (tmp - 25) % nt
             else:
                 L += [f"FADD.32 F{acc[r]}, F{acc[r]}, F{t}"]
-                if vil and r == 3 and not union:
+                if vil and r == 3 and not union and view is None:
                     L += ["FRCP.32 F6, F6"]
     def normal():
         o = []
@@ -176,7 +177,17 @@ def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
             L += [f"FADD.32 F{26 + r}, F{26 + r}, F{13 + 4 * r}"]
         L += ["FRCP.32 F28, F28", "FMUL.32 F26, F26, F28", "FMUL.32 F27, F27, F28", "FMUL.32 F28, F28, F23",
               "FADD.32 F26, F26, F7", "FADD.32 F27, F27, F8", "FADD.32 F28, F28, F22"]
-        L += [f"FCVT.32 R{10 + k}, F{26 + k}, 1" for k in range(3)] + [f"STR R3, R{10 + k}, #{5 + k}" for k in range(3)] + ["FRCP.32 F6, F6"]
+        L += [f"FCVT.32 R{10 + k}, F{26 + k}, 1" for k in range(3)] + [f"STR R3, R{10 + k}, #{5 + k}" for k in range(3)]
+    if view is not None:
+        assert vil and stride >= 11
+        L += [f"LDR.F F{10 + k}, R24, #{view + 2 * k}" for k in range(12)]
+        for r in range(3):
+            L += [f"FMUL.32 F{26 + r}, F{10 + 4 * r}, F3"]
+            for k, a in ((1, 4), (2, 6)):
+                L += [f"FMUL.32 F29, F{10 + 4 * r + k}, F{a}", f"FADD.32 F{26 + r}, F{26 + r}, F29"]
+            L += [f"FADD.32 F{26 + r}, F{26 + r}, F{13 + 4 * r}", f"FCVT.32 R{10 + r}, F{26 + r}, 1", f"STR R3, R{10 + r}, #{8 + r}"]
+    if union or view is not None:
+        L += ["FRCP.32 F6, F6"]
     if vil:      # x, y, z side by side: each waits for its own result while the others run
         L += [f"FMUL.32 F{acc[k]}, F{acc[k]}, F6" for k in range(3)]
         L += [f"FADD.32 F{acc[k]}, F{acc[k]}, F{7 + k}" for k in range(3)]
@@ -261,12 +272,12 @@ def model_light(acc, g):
     return o
 
 
-def kernel_copy(w, h, tu, tv):
-    """w x h pixels of a frame (region 0: 512 a line) to the texture (region 1: tiles of 8 x 8, 4 words a row) from (4 tu, 4 tv) on, 4 x 4 at a time: a block 4 lines.
+def kernel_copy(w, h, tu, tv, dx=0):
+    """w x h pixels of a frame (region 0: 512 a line) to the texture (region 1: tiles of 8 x 8, 4 words a row) from (4 tu, 4 tv) on, 4 x 4 at a time: a block 4 lines. dx: the frame's first pixel.
     Integer registers: the F registers do not keep a word's low 6 bits"""
     n = w // 4
     L = ["CONST R20, #1", "CONST R21, #4", "CONST R22, #512", "CONST R23, #2048", "CONST R24, #64", "CONST R18, #32", f"CONST R25, #{n - 1}", f"CONST R1, #{-(-n // 4)}",
-         "MUL R2, %blockIdx, R21", "MUL R3, R2, R22", f"CONST R4, #{tv}", "ADD R4, R4, %blockIdx", "AND R5, R4, R20", "SHR R4, R4, R20", "MUL R4, R4, R23", "MUL R5, R5, R18", "ADD R4, R4, R5",
+         "MUL R2, %blockIdx, R21", "MUL R3, R2, R22", *([f"CONST R4, #{dx}", "ADD R3, R3, R4"] if dx else []), f"CONST R4, #{tv}", "ADD R4, R4, %blockIdx", "AND R5, R4, R20", "SHR R4, R4, R20", "MUL R4, R4, R23", "MUL R5, R5, R18", "ADD R4, R4, R5",
          f"CONST R17, #{tu}", "OR R6, %threadIdx, %threadIdx", "CONST R19, #0",
          "LOOP:", "MIN R7, R6, R25", "MUL R8, R7, R21", "ADD R8, R8, R3",
          "ADD R7, R7, R17", "AND R10, R7, R20", "SHR R7, R7, R20", "MUL R7, R7, R24", "MUL R10, R10, R21", "ADD R9, R4, R7", "ADD R9, R9, R10"]
