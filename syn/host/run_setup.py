@@ -1016,8 +1016,8 @@ def build_mmd(env):
     return verts, tl, tex, lw
 
 
-def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", more=()):
-    """prog.hex and cmds.txt for the render of n triangles from record first on; -> clear colour. tex: None: it is there already"""
+def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", more=(), last=0):
+    """prog.hex and cmds.txt for the render of n triangles from record first on; -> clear colour. tex: None: it is there already. last: the last band of 12 lines to draw (0: all)"""
     # the render: shader, texture, bases, the count from the kernel, render
     RR.gen_shaders()
     shader = env.get("SHADER", "gtex")
@@ -1037,7 +1037,7 @@ def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", mor
         N = dict(zip(RR.SELF_REG, RR.SELF["N"]), one=0x3F800000)
         cmds += [f"0c {N[x]:x}" for x in RR.SELF_C]
     cmds += [f"1c {fb:x}", f"1d {RBASE + (32 if PAIRS else 16) * first:x}", "1e c0000", f"1f {ABASE + first:x}", f"17 {clear:x}", "i", "c 0"]
-    cmds += ["01 4", "i", f"01 {(n << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
+    cmds += ["01 4", "i", f"01 {(n << 16) | 0x10:x}", "c 100", f"01 {(last << 16) | 8:x}", "i", "c 1"]
     with open(os.path.join(out, "cmds.txt"), "a" if name else "w") as f:
         f.write("\n".join([*cmds, *more]) + "\n")
     return clear

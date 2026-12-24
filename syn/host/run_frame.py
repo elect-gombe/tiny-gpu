@@ -434,7 +434,7 @@ def main():
     if lit:
         RR.TEXLW = RR.TEXLH = tlog
         r0 = lit["r0"]; renv = dict(env, SHADER="gself" if "ring" in lit else "gselfx")
-        S.render_files(out, dict(env, SHADER="gdepth"), tex, tlog, n - r0, first=r0, fb=S.MAPFB, clear=0x7FFF, more=[f"k {LL2:x}"])
+        S.render_files(out, dict(env, SHADER="gdepth"), tex, tlog, n - r0, first=r0, fb=S.MAPFB, clear=0x7FFF, more=[f"k {LL2:x}"], last=(mo[1] + mh - 1) // 12 if env.get("MAPB", "1") == "1" else 0)
         clear = S.render_files(out, renv, None, tlog, r0, name="2")
         mp = RR.model(ldraws, tex, "gdepth", 0x7FFF); tex = list(tex)
         for y in range(mh):

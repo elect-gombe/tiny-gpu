@@ -45,6 +45,7 @@ module gpu #(
     parameter RF_BRAM_RT = 0,                // with WIDE + FP32: rt read port in BSRAM for this many warps
     parameter FP_IREG = 1,                   // FP unit input register (0: one cycle less, longer paths)
     parameter FP_FPIPE = 2,                  // alu32f PIPE (1: one cycle less)
+    parameter SMH = 0,                       // core_pipe_wide: sm_out holds back a warp that is too far ahead in the shared memory
     parameter SB = 0,                        // core_pipe_wide scoreboard
     parameter SBX = 0,
     parameter FP16 = 1,
@@ -91,6 +92,7 @@ module gpu #(
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [DATA_MEM_NUM_CHANNELS-1:0],
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address_q [DATA_MEM_NUM_CHANNELS-1:0],   // WIDE + MEMQ: from a register, good from a read's second cycle on
     input wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_ready,
+    input wire [2:0] sm_out,                                                                // SMH
 
     // Raster unit (RASTER = 1): host registers, status, colour buffer read-back
     input wire reg_we,
@@ -471,7 +473,7 @@ module gpu #(
                     .FP32(FP32),
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
-                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .TEXQ(TEXQ), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL),
+                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .TEXQ(TEXQ), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL),
                     .ICACHE_LINES(ICACHE_LINES),
                     .TEX_AB(TAB), .TEXC(TEXC && RA), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),
@@ -505,7 +507,7 @@ module gpu #(
                     .data_mem_write_valid(core_lsu_write_valid),
                     .data_mem_write_address(core_lsu_write_address),
                     .data_mem_write_data(core_lsu_write_data),
-                    .data_mem_write_ready(core_lsu_write_ready),
+                    .data_mem_write_ready(core_lsu_write_ready), .sm_out(sm_out),
 
                     .preload_we(r_pl_we),
                     .preload_ra(r_pl_ra),

@@ -20,7 +20,7 @@ for f in sorted(glob.glob('src/*.sv')) + ['syn/host/' + n + '.sv' for n in ('spi
     def lanes(m):
         return '\n'.join('%s%s%s /* synthesis syn_ramstyle="registers" */;' % (m[1], m[2], d.strip()) for d in m[3].split(','))
     t = re.sub(r'(?m)^( *)(reg \[[^\]]*\] )((?:\w+ \[T-1:0\](?:, )?)+);', lanes, t)
-    if f.endswith(('ram_be2.sv', 'frcp_tab.sv')): t = '`define TG_GOWIN\n' + t
+    if f.endswith(('ram_be2.sv', 'frcp_tab.sv', 'tmds_tab.sv')): t = '`define TG_GOWIN\n' + t
     if f.endswith('fpga_band_host.sv'):
         for k, v in par.items():
             t, n = re.subn(r'(parameter %s = )\d+' % k, r'\g<1>' + v, t)

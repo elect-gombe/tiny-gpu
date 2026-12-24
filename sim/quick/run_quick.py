@@ -8,6 +8,7 @@ Tests (each on a few warps' worth of work):
   setup  syn/host/run_setup.py's triangle setup kernel, 48 triangles
   gtexc  the gtexc fragment shader, 96 quads over 8 triangles (slopes kept in registers)
   gtex   the gtex fragment shader, the same quads
+  vote   BRp after CMP rs, rt (all threads' rs < 0 and thread 0's rs != rt) and BRn, against the same worked out from the four words, 96 warps
 Every written data word (vtx, setup) or every emitted pixel (shaders) must match the
 reference build; cycles are compared with it.
 
@@ -109,7 +110,59 @@ def gen_setup_f(d):
     return tp
 
 
-TESTS = {"vtx": gen_vtx, "vtxf": gen_vtx_f, "setupf": gen_setup_f, "setup": gen_setup, "gtexc": lambda d: gen_shader(d, "gtexc"), "gtex": lambda d: gen_shader(d, "gtex"),
+def gen_vote(d):
+    rnd = random.Random(3); v = []
+    for b in range(96):
+        w = [rnd.randrange(0x8000, 0x10000) for _ in range(4)]
+        for k in range(4):
+            if b % 16 >> k & 1:
+                w[k] = rnd.choice((0, 1, rnd.randrange(0x8000)))
+        v += w
+    open(os.path.join(d, "din.hex"), "w").write("".join(f"{v[i + 1] << 16 | v[i]:08x}\n" for i in range(0, len(v), 2)))
+    head, tail = "CONST R4, #4\nCONST R3, #0\nCONST R5, #0\nCONST R6, #1\nCONST R7, #4096\nMUL R1, %blockIdx, R4\n", """ADD R1, R1, %threadIdx
+ADD R1, R1, R7
+STR R1, R5
+ADD R1, R1, R7
+STR R1, R3
+RET
+"""
+    new = head + """ADD R2, R1, %threadIdx
+LDR R2, R2
+CMP R2, %threadIdx
+BRp ALL
+BR ONE
+ALL:
+OR R5, R6, R6
+ONE:
+CMP R2, %threadIdx
+BRz END
+BRn SET
+BR END
+SET:
+OR R3, R6, R6
+END:
+""" + tail
+    old = head + """LDR R8, R1
+LDR R9, R1, #1
+LDR R10, R1, #2
+LDR R11, R1, #3
+AND R9, R9, R8
+AND R10, R10, R11
+AND R9, R9, R10
+CONST R12, #15
+SHR R5, R9, R12
+CONST R13, #0
+CMP R8, R13
+BRz END
+OR R3, R6, R6
+END:
+""" + tail
+    for n, t in (("prog.hex", old), ("prog_new.hex", new)):
+        open(os.path.join(d, n), "w").write("".join(f"{w:08x}\n" for w in asm.assemble(t)))
+    return {"MODE": 1, "NBLK": 96}
+
+
+TESTS = {"vtx": gen_vtx, "vote": gen_vote, "vtxf": gen_vtx_f, "setupf": gen_setup_f, "setup": gen_setup, "gtexc": lambda d: gen_shader(d, "gtexc"), "gtex": lambda d: gen_shader(d, "gtex"),
          "gtexcs": lambda d: gen_shader(d, "gtexcs"), "gtexs": lambda d: gen_shader(d, "gtexs"),
          "gtexf": lambda d: gen_shader(d, "gtexf", "gtex"), "gtexcf": lambda d: gen_shader(d, "gtexcf", "gtexc")}
 
