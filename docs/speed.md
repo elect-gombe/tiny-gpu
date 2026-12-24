@@ -1772,10 +1772,10 @@ a real frame: warps that skip get ahead of the others.
 | compiled programs, `CULL=1`, display off | 25 s | 85 s |
 |---|---|---|
 | before | 1,323,840 (47.6) | 1,178,256 (53.5) |
-| bands left out | 1,277,904 (49.3) | 1,132,032 (55.7) |
-| and groups of empty pairs skipped | 1,255,296 (50.2) | 1,121,952 (56.2) |
+| bands left out | 1,278,192 (49.3) | 1,132,032 (55.7) |
+| and groups of empty pairs skipped | 1,249,392 (50.4) | 1,112,592 (56.6) |
 
-All with 0 mismatches. (The second line was measured before the bugs above were fixed, the third with a first version of 12's fix, the one that cost 1.2%.) Skipping gives less than the 5 to 6% estimated: a group is left out only if all 4 pairs are empty, and the others pay for the question.
+All with 0 mismatches. Skipping gives less than the 5 to 6% estimated: a group is left out only if all 4 pairs are empty, and the others pay for the question.
 
 **Less logic.** The two TMDS encoders with 260 LUTs became two block RAMs (`src/tmds_tab.sv`, written by `syn/gen_tmds_tab.py`; the symbols of 840,010 lines are the same), and the quad queue has 2 entries
 instead of 4. Not taken: `MEMQ=0` (about 280 less, 0.8% more cycles).
@@ -1790,7 +1790,8 @@ Gowin's figures of this section's circuit, all with 0 violations at 63 MHz (clk_
 |---|---|---|---|
 | section 41 | 14,854 | 4:02 | 0.475 ns |
 | now, no sites | 14,523 (71%) | 4:06 | 0.056 ns |
-| now, with `sites.cst` (found on a build shortly before) | 14,522 (71%) | 1:05 | 0.027 ns (63.108 MHz) |
+| now, with sites found on a build shortly before | 14,522 (71%) | 1:05 | 0.027 ns |
+| now, with sites found on this circuit (`sites.cst`) | 14,522 (71%) | 1:02 | 0.055 ns (63.221 MHz) |
 
 Registers 6,384, BSRAM 45 of 46, CLS 85%. So the sites make the routing faster, but not the clock: the slack is as thin as in section 41's first build. The longest path goes from the instruction in EXEC to the
 FP lanes' exponent difference. The synthesis gives the same result for the same sources, but small changes elsewhere move it by up to 300 cells (14,413 to 14,726 for three ways to write the fixes).
