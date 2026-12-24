@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <thread>
 #include <vector>
 using std::vector;
 
@@ -34,16 +35,33 @@ struct Order {                                          // per block: nodes; per
 };
 
 struct Prog {                                           // as the core sees it, addresses block after block
-    int n, c[MAXN], k[MAXN], id[MAXN], tgt[MAXN], back[MAXN];         // k: FP instructions in flight at most (3: any); back: bit d: needs the integer result of the instruction d + 1 before
+    int n, bad, c[MAXN], k[MAXN], id[MAXN], tgt[MAXN], back[MAXN];         // k: FP instructions in flight at most (3: any); bad: crowded(); back: bit d: needs the integer result of the instruction d + 1 before
     bool tex[MAXN];                                     // waits for the texel
     uint32_t goes[MAXN];                                // a branch: the leaves it is taken for
 };
 
-struct State { int fp[4 * MAXN]; int nf; int tex; int last[3]; };
+struct State { int fp[4 * MAXN]; int nf; int tex; int last[3]; int n = 0, hc[11], hk[11]; };         // hc, hk: class and k of the 11 instructions up to this one
+
+// With 8 of a warp's FP instructions in flight (8 multiplies, one a cycle) a core that counts them in 3 bits (before 2ac27e7) has 0, and an instruction that waits for one
+// of them goes at once and reads the old value. Could that happen at the last instruction of s? (sim/order_loop.cpp has the same for kernels)
+static bool crowded(const State& s) {
+    if (s.hk[s.n - 1] == 3) return false;
+    int t = 0, mul = -9, end[11], a = 0, b = 0;                                          // end[a .. b - 1]: when those in flight are done
+    for (int j = 0; j < s.n; j++) {
+        int c = s.hc[j]; t++;
+        if (FP[c] && c != FMUL && c != FMAI) t = std::max(t, mul + 4);
+        if (c == FMUL || c == FMAI) mul = t;
+        while (a < b && end[a] < t) a++;
+        if (j == s.n - 1) break;
+        if (s.hk[j] < 3) a = std::max(a, b - s.hk[j]);
+        if (FP[c]) end[b++] = t + DONE[c];
+    }
+    return b - a >= 8;
+}
 
 // lays the blocks out (a block, then what it falls into, then where it jumps) and sets the wait fields; false: not in a valid order
 static bool lay(const Order& o, Prog& p) {
-    p.n = 0;
+    p.n = p.bad = 0;
     static thread_local vector<char> have; have.assign(node.size(), 0);
     struct R {
         const Order& o; Prog& p; bool ok = true;
@@ -66,6 +84,8 @@ static bool lay(const Order& o, Prog& p) {
                     else for (int d = 0; d < 3; d++) if (s.last[d] == a) p.back[i] |= 1 << d;
                 }
                 if (p.k[i] < 3) s.nf = std::min(s.nf, p.k[i]);
+                if (s.n == 11) { memmove(s.hc, s.hc + 1, 10 * sizeof(int)); memmove(s.hk, s.hk + 1, 10 * sizeof(int)); s.n--; }
+                s.hc[s.n] = p.c[i]; s.hk[s.n++] = p.k[i]; p.bad += crowded(s);
                 if (p.tex[i]) s.tex = -1;
                 if (FP[q.c]) { memmove(s.fp + 1, s.fp, sizeof(int) * s.nf); s.fp[0] = x; s.nf++; }
                 if (q.c == TEX) s.tex = x;
@@ -195,7 +215,8 @@ static int run(const Prog& p, const uint8_t* q, const uint8_t* miss, int n, long
 struct Load { vector<uint8_t> leaf, miss; };             // the quads of a test
 static Load load(int n, std::mt19937& g) {               // leaves come in runs, as triangles do
     vector<double> wt(leaves, 0); for (auto& b : blk) if (b.leaf >= 0) wt[b.leaf] = b.weight;
-    std::discrete_distribution<int> pick(wt.begin(), wt.end()); std::uniform_real_distribution<double> u(0, 1);
+    auto u = [](std::mt19937& r) { return r() / 4294967296.; }; double all = 0; for (double x : wt) all += x;
+    auto pick = [&](std::mt19937& r) { double x = u(r) * all; int k = 0; while (k < leaves - 1 && x >= wt[k]) x -= wt[k++]; return k; };
     Load l; int cur = pick(g);
     for (int i = 0; i < n; i++) { if (u(g) < .1) cur = pick(g); l.leaf.push_back(cur); l.miss.push_back(u(g) < missP); }
     return l;
@@ -205,7 +226,7 @@ static double cost(const Order& o, const vector<Load>& ls) {
     if (!lay(o, p)) return 1e18;
     double c = 0, n = 0;
     for (auto& l : ls) { c += run(p, l.leaf.data(), l.miss.data(), l.leaf.size(), 400L * l.leaf.size()); n += l.leaf.size(); }
-    return 1000 * c / n;
+    return 1000 * c / n * (1 + p.bad);
 }
 
 static bool fixed_(int c) { return c == CMP || c == BR || c == EMIT; }
@@ -263,14 +284,17 @@ int main() {
         o[q.b].push_back(i);
     }
     std::mt19937 g(seed);
-    vector<Load> train, test;
-    for (int i = 0; i < 2; i++) train.push_back(load(300, g));
+    vector<Load> test;
     for (int i = 0; i < 4; i++) test.push_back(load(3000, g));
     double before = cost(o, test);
     if (before > 1e17) { fprintf(stderr, "order: the program is not in a valid order\n"); return 1; }
-    std::uniform_real_distribution<double> u(0, 1);
+    auto u = [](std::mt19937& r) { return r() / 4294967296.; };        // (the libraries' distributions differ from one computer to another)
     vector<std::pair<double, Order>> found{{before, o}};
-    double evals = 0, budget = sec * 1000; const int ROUNDS = 3;      // (runs of the model, not seconds: the same answer on a busy computer)
+    const double budget = sec * 1000; const int ROUNDS = 3, PARTS = 4;      // (runs of the model, not seconds: the same answer on a busy computer)
+    vector<std::pair<double, Order>> part[PARTS]; double all[PARTS] = {};
+    auto search = [&](int p) {                                             // 4 searches side by side, each on quads of its own
+    std::mt19937 g(1000 * seed + p); vector<Load> train; for (int i = 0; i < 2; i++) train.push_back(load(300, g));
+    auto& found = part[p]; double& evals = all[p]; found = {{before, o}};
     for (int r = 0; r < ROUNDS && budget > 0; r++) {        // each from the best so far
         Order cur = std::min_element(found.begin(), found.end(), [](auto& a, auto& b) { return a.first < b.first; })->second, best = cur; double c = cost(cur, train), bc = c, T0 = c * .012, T1 = c * .0004, f;
         while ((f = evals * ROUNDS / budget - r) < 1) {
@@ -283,8 +307,12 @@ int main() {
         }
         found.push_back({cost(best, test), best}); found.push_back({cost(cur, test), cur});
     }
+    };
+    vector<std::thread> th; for (int p = 0; p < PARTS; p++) th.emplace_back(search, p);
+    for (auto& t : th) t.join();
+    for (auto& p : part) found.insert(found.end(), p.begin(), p.end());
     auto& w = *std::min_element(found.begin(), found.end(), [](auto& a, auto& b) { return a.first < b.first; });
-    printf("%.0f %.0f %.0f\n", before, w.first, evals);
+    printf("%.0f %.0f %.0f\n", before, w.first, all[0] + all[1] + all[2] + all[3]);
     for (auto& v : w.second.b) { for (int x : v) printf("%d ", x); printf("\n"); }
     for (int x = 0; x < nn; x++) if (w.second.alt[x]) printf("%d ", x);
     printf("\n");
