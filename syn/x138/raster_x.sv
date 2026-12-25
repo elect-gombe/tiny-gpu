@@ -35,6 +35,7 @@ module raster_x #(
                                    // them from the triangle's constants: preload R1 their base (LDC), R2 x, R3 y
 ) (
     input wire clk,
+    input wire clk2,                // twice clk, rising edges together: the constants are written on it
     input wire reset,
 
     input wire reg_we,
@@ -380,8 +381,8 @@ module raster_x #(
         qy <= wh_y; {q_z, q_org} <= wh[WE-1 -: 48]; q_slot <= wh_slot;
     end
     wire [1:0] q_hid; wire [1:0] qt = zq_v2 & ~q_hid; (* keep *) wire quad_take = |qt; (* keep *) wire quad_two = &qt; (* keep *) wire z_two = &z_go2;
-    // constant memory: 4 banks by the word's low 2 bits, filled 4 words at a time (a record's words 0 .. 11 and 17 .. 27, 29: slot, slot + 1);
-    // each quad of a warp has a copy, and reads its word and the one before it from different banks
+    // constant memory: 2 banks, the even words and the odd ones, filled 4 words at a time (a record's words 0 .. 11 and 17 .. 27, 29: slot, slot + 1), two in each half
+    // of the cycle (cm_ram); each quad of a warp has a copy, and reads its word and the one before it from different banks
     wire bw_we; wire [3:0] bw_k; wire [127:0] bw_d;
     wire cm_we = bw_we;
     // the frame's constants 16 .. 31, the same for all triangles: host register 12 writes them one after the other, from 16 on after a write to CTRL,
@@ -390,30 +391,28 @@ module raster_x #(
     function automatic [SLB+4:0] uw(input [3:0] j); uw = {1'b1, SLB'(j[3:2]), 2'b11, j[1:0]}; endfunction
     wire cf_we = rw_we && rw_addr == 5'd12; reg [3:0] cfk;
     always @(posedge clk) if (reset || (reg_we && reg_addr == 5'd0)) cfk <= 4'd0; else if (cf_we) cfk <= cfk + 4'd1;
-    for (genvar b = 0; b < 4; b = b + 1) begin : cmb
+    for (genvar b = 0; b < 4; b = b + 1) begin : cmw
         // the word of this beat that belongs to bank b: constant k (first triangle), or word k + 1 as constant k (second; its last one is word 29)
         wire w1 = bw_k <= 4'd2, wl = bw_k == 4'd7;
         wire [4:0] kk = w1 ? {bw_k[2:0], 2'(b)} : wl ? 5'd27 : {bw_k[2:0], 2'(b + 1)} - 5'd1;
         wire [2:0] kf = 3'd3 + {1'b0, bw_k[1:0]};       // (number / 4 of words 32 .. 63)
-        wire [SLB+4:0] wa = cf_we ? uw(cfk) : bw_k[3] ? {kf[2], pslot[SLB-1:1], bw_k[2], kf[1:0], 2'(b)} : {1'b0, pslot, 4'd0} + (SLB+5)'(kk);
-        wire we = (cf_we && cfk[1:0] == 2'(b)) || (bw_we && (w1 || bw_k[3] || (wl ? b == 3 : bw_k >= 4'd4 && !(bw_k == 4'd4 && b == 3))));
-        wire [31:0] wd = cf_we ? rw_wdata : (w1 || bw_k[3]) ? bw_d[32*b +: 32] : wl ? bw_d[63:32] : bw_d[32*((b + 1) % 4) +: 32];
+        wire [SLB+4:0] wa;  wire we; wire [31:0] wd;         // (bit 0 of wa is b's)
+        assign wa = cf_we ? uw(cfk) : bw_k[3] ? {kf[2], pslot[SLB-1:1], bw_k[2], kf[1:0], 2'(b)} : {1'b0, pslot, 4'd0} + (SLB+5)'(kk);
+        assign we = (cf_we && cfk[1:0] == 2'(b)) || (bw_we && (w1 || bw_k[3] || (wl ? b == 3 : bw_k >= 4'd4 && !(bw_k == 4'd4 && b == 3))));
+        assign wd = cf_we ? rw_wdata : (w1 || bw_k[3]) ? bw_d[32*b +: 32] : wl ? bw_d[63:32] : bw_d[32*((b + 1) % 4) +: 32];
+    end
+    for (genvar b = 0; b < 2; b = b + 1) begin : cmb
+        wire [SLB+3:0] ca [G-1:0]; wire [31:0] o [G-1:0];
         for (genvar q = 0; q < G; q = q + 1) begin : cq
-            (* ram_style = "block", no_rw_check *) reg [31:0] m [0:(8 << SLB)-1];
             wire fc = c_raddr[q][10] && !c_t16; wire [3:0] km = c_raddr[q][3:0] - 4'd1;
             wire [SLB+4:0] ra = fc ? uw(c_raddr[q][3:0]) : {c_t16, c_raddr[q][SLB+3:0]}, rp = fc ? uw(km) : {c_t16 && c_raddr[q][3:0] != 4'd0, c_raddr[q][SLB+3:4], km};
-            reg [31:0] o;
-            always @(posedge clk) begin
-                if (we) m[wa[SLB+4:2]] <= wd;
-                o <= m[ra[1:0] == 2'(b) ? ra[SLB+4:2] : rp[SLB+4:2]];
-            end
+            assign ca[q] = ra[0] == 1'(b) ? ra[SLB+4:1] : rp[SLB+4:1];
         end
+        cm_ram #(.AB(SLB + 4), .G(G)) m (.clk(clk), .clk2(clk2), .we0(cmw[b].we), .wa0(cmw[b].wa[SLB+4:1]), .wd0(cmw[b].wd), .we1(cmw[b+2].we), .wa1(cmw[b+2].wa[SLB+4:1]), .wd1(cmw[b+2].wd), .ra(ca), .q(o));
     end
     for (genvar q = 0; q < G; q = q + 1) begin : cqo
-        reg [1:0] s; always @(posedge clk) s <= c_raddr[q][1:0];
-        wire [31:0] o4 [0:3];
-        for (genvar b = 0; b < 4; b = b + 1) begin : o assign o4[b] = cmb[b].cq[q].o; end
-        assign c_q[q] = o4[s]; assign c2_q[q] = o4[2'(s - 2'd1)];
+        reg s; always @(posedge clk) s <= c_raddr[q][0];
+        assign c_q[q] = s ? cmb[1].o[q] : cmb[0].o[q]; assign c2_q[q] = s ? cmb[0].o[q] : cmb[1].o[q];
     end
     wire bin_busy;
     assign scan_busy = bin_busy;
@@ -870,18 +869,50 @@ module eq_ram #(parameter EB = 144, parameter EA = 4) (
     input wire clk, input wire we, input wire [EA-1:0] wa, input wire [8*EB-1:0] d, input wire [EA-1:0] ra, input wire [2:0] rq, output wire [EB-1:0] q
 );
 `ifdef TG_GOWIN
-    localparam N = (EB + 3) / 4; wire [4*N-1:0] o; assign q = o[EB-1:0];
+    // (16 bits to write, 2 to read: Gowin's P&R makes two block RAMs of one that is 32 wide, and says so only there)
+    localparam N = (EB + 1) / 2; wire [2*N-1:0] o; assign q = o[EB-1:0];
     for (genvar i = 0; i < N; i = i + 1) begin : b
-        wire [31:0] di, dn; assign o[4*i +: 4] = dn[3:0];
+        wire [15:0] di; wire [31:0] dn; assign o[2*i +: 2] = dn[1:0];
         for (genvar w = 0; w < 8; w = w + 1) begin : n
-            for (genvar k = 0; k < 4; k = k + 1) begin : t if (4 * i + k < EB) assign di[4*w+k] = d[w*EB + 4*i + k]; else assign di[4*w+k] = 1'b0; end
+            for (genvar k = 0; k < 2; k = k + 1) begin : t if (2 * i + k < EB) assign di[2*w+k] = d[w*EB + 2*i + k]; else assign di[2*w+k] = 1'b0; end
         end
-        SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(32), .BIT_WIDTH_1(4), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+        SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(16), .BIT_WIDTH_1(2), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
             .DO(dn), .CLKA(clk), .CEA(we), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
-            .ADA({9'(wa), 5'b01111}), .DI(di), .ADB({12'({ra, rq}), 2'b00}));
+            .ADA({10'(wa), 4'b0011}), .DI({16'd0, di}), .ADB({13'({ra, rq}), 1'b0}));
     end
 `else
     reg [8*EB-1:0] m [0:(1<<EA)-1]; reg [EB-1:0] r; assign q = r;
     always @(posedge clk) begin r <= m[ra][rq * EB +: EB]; if (we) m[wa] <= d; end
+`endif
+endmodule
+
+// One bank of the constants, a copy for every quad: two words written in one cycle of clk (one on each edge of clk2, twice clk), one read a copy
+module cm_ram #(parameter AB = 10, parameter G = 8) (
+    input wire clk, input wire clk2,
+    input wire we0, input wire [AB-1:0] wa0, input wire [31:0] wd0, input wire we1, input wire [AB-1:0] wa1, input wire [31:0] wd1,
+    input wire [AB-1:0] ra [G-1:0], output wire [31:0] q [G-1:0]
+);
+`ifdef TG_GOWIN
+    reg tg = 1'b0, tg2 = 1'b0, mid = 1'b0; always @(posedge clk) tg <= !tg; always @(posedge clk2) begin tg2 <= tg; mid <= tg == tg2; end      // mid: the next clk2 edge is the one between
+    reg v0, v1, w; reg [AB-1:0] a0, a1, a; reg [31:0] d0, d1, d;
+    always @(posedge clk) begin v0 <= we0; v1 <= we1; a0 <= wa0; a1 <= wa1; d0 <= wd0; d1 <= wd1; end
+    always @(posedge clk2) begin w <= mid ? v0 : v1; a <= mid ? a0 : a1; d <= mid ? d0 : d1; end
+    for (genvar g = 0; g < G; g = g + 1) begin : c
+        for (genvar h = 0; h < 2; h = h + 1) begin : n
+            wire [31:0] o; assign q[g][16*h +: 16] = o[15:0];
+            SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(16), .BIT_WIDTH_1(16), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+                .DO(o), .CLKA(clk2), .CEA(w), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
+                .ADA({10'(a), 4'b0011}), .DI({16'd0, d[16*h +: 16]}), .ADB({10'(ra[g]), 4'b0000}));
+        end
+    end
+`else
+    for (genvar g = 0; g < G; g = g + 1) begin : c
+        (* ram_style = "block", no_rw_check *) reg [31:0] m [0:(1<<AB)-1]; reg [31:0] o; assign q[g] = o;
+        always @(posedge clk) begin
+            if (we0) m[wa0] <= wd0;
+            if (we1) m[wa1] <= wd1;
+            o <= m[ra[g]];
+        end
+    end
 `endif
 endmodule

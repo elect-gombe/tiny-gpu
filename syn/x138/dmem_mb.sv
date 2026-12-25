@@ -86,15 +86,18 @@ module dmem_mb #(
         for (int b = BS - 1; b >= 0; b = b - 1) if (s_ok[b]) st = TS'(b);
         for (int c = 0; c < CH; c = c + 1) gs[c] = s_v && act[c] && is_s[c] && st == TS'(c / NS);
     end
-    wire [17:0] s_a = a[st * NS]; wire s_w = s_v && !rv[st * NS]; wire [2:0] s_k = s_a[2:0];
-    wire [SRB-1:0] s_r = {srow(k_m, s_sl[st][SLW-1:0]), s_a[4:3]};
+    // chosen in one cycle, served in the next (timing: the address' decoding, the slot, the choice and the memory were one path); the lanes hold their request until the answer
+    reg [TS-1:0] sq; reg sq_v; reg [CH-1:0] sq_g; reg [SLW:0] sq_s [BS-1:0];
+    always @(posedge clk) begin sq <= st; sq_v <= !reset && s_v; sq_g <= reset ? '0 : gs; for (int b = 0; b < BS; b = b + 1) sq_s[b] <= s_sl[b]; end
+    wire [17:0] s_a = a[sq * NS]; wire s_w = sq_v && !rv[sq * NS]; wire [2:0] s_k = s_a[2:0]; wire [SLW:0] s_s = sq_s[sq];
+    wire [SRB-1:0] s_r = {srow(k_m, s_s[SLW-1:0]), s_a[4:3]};
     // ---- the vertex memory's lanes: NB of them a cycle, two a bank, the lowest first
     reg [TB-1:0] vt; reg [NB-1:0] v_v0, v_v1; reg [LB-1:0] v_c0 [0:NB-1], v_c1 [0:NB-1];
     wire [BT-1:0] v_any; wire [17:0] v_a [NB-1:0]; wire [NB-1:0] v_act, v_rd; wire [15:0] v_d [NB-1:0]; wire [LB-1:0] vbank [NB-1:0]; wire [RV:0] vrow [NB-1:0];
     generate for (g = 0; g < BT; g = g + 1) begin : vb assign v_any[g] = |(act[g*NB +: NB] & is_v[g*NB +: NB]); end
     for (g = 0; g < NB; g = g + 1) begin : vl
         wire [17:0] va = a[vt * NB + g];
-        assign v_act[g] = act[vt * NB + g] && is_v[vt * NB + g] && !(CH == 32 && (|s_any)); assign v_rd[g] = rv[vt * NB + g]; assign v_d[g] = wd[vt * NB + g];
+        assign v_act[g] = act[vt * NB + g] && is_v[vt * NB + g] && !(CH == 32 && sq_v); assign v_rd[g] = rv[vt * NB + g]; assign v_d[g] = wd[vt * NB + g];
         assign vbank[g] = va[16] ? va[1 +: LB] : va[3 +: LB];          // (va[16]: the y table)
         assign vrow[g] = va[16] ? {1'b1, RV'({va[9:1+LB], va[0]})} : {1'b0, RV'({va[12:3+LB], va[2:0]})};
     end endgenerate
@@ -115,8 +118,8 @@ module dmem_mb #(
     reg [CH-1:0] q_s, q_v; reg [NB-1:0] q_p; reg [LB-1:0] q_b [NB-1:0]; reg [2:0] q_k; reg q_m; reg [CH-1:0] q_r;
     wire [CH-1:0] c_rr, c_wr;
     always @(posedge clk) begin
-        ansd <= reset ? '0 : (gs | gv);
-        q_r <= rv; q_s <= gs; q_v <= gv; q_k <= s_k; q_m <= k_m;
+        ansd <= reset ? '0 : (gs | sq_g | gv);
+        q_r <= rv; q_s <= sq_g; q_v <= gv; q_k <= s_k; q_m <= k_m;
         for (int c = 0; c < NB; c = c + 1) begin
             q_b[c] <= vbank[c]; q_p[c] <= !(v_v0[vbank[c]] && v_c0[vbank[c]] == LB'(c));
         end
@@ -152,15 +155,15 @@ module dmem_mb #(
     wire [63:0] sa_q [0:NS-1], sb_q [0:NS-1];
     generate for (g = 0; g < NS; g = g + 1) begin : smb
         wire [LS-1:0] l = LS'(g) ^ (s_k[2] ? sfl(k_m) : LS'(0));         // the lane that uses this bank now
-        wire [15:0] wl = wd[st * NS + l], wh2 = wd_hi[st * NS + l];
-        wire we = s_w && gs[st * NS + l];
+        wire [15:0] wl = wd[sq * NS + l], wh2 = wd_hi[sq * NS + l];
+        wire we = s_w && sq_g[sq * NS + l];
         wire w0 = ff_go[0] && i_bm[0][g], w1 = ff_go[1] && i_bm[1][g];
         wire h0 = i_b[0] != LS'(g), h1 = i_b[1] != LS'(g);               // the row's upper half is this bank's
         wire [SRB:0] rb = o_bm[0][g] ? {o_a[0], o_b[0] != LS'(g)} : o_bm[1][g] ? {o_a[1], o_b[1] != LS'(g)} : w0 ? {i_a[0], h0} : {i_a[1], h1};
         wire [63:0] db = w0 ? ff_q[0][64 * h0 +: 64] : ff_q[1][64 * h1 +: 64];
         for (genvar h = 0; h < 4; h = h + 1) begin : col
-            wire hi = ww[st * NS] && s_k[1:0] == 2'(h ^ 1);              // (STR.F at an odd address: only the high half, at the address before)
-            smb_ram #(.AB(SRB + 1)) r (.clk(clk), .wa(we && ((s_k[1:0] == 2'(h) && !(ww[st * NS] && s_k[0])) || hi)), .a({s_r, s_k[2]}), .da(hi ? wh2 : wl), .qa(sa_q[g][16*h +: 16]),
+            wire hi = ww[sq * NS] && s_k[1:0] == 2'(h ^ 1);              // (STR.F at an odd address: only the high half, at the address before)
+            smb_ram #(.AB(SRB + 1)) r (.clk(clk), .wa(we && ((s_k[1:0] == 2'(h) && !(ww[sq * NS] && s_k[0])) || hi)), .a({s_r, s_k[2]}), .da(hi ? wh2 : wl), .qa(sa_q[g][16*h +: 16]),
                 .wb(w0 || w1), .b(rb), .db(db[16*h +: 16]), .qb(sb_q[g][16*h +: 16]));
         end
     end endgenerate
@@ -187,7 +190,7 @@ module dmem_mb #(
         wire [63:0] r = sa_q[LS'(g) ^ (q_k[2] ? sfl(q_m) : LS'(0))];
         assign s_q[g] = r[16 * q_k[1:0] +: 16]; assign s_qh[g] = r[16 * {q_k[1], 1'b1} +: 16];
     end
-    wire [15:0] sv_q [NS-1:0]; reg q_sb; always @(posedge clk) q_sb <= s_v;
+    wire [15:0] sv_q [NS-1:0]; reg q_sb; always @(posedge clk) q_sb <= sq_v;
     for (g = 0; g < NS; g = g + 1) begin : ansv wire [15:0] h /* synthesis syn_keep=1 */; assign h = q_sb ? s_q[g] : v_q[g % NB]; assign sv_q[g] = h; end
     for (g = 0; g < NB; g = g + 1) begin : anv
         assign v_q[g] = q_p[g] ? vb_q[q_b[g]] : va_q[q_b[g]];
@@ -283,7 +286,7 @@ module dmem_mb #(
             end
             // finished slots, in order
             // (a pair of triangles is finished by its first slot's word 25, the kernel's last store; the second slot's comes before it)
-            fr_v <= {2{s_w && s_a[4:0] == 5'd25 && !s_sl[st][0]}} & {wd[st * NS][1] && !wd[st * NS][0], wd[st * NS][0]}; fr_s <= s_sl[st][SLW-1:0];
+            fr_v <= {2{s_w && s_a[4:0] == 5'd25 && !s_s[0]}} & {wd[sq * NS][1] && !wd[sq * NS][0], wd[sq * NS][0]}; fr_s <= s_s[SLW-1:0];
             if (fr_v[0]) fin[fr_s[SLW-1:LS+1]] <= 1'b1;
             if (fr_v[1]) rls[fr_s[SLW-1:LS]] <= 1'b1;
             for (int s = 0; s < 2; s = s + 1) if (w_req[s] && w_ack[s]) w_req[s] <= 1'b0;
@@ -318,10 +321,10 @@ module dmem_mb #(
         if (l_go && !nx_tk) $display("ERROR dmem_mb: launch without its list");
         if (nx_take && rq_p[LS:0] != '0) $display("ERROR dmem_mb: a launch's first slot is %0d", rq_p);
         // the lanes keep to the pattern
-        if (s_v) for (int c = 0; c < NS; c = c + 1) if (gs[st * NS + c]) begin
-            if (!gs[st * NS] || a[st * NS + c][4:0] != s_a[4:0] || rv[st * NS + c] != rv[st * NS] || (SLW+1)'(a[st * NS + c][5 +: SLW + 1] - s_a[5 +: SLW + 1]) != (SLW+1)'(k_m ? 2 * c : c))
-                $display("ERROR dmem_mb: lane %0d address %h, the first lane's %h", st * NS + c, a[st * NS + c], s_a);
-            if (s_w && s_a[4:0] == 5'd25 && !s_sl[st][0] && wd[st * NS + c][1:0] != wd[st * NS][1:0] && !(wd[st * NS + c][0] && wd[st * NS][0])) $display("ERROR dmem_mb: word 25 differs");
+        if (sq_v) for (int c = 0; c < NS; c = c + 1) if (sq_g[sq * NS + c]) begin
+            if (!sq_g[sq * NS] || a[sq * NS + c][4:0] != s_a[4:0] || rv[sq * NS + c] != rv[sq * NS] || (SLW+1)'(a[sq * NS + c][5 +: SLW + 1] - s_a[5 +: SLW + 1]) != (SLW+1)'(k_m ? 2 * c : c))
+                $display("ERROR dmem_mb: lane %0d address %h, the first lane's %h", sq * NS + c, a[sq * NS + c], s_a);
+            if (s_w && s_a[4:0] == 5'd25 && !s_s[0] && wd[sq * NS + c][1:0] != wd[sq * NS][1:0] && !(wd[sq * NS + c][0] && wd[sq * NS][0])) $display("ERROR dmem_mb: word 25 differs");
         end
     end
 `endif
