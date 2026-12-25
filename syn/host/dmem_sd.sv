@@ -45,6 +45,7 @@ module dmem_sd #(
     parameter CH = 4,
     parameter FAST = 1,
     parameter SM = 1,
+    parameter TAGM = 0,                     // 1: the tags in a block RAM, read with the address being picked
     parameter PAR = 2,                      // lanes answered at once: the vertex memory (1), the shared memory's two banks too (2); 0: one
     parameter VM = 1,                       // 1: the vertex memory (vm_*)
     parameter PAIRS = 0,                    // 1: a thread uses two slots (2 p, 2 p + 1) for one record of 24 SDRAM words, 32 apart; it finishes the second first
@@ -124,8 +125,8 @@ module dmem_sd #(
     wire [AB-1:0] nA2;
 
     wire [IX-1:0] idx = A[4 +: IX];
-    (* ram_style = "distributed" *) reg [TW+1:0] tag [0:(1<<IX)-1];      // {dirty, valid, A's bits from 10 on}
-    wire [TW+1:0] te = tag[idx];
+    reg fl_v;                                   // S_FL: te is idx's (TAGM: not in the first cycle)
+    wire [TW+1:0] te;                           // the line's tag: {dirty, valid, A's bits from 10 on}
     wire vm_sel = VM && !far && A[17:15] == 3'd1;    // the vertex memory (below): always a hit
     wire nofill = op_w && !far && (A[17:15] == 3'd7) && !(te[TW] && te[TW+1]);     // a store that takes the line without reading it
     wire hit = vm_sel || nofill || (te[TW] && (te[TW-1:0] == tg(A)));
@@ -150,8 +151,26 @@ module dmem_sd #(
     wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel && !vm_sel;
     // one tag write port, always line idx: a fill, a store hit, the sweep (S_FL, after its write-back too)
     wire t_fill = (st == S_FILL) && m_done;
-    wire t_clr = (st == S_FL) && !(te[TW+1] && te[TW] && !drop && !drop1);
-    always @(posedge clk) if (t_fill || hw_we || t_clr) tag[idx] <= {hw_we, !t_clr, tg(A)};
+    wire t_clr = (st == S_FL) && fl_v && !(te[TW+1] && te[TW] && !drop && !drop1);
+    generate if (TAGM) begin : tgm
+        (* ram_style = "block", no_rw_check *) reg [TW+1:0] tag [0:(1<<IX)-1];
+        reg [TW+1:0] tq; reg tf;                // tf: the line was filled in the last cycle (its tag was written while it was read)
+        // the address A will have in the next cycle: of the request that is picked (a store to the cache goes on in S_ACK), of the next line of the sweep
+        wire tsel = (st == S_IDLE && !fbusy) || (st == S_RD) || (st == S_ACK) || (st == S_LOOK && (sm_sel || vm_sel));
+        wire [AB-1:0] pA = rv[pc_w] ? ra[pc_w] : wa[pc_w];
+        wire [IX-1:0] ta = tsel ? pA[4 +: IX] : (st == S_FL && t_clr) ? idx + 1'b1 : idx;
+        always @(posedge clk) begin
+            if (t_fill || hw_we || t_clr) tag[idx] <= {hw_we, !t_clr, tg(A)};
+            tq <= tag[ta];
+            tf <= t_fill; fl_v <= (st == S_FL) || (st == S_WB);
+        end
+        assign te = {tq[TW+1] && !tf, tq[TW] || tf, tf ? tg(A) : tq[TW-1:0]};
+    end else begin : tgl
+        (* ram_style = "distributed" *) reg [TW+1:0] tag [0:(1<<IX)-1];
+        always @(posedge clk) if (t_fill || hw_we || t_clr) tag[idx] <= {hw_we, !t_clr, tg(A)};
+        assign te = tag[idx];
+        always @(*) fl_v = 1'b1;
+    end endgenerate
     ram_be2 #(.W(16), .AB(IX + 3)) m (.clk(clk), .we({fill_we || (hw_we && (A[0] || op_ww)), fill_we || (hw_we && !A[0])}),
         .wa({idx, fill_we ? k : A[3:1]}), .wd(fill_we ? m_rdata : {op_ww ? Dh : D, D}), .ra(raddr), .q(q));
 
@@ -469,8 +488,9 @@ module dmem_sd #(
                     end
                 end
                 S_FL: begin                // sweep: write back each dirty line (unless drop), clear its tag
-                    k <= 3'd0; drop1 <= 1'b0;
-                    if (!t_clr) begin
+                    k <= 3'd0; if (fl_v) drop1 <= 1'b0;
+                    if (!fl_v) ;
+                    else if (!t_clr) begin
                         A <= {te[TW-1:IX-6], A[4+IX-1:0]};
                         m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
                     end else begin

@@ -1140,7 +1140,7 @@ def main():
     print(f"SETUP tris={n} drawn={len(draws)} threads={thr} launches={nl} iters={iters_all} KERNEL {len(words)} instructions")
     assert len(words) <= 1024
     with open(os.path.join(out, "kprog.hex"), "w") as fh:
-        fh.write("".join(f"{w:08x}\n" for w in words))
+        fh.write("".join(f"{w & 0xFFFFFFFF:08x}\n" + (f"{w >> 32:08x}\n" if env.get("IW") == "64" else "") for w in words))
     for name, mm in (("din.hex", mem), ("din1.hex", mem1), ("din2.hex", mem2)):
         if len(mm) % 2:
             mm.append(0)

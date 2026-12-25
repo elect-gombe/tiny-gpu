@@ -54,11 +54,28 @@ Gowin EDA, GW2AR-18:
 | | Logic | BSRAM | clk_gpu |
 |---|---|---|---|
 | 28 numbers, 2 KB cache, placed and routed | 16,087 (78%) | 43 of 46 | 73.4 MHz, no violation |
-| with the 8 KB cache (these sources), placed and routed | 16,341 (79%) | 43 of 46 | 67.6 MHz, no violation |
+| with the 8 KB cache, before the reduction below, placed and routed | 16,341 (79%) | 43 of 46 | 67.6 MHz, no violation |
 
 63 MHz is needed. CLS 87%, registers 7,655. (The logic cells in the table further up are from synthesis alone.) The placement was searched by an annealer outside this repository, every cell held in its place, and routed by Gowin's tool.
 Whether it passes depends on the seed: one of five had no violation. All violations were between the two clocks, from the instruction buffer and the issue logic to the address of the register file that runs at twice the clock
 (slack 0.389 ns in the build that passed, -0.066 to -1.550 in the others); within clk_gpu all five had time to spare. That path should be shorter before the circuit grows further.
+
+### Made smaller, with every instruction kept
+
+Synthesis alone: Logic 16,173 -> 14,406 (-11%), registers 7,529 -> 6,877, BSRAM 43 -> 43, six multipliers fewer. The whole frame takes 0.7% more cycles. Nothing was taken out of the instruction set: TEX, the texture cache,
+the 16-bit instructions, the shared memory and its DMA are all there. Each step was synthesised on top of the ones before (a run is good to about 60 cells, so the small ones are rough).
+
+| | Logic | cycles |
+|---|---|---|
+| one decoder where an instruction arrives, its result kept beside both buffers (`pdec`, `nbd`) | -210 | 0 |
+| the data cache's tags in a block RAM, read with the address being picked (`TAGM`) | -473 | 0 |
+| one way through the LSU: every op by its first register (`STQ`) | about -300 | 0 for pixels, +0.5% for vertices |
+| the instructions' words in a LUT RAM, two places a warp (`iram`) | about -350 | 0 |
+| one reciprocal unit for the four lanes, a thread a cycle (`RCP1`) | -251 | +0.8% for pixels |
+| the quad queue one entry deep (`QF`), box ends found by comparing (`BOXEQ`) | about -80 | 0 |
+| the walk of the y table reads it all for every band (`SKIP = 0`), one BSRAM less | about -110 | 0 |
+
+Tried and left out: one register write port for integers and F together (pixels 6.5% slower for almost no cells), a hit queue of 16 instead of 32 (3% slower).
 
 ## What does not run
 
@@ -72,5 +89,6 @@ Whether it passes depends on the seed: one of five had no violation. All violati
 python3 syn/host/run_spvf.py                  # the whole frame; PART=0/4: a part, to run side by side
 python3 syn/host/run_spv.py                   # toon.frag alone with random pairs; SCENE=mmd: with the model
 python3 syn/host/run_spvc.py                  # vertex and compute shaders, single operations, random programs, each a launch; WHAT=whole,ops,randoms SEED=1
+sim/check.sh small32 spi32                     # the hand-written shader with TEX on the I32 build
 python3 sim/i32/run_i32.py                    # the core alone with random integer programs
 ```

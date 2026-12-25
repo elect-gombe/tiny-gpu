@@ -19,6 +19,8 @@ module fp_exec #(
     parameter HAS32 = 1,
     parameter RW = 5,          // register-number bits
     parameter RCP = 1,         // 1: FRCP (FCVT sub 3), a reciprocal unit next to each lane
+    parameter RCP1 = 0,        // 1 (one pass, FMA, FPIPE = 3, ONLY32): one reciprocal unit takes the threads one after another: FRCP comes 4 cycles
+                               //    later than from a unit a lane, and nothing may start in the 4 cycles after it
     parameter IREG = 1,        // 1: register the inputs (one more cycle of latency, shorter paths)
     parameter HASCMP = 1,
     parameter U16 = 0,         // alu32f's
@@ -134,18 +136,39 @@ module fp_exec #(
         if (reset) begin mf_d <= 0; m0_d <= 0; end
         else begin mf_d <= {mf_d[FMD-2:0], mfeed}; m0_d <= {m0_d[FMD-2:0], mfeed && start}; end
         mi_d <= {mi_d[FMD-2:0], fmai && mul};        // (w, rd too: those of the instruction starting, pass 0)
-        mfmt_d[0] <= f_fmt0; mw_d[0] <= w; mrd_d[0] <= rd;
+        if (!RCP1 || start) begin mfmt_d[0] <= f_fmt0; mw_d[0] <= w; mrd_d[0] <= rd; end     // (RCP1: kept while the reciprocals are made)
         for (int i = 1; i < FMD; i = i + 1) begin mfmt_d[i] <= mfmt_d[i-1]; mw_d[i] <= mw_d[i-1]; mrd_d[i] <= mrd_d[i-1]; end
     end
     wire mmain = (FMA != 0) && mf_d[FMD-1];                // products enter the lanes now
-    wire mstart = (start && !mul) || (mmain && m0_d[FMD-1]);
+    // RCP1: the threads' x wait in sx, their results in sy (the last one comes straight from the unit)
+    wire rcps = (RCP1 != 0) && start && !mul && op == 4'hE && sub == 2'd3;
+    reg [3:0] rcq;                   // 1 << k: thread k is in the unit's first stage
+    wire rcl = (RCP1 != 0) && rcq[3];
+    always @(posedge clk) rcq <= reset ? 4'd0 : {rcq[2:0], rcps};
+    wire [31:0] sy [NFP-1:0]; wire sy_v;
+    generate if (RCP1) begin : rc1
+        reg [25:0] sx [3:0]; reg [25:0] sh [2:0]; wire [31:0] y; wire [9:0] r0; reg [3:0] lst;
+        always @(posedge clk) begin
+            for (int l = 0; l < 4; l = l + 1) if (rcps) sx[l] <= rs[l][31:6]; else if (l < 3) sx[l] <= sx[l + 1];
+            sh[2] <= y[31:6]; sh[1] <= sh[2]; sh[0] <= sh[1];
+            lst <= {lst[2:0], rcl};
+        end
+        frcp_tab u_tab (.clk(clk), .a(sx[0][16:10]), .q(r0), .b(7'd0), .qb());
+        frcp #(.TABREG(1), .XREG(1)) u_rcp (.clk(clk), .fmt(1'b1), .x({sx[0], 6'd0}), .r0_in(r0), .y(y));
+        for (genvar l = 0; l < 4; l = l + 1) begin : o assign sy[l] = l == 3 ? {y[31:6], 6'd0} : {sh[l % 3], 6'd0}; end
+        assign sy_v = lst[3];
+    end else begin : nrc1
+        for (genvar l = 0; l < NFP; l = l + 1) begin : o assign sy[l] = 32'd0; end
+        assign sy_v = 1'b0;
+    end endgenerate
+    wire mstart = (start && !mul && !rcps) || (mmain && m0_d[FMD-1]) || rcl;
     wire [3:0] f_op = mmain ? 4'hA : f_op0;
     wire f_fmt = mmain ? mfmt_d[FMD-1] : f_fmt0;
     wire [1:0] f_sub = mmain ? 2'd0 : f_sub0;
     wire [31:0] f_out [NFP-1:0];
     wire [2:0] f_nzp [NFP-1:0];
     // FRCP's table: one block ROM with two ports for every two lanes
-    localparam TABR = (RCP != 0) && (FPIPE >= 2 || TABX);
+    localparam TABR = (RCP != 0) && !RCP1 && (FPIPE >= 2 || TABX);
     wire [6:0] rt_a [NFP-1:0]; wire [9:0] rt_q [NFP-1:0];
     genvar g;
     generate
@@ -189,7 +212,10 @@ module fp_exec #(
             alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(FPIPE), .INTDIV(0), .INTOPS(0), .HASMUL(FMA == 0), .HASCMP(HASCMP), .HASF2I(!XF2I), .U16(U16), .ONLY32(ONLY32), .FAST(FAST)) u (
                 .clk(clk), .en(1'b1), .op(f_op), .fmt(f_fmt), .sub(f_sub),
                 .rs(la), .rt(lb), .out(a_out), .nzp(f_nzp[g]));
-            if (RCP) begin : rcp
+            if (RCP && RCP1) begin : rcp1
+                assign rt_a[g] = 7'd0;
+                assign f_out[g] = sy_v ? sy[g] : a_out;
+            end else if (RCP) begin : rcp
                 wire [31:0] r_out;
                 // frcp takes 2 cycles; with FPIPE = 2 it reads its table from a block ROM in
                 // an extra first stage (3 cycles, like the lane)
@@ -217,8 +243,8 @@ module fp_exec #(
     always @(posedge clk) begin
         if (reset) v_sh <= 0;
         else v_sh <= {v_sh[LAT-2:0], mstart};
-        if (mmain) begin
-            w_sh[0] <= mw_d[FMD-1]; op_sh[0] <= mi_d[FMD-1] ? 4'h9 : 4'hC; rd_sh[0] <= mrd_d[FMD-1]; wide_sh[0] <= mfmt_d[FMD-1];
+        if (mmain || rcl) begin
+            w_sh[0] <= mw_d[FMD-1]; op_sh[0] <= (mi_d[FMD-1] && !rcl) ? 4'h9 : 4'hC; rd_sh[0] <= mrd_d[FMD-1]; wide_sh[0] <= mfmt_d[FMD-1];
         end else begin
             w_sh[0] <= w; op_sh[0] <= (XF2I && op == 4'hE && sub == 2'd1) ? 4'h9 : op; rd_sh[0] <= rd;
             wide_sh[0] <= (op == 4'hE) ? ((sub == 2'd2) ? (!fmt && !ONLY32) : ((sub == 2'd0 || sub == 2'd3) ? fmt : 1'b0)) : (fmt && op != 4'hD);

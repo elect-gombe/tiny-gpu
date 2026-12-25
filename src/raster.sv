@@ -34,6 +34,7 @@
 //   24 ENTRY  PC where a warp starts from its second quad on (the first starts at 0), so a
 //             shader can load its constants once per warp; registers stay between quads
 module raster #(
+    parameter HQB = 5, parameter SKIP = 1,     // band_ctl
     parameter QF = 2,              // quads waiting for a warp (ATTR = 0; a power of two; 0: none)
     parameter FPIN = 0,            // 1 (ATTR = 0, FPRF core): x, y also as FP32 to F0, F1; a second read port on the constants (one BSRAM)
     parameter WARPS = 4,
@@ -200,6 +201,7 @@ module raster #(
     wire [31:0] rw_wdata = hw_we ? hw_data : reg_wdata;
     reg [20:0] fb_base, r_base, b_base, a_base;
     reg clear_go;
+    localparam HTRI = !BAND || ATTR || SUBMIT;         // triangles from register writes (0: band_ctl's edge unit alone has these registers)
     always @(posedge clk) begin
         clear_go <= 1'b0;
         tex_inval <= 1'b0;
@@ -218,16 +220,16 @@ module raster #(
                     npre <= (reg_wdata[3:1] == 3'd0 || reg_wdata[3:1] > 3'd5) ? 3'd5 : reg_wdata[3:1];
                 end
                 5'd1: clear_go <= rw_wdata[1] && !BAND;
-                5'd2: if (BAND) begin h_bx0 <= rw_wdata[CB-1:0]; h_bx1 <= rw_wdata[16+CB-1:16]; end
+                5'd2: if (!HTRI) ; else if (BAND) begin h_bx0 <= rw_wdata[CB-1:0]; h_bx1 <= rw_wdata[16+CB-1:16]; end
                       else begin h_bx0 <= rw_wdata[7:0]; h_bx1 <= rw_wdata[15:8]; h_by0 <= rw_wdata[23:16]; h_by1 <= rw_wdata[31:24]; end
-                5'd25: if (BAND) begin h_by0 <= rw_wdata[CB-1:0]; h_by1 <= rw_wdata[16+CB-1:16]; end
+                5'd25: if (BAND && HTRI) begin h_by0 <= rw_wdata[CB-1:0]; h_by1 <= rw_wdata[16+CB-1:16]; end
                 5'd28: fb_base <= rw_wdata[20:0];
                 5'd29: r_base <= rw_wdata[20:0];
                 5'd30: b_base <= rw_wdata[20:0];
                 5'd31: a_base <= rw_wdata[20:0];
-                5'd3, 5'd4, 5'd5: h_e0[rw_addr - 5'd3] <= rw_wdata[EW-1:0];
-                5'd6, 5'd7, 5'd8: h_edx[rw_addr - 5'd6] <= rw_wdata[EW-1:0];
-                5'd9, 5'd10, 5'd11: h_edy[rw_addr - 5'd9] <= rw_wdata[EW-1:0];
+                5'd3, 5'd4, 5'd5: if (HTRI) h_e0[rw_addr - 5'd3] <= rw_wdata[EW-1:0];
+                5'd6, 5'd7, 5'd8: if (HTRI) h_edx[rw_addr - 5'd6] <= rw_wdata[EW-1:0];
+                5'd9, 5'd10, 5'd11: if (HTRI) h_edy[rw_addr - 5'd9] <= rw_wdata[EW-1:0];
                 5'd12, 5'd13, 5'd14: h_a0[rw_addr - 5'd12] <= rw_wdata;
                 5'd15, 5'd16, 5'd17: h_adx[rw_addr - 5'd15] <= rw_wdata;
                 5'd18, 5'd19, 5'd20: h_ady[rw_addr - 5'd18] <= rw_wdata;
@@ -353,6 +355,8 @@ module raster #(
     wire signed [EW-1:0] el [0:T-1][0:2];
     wire [31:0] al [0:T-1][0:2];
     wire [T-1:0] covq;
+    localparam BOXEQ = !HTRI && !QSKIP;        // boxes from band_ctl: never empty, from an even place on: the walk meets its last quad
+    wire last_x, last_y;
     genvar gl, gi;
     generate
         for (gi = 0; gi < 3; gi = gi + 1) begin : lanev
@@ -368,8 +372,9 @@ module raster #(
         for (gl = 0; gl < T; gl = gl + 1) begin : cov
             wire [CB:0] px = {1'b0, qx} + (gl & 1);
             wire [CB:0] py = {1'b0, qy} + (gl >> 1);
+            // (BOXEQ: the quad's first pixel is in the box)
             assign covq[gl] = !el[gl][0][EW-1] && !el[gl][1][EW-1] && !el[gl][2][EW-1] &&
-                               (px <= {1'b0, bx1}) && (py <= {1'b0, by1});
+                               (BOXEQ ? !(gl & 1) || !last_x || bx1[0] : px <= {1'b0, bx1}) && (BOXEQ ? !(gl >> 1) || !last_y || by1[0] : py <= {1'b0, by1});
         end
     endgenerate
 
@@ -399,9 +404,9 @@ module raster #(
     wire dead_n = (|(xnoinc & {nl[1][2][EW-1], nl[1][1][EW-1], nl[1][0][EW-1]})) &&
                   (|(xnoinc & {nl[3][2][EW-1], nl[3][1][EW-1], nl[3][0][EW-1]}));
 
-    wire last_x = ({1'b0, qx} + 2 > {1'b0, bx1});
+    assign last_x = BOXEQ ? qx[CB-1:1] == bx1[CB-1:1] : ({1'b0, qx} + 2 > {1'b0, bx1});
     wire last_x2 = ({1'b0, qx} + 4 > {1'b0, bx1});
-    wire last_y = ({1'b0, qy} + 2 > {1'b0, by1});
+    assign last_y = BOXEQ ? qy[CB-1:1] == by1[CB-1:1] : ({1'b0, qy} + 2 > {1'b0, by1});
     // early Z (EZ): a covered quad reads the Z buffer first; if no covered pixel can be nearer than
     // what is there, even at the triangle's least depth, it is dropped (the ROP's test stays: the
     // quads in the warps have not written yet, so what is read may only be too far)
@@ -580,7 +585,14 @@ module raster #(
     wire [SLB-1:0] qh_slot = qh[QE-33 -: SLB];
     wire accept = qf_any && free_any && (!pl_busy || pl_end);
     localparam QFE = QF != 0 && !ATTR;
-    generate if (QFE) begin : qfg
+    generate if (QFE && QF == 1) begin : qf1
+        reg [QE-1:0] q; reg v;
+        assign qf_any = v; assign qh = q; assign quad_take = quad_valid && (!v || accept);
+        always @(posedge clk) begin
+            if (reset) v <= 1'b0; else v <= quad_take || (v && !accept);
+            if (quad_take) q <= {q_fy, q_fx, s_slot, covq, qy, qx};
+        end
+    end else if (QFE) begin : qfg
         reg [QE-1:0] qf [0:QF-1];
         reg [$clog2(QF):0] qw, qr;
         wire full = qw == (qr ^ {1'b1, {$clog2(QF){1'b0}}});
@@ -990,7 +1002,7 @@ module raster #(
         wire cmd = reg_we && reg_addr == 5'd1;
         (* keep *) wire [31:0] n_tri_bands, n_carry;
         wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
-        band_ctl #(.CB(CB), .BHB(BHB), .H12(H12), .RQ(RQ), .PAIRS(PAIRS), .LIT(LIT), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
+        band_ctl #(.HQB(HQB), .SKIP(SKIP), .CB(CB), .BHB(BHB), .H12(H12), .RQ(RQ), .PAIRS(PAIRS), .LIT(LIT), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
             .clk(clk), .reset(reset), .ext(ext), .full(full), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),

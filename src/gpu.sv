@@ -49,6 +49,9 @@ module gpu #(
     parameter RF_BRAM_RT = 0,                // with WIDE + FP32: rt read port in BSRAM for this many warps
     parameter FP_IREG = 1,                   // FP unit input register (0: one cycle less, longer paths)
     parameter FP_FPIPE = 2,                  // alu32f PIPE (1: one cycle less)
+    parameter QF = 2, parameter HQB = 5, parameter SKIP = 1,       // raster
+    parameter RCP1 = 0,                      // core_pipe_wide: one reciprocal unit
+    parameter STQ = 0,                       // core_pipe_wide: every memory op through the LSU's first register
     parameter SMH = 0,                       // core_pipe_wide: sm_out holds back a warp that is too far ahead in the shared memory
     parameter SB = 0,                        // core_pipe_wide scoreboard
     parameter SBX = 0,
@@ -396,7 +399,7 @@ module gpu #(
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
-                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXQ(TEXQ), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .T28(I32 != 0 && PAIRS != 0 && LIT != 0), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
+                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXQ(TEXQ), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .QF(QF), .HQB(HQB), .SKIP(SKIP), .T28(I32 != 0 && PAIRS != 0 && LIT != 0), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
@@ -511,7 +514,7 @@ module gpu #(
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
                     .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? (THREADS_PER_BLOCK > 8 ? 4 : 8) : TEXQ),
-                    .ICK(ICK), .RF2X(RF2X), .I32(I32), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
+                    .ICK(ICK), .RF2X(RF2X), .I32(I32), .RCP1(RCP1), .STQ(STQ), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
                     .ICACHE_LINES(ICACHE_LINES),
                     .TEX_AB(TAB), .TEXC(TEXC && RA), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT),
                     .DATA_MEM_ADDR_BITS(DATA_MEM_ADDR_BITS),

@@ -20,6 +20,8 @@ single    $HOST PAIRS=0 SCENE=many NTRI=400 SIZE=6 python3 syn/host/run_setup.py
 setupm    $HOST SCENE=mmd python3 syn/host/run_setup.py
 small     $HOST SCENE=many NTRI=40 SIZE=12 python3 syn/host/run_setup.py
 spi       $HOST SCENE=many NTRI=40 SIZE=12 XPX=-P,tb.FASTM=0 python3 syn/host/run_setup.py
+small32   $HOST I32=1 RF2X=2 IW=64 SCENE=many NTRI=40 SIZE=12 python3 syn/host/run_setup.py
+spi32     $HOST I32=1 RF2X=2 IW=64 SCENE=many NTRI=40 SIZE=12 SHADER=gtexi XPX=-P,tb.FASTM=0 python3 syn/host/run_setup.py
 vtx       $HOST N=500 python3 syn/host/run_vtx.py
 quick     $HOST PAIRS=0 ICFILL=1 TESTS=vtxf,setupf,gtexf,gtexcf,vote python3 sim/quick/run_quick.py
 hangs     $HOST python3 sim/hangs/run_hangs.py

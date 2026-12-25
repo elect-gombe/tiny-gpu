@@ -102,6 +102,8 @@ module core_pipe_wide #(
     parameter EVENF = 1,           // with WRD: LDR.F / STR.F addresses must be even (one access each)
     parameter I32 = 0,             // 1 (FPRF, 64-bit instructions): 32-bit integer registers and opcode 6 (is_i32 below); the 16-bit instructions
                                    //    stay as they are: they take operands below 65536 and give such results
+    parameter RCP1 = 0,            // 1 (FPRF, FMA, FP_FPIPE = 3): one reciprocal unit for all lanes; FRCP takes 4 cycles more, and no FP instruction issues in the 4 cycles after it
+    parameter STQ = 0,             // SHLSU: 1: every memory op goes through the LSU's first register (P): a load asks the data memory from there, a store from Q
     parameter SIMT = 1,            // I32: a warp's threads may go different ways (BNZ, BZ, JOIN)
     parameter SBX = 0,             // (LUT experiments only: 1 no register checks, 2 no TEX hold, 4 no port reservation)
     parameter SB = 0               // 1: scoreboard: a warp keeps issuing while earlier instructions are
@@ -288,9 +290,13 @@ module core_pipe_wide #(
     localparam L_FPM = L_FP + ((FMA != 0) ? 2 : 0);      // FMA: a multiply's products enter 2 cycles late
     localparam L_FPX = L_FPM + 1;                        // FMAI: its integer a cycle after that
     localparam RSVN = L_FPX + 1;
+    localparam RCS = RCP1 && (RCP != 0) && FPRF != 0 && FP16 == 0 && FMA != 0 && FPP == 1 && FP_FPIPE == 3;     // the lanes share one reciprocal unit: a thread a cycle
     localparam XF2I = (FMA != 0) && (FPRF != 0) && (FP16 == 0);      // FCVT kind 1 uses the converter behind the FP unit too
     function automatic is_fmai(input [IW-1:0] ins);  // rd (integer) = int(rs * C[k] + ..)
         is_fmai = (FMA != 0) && (FPRF != 0) && (ins[31:28] == OP_FMUL) && ins[11] && ins[5];
+    endfunction
+    function automatic [3:0] l_fpf(input [IW-1:0] ins);     // ... to an F register
+        l_fpf = 4'(is_fmul(ins) ? L_FPM : (RCS && ins[31:28] == OP_FCVT && ins[11:10] == 2'd3) ? L_FP + 4 : L_FP);
     endfunction
     // write-back of an FP instruction whose result goes to the integer file
     function automatic [3:0] l_fpi(input [IW-1:0] ins);
@@ -384,7 +390,8 @@ module core_pipe_wide #(
     // ------------------------------------------------------------------
     // FP issue spacing: fp_exec takes a new instruction every FPP cycles
     reg [FPP:0] fp_hist;               // fp_hist[k]: an FP instruction issued k+1 cycles ago
-    wire fp_recent = (FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0]);
+    reg [3:0] rcp_hist;
+    wire fp_recent = ((FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0])) || (RCS && |rcp_hist);
     // FMA: a multiply's products enter the FP lanes 2 cycles late, so no other FP op may
     // follow it within 2 + FPP - 1 cycles (another multiply may)
     reg [2:0] mul_hist;
@@ -408,21 +415,27 @@ module core_pipe_wide #(
     function automatic [DW-1:0] pdec(input [IW-1:0] ins);
         pdec = {is_mem(ins), is_fp(ins), is_fmul(ins), is_tex(ins), is_emit(ins), is_last(ins), is_br(ins),
                 w_int(ins) && (wb_f(ins) || !spr(fd(ins))), wb_f(ins), ins[31:28] == OP_CMP,
-                r_rs(ins), r_rt(ins), s_f(ins), t_f(ins), f_src32(ins) && !FR, (ins[31:28] == OP_BR) || w_nzp(ins), 3'd0, is_i32b(ins),
+                r_rs(ins), r_rt(ins), s_f(ins), t_f(ins), f_src32(ins) && !FR, (ins[31:28] == OP_BR) || w_nzp(ins), 2'd0, is_ld(ins), is_i32b(ins),
                 (ins[31:28] == OP_CONST) ? ins[19:16] : (ins[31:28] == OP_BR) ? ins[11:8] : ins[3:0],        // the wait field
                 // the write port it takes: bit k - 1 for k cycles from its issue (FMA: 2 late)
                 (w_int(ins) && !wb_f(ins)) ? RSVN'(1) << (L_INT - 1) : fp_i(ins) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0),
-                wb_f(ins) ? RSVN'(1) << (L_INT - 1) : (w_fp(ins) && !fp_i(ins)) ? RSVN'(1) << ((is_fmul(ins) ? L_FPM : L_FP) - 1) : RSVN'(0)};
+                wb_f(ins) ? RSVN'(1) << (L_INT - 1) : (w_fp(ins) && !fp_i(ins)) ? RSVN'(1) << (l_fpf(ins) - 4'd1) : RSVN'(0)};
     endfunction
-    reg [DW-1:0] ibd [WARPS-1:0];
+    reg [DW-1:0] ibd [WARPS-1:0], nbd [WARPS-1:0];      // (nbd goes with nbuf)
+    wire [DW-1:0] ic_dec;              // ... of the word the instruction cache has now: the one decoder
+    wire [WARPS-1:0] ib_ld;
     wire [WARPS-1:0] ib_syn;           // waits for all its warp's writes (they go by the threads that run)
     wire [WARPS-1:0] ib_mem, ib_fp, ib_fmul, ib_tex, ib_emit, ib_last, ib_br, ib_hw, ib_hf, ib_cmp, ib_rs, ib_rt, ib_sf, ib_tf, ib_s32, ib_nz;
     wire [3:0] ib_wf [WARPS-1:0]; wire [RSVN-1:0] ib_ri [WARPS-1:0], ib_rf [WARPS-1:0];
     generate for (gw = 0; gw < WARPS; gw = gw + 1) begin : ibcls
-        wire [3:0] z; assign ib_syn[gw] = z[0];
+        wire [3:0] z; assign ib_syn[gw] = z[0]; assign ib_ld[gw] = z[1];
         assign {ib_mem[gw], ib_fp[gw], ib_fmul[gw], ib_tex[gw], ib_emit[gw], ib_last[gw], ib_br[gw], ib_hw[gw], ib_hf[gw], ib_cmp[gw],
                 ib_rs[gw], ib_rt[gw], ib_sf[gw], ib_tf[gw], ib_s32[gw], ib_nz[gw], z, ib_wf[gw], ib_ri[gw], ib_rf[gw]} = ibd[gw];
     end endgenerate
+    wire [WARPS-1:0] ib_rcp;           // (RCS) FRCP: the only one that writes F so late
+    generate for (gw = 0; gw < WARPS; gw = gw + 1) begin : ibrc assign ib_rcp[gw] = ib_rf[gw][RSVN-1]; end endgenerate
+    wire iss_rcp = |(iss_oh & ib_rcp);
+    always @(posedge clk) rcp_hist <= (reset || !RCS) ? 4'd0 : {rcp_hist[2:0], issue_fire && iss_rcp};
     wire iss_mem = |(iss_oh & ib_mem), iss_fp = |(iss_oh & ib_fp), iss_fmul = |(iss_oh & ib_fmul), iss_tex = |(iss_oh & ib_tex);
     function automatic [WB-1:0] winc(input [WB-1:0] w);        // the next warp
         winc = (w == WB'(WARPS - 1)) ? '0 : w + 1'b1;
@@ -450,8 +463,8 @@ module core_pipe_wide #(
         for (int w = 0; w < WARPS; w = w + 1) begin
             iss_a1 = iss_a1 | ({WB'(w), fs(ibuf[w])} & {(WB+RB){iss_oh[w]}});
             iss_a2 = iss_a2 | ({WB'(w), ft(ibuf[w])} & {(WB+RB){iss_oh[w]}});
-            iss_f1 = iss_f1 | (s_f(ibuf[w]) && iss_oh[w]);
-            iss_f2 = iss_f2 | (t_f(ibuf[w]) && iss_oh[w]);
+            iss_f1 = iss_f1 | (ib_sf[w] && iss_oh[w]);
+            iss_f2 = iss_f2 | (ib_tf[w] && iss_oh[w]);
         end
     end
     reg [RSVN-1:0] iss_ri, iss_rf;     // the write ports taken now
@@ -459,6 +472,19 @@ module core_pipe_wide #(
         iss_ri = '0; iss_rf = '0;
         for (int w = 0; w < WARPS; w = w + 1) if (iss_oh[w]) begin iss_ri = iss_ri | ib_ri[w]; iss_rf = iss_rf | ib_rf[w]; end
     end
+
+    // The buffered instructions' words (IPF, SB = 2): in a small RAM, two places a warp (ib_hp: which one ibuf's is), read for the warp that issues.
+    // ibuf and nbuf themselves are then needed for rs and rt only (and in simulation)
+    localparam IRAM = IPF && ICACHE && SB == 2;
+    reg [WARPS-1:0] ib_hp;
+    wire ir_we, ir_hp; wire [WB-1:0] ir_w; wire [IW-1:0] ir_d;
+    wire iss_hp = |(iss_oh & ib_hp);
+    wire [IW-1:0] iss_ins;
+    generate if (IRAM) begin : irm
+        (* ram_style = "distributed", no_rw_check *) reg [IW-1:0] iram [0:(2 << WB)-1];
+        always @(posedge clk) if (ir_we) iram[{ir_w, ir_hp}] <= ir_d;
+        assign iss_ins = iram[{issue_w, iss_hp}];
+    end else begin : nirm assign iss_ins = ibuf[issue_w]; end endgenerate
 
     // Pipeline registers
     reg s1_valid; reg [WB-1:0] s1_w; reg [IW-1:0] s1_ins; reg [PB-1:0] s1_pc;
@@ -621,6 +647,7 @@ module core_pipe_wide #(
         end
         wire q_end = q_v && r_ok && (&(q_done | q_last));
         wire q_free = !q_v || q_end;
+        wire pq = STQ || p_v;                                  // Q is filled from P (STQ: always)
         assign mem_claim = mu_cnt[1];
         always @(posedge clk) begin
             if (reset) begin
@@ -649,20 +676,20 @@ module core_pipe_wide #(
                     end
                 end
                 if (q_free) begin
-                    q_v <= p_v || s2_m;
-                    q_w <= p_v ? p_w : s2_w; q_rd <= p_v ? p_rd : fd(s2_ins);
-                    q_two <= p_v ? p_two : s2_two; q_f <= p_v ? p_f : (FR && s2_ins[4]);
-                    q_ld <= p_v ? p_ld : s2_ld;
-                    q_en <= p_v ? p_en : s2_en; q_done <= ~(p_v ? p_en : s2_en);
+                    q_v <= p_v || (!STQ && s2_m);
+                    q_w <= pq ? p_w : s2_w; q_rd <= pq ? p_rd : fd(s2_ins);
+                    q_two <= pq ? p_two : s2_two; q_f <= pq ? p_f : (FR && s2_ins[4]);
+                    q_ld <= pq ? p_ld : s2_ld;
+                    q_en <= pq ? p_en : s2_en; q_done <= ~(pq ? p_en : s2_en);
                     q_ph <= '0; q_again <= '0;
                     for (int l = 0; l < T; l = l + 1) begin
-                        q_addr[l] <= p_v ? p_addr[l] : s2_a[l];
-                        q_wd[l] <= p_v ? p_wd[l] : s2_rt[l];
-                        q_wd_hi[l] <= p_v ? p_wd_hi[l] : s2_rt_hi[l];
+                        q_addr[l] <= pq ? p_addr[l] : s2_a[l];
+                        q_wd[l] <= pq ? p_wd[l] : s2_rt[l];
+                        q_wd_hi[l] <= pq ? p_wd_hi[l] : s2_rt_hi[l];
                     end
                 end
                 // P
-                p_v <= (p_v && !q_free) || (s2_m && (p_v || !q_free));
+                p_v <= (p_v && !q_free) || (s2_m && (STQ || p_v || !q_free));
                 if (s2_m) begin
                     p_w <= s2_w; p_rd <= fd(s2_ins); p_two <= s2_two; p_f <= FR && s2_ins[4]; p_ld <= s2_ld; p_en <= s2_en;
                     for (int l = 0; l < T; l = l + 1) begin
@@ -688,17 +715,18 @@ module core_pipe_wide #(
             assign lsu_out_hi[gl] = mu_out_hi[gl];
         end
         // EXEC also asks the data memory straight away when Q is empty (Q takes over the cycle after)
-        wire s2_mem = MEMQ && s2_m && !q_v;
+        // (STQ: P does)
+        wire s2_mem = MEMQ && (STQ ? p_v && p_ld : s2_m) && !q_v;
         for (gl = 0; gl < NL; gl = gl + 1) begin : port
             if (gl < T) begin : used
-                wire [DATA_MEM_ADDR_BITS-1:0] a = (MEMQ && !q_v) ? s2_a[gl] : q_addr[gl];
-                assign data_mem_read_valid[gl] = (q_v && q_en[gl] && q_ld) || (s2_mem && s2_en[gl] && s2_ld);
-                assign data_mem_write_valid[gl] = (q_v && q_en[gl] && !q_ld) || (s2_mem && s2_en[gl] && !s2_ld);
+                wire [DATA_MEM_ADDR_BITS-1:0] a = (MEMQ && !q_v) ? (STQ ? p_addr[gl] : s2_a[gl]) : q_addr[gl];
+                assign data_mem_read_valid[gl] = (q_v && q_en[gl] && q_ld) || (s2_mem && (STQ ? p_en[gl] : s2_en[gl] && s2_ld));
+                assign data_mem_write_valid[gl] = (q_v && q_en[gl] && !q_ld) || (!STQ && s2_mem && s2_en[gl] && !s2_ld);
                 assign data_mem_read_address[gl] = a;
                 assign data_mem_write_address[gl] = a;
-                assign data_mem_write_data[gl] = (MEMQ && !q_v) ? s2_rt[gl] : q_wd[gl];
-                assign data_mem_write_data_hi[gl] = (MEMQ && !q_v) ? s2_rt_hi[gl] : q_wd_hi[gl];
-                assign data_mem_write_wide[gl] = WRD && (!a[0] || EVF) && ((MEMQ && !q_v) ? s2_two : EVF ? q_two : q_fst[gl]);
+                assign data_mem_write_data[gl] = (MEMQ && !STQ && !q_v) ? s2_rt[gl] : q_wd[gl];
+                assign data_mem_write_data_hi[gl] = (MEMQ && !STQ && !q_v) ? s2_rt_hi[gl] : q_wd_hi[gl];
+                assign data_mem_write_wide[gl] = WRD && (!a[0] || EVF) && ((MEMQ && !STQ && !q_v) ? s2_two : EVF ? q_two : q_fst[gl]);
             end else begin : idle
                 assign data_mem_read_valid[gl] = 1'b0;
                 assign data_mem_read_address[gl] = '0;
@@ -968,7 +996,7 @@ module core_pipe_wide #(
             if (issue_fire) begin
                 last_issue <= issue_w;
                 s1_w <= issue_w;
-                s1_ins <= ibuf[issue_w];
+                s1_ins <= iss_ins;
                 s1_hw <= ib_hw[issue_w]; s1_hf <= ib_hf[issue_w]; s1_cmp <= ib_cmp[issue_w];
                 s1_pc <= pc[issue_w];
             end
@@ -1079,7 +1107,7 @@ module core_pipe_wide #(
             wire unused_busy;
             wire [31:0] cq_m [TG-1:0], c2q_m [TG-1:0];
             for (gl = 0; gl < TG; gl = gl + 1) begin : cm assign cq_m[gl] = c_q[gl] & {16'hFFFF, FMSK}; assign c2q_m[gl] = c2_q[gl] & {16'hFFFF, FMSK}; end
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .U16(I32), .ONLY32(!FP16), .FAST(RF2X == 2)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .U16(I32), .ONLY32(!FP16), .FAST(RF2X == 2)) fp_exec_instance (
                 .clk(clk), .reset(reset),
                 .start_p(s2_fpv), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(fd(s2_ins)), .rs_p(a), .rt_p(b), .busy(unused_busy),
@@ -1235,6 +1263,8 @@ module core_pipe_wide #(
     // lookup stage
     wire [IW-1:0] ic_word = ic_rdata[IW-1:0];
     wire [PB-1:0] ic_word_pc = lk_pc;
+    assign ic_dec = pdec(ic_word);
+    assign ir_we = (|ic_deliver) || (|ic_pfd); assign ir_w = lk_w; assign ir_hp = ib_hp[lk_w] ^ (|ic_pfd); assign ir_d = ic_word;
     wire lk_hit = lk_valid && !lk_bad && ic_rdata[TBW+IW] && (ic_rdata[TBW+IW-1:IW] == TBW'(lk_pc >> IBP));
 
     // refill (one miss at a time)
@@ -1527,7 +1557,7 @@ module core_pipe_wide #(
                     retiring[gw] <= 1'b0;
                     done[gw] <= 1'b0;
                     ibuf_valid[gw] <= 1'b0;
-                    nbuf_valid[gw] <= 1'b0; ib_old[gw] <= 1'b0;
+                    nbuf_valid[gw] <= 1'b0; ib_old[gw] <= 1'b0; ib_hp[gw] <= 1'b0;
                     ibuf_pc[gw] <= '0;
                     fetching[gw] <= 1'b0;
                     fetch_pc[gw] <= '0;
@@ -1573,11 +1603,11 @@ module core_pipe_wide #(
                         if (ic_release[gw]) fetching[gw] <= 1'b0;
                         if (ic_go && ic_gw == gw) fetching[gw] <= 1'b1;
                         if (ic_deliver[gw]) begin
-                            ibuf[gw] <= ic_word; ibd[gw] <= pdec(ic_word);
+                            ibuf[gw] <= ic_word; ibd[gw] <= ic_dec;
                             ibuf_pc[gw] <= ic_word_pc;
                             ibuf_valid[gw] <= 1'b1;
                         end else if (ic_pfd[gw]) begin
-                            nbuf[gw] <= ic_word;
+                            nbuf[gw] <= ic_word; nbd[gw] <= ic_dec;
                             nbuf_valid[gw] <= 1'b1;
                         end
                     end
@@ -1588,7 +1618,7 @@ module core_pipe_wide #(
                     if (iss_oh[gw]) begin
                         // IPF: the next word moves up (nbuf), or arrives this cycle (ic_deliver, pc + 1)
                         if (PF && nbuf_valid[gw]) begin
-                            ibuf[gw] <= nbuf[gw]; ibd[gw] <= pdec(nbuf[gw]); ibuf_pc[gw] <= pc[gw] + PB'(1); nbuf_valid[gw] <= 1'b0;
+                            ibuf[gw] <= nbuf[gw]; ibd[gw] <= nbd[gw]; ibuf_pc[gw] <= pc[gw] + PB'(1); nbuf_valid[gw] <= 1'b0; ib_hp[gw] <= !ib_hp[gw];
                         end else if (!(PF && ic_deliver[gw])) ibuf_valid[gw] <= 1'b0;
                         if (ib_last[gw]) begin
                             retiring[gw] <= 1'b1;
@@ -1684,14 +1714,14 @@ module core_pipe_wide #(
                         if (tex_wr[gw]) bclr[tex_rd] = 1'b1;
                         if (mem_take[gw] && ml_ld[gw]) bclr[ml_rd[gw]] = 1'b1;
                         if (SB != 2) sb_busy[gw] <= (sb_busy[gw] & ~bclr) | bset;
-                        fpn = sb_fpc[gw] + ((iss && is_fp(in)) ? 4'd1 : 4'd0) - ((HAS_FP && fp_done && fp_done_w == gw) ? 4'd1 : 4'd0) - ((HAS_FP && xi_v && xi_w == gw) ? 4'd1 : 4'd0);
+                        fpn = sb_fpc[gw] + ((iss && ib_fp[gw]) ? 4'd1 : 4'd0) - ((HAS_FP && fp_done && fp_done_w == gw) ? 4'd1 : 4'd0) - ((HAS_FP && xi_v && xi_w == gw) ? 4'd1 : 4'd0);
                         sb_fpc[gw] <= fpn; sb_fpq[gw] <= {fpn[3] | fpn[2], fpn[1:0]};
                         sb_rsv[gw] <= (sb_rsv[gw] >> 1) | rnew;
                         if (iss && w_nzp(in)) sb_nzp[gw] <= 1'b1;
                         else if ((s3_valid && s3_w == gw && s3_nzp_we) || (HAS_FP && fp_done && fp_done_w == gw && fp_done_op == OP_FCMP)) sb_nzp[gw] <= 1'b0;
-                        sb_mc[gw] <= sb_mc[gw] + 2'(iss && is_mem(in)) - 2'(mem_take[gw]);
-                        sb_lc[gw] <= sb_lc[gw] + 2'(iss && is_ld(in)) - 2'(mem_take[gw] && ml_ld[gw]);
-                        if (iss && is_tex(in)) sb_tex[gw] <= 1'b1;
+                        sb_mc[gw] <= sb_mc[gw] + 2'(iss && ib_mem[gw]) - 2'(mem_take[gw]);
+                        sb_lc[gw] <= sb_lc[gw] + 2'(iss && ib_ld[gw]) - 2'(mem_take[gw] && ml_ld[gw]);
+                        if (iss && ib_tex[gw]) sb_tex[gw] <= 1'b1;
                         else if (tex_wr[gw]) sb_tex[gw] <= 1'b0;
 
                     end

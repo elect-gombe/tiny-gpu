@@ -36,6 +36,8 @@ module band_ctl #(
     parameter CORES = 1, parameter CORE = 0,    // this unit draws the bands CORE, CORE + CORES, ..
     parameter CB = 10,              // coordinate bits
     parameter BHB = 3,              // log2 band height
+    parameter HQB = 5,              // log2 entries of the hit queue
+    parameter SKIP = 1,             // 0: every band's walk reads the whole y table (no notes of what the chunks reach)
     parameter RQ = 2,               // ATTR = 0: records on their way or waiting (2 or 4)
     parameter PAIRS = 0,            // 1 (ATTR = 0, SUBMIT = 0): a record is two triangles, v0 v1 v2 and v0 v2 v3 (24 words, 32 apart):
                                     // 0..8 the first one's constants, 9..11, 13 the vertices, 12 {bit 31, 30: the areas' signs, depth},
@@ -266,7 +268,6 @@ module band_ctl #(
     reg [3:0] rs;
     reg [NBB-1:0] band, lastb;
     reg go_render;
-    localparam HQB = 5;                         // log2 entries of the hit queue
     // hit queue: {depth class, id, by1, by0}; id = next_id ends a band. While submitting, the same memory
     // collects the y words of ids next_id & ~7 .. (written out as a burst)
     // The nearest class in the queue is drawn first (early Z then drops more of what is behind): while
@@ -473,7 +474,7 @@ module band_ctl #(
     reg [NBB-1:0] cs_lo, cs_hi;                  // so far
     reg cs_we; reg [8:0] cs_wa; reg [2*NBB-1:0] cs_wd;
     reg sk_v;                                    // cs_q belongs to wtri
-    wire sk_chk = (wband != NBB'(CORE)) && (wtri[4:0] == 5'd0) && (next_id[15:14] == 2'd0);
+    wire sk_chk = SKIP && (wband != NBB'(CORE)) && (wtri[4:0] == 5'd0) && (next_id[15:14] == 2'd0);
     wire sk_out = (cs_q[NBB-1:0] > wband) || (cs_q[2*NBB-1:NBB] < wband);
     wire yq_t = yq_v && yq_id == wtri[4:0] && wtri != next_id;
     wire yq_hit = yq_ne && ({1'b0, yq[CB-1:0]} <= wy1) && ({1'b0, yq[2*CB-1:CB]} >= {1'b0, wy0});
@@ -491,7 +492,7 @@ module band_ctl #(
     wire [NBB-1:0] yl = (yq_ne && yb0 < cs_lo) ? yb0 : cs_lo, yh = (yq_ne && yb1 > cs_hi) ? yb1 : cs_hi;
     always @(posedge clk) begin
         cs_wa <= wtri[13:5]; cs_wd <= {yh, yl};
-        if (cs_we) cs[cs_wa] <= cs_wd;
+        if (SKIP && cs_we) cs[cs_wa] <= cs_wd;
         cs_q <= cs[wtri[13:5]];
     end
     always @(posedge clk) begin
