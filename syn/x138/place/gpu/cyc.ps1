@@ -1,5 +1,0 @@
-# cyc.ps1 PREFIX START.pl ITS_ESTIMATE SECONDS "PEAKS" MF : up and down with the temperature; every turn starts from the best placement so far, a worse one is dropped -> cyc.txt
-param([string]$P,[string]$Start,[double]$Est,[int]$Sec,[string]$Peaks,[string]$MF='0.3'); $s=$PSScriptRoot; $best=$Start; $b=$Est; $i=0; $ci=[Globalization.CultureInfo]::InvariantCulture
-foreach($T in $Peaks -split ' '){ $i++; $n="$($P)_$i"; $o=& "$s\hot.ps1" $T $Sec $i $n "MF=$MF INIT=$best" | Select-Object -First 1; $g=99.0; if($o -match 'gpu-timing: gpu (-?[\d.]+) rf (-?[\d.]+) to rf (-?[\d.]+) to gpu (-?[\d.]+)'){ $g=[double]::Parse($Matches[1],$ci); $rf=[double]::Parse($Matches[2],$ci) } else { "$n failed: $o"; continue }
- $ok=$g -gt $b; $l="$(Get-Date -Format HH:mm:ss) $n peak $T from $([IO.Path]::GetFileNameWithoutExtension($best)) ($b): estimate $g rf $rf -> $(if($ok){'better, taken'}else{'dropped'})"; $l; Add-Content "$s\cyc.txt" $l -Encoding utf8; if($ok){ $best="w3d\$n.pl"; $b=$g } }
-"best $best $b"

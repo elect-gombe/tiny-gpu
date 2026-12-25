@@ -1,1 +1,0 @@
-$s=$PSScriptRoot; Set-Location $s; $env:WSL_UTF8=1; & C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /o+ /platform:x64 /unsafe /out:gm\new.exe gstaeng.cs gmsa.cs gmods.cs | Select-Object -First 20; if(Test-Path gm\new.exe){ Move-Item -Force gm\new.exe gm\gstasa.exe; "built" }

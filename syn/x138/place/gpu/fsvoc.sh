@@ -1,1 +1,0 @@
-S=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); cd $S; date +%T; python3 fsvocab.py build ~/oss/fs/voc.pickle gw/*/prj/impl/pnr/*.fs 2>&1 | tail -5 | cut -c1-600; date +%T; ls -la ~/oss/fs/voc.pickle

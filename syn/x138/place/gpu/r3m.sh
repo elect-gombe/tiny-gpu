@@ -1,6 +1,0 @@
-# r3m.sh NAME "SEEDS" SECONDS [ENV..] (Ubuntu): the improvement loop with several seeds side by side; results rt/m_NAME_SEED.*, best first
-S=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); cd ~/place16t/work/rt; { [ rroute3 -nt $S/rroute3.cpp ] && [ rroute3 -nt $S/rtime.h ] && [ rroute3 -nt $S/rmove.h ]; } || g++ -O3 -march=native -std=c++17 -pthread -I$S -o rroute3 $S/rroute3.cpp || exit 1
-n=$1; k=$2; t=$3; shift 3; export WIRES=$S/rt/wires.txt TIMDIR=$S/gsta16 TIM=$S/rt/$n.tim MV=$S/rt/$n.mv; case $n in o8*|e8*|t8*) export TIMDIR=$S/gsta8;; esac; [ -s $S/rt/$n.block ] && export BLOCKF=$S/rt/$n.block SAFE=1
-C=$S/rt/$n.crit0; [ -s $S/rt/$n.crit1 ] && C=$S/rt/$n.crit1
-for q in $k; do env CRIT=$C ECO=$t SEED=$q ECOSAY=30 SHOW=1 MVOUT=$S/rt/m_${n}_$q.moved "$@" ./rroute3 graph.bin $S/rt/$n.net m_${n}_$q.route ${THREADS:-4} 200 400 > m_${n}_$q.log 2>&1 & done; wait
-for q in $k; do echo "$n seed $q: $(grep '^   timing' m_${n}_$q.log | tail -1 | cut -c12- | cut -d'|' -f1) | $(grep '^turn' m_${n}_$q.log | tail -1 | sed -E 's/.*(wires shared.*)/\1/' | cut -c1-60) | $(grep -E '^ECO [0-9]+ s' m_${n}_$q.log | tail -2 | head -1 | sed -E 's/\| gpu.*//')"; done | sort -t' ' -k5,5gr

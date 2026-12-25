@@ -1,2 +1,0 @@
-S=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); cd $S; date +%T; python3 fsproof.py build ~/oss/fs/proof2.pickle d3i b0a b1a b1g b1h b1k d3g d3h z2b y2a e8d > ~/oss/fs/proof.txt 2>&1; mv ~/oss/fs/proof2.pickle ~/oss/fs/proof.pickle; cut -c1-300 ~/oss/fs/proof.txt; date +%T
-python3 fsproof.py check ~/oss/fs/proof.pickle rt/graph.bin.names rt/o3.net rt/o3_3.route ~/oss/fs/voc.pickle 2>&1 | grep -v '^      ' | cut -c1-300

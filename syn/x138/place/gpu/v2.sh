@@ -1,1 +1,0 @@
-S=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); cd ~/place16t/work/rt; for q in "$@"; do cp $q.route $S/rt/$q.moved.route; done
