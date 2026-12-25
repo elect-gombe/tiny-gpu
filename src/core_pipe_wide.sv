@@ -320,6 +320,13 @@ module core_pipe_wide #(
     function automatic fp_i(input [IW-1:0] ins);      // the FP unit writes the integer file (FCVT kind 1)
         fp_i = FR && w_fp(ins) && !d_f(ins);
     endfunction
+    // RF2X = 2: one file, so the write ports go by where a result comes from (its data is chosen once, not for each half of the file): port A
+    // has WB, the converter behind the FP unit, TEX, loads and the preload's integers, port B the FP unit and the preload's F registers;
+    // rsv_i and rsv_f are A's and B's reservations then
+    localparam UW = RF2X == 2;
+    function automatic fp_b(input [IW-1:0] ins);      // an integer straight out of the FP unit
+        fp_b = UW && fp_i(ins) && !is_fmai(ins) && !(XF2I && ins[11:10] == 2'd1);
+    endfunction
     // the shared files' write ports, taken k cycles from now (bit k), reserved at issue
     reg [RSVN-1:0] rsv_i, rsv_f;
 
@@ -418,8 +425,8 @@ module core_pipe_wide #(
                 r_rs(ins), r_rt(ins), s_f(ins), t_f(ins), f_src32(ins) && !FR, (ins[31:28] == OP_BR) || w_nzp(ins), 2'd0, is_ld(ins), is_i32b(ins),
                 (ins[31:28] == OP_CONST) ? ins[19:16] : (ins[31:28] == OP_BR) ? ins[11:8] : ins[3:0],        // the wait field
                 // the write port it takes: bit k - 1 for k cycles from its issue (FMA: 2 late)
-                (w_int(ins) && !wb_f(ins)) ? RSVN'(1) << (L_INT - 1) : fp_i(ins) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0),
-                wb_f(ins) ? RSVN'(1) << (L_INT - 1) : (w_fp(ins) && !fp_i(ins)) ? RSVN'(1) << (l_fpf(ins) - 4'd1) : RSVN'(0)};
+                (w_int(ins) && (UW || !wb_f(ins))) ? RSVN'(1) << (L_INT - 1) : (fp_i(ins) && !fp_b(ins)) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0),
+                (wb_f(ins) && !UW) ? RSVN'(1) << (L_INT - 1) : (w_fp(ins) && !fp_i(ins)) ? RSVN'(1) << (l_fpf(ins) - 4'd1) : fp_b(ins) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0)};
     endfunction
     reg [DW-1:0] ibd [WARPS-1:0], nbd [WARPS-1:0];      // (nbd goes with nbuf)
     wire [DW-1:0] ic_dec;              // ... of the word the instruction cache has now: the one decoder
@@ -660,16 +667,16 @@ module core_pipe_wide #(
                 // Q
                 for (int l = 0; l < T; l = l + 1) begin
                     if (q_ans[l] && q_ld) begin
-                        if (!q_ph[l]) mu_out[l] <= data_mem_read_data[l];
-                        if (q_ph[l]) mu_out_hi[l] <= data_mem_read_data[l];
+                        if (EVF || !q_ph[l]) mu_out[l] <= data_mem_read_data[l];
+                        if (!EVF && q_ph[l]) mu_out_hi[l] <= data_mem_read_data[l];
                         else if (WRD) mu_out_hi[l] <= data_mem_read_data_hi[l];
                     end
                     if (q_ans[l]) begin
                         q_en[l] <= 1'b0;
                         if (q_last[l]) q_done[l] <= 1'b1;
-                        else begin q_ph[l] <= 1'b1; q_again[l] <= 1'b1; end
+                        else if (!EVF) begin q_ph[l] <= 1'b1; q_again[l] <= 1'b1; end
                     end
-                    if (q_again[l]) begin     // the second word, a cycle later
+                    if (!EVF && q_again[l]) begin     // the second word, a cycle later (EVF: there is none, which the synthesis does not see by itself)
                         q_again[l] <= 1'b0; q_en[l] <= 1'b1;
                         q_addr[l] <= q_addr[l] + 1'b1;
                         q_wd[l] <= q_wd_hi[l];
@@ -1386,13 +1393,13 @@ module core_pipe_wide #(
         wire tx_go = RASTER && tex_done && !iw_rsv;
         wire ld_any = mem_complete[mw] && ml_ld[mw];
         wire ld_i = ld_any && !ml_f[mw] && !iw_rsv && !tx_go;
-        wire ld_f = ld_any && ml_f[mw] && !rsv_f[0];       // (the reservation, a register, instead of wb_f2 || fp_fw: timing)
+        wire ld_f = ld_any && ml_f[mw] && (UW ? !iw_rsv && !tx_go : !rsv_f[0]);       // (the reservation, a register, instead of wb_f2 || fp_fw: timing)
         wire pl_any = RASTER && (|preload_we);
         wire pl_go = pl_any && preload_ok;
         reg [WB-1:0] pl_w;
         always @(*) begin pl_w = 0; for (int w = 0; w < WARPS; w = w + 1) if (preload_we[w]) pl_w = w[WB-1:0]; end
         assign tr_ready = !iw_rsv;
-        assign preload_ok = !iw_rsv && !tx_go && !ld_i && !(preload_f_we && (rsv_f[0] || ld_f));
+        assign preload_ok = !iw_rsv && !tx_go && !(UW ? ld_any : ld_i) && !(preload_f_we && (rsv_f[0] || (!UW && ld_f)));
         wire pl_f = pl_go && preload_f_we;
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wt
             assign tex_wr[gw] = tx_go && (tex_w == gw);
@@ -1400,11 +1407,20 @@ module core_pipe_wide #(
             assign mem_take[gw] = mem_complete[gw] && (gw == mw) && (!ml_ld[gw] || (ml_f[gw] ? ld_f : ld_i));
             assign wrf_any[gw] = (wb_i && s3_w == gw) || (fp_wr && fp_done_w == gw) || (xi_v && xi_w == gw) || (tx_go && tex_w == gw) || ((ld_i || ld_f) && mw == gw) || (pl_go && pl_w == gw);
         end
+        // RF2X = 2: port A, port B
+        wire a_wb = wb_i || wb_f2, b_fp = fp_iw || fp_fw, a_ld = ld_i || ld_f;
+        wire [AB:0] a_wa = {wb_f2 || ld_f, a_wb ? {s3_w, s3_rd} : xi_v ? {xi_w, xi_rd} : tx_go ? {tex_w, tex_rd} : a_ld ? {mw, ml_rd[mw]} : {pl_w, preload_ra}};
+        wire [AB:0] b_wa = {!fp_iw, b_fp ? {fp_done_w, fp_done_rd} : {pl_w, preload_fa}};
+        wire a_any = a_wb || xi_v || (tx_go && !spr(tex_rd)) || ld_f || (ld_i && !spr(ml_rd[mw])) || pl_go, b_any = b_fp || pl_f;
+        wire a_all = !a_wb && !xi_v && !tx_go && !a_ld;
+        wire [T-1:0] a_am = am[a_wa[AB-1:RB]], b_am = am[b_wa[AB-1:RB]];
 `ifdef TINYGPU_STATS
         always @(posedge clk) begin
-            if (!reset && (wb_i || fp_iw || xi_v) && !rsv_i[0]) $display("SB_ERROR t=%0t integer file: a write without its reservation", $time);
-            if (32'(wb_i) + 32'(fp_iw) + 32'(xi_v) > 1) $display("SB_ERROR t=%0t integer file: WB and FP result in one cycle", $time);
-            if (wb_f2 && fp_fw) $display("SB_ERROR t=%0t F file: WB and FP result in one cycle", $time);
+            if (!reset && UW && (((wb_i || wb_f2 || xi_v) && !rsv_i[0]) || ((fp_iw || fp_fw) && !rsv_f[0]) || ((wb_i || wb_f2) && xi_v))) $display("SB_ERROR t=%0t one file: a write without its reservation", $time);
+            if (!UW && !reset && (wb_i || fp_iw || xi_v) && !rsv_i[0]) $display("SB_ERROR t=%0t integer file: a write without its reservation", $time);
+            if (UW && a_any && b_any && a_wa == b_wa && |(a_am & b_am)) $display("SB_ERROR t=%0t one file: both ports write one register", $time);
+            if (!UW && 32'(wb_i) + 32'(fp_iw) + 32'(xi_v) > 1) $display("SB_ERROR t=%0t integer file: WB and FP result in one cycle", $time);
+            if (!UW && wb_f2 && fp_fw) $display("SB_ERROR t=%0t F file: WB and FP result in one cycle", $time);
         end
 `endif
         // integer file
@@ -1435,8 +1451,10 @@ module core_pipe_wide #(
             wire [31:0] uq1, uq2;              // RF2X = 2: the operands, integers or F
             if (RF2X == 2) begin : urf
                 rf_u2x #(.AB(AB)) rf (.clk(clk), .clk2(clk2), .mid(rf_mid[gl]),
-                    .wei(ien[gl]), .wai({iw_w, iw_r}), .wdi({(I32 != 0) ? iwd_hi[gl] : 16'd0, iwd[gl]}),
-                    .wef(fen), .waf({fw_w, fw_r}), .wdf(fwd & {16'hFFFF, FMSK}),
+                    .wei(a_any && (a_all || a_am[gl]) && !(I32 != 0 && a_wb && s3_no[gl])), .wai(a_wa),
+                    .wdi({a_wb ? s3_val_hi[gl] : lsu_out_hi[gl] & {16{a_ld && (ld_f || shlsu.r_two)}},
+                          (a_wb ? s3_val[gl] : xi_v ? xi_d[gl] : tx_go ? tex_res[gl] : a_ld ? lsu_out[mw * T + gl] : preload_d[gl]) & (a_wa[AB] ? FMSK : 16'hFFFF)}),
+                    .wef(b_any && (pl_f || b_am[gl])), .waf(b_wa), .wdf((b_fp ? fp_res[gl] : preload_fd[gl]) & {fp_iw ? 16'h0000 : 16'hFFFF, fp_iw ? 16'hFFFF : FMSK}),
                     .ra1_early({iss_f1, iss_a1}), .ra2_early({iss_f2, iss_a2}), .rd1(uq1), .rd2(uq2));
                 assign i_rs[gl] = uq1[D-1:0]; assign i_rt[gl] = uq2[D-1:0]; assign i_rs_hi[gl] = uq1[31:16]; assign i_rt_hi[gl] = uq2[31:16];
             end else begin : nurf assign uq1 = '0; assign uq2 = '0; end

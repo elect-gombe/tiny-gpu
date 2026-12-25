@@ -38,7 +38,7 @@ module band_host_system #(
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
     parameter I32 = 0,              // 1: 32-bit integer registers, 64-bit instructions (core_pipe_wide.sv), data addresses of the whole memory (dmem_sd AB)
-    parameter QF = 1, parameter HQB = 5, parameter SKIP = 0,     // raster, band_ctl
+    parameter PF1 = 1, parameter QF = 1, parameter HQB = 5, parameter SKIP = 0,     // raster, band_ctl
     parameter RF2X = 0,             // I32: how the register files are built (clk2: twice clk, or clk itself for the model of rf_u2x.sv)
     parameter RCP1 = 1, parameter STQ = 1,                         // core_pipe_wide
     parameter FMA = 0               // with ATTR = 0: FMA with a triangle constant
@@ -194,7 +194,7 @@ module band_host_system #(
 
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
-        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(1), .RCP1(RCP1), .STQ(STQ), .QF(QF), .HQB(HQB), .SKIP(SKIP), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(1), .RCP1(RCP1), .STQ(STQ), .PF1(PF1), .QF(QF), .HQB(HQB), .SKIP(SKIP), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(I32 ? 512 : 256), .I32(I32), .RF2X(RF2X), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(DAB), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)

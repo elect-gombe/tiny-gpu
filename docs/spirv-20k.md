@@ -55,7 +55,7 @@ Gowin EDA, GW2AR-18:
 |---|---|---|---|
 | 28 numbers, 2 KB cache, placed and routed | 16,087 (78%) | 43 of 46 | 73.4 MHz, no violation |
 | with the 8 KB cache, before the reduction below, placed and routed | 16,341 (79%) | 43 of 46 | 67.6 MHz, no violation |
-| these sources (made smaller, below), placed and routed | 14,463 (70%) | 43 of 46 | 68.9 MHz, no violation |
+| made smaller (commit bfe4ca2), placed and routed | 14,463 (70%) | 43 of 46 | 68.9 MHz, no violation |
 
 63 MHz is needed. CLS 80% (87% before the reduction), registers 7,117. (The logic cells in the table further up are from synthesis alone.) The placement was searched by an annealer outside this repository, every cell held in its place, and routed by Gowin's tool.
 Whether it passes depends on the seed: one of three had no violation (before the reduction one of five). All violations are between the two clocks, from the instruction buffer and the issue logic to the address of the register file that runs at twice the clock
@@ -73,6 +73,14 @@ the 16-bit instructions, the shared memory and its DMA are all there. Each step 
 | one way through the LSU: every op by its first register (`STQ`), and the instructions' words in a LUT RAM, two places a warp (`iram`); not measured apart | about -640 | 0 for pixels, +0.5% for vertices |
 | one reciprocal unit for the four lanes, a thread a cycle (`RCP1`) | -251 | +0.8% for pixels |
 | the quad queue one entry deep (`QF`), box ends found by comparing (`BOXEQ`), the y table read whole for every band (`SKIP = 0`, a BSRAM less), the host's buffer in a block RAM | about -190 | 0 |
+
+A second round, from what was found on the 138K build (Logic 14,406 -> 13,763, registers 6,877 -> 6,918, BSRAM 43; the whole frame 0.1% faster; not placed yet):
+
+| | Logic |
+|---|---|
+| the LSU's circuit for a second word, which never comes with even addresses (`EVF`): the synthesis did not see that by itself | -216 |
+| one converter to FP32 where a quad starts instead of two, a quad starts a cycle later (`PF1`); a pixel's place in its quad is ORed in, not added | -155 |
+| the register file's two write ports by where a result comes from (WB, TEX, loads, preload / the FP unit), not by integer and F (`UW`) | -272 |
 
 Tried and left out: one register write port for integers and F together (pixels 6.5% slower for almost no cells), a hit queue of 16 instead of 32 (3% slower).
 

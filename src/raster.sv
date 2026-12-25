@@ -35,6 +35,7 @@
 //             shader can load its constants once per warp; registers stay between quads
 module raster #(
     parameter HQB = 5, parameter SKIP = 1,     // band_ctl
+    parameter PF1 = 0,             // FPIN: one converter to FP32 instead of two, a quad's start takes a cycle more
     parameter QF = 2,              // quads waiting for a warp (ATTR = 0; a power of two; 0: none)
     parameter FPIN = 0,            // 1 (ATTR = 0, FPRF core): x, y also as FP32 to F0, F1; a second read port on the constants (one BSRAM)
     parameter WARPS = 4,
@@ -559,8 +560,9 @@ module raster #(
     reg [XB-1:0] wt_x [WARPS-1:0];     // per warp: quad origin and coverage, for the ROP
     reg [YB-1:0] wt_y [WARPS-1:0];
     reg [T-1:0] wt_mask [WARPS-1:0];
+    localparam PFS = PF1 != 0 && FPIN && !ATTR && !PAIR;       // steps 0 .. 3: F0 is written in step 1, F1 in step 3 (R1 .. R3 in 0 .. 2, the last again in 3)
     // FPIN and a preload count of 2: a shader that takes x and y from F0, F1 and does not read R3
-    wire [2:0] pl_last = !ATTR ? ((PAIR || (FPIN && npre == 3'd2)) ? 3'd1 : 3'd2) :
+    wire [2:0] pl_last = PFS ? 3'd3 : !ATTR ? ((PAIR || (FPIN && npre == 3'd2)) ? 3'd1 : 3'd2) :
                          PAIR ? ((npre <= 3'd1) ? 3'd0 : (npre <= 3'd3) ? 3'd1 : 3'd2) : npre - 3'd1;
     wire pl_end = pl_busy && (pl_k == pl_last) && preload_ok;
 
@@ -654,6 +656,9 @@ module raster #(
         assign slot_ok = 1'b1;
     end endgenerate
 
+`ifdef TINYGPU_STATS
+    always @(posedge clk) if (!reset && accept && (qh[0] || qh[CB])) $display("ERROR raster: a quad's corner is odd");
+`endif
     // FPIN: F0, F1 get the pixel centres' distance from the triangle's first vertex in 1/16 pixel, as FP32 (exact): the shader's planes
     // start there, so the setup kernel has nothing to move to the screen's corner
     function automatic [31:0] s2f(input [15:0] v);
@@ -665,32 +670,46 @@ module raster #(
         if (!n[15]) begin n = {n[14:0], 1'b0}; lz = lz + 4'd1; end
         s2f = !n[15] ? 32'd0 : {v[15], 8'd142 - {4'd0, lz}, n[14:0], 8'd0};
     endfunction
-    assign preload_f_we = FPIN && pl_busy && (pl_k < 3'd2);
-    assign preload_fa = {4'd0, pl_k[0]};
+    assign preload_f_we = FPIN && pl_busy && (PFS ? pl_k[0] : pl_k < 3'd2);
+    wire pl_y = PFS ? pl_k[1] : pl_k[0];
+    assign preload_fa = {4'd0, pl_y};
     // (converted a cycle ahead, into registers: x while its quad is taken, y while x is written)
     wire pf_y = pl_busy && (pl_k == 3'd0);
-    wire [15:0] pf_b = pf_y ? b_fy : qh[QE-17 -: 16];
     reg [31:0] pf0, pf1;
-    always @(posedge clk) if (accept || (pf_y && preload_ok)) begin pf0 <= s2f(pf_b); pf1 <= s2f(pf_b + 16'd16); end
+    generate if (PFS) begin : pfs           // x as the quad is taken, x + 1 pixel in step 0, y in step 1, y + 1 in step 2
+        reg [15:0] b_fx; always @(posedge clk) if (accept) b_fx <= qh[QE-17 -: 16];
+        wire [15:0] v = !pl_busy || pl_end ? qh[QE-17 -: 16] : (pl_k == 3'd0) ? b_fx : b_fy;
+        wire one = pl_busy && !pl_k[0];     // (steps 0 and 2)
+        wire [31:0] f = s2f({v[15:4] + 12'(one), v[3:0]});
+        always @(posedge clk) begin
+            if (accept || (pl_busy && pl_k == 3'd1 && preload_ok)) pf0 <= f;
+            if (one) pf1 <= f;
+        end
+    end else begin : pfd
+        wire [15:0] pf_b = pf_y ? b_fy : qh[QE-17 -: 16];
+        always @(posedge clk) if (accept || (pf_y && preload_ok)) begin pf0 <= s2f(pf_b); pf1 <= s2f(pf_b + 16'd16); end
+    end endgenerate
     for (genvar gp = 0; gp < T; gp = gp + 1) begin : pfl
-        assign preload_fd[gp] = (pl_k[0] ? (gp >> 1) & 1 : gp & 1) ? pf1 : pf0;
+        assign preload_fd[gp] = (pl_y ? (gp >> 1) & 1 : gp & 1) ? pf1 : pf0;
     end
 
+    reg [2:0] pl_i;                    // the integer register of this step
     always @(*) begin
         preload_we = {WARPS{1'b0}};
         if (pl_busy) preload_we[pl_w] = 1'b1;
         preload_wide = PAIR && (ATTR ? (pl_k != 3'd0) : (pl_k == 3'd1));
+        pl_i = (pl_k[1] && PFS) ? ((npre == 3'd2) ? 3'd1 : 3'd2) : pl_k;
         preload_ra = (!ATTR && PAIR) ? ((pl_k == 3'd0) ? 5'd1 : 5'd2) :
-                     PAIR ? ((pl_k == 3'd0) ? 5'd1 : (pl_k == 3'd1) ? 5'd2 : 5'd4) : {2'b00, pl_k} + 5'd1;
+                     PAIR ? ((pl_k == 3'd0) ? 5'd1 : (pl_k == 3'd1) ? 5'd2 : 5'd4) : {2'b00, pl_i} + 5'd1;
         for (int l = 0; l < T; l = l + 1) begin
             preload_d_hi[l] = (pl_k == 3'd1) ? b_v[l] : b_y + (l >> 1);
             if (!ATTR) begin
                 // R1 constant base (slot << SLW), R2 x, R3 y ({R3, R2} as a pair)
-                preload_d_hi[l] = b_y + (l >> 1);
-                case (pl_k)
+                preload_d_hi[l] = b_y | (l >> 1);           // (a quad's corner is even)
+                case (pl_i)
                     3'd0: preload_d[l] = D'({b_slot, {SLW{1'b0}}});
-                    3'd1: preload_d[l] = b_x + (l & 1);
-                    default: preload_d[l] = b_y + (l >> 1);
+                    3'd1: preload_d[l] = b_x | (l & 1);
+                    default: preload_d[l] = b_y | (l >> 1);
                 endcase
             end else if (PAIR) begin
                 case (pl_k)
