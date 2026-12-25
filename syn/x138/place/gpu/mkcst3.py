@@ -1,6 +1,7 @@
 # mkcst3.py NAME DIR.. (Ubuntu-24.04): constraint file for Gowin from w3d/NAME.cst: without the cells Gowin makes itself (upper halves of 32-bit RAMs, inverters)
 import sys, os, re, collections, shutil
-src = open(os.path.dirname(os.path.abspath(__file__)) + '/celltest.py').read(); VG = 'gw/f4/net.vg'; a = src.index('raw = {}'); exec(src[a:src.index('rep = {}')])
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib')); from netlist import instances
+mods = instances('gw/f4/net.vg')
 inv = set()
 def w2(m, path):
     for ty, n in mods[m]:

@@ -1,7 +1,6 @@
 # fsrw.py : a Gowin GW5AST-138C bitstream file as tiles, and back again. Every line that is not a configuration frame is kept as it is.
-import sys, os, re, time
-sys.path.insert(0, os.path.expanduser('~/oss/py')); import numpy as np
-from apycula import chipdb
+import sys, os, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib')); import numpy as np
 from apycula.crc16 import make_crc16_arc
 CALC = make_crc16_arc(); PAD = 3
 class Fs:
@@ -36,7 +35,7 @@ class Fs:
     @property
     def old(s): return int(next(l for l in s.lines if l.startswith('//CheckSum:')).split('0x')[1], 16)
 if __name__ == '__main__':
-    t = time.time(); f = Fs(sys.argv[1]); db = chipdb.load_chipdb(os.path.expanduser('~/oss/py/apycula/GW5AST-138C.msgpack.xz'))
+    t = time.time(); from chip import chipdb, db; f = Fs(sys.argv[1])
     tail = np.packbits(f.M[:, -64:-48], axis=1); have = tail[:, 0].astype(int) + tail[:, 1].astype(int) * 256; c = np.array(f.crc())
     print('frames', f.n, 'bits a frame', f.M.shape[1], '| frame check sums that agree', int((c == have).sum()), '| check sum of all: file %04X, ours %04X' % (f.old, f.summ()))
     print('lines after the frames', [(len(l), '%x' % int(l[:8], 2)) for l in f.lines[f.first + f.n:] if l and not l.startswith('//')][:8], 'line ends', repr(f.eol), 'footer', [hex(int(l, 2)) for l in f.lines[f.first + f.n:] if 0 < len(l) <= 64][-8:])

@@ -1,12 +1,12 @@
 # celltest.py FILE.sim NETLIST.vg : our cell models against Gowin's own (prim_sim.v, run with iverilog): one cell of every kind and setting used in the design, random inputs
-import sys, os, re, pickle, collections, random, subprocess
+import sys, os, re, pickle, collections, random, subprocess; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+from netlist import instances
 F, VG = sys.argv[1:3]; ORD, OUTS, KON, cells = pickle.load(open(F + '.ord', 'rb')); SIM = open(os.path.expanduser('~/oss/sim/prim_sim.v')).read(); random.seed(5)
 raw = {}
 for m in re.finditer(r'^module\s+(\S+)\s*\((.*?)^endmodule', open(VG).read(), re.S | re.M):
     d = raw[m[1]] = collections.defaultdict(list)
     for q in re.finditer(r'defparam\s+(\\?\S+)\s*\.(\w+)\s*=\s*([^;]+);', m[2]): d[q[1]].append((q[2], q[3].strip()))
-mods = {}
-for m in re.finditer(r'^module\s+(\S+)\s*\((.*?)^endmodule', open(VG).read(), re.S | re.M): mods[m[1]] = re.findall(r'^\s*(\S+)\s+(\\\S+|\w+)\s*\(\s*(?:\n|\.)', m[2], re.M)
+mods = instances(VG)
 P = {}
 def walk(m, path):
     for ty, n in mods[m]:

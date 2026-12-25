@@ -1,8 +1,8 @@
 # fsfile.py OUR.fs GOWIN.fs GOWIN.let [OUR.let] : the file itself. Header, commands, frame check sums, memory contents; every switch group holds one valid switch; and no bit differs from Gowin's file outside
 # (1) the switches of the general wiring, (2) the tables of slots with a LUT or a lone register, (3) the SEL bit of a register, (4) with OUR.let, a placement in which cells moved: tables, SEL bits and register bits where other cells sit than in Gowin's. Exit code 1 when anything is wrong.
-import sys, os, re, pickle, collections; sys.path.insert(0, os.path.expanduser('~/oss/py')); import numpy as np; import fsreg
-from apycula import chipdb, attrids; from fsrw import Fs, PAD
-OF, GF, LF = sys.argv[1:4]; O, G = Fs(OF), Fs(GF); L = pickle.load(open(LF, 'rb')); cells, pos = L['cells'], L['pos']; db = chipdb.load_chipdb(os.path.expanduser('~/oss/py/apycula/GW5AST-138C.msgpack.xz')); H, C = db.rows, db.cols; bad = collections.Counter(); L2 = pickle.load(open(sys.argv[4], 'rb')) if len(sys.argv) > 4 else L; CH = fsreg.changes(cells, pos, L2['pos']); CHH = {(r, c, s // 2) for r, c, s in CH}; pos = L2['pos']      # slots and half cells with other cells than in Gowin's placement
+import sys, os, re, pickle, collections; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib')); import numpy as np; import fsreg
+from chip import C, H, db; from fsrw import Fs, PAD
+OF, GF, LF = sys.argv[1:4]; O, G = Fs(OF), Fs(GF); L = pickle.load(open(LF, 'rb')); cells, pos = L['cells'], L['pos']; bad = collections.Counter(); L2 = pickle.load(open(sys.argv[4], 'rb')) if len(sys.argv) > 4 else L; CH = fsreg.changes(cells, pos, L2['pos']); CHH = {(r, c, s // 2) for r, c, s in CH}; pos = L2['pos']      # slots and half cells with other cells than in Gowin's placement
 def say(what, n, more=''): print('   ', 'ok   ' if not n else 'WRONG', what, n or '', more); bad[what] += n
 for T, X in (('Gowin', G), ('ours', O)):
     t = np.packbits(X.M[:, -64:-48], axis=1); have = t[:, 0].astype(int) + t[:, 1].astype(int) * 256; n = int((np.array(X.crc()) != have).sum()); w = int((X.M[:, :PAD] != G.M[:, :PAD]).sum() + (X.M[:, -48:] != G.M[:, -48:]).sum())

@@ -3,8 +3,10 @@ FF of a LUT/ALU/mux: its slot. Mux trees: LUT5 slots 2k,2k+1; LUT6 four, LUT7 ei
 Slots 0-1, 2-3, 4-7 each hold registers of one control set. What does not fit goes to the nearest tile that has room."""
 import sys,os,re
 from collections import defaultdict,Counter
-pl,out=sys.argv[1:3]; W=os.path.expanduser('~/place16t/work/'); src=open(os.path.expanduser('~/place16t/tiny-gpu/syn/x138/place/export.py')).read(); argv=sys.argv; sys.argv=['x',W+'data/net.vg']; ns={}; exec(src[:src.index('pos=[None]*len(cells)')],ns); sys.argv=argv
-cells,nets,OUTP=ns['cells'],ns['nets'],ns['OUTP']; pin=defaultdict(dict); drv={}
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'lib'))
+from netlist import OUTP,read_netlist
+pl,out=sys.argv[1:3]; W=os.path.expanduser('~/place16t/work/'); N=read_netlist(W+'data/net.vg',as_gowin=False); cells,nets=N.cells,N.nets        # cell numbers as in ../export.py
+pin=defaultdict(dict); drv={}
 for n,ps in nets.items():
     for i,p in ps:
         pin[i][p]=n

@@ -1,23 +1,10 @@
 # rcheck.py GRAPH.names NETS ROUTE : independent check of a routing, from Apicula's own switch lists only (not from graph.bin):
 # every step must be a switch that exists, no wire carries two nets, no wire is driven twice, every sink hangs on its own source
 import sys, os, re, collections
-sys.path.insert(0, os.path.expanduser('~/oss/py')); from apycula import chipdb
-nmf, nf, rf = sys.argv[1:4]; db = chipdb.load_chipdb(os.path.expanduser('~/oss/py/apycula/GW5AST-138C.msgpack.xz')); H, C = db.rows, db.cols; nm = open(nmf).read().split()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib')); from chip import C, H, Wires, db
+nmf, nf, rf = sys.argv[1:4]; nm = open(nmf).read().split()
 W = next(i for i, n in enumerate(nm) if re.match(r'[NESW]\d\d[1248]$', n))          # first name that is only read, never driven here
-hop = {'N': (1, 0), 'S': (-1, 0), 'E': (0, -1), 'W': (0, 1)}; tap = collections.defaultdict(list)
-def g(r, c, w):                               # the wire's one name in the whole chip
-    if re.match(r'(N1[12]|S1[12])1$', w): r += 1 if w[0] == 'N' else -1; return (r, c, 'SN' + w[2] + '0') if 0 <= r < H else ('edge', r, c, w)
-    if re.match(r'(E1[12]|W1[12])1$', w): c += 1 if w[0] == 'W' else -1; return (r, c, 'EW' + w[2] + '0') if 0 <= c < C else ('edge', r, c, w)
-    if re.match(r'[NESW][128]\d\d$', w): x = chipdb.wire2global(r + 1, c + 1, db, w); m = re.match(r'R(\d+)C(\d+)_(\w+)$', x); return int(m[1]) - 1, int(m[2]) - 1, m[3] + '0'
-    return r, c, w
-def name(n): t = n // W; return t // C, t % C, nm[n % W]
-rev = {}                                      # per tile: chip-wide wire -> its local names
-def local(r, c):
-    if (r, c) not in rev:
-        d = collections.defaultdict(list)
-        for w in {s for v in db[r, c].pips.values() for s in v}: d[g(r, c, w)].append(w)
-        rev[r, c] = d
-    return rev[r, c]
+wires = Wires(nm, W); name, local = wires.name, wires.local
 own = {}; bad = collections.Counter(); steps = sinks = 0; edge = 0
 for i, (a, b) in enumerate(zip(open(nf).read().split('\n')[1:], open(rf).read().split('\n'))):
     if not a: continue

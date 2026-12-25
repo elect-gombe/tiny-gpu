@@ -1,23 +1,13 @@
 # fslook.py FILE.fs LETTERS.pickle : does the model of the bits hold on Gowin's own file? tables of the logic cells, switch bits, register inputs
-import sys, os, pickle, collections; FN, LF = sys.argv[1:3]; here = os.path.dirname(os.path.abspath(__file__)); sys.argv = ['rt1.py', FN]; exec(open(here + '/rt1.py').read())
-from apycula import attrids
-L = pickle.load(open(LF, 'rb')); cells, pos, pin, LET, KON, INVP, PF, PADP = (L[k] for k in ('cells', 'pos', 'pin', 'LET', 'KON', 'INVP', 'PF', 'PADP')); K = collections.Counter(); ex = collections.defaultdict(list)
-ih = lambda v: int(v.split("'h")[-1], 16) if "'h" in v else int(v.split("'b")[-1], 2) if "'b" in v else int(v)
+import sys, os, collections; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+from chip import all_switch_bits, db, switch_bits; from logic import Letters; from switches import follow_inputs, read_switches
+from apycula import attrids, gowin_unpack as gu
+FN, LF = sys.argv[1:3]; S = read_switches(FN); bm = S.bm; follow_inputs(S)
+L = Letters(LF); cells, pos, LET, KON, INVP, PF, PADP = L.cells, L.pos, L.LET, L.KON, L.INVP, L.PF, L.PADP; K = collections.Counter(); ex = collections.defaultdict(list)
 def table(r, c, s): t = bm.get((r, c)); fl = db[r, c].bels[f'LUT{s}'].flags; return 0xffff if t is None else 0xffff ^ sum(1 << f for f, b in fl.items() if all(t[y][x] for y, x in b))
-def want(i):
-    t = cells[i][1]; k = int(t[3]); ini = ih(PF[i].get('INIT', "2'h1" if t == 'LUT1' else '0')); r = 0; w = []
-    for z in range(k):
-        p = f'I{z}'
-        if (i, p) in LET: w.append(('ABCD'.index(LET[i, p][0]), (i, p) in INVP))
-        elif (i, p) in PADP and len(PADP[i, p]) == 1: w.append(('ABCD'.index(PADP[i, p][0][0]), (i, p) in INVP))
-        elif (i, p) in KON: w.append((None, KON[i, p]))
-        else: return None
-    for a in range(16):
-        x = sum((((a >> l & 1) ^ v) if l is not None else v) << z for z, (l, v) in enumerate(w)); r |= (ini >> x & 1) << a
-    return r
 for i, c in enumerate(cells):
     if c[1][:3] != 'LUT' or not pos[i]: continue
-    y, x, s = pos[i]; w = want(i); g = table(y - 1, x - 1, s); k = 'no letter' if w is None else 'equal' if w == g else 'differs'; K['LUT', k] += 1
+    y, x, s = pos[i]; w = L.table(i); g = table(y - 1, x - 1, s); k = 'no letter' if w is None else 'equal' if w == g else 'differs'; K['LUT', k] += 1
     if k != 'equal': ex['LUT', k].append((i, c[1], c[3][:30], pos[i], w is not None and '%04x' % w, '%04x' % g, PF[i].get('INIT'), [(p, LET.get((i, p)), PADP.get((i, p)), KON.get((i, p)), (i, p) in INVP) for p in ('I0', 'I1', 'I2', 'I3')]))
 at = collections.defaultdict(list)
 for i, q in enumerate(pos):
@@ -38,11 +28,11 @@ seen = set()
 for (r, c), t in bm.items():
     td = db[r, c]
     if td.ttyp not in seen:
-        seen.add(td.ttyp); U = {d: set().union(*v.values()) | set().union(*[b for _, b in td.alonenode.get(d, [])], set()) for d, v in td.pips.items()}; cnt = collections.Counter(b for u in U.values() for b in u); shared['bits used by two switch groups', max(cnt.values(), default=0) > 1] += 1
+        seen.add(td.ttyp); U = {d: all_switch_bits(td, d) for d in td.pips}; cnt = collections.Counter(b for u in U.values() for b in u); shared['bits used by two switch groups', max(cnt.values(), default=0) > 1] += 1
         lb = {b for n, be in td.bels.items() if n[:3] == 'LUT' for f in be.flags.values() for b in f}; shared['switch bits that are table bits', bool(lb & set(cnt))] += 1
     for d, v in td.pips.items():
-        a = td.alonenode.get(d, []); u = set().union(*v.values()) | set().union(*[b for _, b in a], set()); on = {b for b in u if t[b[0]][b[1]]}
-        hit = [q for q, b in v.items() if b | set().union(*[z for ss, z in a if q not in ss], set()) == on]
+        a = td.alonenode.get(d, []); u = all_switch_bits(td, d); on = {b for b in u if t[b[0]][b[1]]}
+        hit = [q for q in v if switch_bits(td, d, q) == on]
         tot['nothing set' if not on else 'one switch' if len(hit) == 1 else 'several fit' if hit else 'no switch fits'] += 1
         if on and not hit and len(ex['sw']) < 6: ex['sw'].append((r, c, d, on, {q: (b, [ss for ss, z in a]) for q, b in v.items() if b <= on}))
         if len(hit) > 1 and len(ex['sev']) < 4: ex['sev'].append((r, c, d, hit, on))

@@ -1,8 +1,9 @@
 """which slots does Gowin itself use? read from fp6.db (its own legal placement)"""
 import sys,os
 from collections import Counter,defaultdict
-src=open(os.path.expanduser('~/place16t/tiny-gpu/syn/x138/place/export.py')).read(); a=src.index('pos=[None]*len(cells)'); b=src.index("print('cells',len(cells)")
-sys.argv=['x','data/net.vg','-','data/fp6.db']; ns={}; exec(src[:b],ns); cells,nets,pos,OUTP=ns['cells'],ns['nets'],ns['pos'],ns['OUTP']
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'lib'))
+from netlist import OUTP,read_netlist,read_places
+N=read_netlist('data/net.vg',as_gowin=False); cells,nets=N.cells,N.nets; pos=read_places('data/fp6.db',cells,as_gowin=False)        # cell numbers as in ../export.py
 drv={n:(i,p) for n,ps in nets.items() for i,p in ps if p in OUTP}; pin=defaultdict(dict)
 for n,ps in nets.items():
     for i,p in ps: pin[i][p]=n

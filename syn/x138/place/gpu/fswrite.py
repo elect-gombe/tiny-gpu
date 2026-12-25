@@ -1,11 +1,11 @@
 # fswrite.py GOWIN.fs PRE.pickle NETS ROUTE GRAPH.names OUR.let GOWIN.let OUT.fs : a bitstream with OUR wiring.
 # From Gowin's file come the settings of the blocks, the clock network, the pads, the PLL and the constants; every signal switch and every logic table is written here.
 # LUTs and registers may sit elsewhere than in Gowin's placement (OUR.let and GOWIN.let hold the two placements): their old slots are emptied as Gowin leaves an empty slot, and the register bits of the half cells are written by the rule in fsreg.py
-import sys, os, pickle, collections, re; sys.path.insert(0, os.path.expanduser('~/oss/py')); import numpy as np
-from apycula import chipdb, attrids, gowin_unpack as gu; from fsrw import Fs
-GF, PF_, NF, RF, GN, OL, GL, OUT = sys.argv[1:9]; here = os.path.dirname(os.path.abspath(__file__)); db = chipdb.load_chipdb(os.path.expanduser('~/oss/py/apycula/GW5AST-138C.msgpack.xz')); gu._device = 'GW5AST-138C'
-nm = open(GN).read().split(); W = 141; H, C = db.rows, db.cols
-q = open(here + '/rcheck.py').read(); exec(q[q.index("hop = {"):q.index('own = {}; bad')])          # wire names, and the local names of a wire in a tile
+import sys, os, pickle, collections; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib')); import numpy as np
+from chip import C, H, Wires, all_switch_bits, db, switch_bits; from logic import Letters; from paths import FS
+from apycula import attrids; from fsrw import Fs
+GF, PF_, NF, RF, GN, OL, GL, OUT = sys.argv[1:9];
+wires = Wires(open(GN).read().split()); name, local = wires.name, wires.local          # wire names, and the local names of a wire in a tile
 P = pickle.load(open(PF_, 'rb')); drv, up, src = P['drv'], P['up'], P['src']; f = Fs(GF); G = f.grid(); G0 = G.copy(); K = collections.Counter()
 Y = np.cumsum([0] + [db[r, 0].height for r in range(H)]); X = [np.cumsum([0] + [db[r, c].width for c in range(C)]) for r in range(H)]; assert Y[-1] <= G.shape[0] and G[Y[-1]:].all() and all(x[-1] == G.shape[1] for x in X)      # four lines of ones follow the last tile
 hold = {(drv[d][0], drv[d][1], drv[d][3]) for d in P['hold']}; old = {(a, b, d): s for (a, b, s, d) in drv.values()}
@@ -21,9 +21,8 @@ def root(d):
 group = {}
 def U(r, c, d):                                                          # every bit that belongs to the switches of wire d
     t = db[r, c]; k = (t.ttyp, d)
-    if k not in group: group[k] = set().union(*t.pips[d].values()) | set().union(*[b for _, b in t.alonenode.get(d, [])], set())
+    if k not in group: group[k] = all_switch_bits(t, d)
     return group[k]
-def bits(r, c, d, s): t = db[r, c]; return t.pips[d][s] | set().union(*[b for ss, b in t.alonenode.get(d, []) if s not in ss], set())
 def put(r, c, S, v):
     for y, x in S: G[Y[r] + y, X[r][c] + x] = v
 # ---- cells that moved
@@ -44,7 +43,7 @@ for r, c, s in MV:                                                       # but a
         q = [d for d in ('A', 'B', 'C', 'D') if (r, c, d + str(s)) in hold]
         if q: K['inputs beside an adder that must stay'] += len(q); free -= {(r, c, d + str(s)) for d in q}
 K['cells moved'] = sum(tuple(a) != tuple(b) for a, b in zip(LO['pos'], LG['pos']) if a and b); K['slots with other cells'] = len(MV); K['register groups emptied'] = len(emptied); K['held pins set free'] = len(hold & free); hold -= free
-PARK = pickle.load(open(os.path.expanduser('~/oss/fs/voc.pickle.park'), 'rb'))      # an idle wire goes on a constant only where a Gowin file shows that very setting, else on its default, as Gowin leaves many
+PARK = pickle.load(open(FS + 'voc.pickle.park', 'rb'))      # an idle wire goes on a constant only where a Gowin file shows that very setting, else on its default, as Gowin leaves many
 new = {}
 for l in open(RF):
     for e in l.split()[2:]:
@@ -59,16 +58,13 @@ for k in (gone - free) | set(new):
         s = next((v for v in ('VCC', 'VSS') if v in db[r, c].pips[d] and PARK.get((db[r, c].ttyp, d), {}).get(v)), None); K['freed wires put on a constant' if s else 'freed wires left on their default'] += 1
         if s is None: continue
     else: K['our switches'] += 1; K['of these the same as in Gowin\'s file'] += old.get(k) == s
-    put(r, c, bits(r, c, d, s), 1)
+    put(r, c, switch_bits(db[r, c], d, s), 1)
 # ---- logic tables, by the inputs our wiring uses
-K1 = K
-exec(open(here + '/fslook.py').read().split('def table(')[0].split("L = pickle.load")[1].join(['L = pickle.load', '']).replace('open(LF', 'open(OL'))
-exec('def want(i):' + open(here + '/fslook.py').read().split('def want(i):')[1].split("\nfor i, c in enumerate(cells):")[0]); GLT = pickle.load(open(GL, 'rb'))['LET']
-K.update(K1)
+L = Letters(OL); cells, pos, pin, drvr, LET, KON = L.cells, L.pos, L.pin, L.drvr, L.LET, L.KON; GLT = pickle.load(open(GL, 'rb'))['LET']; ex = collections.defaultdict(list)
 def settable(r, c, s, v):
     for k, b in db[r, c].bels[f'LUT{s}'].flags.items(): put(r, c, b, 0 if v >> k & 1 else 1)
-drvr = L['drvr']; ext = lambda i, p: p in pin[i] and pin[i][p] in drvr and cells[drvr[pin[i][p]][0]][1] in ('IBUF', 'PLL')      # an input fed by a pad or the PLL: its wires stay as Gowin set them, so the cell's settings must stay too
-SI = db.logicinfo['SLICE']; rev = {}
+ext = lambda i, p: p in pin[i] and pin[i][p] in drvr and cells[drvr[pin[i][p]][0]][1] in ('IBUF', 'PLL')      # an input fed by a pad or the PLL: its wires stay as Gowin set them, so the cell's settings must stay too
+SI = db.logicinfo['SLICE']
 def sdbits(r, c, s):                                                     # the bits of "this register takes its data from SEL"
     t = db[r, c]; tb = db.shortval[t.ttyp][f'CLS{s // 2}']; a = attrids.cls_attrids[f'REG{s % 2}_SD']; cd = [SI[a, attrids.cls_attrvals['0']]]      # of the two values in the table Gowin only ever sets '0', never 'SIG'
     return {tuple(b) for k, b2 in tb.items() if any(z in cd for z in k if z) for b in b2}, [k for k in tb if any(z in cd for z in k if z)]
@@ -88,7 +84,7 @@ for i, z in enumerate(pos):
 for i, c in enumerate(cells):
     if c[1][:3] != 'LUT' or not pos[i]: continue
     if any(ext(i, f'I{z}') for z in range(int(c[1][3]))): K['TABLE WITH AN INPUT FROM A PAD, NOT WRITTEN'] += 1; ex['nolet'].append((i, c, pos[i])); continue
-    w = want(i)
+    w = L.table(i)
     if w is None: K['LUT WITHOUT A LETTER'] += 1; ex['nolet'].append((i, c, pos[i])); continue
     y, x, s = pos[i]; settable(y - 1, x - 1, s, w); K['logic tables written'] += 1
 shown = 0

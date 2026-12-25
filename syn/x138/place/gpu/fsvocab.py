@@ -1,8 +1,7 @@
 # fsvocab.py build VOC.pickle GOWIN.fs.. ; fsvocab.py check VOC.pickle OUR.fs : every setting in OUR file that no Gowin file shows. Works on the raw bits, tile type by tile type.
-import sys, os, re, collections, pickle; sys.path.insert(0, os.path.expanduser('~/oss/py')); import numpy as np
+import sys, os, re, collections, pickle; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib')); import numpy as np
 from multiprocessing import Pool
-from apycula import chipdb; from fsrw import Fs
-db = chipdb.load_chipdb(os.path.expanduser('~/oss/py/apycula/GW5AST-138C.msgpack.xz')); H, C = db.rows, db.cols
+from chip import C, H, all_switch_bits, db; from fsrw import Fs
 Y = np.cumsum([0] + [db[r, 0].height for r in range(H)]); X = [np.cumsum([0] + [db[r, c].width for c in range(C)]) for r in range(H)]
 P = collections.defaultdict(list)
 for r in range(H):
@@ -12,7 +11,7 @@ for ty, v in P.items():
     t = db[v[0]]; g = {}; used = set(); lut = {b for n, be in t.bels.items() if n[:3] == 'LUT' for f in be.flags.values() for b in f}
     for kind, q in (('switch', t.pips), ('clock switch', t.clock_pips)):
         for d, s in q.items():
-            u = set().union(*s.values()) | (set().union(*[b for _, b in t.alonenode.get(d, [])], set()) if kind == 'switch' else set())
+            u = all_switch_bits(t, d) if kind == 'switch' else set().union(*s.values())
             if u: g[kind, d] = sorted(u); used |= u
     for k in range(4):
         w = {b for h in (15, 17) for b in db.shortval.get(ty, {}).get(f'CLS{k}', {}).get((h, 0), ())}      # the bits 'register takes its data from SEL' stand by themselves

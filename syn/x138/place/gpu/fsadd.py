@@ -1,6 +1,6 @@
 # fsadd.py BASE NETS [ROUTE..] : quick check of the adder inputs. Gowin's adder tables stay as they are and read ONE fixed input per pin, so a net list for the router must name that one (~/oss/fs/BASE.net, made by own1.sh),
 # not a choice like B|D (the raw BASE.pickle.net). Counts open choices in NETS and, per route, adder pins reached on the input the table does not read. Exit code 1 if a route has any (without a route: if the net list leaves any open)
-import sys, os, re
+import sys, os
 base, nets, *routes = sys.argv[1:]; rows = lambda f: [l.split() for l in open(f).read().split('\n')[1:] if l.strip()]; W = 141; nm = open('rt/graph.bin.names').read().split(); name = lambda w: f'R{w // W // 182 + 1}C{w // W % 182 + 1}_{nm[w % W]}'
 raw, fix = rows(os.path.expanduser(f'~/oss/rt/{base}.pickle.net')), rows(os.path.expanduser(f'~/oss/fs/{base}.net')); other = {}
 for a, b in zip(raw, fix):

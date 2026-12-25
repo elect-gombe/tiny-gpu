@@ -1,9 +1,9 @@
 # fsprep.py FILE.fs LETTERS.pickle GRAPH.bin.names NETS OUT : Gowin's file as the cell settings, our router for the signals.
 # splits Gowin's switches into those of our nets (go) and the rest (stay: clocks, pads, PLL, constants); OUT.block = wires our router must leave alone, OUT.net = nets with fixed adder inputs, OUT.pickle = for the writer
-import sys, os, pickle, collections, re; FN, LF, GN, NF, OUT = sys.argv[1:6]; here = os.path.dirname(os.path.abspath(__file__)); sys.argv = ['rt1.py', FN]; exec(open(here + '/rt1.py').read().split("end = collections.Counter(); hops")[0])
-nm = open(GN).read().split(); W = 141; H, C = db.rows, db.cols; ix = {n: i for i, n in enumerate(nm[:W])}
-q = open(here + '/rcheck.py').read(); exec(q[q.index('def g(r, c, w):'):q.index('def name(n)')])
-name = lambda n: (n // W // C, n // W % C, nm[n % W])
+import sys, os, pickle, collections, re; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+from chip import C, H, W, Wires, db; from switches import glob, read_switches, source
+FN, LF, GN, NF, OUT = sys.argv[1:6]; drv = read_switches(FN).drv
+nm = open(GN).read().split(); ix = {n: i for i, n in enumerate(nm[:W])}; wires = Wires(nm); g, name = wires.g, wires.name
 NL = [l.split() for l in open(NF).read().split('\n')[1:] if l]; src = {glob(*name(int(f[0]))): k for k, f in enumerate(NL)}; print('nets', len(NL), 'sources', len(src))
 sinks = {}
 for k, f in enumerate(NL):
@@ -15,13 +15,13 @@ def root(g0):
     while cur not in rootm:
         st.append(cur)
         if cur not in drv or len(st) > 500: rootm[cur] = cur; break
-        a, b, s, dd = drv[cur]; cur = s if s in ('VCC', 'VSS') else glob(a, b, s)
+        cur = source(drv, cur)
         if cur in ('VCC', 'VSS'): rootm[cur] = cur
     r = rootm[cur]
     for z in st: rootm[z] = r
     return r
 up = {}; kids = collections.Counter()
-for d, (a, b, s, dd) in drv.items(): u = s if s in ('VCC', 'VSS') else glob(a, b, s); up[d] = u; kids[u] += 1
+for d in drv: u = source(drv, d); up[d] = u; kids[u] += 1
 K = collections.Counter(); left = collections.defaultdict(list); keep = set(); go = set()
 for d in drv:
     r = root(d); K['ours' if r in src else 'constant' if r in ('VCC', 'VSS') else 'other'] += 1

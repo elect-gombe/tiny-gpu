@@ -1,7 +1,9 @@
 """slotcheck.py NET.vg NET.db WANT.slots : did Gowin keep the slots?"""
 import sys,os
 from collections import Counter
-src=open(os.path.expanduser('~/place16t/tiny-gpu/syn/x138/place/export.py')).read(); a=sys.argv; sys.argv=['x',a[1],'-',a[2]]; ns={}; exec(src[:src.index("print('cells',len(cells)")],ns); cells,pos=ns['cells'],ns['pos']
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'lib'))
+from netlist import read_netlist,read_places
+a=sys.argv; cells=read_netlist(a[1],as_gowin=False).cells; pos=read_places(a[2],cells,as_gowin=False)        # cell numbers as in ../export.py
 W={int(q[0]):tuple(map(int,q[1:])) for q in (l.split() for l in open(a[3]))}; r=Counter(); ex=[]
 for i,w in W.items():
     p=pos[i]; k=cells[i][1][:4]; v='same' if p==w else 'none' if not p else 'same tile, other slot' if p[:2]==w[:2] else 'other tile'; r[k,v]+=1

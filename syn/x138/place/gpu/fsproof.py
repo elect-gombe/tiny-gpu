@@ -1,12 +1,13 @@
 # fsproof.py build PROOF.pickle RUN.. : which switches lie on a connection of GOWIN's own that (a) joins the right driver and the right input by Gowin's netlist and placement, (b) and has the delay Gowin's net.sdf states?
 # fsproof.py check PROOF.pickle GRAPH.names NETS ROUTE VOC.pickle : the switches of OUR route without that proof
-import sys, os, pickle, collections, re; here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.expanduser('~/oss/py')); H = os.path.expanduser('~/oss/rt/'); mode, PRF, *arg = sys.argv[1:]
+import sys, os, contextlib, pickle, collections, re; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+from chip import C, H, Wires, db, switch_bits; from paths import GPU, RT; from switches import read_switches, source
+mode, PRF, *arg = sys.argv[1:]
 def run(R):
-    E = {'__file__': here + '/rt1.py'}; sys.argv = ['rt1.py', f'{here}/gw/{R}/prj/impl/pnr/net.fs']; so = sys.stdout; sys.stdout = open(os.devnull, 'w')
-    exec(open(here + '/rt1.py').read().split("end = collections.Counter(); hops")[0], E); sys.stdout = so; db, drv, glob = E['db'], E['drv'], E['glob']
-    D = pickle.load(open(H + f'g_{R}.pickle', 'rb')); cells, pos, nets, learn = (D[k] for k in ('cells', 'pos', 'nets', 'learn')); good = {}
-    if os.path.exists(H + f'sdfcmp_{R}.pickle'):
-        for a in pickle.load(open(H + f'sdfcmp_{R}.pickle', 'rb'))['traced']:
+    with open(os.devnull, 'w') as f, contextlib.redirect_stdout(f): drv = read_switches(f'{GPU}/gw/{R}/prj/impl/pnr/net.fs').drv
+    D = pickle.load(open(RT + f'g_{R}.pickle', 'rb')); cells, pos, nets, learn = (D[k] for k in ('cells', 'pos', 'nets', 'learn')); good = {}
+    if os.path.exists(RT + f'sdfcmp_{R}.pickle'):
+        for a in pickle.load(open(RT + f'sdfcmp_{R}.pickle', 'rb'))['traced']:
             o = -0.26 if a[6][:3] == 'DFF' and a[7] == 'D' else 0
             if abs(a[0] - a[2] - o) < .0125 or abs(a[0] - a[2]) < .0025: good[a[9], a[5], a[8]] = 1
     def outw(i, o):
@@ -34,7 +35,7 @@ def run(R):
         if not PINW.match(dd): continue
         path = []; x = d; k = 0
         while x in drv and k < 400:
-            a1, b1, s1, d1 = drv[x]; path.append((db[a1, b1].ttyp, d1, s1)); x = s1 if s1 in ('VCC', 'VSS') else glob(a1, b1, s1); k += 1
+            a1, b1, s1, d1 = drv[x]; path.append((db[a1, b1].ttyp, d1, s1)); x = source(drv, x); k += 1
         h = who.get(x)
         if not h: K['pin: source is no output in use'] += 1; continue
         sl = int(dd[-1]); block = [(n, i, z, t) for c in (b + 1, b, b - 1, b - 2, b - 3) for n, i, z, t in at.get((a + 1, c), ()) if n == h[0] and (t[:3] not in ('LUT', 'DFF', 'MUX', 'ALU') or c == b + 1 and (dd[:2] in ('CE', 'LS') and min(z // 2, 2) == sl or z == sl))]
@@ -48,15 +49,14 @@ if mode == 'build':
     with Pool(2, maxtasksperchild=1) as p:
         for R, A, B, K in p.imap_unordered(run, arg): TA += A; TB += B; NA.update(A.keys()); print(R, {k: v for k, v in K.items()}, 'kinds of switch', len(A), len(B), flush=True)
     pickle.dump((TA, TB, NA), open(PRF, 'wb')); print('kinds of switch proved by a connection', len(TA), 'by its delay as well', len(TB)); sys.exit()
-GN, NF, RF, VOC = arg; TA, TB, NA = pickle.load(open(PRF, 'rb')); q = open(here + '/rcheck.py').read(); from apycula import chipdb
-db = chipdb.load_chipdb(os.path.expanduser('~/oss/py/apycula/GW5AST-138C.msgpack.xz')); H_, C = db.rows, db.cols; nm = open(GN).read().split(); W = 141; d0 = {'db': db, 'H': H_, 'C': C, 'nm': nm, 'W': W, 'collections': collections, 're': re, 'chipdb': chipdb}; exec(q[q.index("hop = {"):q.index('own = {}; bad')], d0); name, local = d0['name'], d0['local']
+GN, NF, RF, VOC = arg; TA, TB, NA = pickle.load(open(PRF, 'rb')); nm = open(GN).read().split(); wires = Wires(nm); name, local, W = wires.name, wires.local, wires.W
 O = collections.Counter(); where = {}; ids = {}; near = {}
 for l in open(RF):
     for e in l.split()[2:]:
         x, y = map(int, e.split('>')); r, c, w = name(y); z = [k for k in local(r, c).get(name(x), ()) if k in db[r, c].pips.get(w, {})][0]; t = db[r, c].ttyp; O[t, w, z] += 1; where.setdefault((t, w, z), (r + 1, c + 1)); ids[t, w, z] = (nm[x % W], nm[y % W])
-bits = lambda t, w, z: (lambda td: frozenset(td.pips[w][z] | set().union(*[b for ss, b in td.alonenode.get(w, []) if z not in ss], set())))(first[t])
+bits = lambda t, w, z: frozenset(switch_bits(first[t], w, z))
 first = {}
-for r in range(H_):
+for r in range(H):
     for c in range(C): first.setdefault(db[r, c].ttyp, db[r, c])
 same = collections.defaultdict(int)
 for (t, w, z), n in TA.items():
@@ -72,5 +72,5 @@ for q in sorted(K): print('  ', q, 'kinds', K[q], 'used', U[q]); ex[q].sort(reve
 for q in ex:
     if q[0] in '34': print(q); [print('     ', v) for v in ex[q][:25]]
 pickle.dump({q: v for q, v in ex.items() if q[0] in '34'}, open(PRF + '.' + os.path.basename(RF), 'wb'))
-T_ = os.path.basename(RF).rsplit('.', 1)[0]; open(here + f'/fs_unproved_{T_}.txt', 'w').write('# tile type, from, to (names of the graph), uses, one place (row, column), class: switches of this route that no connection of Gowin proves in this very tile type\n' + ''.join('%d %s %s %d %d,%d %s\n' % (k[0], i[0], i[1], n, w[0], w[1], q[0]) for q, v in sorted(ex.items()) if q[0] in '34' for n, k, w, i in v))
+T_ = os.path.basename(RF).rsplit('.', 1)[0]; open(GPU + f'/fs_unproved_{T_}.txt', 'w').write('# tile type, from, to (names of the graph), uses, one place (row, column), class: switches of this route that no connection of Gowin proves in this very tile type\n' + ''.join('%d %s %s %d %d,%d %s\n' % (k[0], i[0], i[1], n, w[0], w[1], q[0]) for q, v in sorted(ex.items()) if q[0] in '34' for n, k, w, i in v))
 rare = collections.Counter(min(NA.get(k, 0), 5) for k in O); print('kinds by number of Gowin runs that prove them (5 = 5 or more)', sorted(rare.items()))

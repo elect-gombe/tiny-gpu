@@ -1,29 +1,13 @@
 # tmfit.py PICKLE : which share of Gowin's wire delay comes from which wire, by least squares on the real paths
-import sys, os, re, collections, pickle
-sys.path.insert(0, os.path.expanduser('~/oss/py')); import numpy as np; from apycula import chipdb
-D = pickle.load(open(sys.argv[1], 'rb')); L, fan, cells, pos = D['L'], D['fan'], D['cells'], D['pos']
-db = chipdb.load_chipdb(os.path.expanduser('~/oss/py/apycula/GW5AST-138C.msgpack.xz')); X = db.timing['C1/I0']['xcross']; RX = {int(k[1:]): v for k, v in X.items() if k[0] == 'R'}; CX = {int(k[1:]): v for k, v in X.items() if k[0] == 'C'}
-org = lambda g: tuple(int(z) - 1 for z in re.match(r'R(\d+)C(\d+)_', g).groups()); ln = lambda g: g.split('_', 1)[1]
-def cls(w):
-    if re.match(r'X0\d', w): return 'X0'
-    if re.match(r'(SN|EW)\d', w) or re.match(r'[NSEW]1\d', w): return 'X1'
-    if re.match(r'[NSEW]2\d', w): return 'X2'
-    if re.match(r'[NSEW]8\d', w): return 'X8'
-    if re.match(r'(CE|LSR)\d', w): return 'CTL'
-    if re.match(r'(F|Q|OF)\d', w): return w[:-1]
-    if re.match(r'SEL', w): return 'SEL'
-    if re.match(r'[ABCD]\d', w): return 'IN'
-    return re.sub(r'\d+', '#', w)
+import sys, os, collections, pickle
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib')); import numpy as np; from delays import cls, flag, ln
+D = pickle.load(open(sys.argv[1], 'rb')); L, fan = D['L'], D['fan']
 def feats(path):
     f = collections.Counter(); f['into ' + cls(ln(path[0][0]))] += 1
     for k in range(1, len(path)):
-        g, a, b, s, dd = path[k]; c = cls(ln(g)); r0, c0 = org(g); n = fan[g]
+        g, a, b, s, dd = path[k]; c = cls(ln(g)); n = fan[g]
         if c in ('F', 'Q', 'OF'): f['fan ' + c] += n; continue
-        fl = 0
-        for p, v in RX.items():
-            if min(r0, a) <= p < max(r0, a): fl = v
-        for p, v in CX.items():
-            if min(c0, b) <= p < max(c0, b): fl = v
+        fl = flag(g, a, b)
         f[c + ('' if not fl else ' over %d' % fl)] += 1; f['fan ' + c] += n
     return f
 if __name__ == '__main__':

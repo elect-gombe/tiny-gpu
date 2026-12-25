@@ -1,6 +1,8 @@
 # fsdump.py FILE.fs OUT : tables, register switches and where every pin comes from, read from the file alone
-import sys, os, pickle; FN, OUT = sys.argv[1:3]; here = os.path.dirname(os.path.abspath(__file__)); sys.argv = ['rt1.py', FN]; exec(open(here + '/rt1.py').read().split("end = collections.Counter(); hops")[0].replace("chipdb.tile_bitmap(db, bitmap)", "chipdb.tile_bitmap(db, bitmap, True)"))     # with the empty tiles: they have default connections too
-up = {d: (s if s in ('VCC', 'VSS') else glob(a, b, s)) for d, (a, b, s, dd) in drv.items()}; R = {}
+import sys, os, pickle; FN, OUT = sys.argv[1:3]; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+from chip import all_switch_bits, db; from switches import PINW, glob, read_switches, source
+S = read_switches(FN, empty_tiles=True); bm, drv = S.bm, S.drv     # with the empty tiles: they have default connections too
+up = {d: source(drv, d) for d in drv}; R = {}
 def root(d):
     st = []
     while d not in R:
@@ -15,10 +17,10 @@ T = {}; SD = set(); PIN = {}; DF = set(); bysw = {(a, b, dd): s for a, b, s, dd 
 for (r, c), t in bm.items():
     td = db[r, c]
     for d in td.pips:
-        if re.match(r'([ABCD]\d|CE\d|CLK\d|LSR\d|SEL\d)$', d): PIN[r, c, d] = root(glob(r, c, d)); s = SW[r, c, d] = bysw.get((r, c, d)); (s is None or not td.pips[d].get(s, 1)) and DF.add((r, c, d))
+        if PINW.match(d): PIN[r, c, d] = root(glob(r, c, d)); s = SW[r, c, d] = bysw.get((r, c, d)); (s is None or not td.pips[d].get(s, 1)) and DF.add((r, c, d))
     if 'LUT0' not in td.bels: continue
     for d in td.pips:
-        if re.match(r'([ABCD]\d|CE\d|CLK\d|LSR\d|SEL\d)$', d) and any(t[y][x] for y, x in set().union(*td.pips[d].values()) | set().union(*[b for _, b in td.alonenode.get(d, [])], set())): SETP.add((r, c, d))
+        if PINW.match(d) and any(t[y][x] for y, x in all_switch_bits(td, d)): SETP.add((r, c, d))
     for k in range(4): RB[r, c, k] = tuple(int(all(t[y][x] for y, x in b)) for b in rbits(db, td.ttyp, k)); MB[r, c, k] = tuple(int(b is not None and all(t[y][x] for y, x in b)) for b in mbits(db, td.ttyp, k))
     for s in range(8):
         T[r, c, s] = 0xffff ^ sum(1 << f for f, b in td.bels[f'LUT{s}'].flags.items() if all(t[y][x] for y, x in b))
