@@ -6,10 +6,10 @@ from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + '/lib')
 from netlist import read_netlist, read_places
 
-# cell numbers as in ../export.py
+# cell numbers as in slotcst.py
 a = sys.argv
-cells = read_netlist(a[1], as_gowin=False).cells
-pos = read_places(a[2], cells, as_gowin=False)
+cells = read_netlist(a[1]).cells
+pos = read_places(a[2], cells)
 W = {int(q[0]): tuple(map(int, q[1:])) for q in (l.split() for l in open(a[3]))}
 r = Counter()
 ex = []

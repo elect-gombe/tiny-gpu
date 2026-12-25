@@ -4,7 +4,7 @@ param(
     [string]$Dir,
     [int]$Opt = 0,
     [int]$LimitMin = 150,
-    [string]$Sdc = 'x138x.sdc',
+    [string]$Sdc = 'data\c16.x138.sdc',
     [string]$Cst = '',
     [string[]]$More = @()
 )

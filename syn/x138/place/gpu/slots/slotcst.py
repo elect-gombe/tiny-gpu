@@ -5,16 +5,17 @@ first CIN comes from outside. Slots 0-1, 2-3, 4-7 each hold registers of one con
 not fit goes to the nearest tile that has room.
 """
 
-import sys, os, re
+import sys, os
 from collections import defaultdict, Counter
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + '/lib')
-from netlist import OUTP, read_netlist
+from netlist import OUTP, full_name, read_netlist
 
-# cell numbers as in ../export.py
+# cell numbers as in Gowin's placement table, as the GPU placer has them. work16/: place/setup.sh
 pl, out = sys.argv[1:3]
-W = os.path.expanduser('~/place16t/work/')
-N = read_netlist(W + 'data/net.vg', as_gowin=False)
+GPU = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+W = GPU + '/work16/'
+N = read_netlist(W + 'net.vg')
 cells, nets = N.cells, N.nets
 pin = defaultdict(dict)
 drv = {}
@@ -24,12 +25,12 @@ for n, ps in nets.items():
         if p in OUTP:
             drv[n] = (i, p)
 P = [tuple(map(int, l.split())) for l in open(pl)]
-ctl = list(map(int, open(W + 'data/ctl').read().split()))
+ctl = list(map(int, open(W + 'ctl').read().split()))
 K = [p[0] for p in P]
 at = {i: (y, x) for i, (k, y, x) in enumerate(P)}
 G = [
     (q[::2], q[1::2])
-    for q in (list(map(int, l.split()[2:])) for l in open(W + 'data/nr') if l[0] == 'g')
+    for q in (list(map(int, l.split()[2:])) for l in open(W + 'nr') if l[0] == 'g')
 ]
 
 
@@ -71,7 +72,7 @@ def tree(i, s):
 
 
 carry = {}
-for l in open(W + 'data/carry'):
+for l in open(W + 'carry'):
     q = list(map(int, l.split()))
     carry[q[0]] = q[1:]
 size = {'MUX2_LUT5': 2, 'MUX2_LUT6': 4, 'MUX2_LUT7': 8, 'MUX2_LUT8': 8}
@@ -325,17 +326,30 @@ wrong = sum(e.values()) + len(need) - len(S)
 q = [(k,) + (S[i][:2] if i in S else (y, x)) for i, (k, y, x) in enumerate(P)]
 open(out + '.pl', 'w').write(''.join('%d %d %d\n' % z for z in q))
 open(out + '.slots', 'w').write(''.join('%d %d %d %d\n' % ((i,) + S[i]) for i in sorted(S)))
-nm = [l.split(' ', 1) for l in open(W + 'data/nr.names').read().split('\n') if l]
-os.environ['R'] = '1'
-import subprocess
+nm = [(c[1], full_name(c)) for c in cells]
 
-b = subprocess.run(
-    ['python3', W + 'emitf.py', W + 'data/nr', out + '.pl'],
-    stdout=subprocess.PIPE,
-    stderr=subprocess.DEVNULL,
-    universal_newlines=True,
-).stdout
-hard = [l for l in b.split('\n') if re.search(r'" (BSRAM|DSP)_', l)]
+
+def bram(r, k):
+    """the k-th block RAM site (column 3 k + 2) of a row, named as in Gowin's reports: single,
+    pair A, pair B. k = 28 .. 31 are two pairs, which rows 28 and 82 do not have; row 100 has one
+    more in front than row 46"""
+    gap = r in (28, 82)
+    ahead = int(r == 100)
+    if 28 <= k <= 31:
+        assert not gap, (r, k)
+        return 'BSRAM_R%d[%d][%s]' % (r, 18 + ahead + (k - 28) // 2, 'AB'[k % 2])
+    n, m = divmod(k if k < 28 else k - 32, 3)
+    i = 2 * n - 1 + (m != 0) if k < 28 else 20 - 2 * gap + 2 * n + (m != 0)
+    return 'BSRAM_R%d[%d]%s' % (r, i + ahead, ['', '[A]', '[B]'][m])
+
+
+hard = []
+for i, (k, y, x) in enumerate(q):
+    s = (x - 2) // 3
+    if k == 4:
+        hard.append('INS_LOC "%s" %s;' % (nm[i][1], bram(y, s)))
+    elif k in (5, 6):
+        hard.append('INS_LOC "%s" DSP_R%d[%d];' % (nm[i][1], y, s - 2 * (y == 55 and x > 88)))
 body = {c for m, _ in G if K[m[0]] == 2 for c in m[1:] if K[c] == 2}
 rk = {2: 0, 3: 1, 7: 2, 0: 3, 1: 4, 10: 4}
 loc = [
@@ -344,7 +358,7 @@ loc = [
     for i in sorted((i for i in S if i not in body), key=lambda i: rk[K[i]])
 ]
 open(out, 'w').write(
-    open(os.path.expanduser('~/place16t/tiny-gpu/syn/x138/x138.cst')).read().rstrip()
+    open(GPU + '/../../x138.cst').read().rstrip()
     + '\n'
     + '\n'.join(hard + loc)
     + '\n'

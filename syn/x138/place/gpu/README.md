@@ -2,7 +2,23 @@
 
 `../anneal.cpp` の続き。GPU（OpenCL）で配置し、配線・タイミング計算・動作の検査・`.fs` の書き出しまで自作のプログラムで行う。入力の回路は `../data/net.vg.gz` と同じもの。
 
-Windows 10 + WSL（Ubuntu と Ubuntu-24.04）で使っていた作業用のプログラムを集め、読めるように整理したもの。**このフォルダだけで最初から最後まで動かした確認はしていない。**下の「足りないもの」と「整理の後の確認」も見ること。
+Windows 10 + WSL（Ubuntu と Ubuntu-24.04）で使っていた作業用のプログラムを集め、読めるように整理したもの。**GPUの配置からGowinの配線までは、このフォルダだけで動く**（次の「使い方」）。自作の配線・検査・`.fs` の書き出しは、別に用意するデータが要り、このフォルダだけでは動かない（「足りないもの」）。20K用は `syn/gw2a/place/`。
+
+## 使い方: 配置からGowinの配線まで（16スレッド）
+
+要るもの: Windows 10、OpenCLが動くGPU、WSL（Ubuntu-24.04とUbuntu、Python 3）、Gowin V1.9.12.04。Gowinが別の場所にあるときは `$env:GOWIN` に `gw_sh.exe` の場所を入れる。
+
+PowerShellで、このフォルダ（`gpu/`）から。
+
+```powershell
+wsl -d Ubuntu-24.04 -- bash place/setup.sh      # 入力データを広げる
+.\place\gmmake.ps1                              # コンパイル
+.\place\hot.ps1 60 300 1 a                      # GPUで配置: 始めの温度、秒数、種、名前
+wsl -d Ubuntu-24.04 -- bash slots/newpl.sh a    # スロットを決める -> w3d/a.cst
+.\gowin\gwtry2.ps1 a a                          # Gowinで配線: 配置の名前、出力の名前（gw\a）
+```
+
+入力データ `data/gpu16.tar.xz` は16スレッドの回路（`../data/net.vg.gz`）専用。**回路を変えたときに作り直すプログラムは、ここには入っていない。**
 
 ## 結果
 
@@ -57,7 +73,8 @@ Gowinでの作り直し: 1つのフォルダに、回路を `net.vg`、配置を
 | `gmsa.cs` | 配置の本体。焼きなましをOpenCLで行う。実行ファイルは `gstasa.exe` |
 | `gstaeng.cs` | 配置の途中で使う、GPUのタイミング計算 |
 | `gmods.cs` | 同じ形のモジュールの入れ替えなど、まとめて動かす手 |
-| `gmmake.ps1` `hot.ps1` `cyc.ps1` `gturn.ps1` | コンパイル、1回の冷却、温度の上げ下げ、GPUの順番待ち。`gmmake.ps1` が作るのは `gm\gstasa.exe`、`hot.ps1` が使うのは `gm6\gstasa.exe` なので、間で写す |
+| `setup.sh` | 入力データを広げる |
+| `gmmake.ps1` `hot.ps1` `cyc.ps1` `gturn.ps1` | コンパイル、1回の冷却、温度の上げ下げ、GPUの順番待ち |
 
 **`slots/`** タイルの中のスロット
 
@@ -67,7 +84,7 @@ Gowinでの作り直し: 1つのフォルダに、回路を `net.vg`、配置を
 | `slotrule.py` `sr1.py` | スロットの規則の検査、2つの配置での比較 |
 | `mkdb.py` `mvdb.py` `dbcmp.py` `basepos.py` | Gowinの配置表（`.db`）を作る、セルを動かす、比べる、元の表を書き出す |
 | `slots.py` `slotcheck.py` | Gowin自身のスロットの使い方、Gowinがスロットを守ったか |
-| `newpl.sh` `pl1n.sh` | 配置からスロットと `.db` まで |
+| `newpl.sh` `pl1n.sh` | 配置からスロットまで。`w3d/f4.pos`（`basepos.py`）があれば `.db` も作る |
 
 **`route/`** 配線
 
@@ -139,7 +156,7 @@ Gowinでの作り直し: 1つのフォルダに、回路を `net.vg`、配置を
 | `circuit.py` | 動作の検査の回路 |
 | `movable.py` | 配線プログラムが動かしてよいセル |
 
-`netlist.py` には回路の数え方が2通りある。ふつうはGowinの配置表と同じ数え方（78,969セル）。`slotcst.py` `slots.py` `slotcheck.py` だけは `../export.py` と同じ数え方（78,825セル）で、入力のデータがこちらの番号で書かれているため。
+`netlist.py` には回路の数え方が2通りある。ふつうはGowinの配置表と同じ数え方（78,969セル）で、GPUの配置もこちら。`slots.py` だけは `../export.py` と同じ数え方（78,825セル）。
 
 ## 分かったこと
 
@@ -155,17 +172,25 @@ Gowinでの作り直し: 1つのフォルダに、回路を `net.vg`、配置を
 
 - Gowin EDA V1.9.12.04 と、その出力（`.fs`、タイミングレポート）
 - [Apicula](https://github.com/YosysHQ/apicula) 0.36 のチップデータ。Ubuntu-24.04 の `~/oss/py` に置いていた
-- 配線のグラフ、遅延の表、GPUの配置の入力など、上の2つから作った中間ファイル
-- `slotcst.py` が最後に呼ぶ `emitf.py`（`~/place16t/work` に置いていた）と、GPUのタイミング計算の入力を作る `gstaexp.py`
+- 配線のグラフ、遅延の表など、上の2つから作った中間ファイル
+- GPUの配置の入力（`data/gpu16.tar.xz`）を回路から作るプログラム。8スレッド版の入力
 
 C++の実行ファイルは、`r3m.sh`、`gsall.sh`、`fssim.sh` が、ソースのほうが新しいときに作り直す。
 
-## 整理の後の確認
+## 動かして確かめたこと
 
-整理の前後で同じ動きをすることは、小さな模擬の回路とチップのデータで確かめた。**本物の作業データとGPUではまだ動かしていない。**Windowsで一度、次を確かめる。
+gitの中身だけを新しいフォルダに書き出して、「使い方」の順に動かした。
 
-1. `place\gmmake.ps1` でコンパイルできて `built` と出ること。`gm\gstasa.exe` を `gm6\` に写し、前と同じ種で `hot.ps1` を短く動かして、前の記録と比べる。
-2. 整理前に `VERDICT` が出ている配線を1つ選び、Ubuntu-24.04で `bash bitstream/fsall.sh RUN NAME ROUTE sim` を動かして、同じ結果になること。
+- 準備、コンパイル、GPUの配置（75秒）、スロットの割り当て: 規則の検査は全部0。
+- スロットの割り当て: 前に使った配置から、前と1バイトも違わない配置ファイルができた。
+- Gowinの配線: 75秒しか冷やしていない配置は、50分の制限内に配線が終わらなかった。300秒の配置と、前に使った配置は、配線の途中（この行は結果が出たら直す）。
+- 自作の配線・検査・`.fs` の書き出しは、整理の後、本物のデータでは動かしていない。確かめるときは、整理前に `VERDICT` が出ている配線を1つ選び、Ubuntu-24.04で `bash bitstream/fsall.sh RUN NAME ROUTE sim` を動かして、同じ結果になるかを見る。
+
+2026-12-25に直したこと:
+
+- `slots/slotcst.py` は、GPUの配置とセルの番号が違う古い版だった。実際に使っていた版の番号に直した。
+- `hot.ps1` が、`gmmake.ps1` の作るものと違うフォルダの実行ファイルを使っていた。
+- `gwcheck.sh` `gwtry2.ps1` `mkcst3.py` が、リポジトリの外のファイルを読んでいた。
 
 整形は次の道具で行った。
 
