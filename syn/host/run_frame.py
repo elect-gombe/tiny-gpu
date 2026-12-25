@@ -31,7 +31,11 @@ PV, PS, PM = 0x0BF000, 0x0BF400, 0x0BE000          # programs (1024-aligned): ve
 PX = 0x0BC000                        # the other passes' vertex and setup programs, 0x400 each
 HS = 0x0BFC00                        # the setup launches' headers (8 SDRAM words each)
 MATS = 0x0A0000                      # region 0 of the vertex kernel: the matrix; VM = 0: then the vertices
-MAT0 = 32                            # the matrix at region 0 word 32: not in the cache lines of region 1's header
+X138 = bool(os.environ.get("X138"))
+NL = int(os.environ.get("T", "4"))   # lanes of a warp
+VQ = 4 * NL                          # vertices are made so many at a time (the last ones may pad)
+MS = 32 if X138 else 16              # words a matrix. X138: a matrix is a line of the cache, 32 words, or its first store would not be the line's
+MAT0 = 64 if X138 else 32            # the matrix at region 0 word 32: not in the cache lines of region 1's header
 VOUT0 = 64                           # VM = 0: vertex v's output at region 0 word 64 + 3 v
 VL, TL = 0x100018, 0x120018          # vertex lists, triangle lists (region 1: 16 header words, 16 words an entry; the
                                      # entries 32-word aligned in SDRAM: the DMA then reads 4 at a time)
@@ -78,9 +82,9 @@ def plan(tris, nv, ring, vb, chunk):
         low[i] = min(low[i + 1], min(tris[i]))
     out, made, t = [], 0, 0
     while t < n:
-        m = min(nv, made + vb, (low[t] + ring) & ~15)      # batches of 16 (the last one may pad)
-        if m == nv and -(-nv // 16) * 16 > low[t] + ring:
-            m = (nv - 1) & ~15
+        m = min(nv, made + vb, (low[t] + ring) & ~(VQ - 1))      # batches of 16 (the last one may pad)
+        if m == nv and -(-nv // VQ) * VQ > low[t] + ring:
+            m = (nv - 1) & ~(VQ - 1)
         assert m > made or made == nv, "the vertices of one triangle are too far apart for the ring"
         if m > made:
             out.append(("v", made, m - made)); made = m
@@ -127,6 +131,8 @@ def plan_union(lists, nv, ring, vb, chunk, need):
             e += 16
         whole = e < m                    # (the run of this kind ends here)
         m = min(m, e); whole = whole or (ring & (ring - 1) != 0 and m % ring == 0)
+        if VQ > 16 and made - (made - m) // VQ * VQ > old + ring:      # (a batch pads up to VQ)
+            m = max(made, made + (old + ring - made) // VQ * VQ); whole = False
         go = m > made and (whole or m - made >= 128 or m == nv)
         if not go and made:              # the triangles that have their vertices, then more vertices
             for i, l in enumerate(lists):
@@ -134,7 +140,7 @@ def plan_union(lists, nv, ring, vb, chunk, need):
                 while e < len(l) and max(l[e]) < made:
                     e += 1
                 if e < len(l):
-                    e &= ~7
+                    e &= ~(NL - 1) if X138 else ~7
                 while t[i] < e:
                     c = min(chunk, e - t[i])
                     out.append(("t", t[i], c, i)); t[i] += c; go = None
@@ -150,6 +156,18 @@ def shape(n, mx=4):
     it = min(mx, 4 if n > 96 else 2 if n > 32 else 1)
     thr = 4 * -(-n // (4 * it))
     return (thr + 7) & ~7 if it == 1 else thr, it         # whole lines of the y table
+
+
+def shape_x(n, blocks, exact=False, g=NL):
+    """X138: every warp gets one block, a warp's next iteration takes the entries after all the blocks: threads, iterations, entries a step.
+    g: entries a warp takes at a time"""
+    if exact:                             # (the ring has no room for more than whole 4 warps)
+        n = -(-n // VQ) * VQ
+    it = -(-n // (g * blocks))
+    while exact and n % (g * it):
+        it += 1
+    nb = -(-n // (g * it))
+    return NL * nb, it, g * nb
 
 
 def quad_model(draws):
@@ -207,7 +225,7 @@ def main():
         verts, pts, vmat = [verts[v] for v in keep], [pts[v] for v in keep], [vmat[v] for v in keep]
         tl = [([new[v] for v in idx], us, vs_) for (idx, us, vs_) in tl]
         print(f"TRIS {len(tl)} triangles, {len(keep)} vertices, {sum(m >= nm for m in vmat)} of them with {len({m for m in vmat if m >= nm})} different blended matrices")
-    vs = int(env.get("VSORT", "0"))      # the host's order: every VSORT vertices sorted by matrix, so the 4 lanes of a warp share one more often
+    vs = int(env.get("VSORT", "64" if X138 else "0"))      # the host's order: every VSORT vertices sorted by matrix, so the 4 lanes of a warp share one more often
     mesh = env.get("MESH", "1" if env.get("OUTLINE") and env.get("SHADOW") == "1" else "0") == "1"      # the vertices along the mesh, the triangles after them
     if vs or mesh:
         at = mesh_order(tl, len(verts)) if mesh else list(range(len(verts)))
@@ -219,6 +237,25 @@ def main():
         if mesh:
             s = sorted(range(len(tl)), key=lambda t: min(tl[t][0]))
             tl, tm = [tl[t] for t in s], [tm[t] for t in s]
+    v2 = X138 and env.get("V2", "0" if float(env.get("OUTLINE", "0")) or env.get("SHADOW") == "1" else "1") == "1"      # two vertices a thread (run_vtx.py kernel_f2): j and j + NL have the same matrix
+    if v2:
+        two, by, used, win, ahead = [], {}, set(), vs or len(verts), int(env.get("V2AHEAD", "256"))
+        for i, m in enumerate(vmat):
+            by.setdefault(m, []).append(i)
+        for a in range(0, len(verts), win):
+            for i in range(a, min(len(verts), a + win)):
+                if i not in used:            # its partner: the next one with the same matrix, from the next windows too; none: itself again
+                    j = next((k for k in by[vmat[i]] if k > i and k not in used and k < a + win + ahead), i)
+                    used |= {i, j}; two.append((i, j))
+        two += [two[-1]] * (-len(two) % NL)
+        o = [p[h] for k in range(0, len(two), NL) for h in (0, 1) for p in two[k:k + NL]]
+        print(f"V2 {len(verts)} vertices in {len(o)} places")
+        new = {}
+        for k, i in enumerate(o):
+            new.setdefault(i, k)
+        nid = [nid[i] for i in o]
+        verts, pts, vmat = [verts[i] for i in o], [pts[i] for i in o], [vmat[i] for i in o]
+        tl = [([new[i] for i in idx], us, vs_) for (idx, us, vs_) in tl]
     pairs = S.PAIRS
     nrm = None
     if S.LIT:                            # the normals in the vertices' new order (nid: of each vertex)
@@ -233,7 +270,7 @@ def main():
     nm = len(mats)                       # matrices a set; the last len(mix) of them are the pairs'
     nb = nm - len(mix)                   # the ones the host sends
     # passes: verts (x, y, depth, word 3), triangles, first matrix, the two programs' addresses and sources
-    st = 4 if vm else 3
+    st = (8 if X138 else 4) if vm else 3
     K = S.kernel_p if pairs else S.kernel_f
     setup = lambda **a: K(0x4000, "#{}", HB, **a)
     sets = [mats]
@@ -260,12 +297,13 @@ def main():
         assert pairs and vm, "LIT: PAIRS=1 VM=1"
         cam = S.mmd_eff["cam"]; lc = S.light_consts(cam)
         verts = [(*v[:3], V.model_normal(q, mats[b], light=lc)) for v, q, b in zip(verts, nrm, vmat)]
-        passes = [dict(ids=every, verts=verts, tl=tl, m0=0, pv=PV, ps=PS, vsrc=V.kernel_f(st, light=lc), ssrc=setup(), cull=None)]
+        passes = [dict(ids=every, verts=verts, tl=tl, m0=0, pv=PV, ps=PS, vsrc=(V.kernel_f2 if v2 else V.kernel_f)(st, light=lc), ssrc=setup(), cull=None)]
         front = int(env.get("FRONT", "0"))                  # the sign of the area of a triangle seen from the front
         union = bool(float(env.get("OUTLINE", "0"))) and env.get("SHADOW") == "1" and env.get("UNION", "1") == "1"
         if union:                                           # one program for a vertex, its outline and its shadow: 8 words, 512 of them
             sx = env.get("SELF") == "1" and env.get("EXT") == "1"      # the light's view as three planes more of a triangle
-            st, ring = (12, 336) if sx else (8, 512)
+            assert not (sx and X138)
+            st, ring = (12, 336) if sx else (8, 1024 if X138 else 512)
             view = 32 if sx else None; chunk = min(chunk, 248) if sx else chunk
             w = tuple(16 * float(env["OUTLINE"]) / S.row_scale(cam, r) for r in (0, 1))
             passes[0]["vsrc"] = V.kernel_f(st, light=lc, view=view)
@@ -304,8 +342,8 @@ def main():
                                        vsrc=passes[1]["vsrc"], ssrc=setup(flat=True, cull=1, part="light"), cull=1, flat=True))
                 else:
                   ids = sorted({v for x in sel for v in x[0]}); at = {v: k for k, v in enumerate(ids)}
-                  passes.append(dict(lit=True, ids=ids, verts=[lv[v] for v in ids], tl=[([at[v] for v in idx], [0] * 4, [0] * 4) for idx, _, _ in sel], m0=0, pv=PX + 0x1000, ps=PX + 0x1400, st=4, ring=1024,
-                                   vsrc=V.kernel_l(4, 32), ssrc=setup(flat=True, cull=1), cull=1, flat=True))
+                  passes.append(dict(lit=True, ids=ids, verts=[lv[v] for v in ids], tl=[([at[v] for v in idx], [0] * 4, [0] * 4) for idx, _, _ in sel], m0=0, pv=PX + 0x1000, ps=PX + 0x1400, st=8 if X138 else 4, ring=1024,
+                                   vsrc=V.kernel_l(8 if X138 else 4, 32), ssrc=setup(flat=True, cull=1), cull=1, flat=True))
         elif float(env.get("OUTLINE", "0")):
             w = tuple(16 * float(env["OUTLINE"]) / S.row_scale(cam, r) for r in (0, 1))
             passes.append(another(mats, 0, S.plain_uv[0], 0, w))
@@ -315,11 +353,11 @@ def main():
             passes.append(another(sm, nm, S.plain_uv[1], 1))
             sets.append(sm)
     else:
-        passes = [dict(ids=every, verts=verts, tl=tl, m0=0, pv=PV, ps=PS, vsrc=V.kernel_f(st), ssrc=setup(), cull=None)]
+        passes = [dict(ids=every, verts=verts, tl=tl, m0=0, pv=PV, ps=PS, vsrc=(V.kernel_f2 if v2 else V.kernel_f)(st), ssrc=setup(), cull=None)]
     S.set_depth_classes([v[2] for p in passes for v in p["verts"] if v])
     for p in passes[:-1]:                # the next pass's records start at a multiple of 8 (base3): empty ones in between
         v = p["tl"][-1][0][0]
-        p["tl"] = p["tl"] + [([v] * 4, [0] * 4, [0] * 4)] * (-len(p["tl"]) % 8)
+        p["tl"] = p["tl"] + [([v] * 4, [0] * 4, [0] * 4)] * (-len(p["tl"]) % (NL if X138 else 8))
     recn = lambda p: len(p["tl"]) * (2 if "ext" in p else 1)
     lit = passes[-1] if "lit" in passes[-1] else None      # the light's view: records for a render of their own (32: the y table)
     if lit:
@@ -339,6 +377,11 @@ def main():
         L += [(k, a, c, dict(passes[i], pv=PX if k == "u" else PV), passes[i]["r0"]) for k, a, c, i in plan_union([[x[0] for x in p["tl"]] for p in passes if p is not lit or "ring" not in p], nv, ring, min(vb, ring), chunk, need)]
     if lit and "ring" in lit:
         L += [(k, a, c, lit, lit["r0"]) for k, a, c in plan([x[0] for x in lit["tl"]], len(lit["ids"]), lit["ring"], vb, chunk)]
+    if X138:                             # a list's last launch must not pad: the next list's first records are there already. So whole rounds of the warps, then the rest
+        B = NL * int(env.get("CWARPS", env.get("WARPS", "4"))); L_, L = L, []
+        for (k, a, c, p, r0) in L_:
+            q = c // B * B if k == "t" and a + c == len(p["tl"]) and r0 + a + c < n else 0
+            L += [(k, a, q, p, r0), (k, a + q, c - q, p, r0)] if 0 < q < c else [(k, a, c, p, r0)]
     assert S.RBASE + rw * n <= MATS and S.ABASE + n <= 0x100000
     mem = {}
     def put(sd, words):              # 16-bit words from SDRAM word address sd
@@ -351,37 +394,46 @@ def main():
     if lit:
         put(MATS + 16, [h for x in gn for h in half(x)])
     for k, ms in enumerate(sets):
-        put(MATS + MAT0 // 2 + 16 * nm * k, [h for m in ms[:nb] for x in m for h in half(x)])
-    assert MAT0 + 32 * nm * len(sets) <= (0x8000 if vm else VOUT0) or len(mats) == 1, "too many matrices for region 0"
+        put(MATS + MAT0 // 2 + MS * nm * k, [h for m in ms[:nb] for x in m + [0] * (MS - 16) for h in half(x)])
+    assert MAT0 + 2 * MS * nm * len(sets) <= (0x8000 if vm else VOUT0) or len(mats) == 1, "too many matrices for region 0"
     if not vm:
         assert VOUT0 + 3 * (nv + 1008) <= 0x8000
     vaddr = lambda v, st=st, ring=ring: (0x8000 + st * (v % ring)) if vm else (VOUT0 + 3 * v)
     vl, tr, hs = VL, TL, HS
-    desc = []
+    desc, done = [], set()               # done: records written so far
     for (k, a, c, p, r0) in L:
-        m0, ptl = MAT0 + 32 * p["m0"], p["tl"]; vm_ = (p.get("st", st), p.get("ring", ring))
+        m0, ptl = MAT0 + 2 * MS * p["m0"], p["tl"]; vm_ = (p.get("st", st), p.get("ring", ring))
         ext = 2 if k == "t" and "ext" in p else 1           # (a pair takes twice the slots of dmem_sd's 128: one iteration, or a load waits for ever)
         thr, it = shape(c, int(env.get("PIT", "2")) // ext if pairs and k == "t" else 4)
-        assert thr <= 252
+        first, step, g = NL * it, NL, NL                     # entry of block b's first thread: b * first, then + step
+        if X138:
+            g = 2 * NL if v2 and k == "v" else NL
+            thr, it, step = shape_x(c, int(env.get("CWARPS", env.get("WARPS", "4"))), k in ("v", "u"), g); first = g
+        assert thr <= (1023 if X138 else 252)
         if k == "m":
             h = [0] * 16
-            h[0], h[5] = it, 4 * it
+            h[0], h[5], h[13] = it, first, step
             for j in range(thr * it):
                 i = min(j, c - 1)
-                h += [m0 + 32 * x for x in (mix[i][0], mix[i][1], nb + i)] + [0] + half(mix[i][2]) + half(mix[i][3]) + [0] * 8
+                h += [m0 + 2 * MS * x for x in (mix[i][0], mix[i][1], nb + i)] + [0] + half(mix[i][2]) + half(mix[i][3]) + [0] * 8
             put(vl, h)
-            desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, 0, PM, 0]); vl += (len(h) // 2 + 31) & ~31
+            desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, MATS if X138 else 0, PM, 0]); vl += (len(h) // 2 + 31) & ~31
         elif k in ("v", "u"):
             h = [0] * 16
-            h[0], h[4], h[5], h[12] = it, vaddr(a, *vm_), 4 * it, 4 * vm_[0]
+            h[0], h[4], h[5], h[12], h[13] = it, vaddr(a, *vm_), first, step * vm_[0], step
             h[6:12] = [w for o in offs for w in half(o)]
-            for j in range(thr * it):
+            ne = thr * it * g // NL
+            for j in range(ne):
                 i = p["ids"][a + j] if j < c else p["ids"][-1]
-                h += [w for x in pts[i] for w in half(V.f18(x))] + [m0 + 32 * vmat[i], 0] + ([w for x in nrm[i] for w in half(x)] + [0, 0] if nrm else [0] * 8)
+                h += [w for x in pts[i] for w in half(V.f18(x))] + [m0 + 2 * MS * vmat[i], 0] + ([w for x in nrm[i] for w in half(x)] + [0, 0] if nrm else [0] * 8)
             put(vl, h)
-            desc.append([0, thr | (thr * it) << 16, MATS, vl, 0, 0, p["pv"], 0]); vl += (len(h) // 2 + 31) & ~31
+            desc.append([0, thr | ne << 16, MATS, vl, 0, 0, p["pv"], 0]); vl += (len(h) // 2 + 31) & ~31
         else:
-            put(hs, [it, thr, 4 * it, 4 * ext, S.ZC[0], S.ZC[1]])
+            end = r0 + a + thr * it * g // NL
+            assert not X138 or not done.intersection(range(r0 + a, end)), f"launch of records {r0 + a} .. {r0 + a + c - 1} pads over records already written"
+            done.update(range(r0 + a, r0 + a + c))
+            if env.get("LAUNCHES"): print(f"TRI list at {r0}: records {r0 + a} .. {r0 + a + c - 1}, padded to {end - 1}")
+            put(hs, [it, thr, first, step * ext, S.ZC[0], S.ZC[1]])
             h = [0] * 16
             for j in range(thr * it):
                 idx, us, vs = ptl[a + j] if j < c else ([ptl[a][0][0]] * 4, [0] * 4, [0] * 4)
@@ -398,22 +450,28 @@ def main():
         x0, y0, mw, mh = S.MAP
         mo = (x0, y0) if "ring" not in lit else (0, 0)             # where the map is in its frame
         KM = S.MAPFB + 256 * mo[1]
-        for j, w in enumerate([1, mh // 4 * 4, KM + (mo[0] // 16) * 8, 0x180000, 0, 0, PC, 0]):
+        for j, w in enumerate([1, mh // 4 * NL, KM + (mo[0] // 16) * 8, 0x180000, 0, 0, PC, 0]):
             mem[LL2 + j] = w
         assert LL + 8 * len(desc) <= LL2
     for i, d in enumerate(desc):
         for j, w in enumerate(d):
             mem[LL + 8 * i + j] = w
+    iw = int(env.get("IW", "32"))        # instruction bits
     out = env.get("OUT", os.path.join(S.ROOT, "syn", "build", "host_frame"))
     os.makedirs(out, exist_ok=True)
     for base, src, lat, nm in ((PM, V.kernel_mix(), (6, 4, 20), "kmix.s"), *([(PC, V.kernel_copy(mw, mh, x0 // 4, y0 // 4, mo[0] % 16), (6, 4, 20), "kcopy.s")] if lit else []), *(x for k, p in enumerate(passes) for x in ((p["pv"], p["vsrc"], (6, 4, 20), f"kvtx{k or ''}.s"), (p["ps"], p["ssrc"], (9, 5, 34), f"kset{k or ''}.s")))):
         words, src, _ = sched.for_env(asm.assemble(src), src, env, lat)
         open(os.path.join(out, nm), "w").write(src)
-        assert len(words) + 8 <= 0x400
+        assert len(words) * iw // 32 + 16 <= 0x400
         for i, w in enumerate(sbann.for_env(words, env)):
-            mem[base + i] = w
-        for i in range(len(words), len(words) + 8):
+            if iw == 64:
+                mem[base + 2 * i], mem[base + 2 * i + 1] = w & 0xFFFFFFFF, w >> 32
+            else:
+                assert w >> 32 == 0
+                mem[base + i] = w
+        for i in range(len(words) * iw // 32, len(words) * iw // 32 + 16):
             mem[base + i] = 0
+        print(f"PROGRAM {nm} {len(words)} instructions")
     with open(os.path.join(out, "frame.hex"), "w") as f:
         last = None
         for a in sorted(mem):
@@ -445,16 +503,16 @@ def main():
     if env.get("NOSIM"):
         return 0
     konly = int(env.get("KONLY", "0"))
-    xp = (f"-P tb.KREC={S.RBASE} -P tb.KRECN={n} -P tb.KRS={rw} -P tb.KY={S.ABASE} -P tb.KONLY={konly} -P tb.LISTM={listm} -P tb.LLIST={LL} -P tb.KMIX={MATS + MAT0 // 2 + 16 * nb} -P tb.KMIXN={16 * len(mix)} -P tb.KMAP={KM if lit else 0} " + env.get("XPX", ""))
+    xp = (f"-P tb.KREC={S.RBASE} -P tb.KRECN={n} -P tb.KRS={rw} -P tb.KY={S.ABASE} -P tb.KONLY={konly} -P tb.LISTM={listm} -P tb.LLIST={LL} -P tb.KMIX={MATS + MAT0 // 2 + MS * nb} -P tb.KMIXN={MS * len(mix)} -P tb.KMAP={KM if lit else 0} " + env.get("XPX", ""))
     for x in ("drec.txt", "fb.hex", "dmix.hex"):
         if os.path.exists(os.path.join(out, x)):
             os.remove(os.path.join(out, x))
-    r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="4", ATTR="0", XP=xp, VM=str(vm)), capture_output=True, text=True)
+    r = subprocess.run([os.path.join(HERE, "..", "x138", "sim.sh") if X138 else os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="4", ATTR="0", XP=xp, VM=str(vm)), capture_output=True, text=True)
     print(r.stdout.strip()); print(r.stderr.strip()[-2000:])
     bad = quad_report(r.stdout, draws) if env.get("STATS") and not konly else 0
     if mix:                              # the blended matrices themselves
-        want = [f"{x:08x}" for m in mats[nb:] for x in m]
-        f = os.path.join(out, "dmix.hex"); got = open(f).read().split() if os.path.exists(f) else []
+        want = [f"{x:08x}" for m in mats[nb:] for x in m]; k16 = lambda l: [x for i, x in enumerate(l) if i % MS < 16]
+        f = os.path.join(out, "dmix.hex"); got = k16(open(f).read().split()) if os.path.exists(f) else []
         wrong = sum(a != b for a, b in zip(got, want)) + abs(len(want) - len(got))
         print(f"CHECK blended matrices={len(mix)} numbers={len(want)} mismatches={wrong}")
         bad = bad or wrong > 0

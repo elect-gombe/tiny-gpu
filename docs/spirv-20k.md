@@ -1,0 +1,74 @@
+# SPIR-V shaders on the 20K board (I32 = 1)
+
+The Tang Nano 20K build with 32-bit integer registers and 64-bit instructions runs Vulkan shaders compiled by `tools/spv` ([vulkan-shaders.md](vulkan-shaders.md)): vertex, compute and pixel shaders.
+Everything here is simulated from the sources; nothing has been tried on the board, and the placed netlist has not been simulated.
+
+`I32=0`, the default, is the build of [speed.md](speed.md): its tests give the same cycles as before. Its placement has not been repeated with these sources.
+
+## Whole frame
+
+`syn/host/run_spvf.py` draws the MMD model (5,036 vertices, 4,784 triangles, 320 x 240) by SPIR-V programs only:
+
+| step | program | instructions |
+|---|---|---|
+| vertices | `skin.vert` (bones, light) with one output more, the place in the shadow map | 378 |
+| triangles' numbers | `spv_setup.py`, a compute shader written as a driver would make it from the two shaders' interfaces | 494 |
+| pixels | `toon.frag` (texture, shadow map with 4 comparisons, two tints, `fwidth`) | 224 |
+
+The bone matrix is one for all vertices, and the shadow map is made by the host.
+
+Cycles, the frame in four parts (a vertex that two parts share counts twice, so the sum is a little too high):
+
+| | before | now |
+|---|---|---|
+| vertices | | 2.36M |
+| triangles' numbers | | 1.72M |
+| pixels | 6.71M | 5.09M |
+| all | | 9.17M: 146 ms, 6.9 frames a second at 63 MHz |
+
+("before": the pixel shader alone, with the host's numbers; its parts were split differently.)
+The vertex records, the triangles' records, the y table and the colours are compared with `tools/spv/sim32.py`: 0 mismatches. Where two triangles have the same depth in a pixel (about 3,000 of 42,000 drawn), the order of drawing
+decides; these are left out.
+
+The hand-written programs of speed.md draw a motion frame of the same model with toon light, outline and a shadow on the floor in about 1.2M cycles (another pose, so only a rough comparison). The difference is the price of ordinary instructions for vertex fetch, texture filtering and the matrices,
+which that build does with units of the circuit or leaves out.
+
+## What was changed
+
+| | logic cells | effect |
+|---|---|---|
+| 28 numbers a triangle are constants of the pixel shader (CTRL bit 5) instead of 12 | +257 | toon: 275 -> 250 instructions, 951k -> 762k cycles in a scene of 8 pairs |
+| data cache 8 KB instead of 2 KB (`IX = 8`, no more block RAMs) | +142 | whole frame of a sixteenth of the model 1,024k -> 885k |
+| `sim/sched32.py`: order of the instructions in a block | 0 | pixels 11% fewer cycles |
+| texture sizes known when the program is made (`"size"` in the state) | 0 | toon: 250 -> 224 instructions |
+| pairs without a pixel's centre in their box get no record (648 of 2,656) | 0 | the numbers: 2.12M -> 1.72M |
+
+Fixed: a warp whose lane 0 waited in a branch could hold itself back for ever (`far_v` in core_pipe_wide.sv took that lane's address).
+
+The pixel stage now issues an instruction in 89% of the cycles, so it only gets faster with fewer instructions. The other two mostly wait for data: a record of 256 bytes a pair, matrices read from SDRAM by every warp.
+
+## Size and clock
+
+Gowin EDA, GW2AR-18:
+
+| | Logic | BSRAM | clk_gpu |
+|---|---|---|---|
+| 28 numbers, 2 KB cache, placed and routed | 16,087 (78%) | 43 of 46 | 73.4 MHz, no violation |
+| with the 8 KB cache, synthesis only | 16,173 (78%) | 43 of 46 | not placed yet |
+
+The placement was searched by an annealer outside this repository. Of its three seeds one had no violation; the thin path (0.073 ns) goes from the instruction buffer to the address of the register file that runs at twice the clock.
+
+## What does not run
+
+- `groups.comp`: barriers across warps and atomic operations have no instruction in this circuit.
+- `layout.comp` has not been run here: its work group does not fill the warps.
+- A launch has at most 252 threads, a program 1,024 instructions; more than 512 do not fit the instruction cache at once.
+
+## Tests
+
+```bash
+python3 syn/host/run_spvf.py                  # the whole frame; PART=0/4: a part, to run side by side
+python3 syn/host/run_spv.py                   # toon.frag alone with random pairs; SCENE=mmd: with the model
+python3 syn/host/run_spvc.py                  # vertex and compute shaders, single operations, random programs, each a launch; WHAT=whole,ops,randoms SEED=1
+python3 sim/i32/run_i32.py                    # the core alone with random integer programs
+```

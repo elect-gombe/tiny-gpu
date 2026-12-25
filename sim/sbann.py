@@ -19,7 +19,7 @@ NOWAIT = 0b1111
 
 
 def _field_pos(w):
-    op = w >> 28
+    op = w >> 28 & 15
     if op == 0x9:
         return 16
     if op == 0x1:
@@ -30,8 +30,8 @@ def _field_pos(w):
 def _info(w, fr=False):
     """-> (kind, reads, writes): kind 'fp', 'mem', 'st', 'tex', 'int' or None; registers as
     ('i', n) / ('f', n) (fr: FPRF, FP registers in a file of their own) and 'nzp'"""
-    op = w >> 28
-    rd, rs, rt = (w >> 23) & 31, (w >> 18) & 31, (w >> 13) & 31
+    op = w >> 28 & 15
+    rd, rs, rt = (w >> 23) & 31 | (w >> 32 & 1) << 5, (w >> 18) & 31 | (w >> 33 & 1) << 5, (w >> 13) & 31 | (w >> 34 & 1) << 5
     f32 = (w >> 12) & 1
     I = lambda n: ("i", n)
     F = lambda n: ("f", n)
@@ -71,7 +71,16 @@ def _info(w, fr=False):
             kind, reads, writes = "int", {I(rs), I(rt)}, {I(rd)}
         elif sub == 9:
             kind, reads, writes = "int", {I(rs)}, {F(rd) if (fr and f32) else I(rd)}
-    elif op in (0x3, 0x4, 0x5, 0x6):
+    elif op == 0x6:                              # I32 (asm.py)
+        k, X = (w >> 7) & 31, lambda n, b: (F if (w >> b) & 1 else I)(n & 31)      # (bits 34:32 are the immediate's)
+        kind = "mem" if k == 17 else "st" if k == 18 else "int"
+        if k not in (13, 19, 22):
+            reads.add(X(rs, 6))
+        if not (w >> 12) & 1:
+            reads.add(X(rt, 5))
+        if k < 18 or k == 19:
+            writes.add(X(rd, 4))
+    elif op in (0x3, 0x4, 0x5):
         kind, reads, writes = "int", {I(rs), I(rt)}, {I(rd)}
     elif op == 0x2:
         kind, reads, writes = "int", {I(rs), I(rt)}, {"nzp"}
@@ -79,7 +88,7 @@ def _info(w, fr=False):
         kind, writes = "int", {F(rd) if (fr and (w >> 22) & 1) else I(rd)}
     elif op == 0x1:
         reads = {"nzp"}
-    ok = lambda r: r == "nzp" or r[0] == "f" or r[1] < 29
+    ok = lambda r: r == "nzp" or r[0] == "f" or not 29 <= r[1] <= 31
     return kind, {r for r in reads if ok(r)}, {r for r in writes if ok(r)}
 
 
@@ -96,7 +105,7 @@ def annotate(words, fr=False):
     empty = ((E, E, E, E), E, E)
     n = len(words)
     tgt = lambda w: ((w >> 12) & 3) << 8 | (w & 0xFF)
-    into = {tgt(w): None for w in words if (w >> 28) == 0x1}
+    into = {tgt(w): None for w in words if (w >> 28 & 15) == 0x1}
     while True:                                      # until the states at the targets are stable
         before = dict(into)
         out, st = [], empty
@@ -130,7 +139,9 @@ def annotate(words, fr=False):
             elif kind == "tex":
                 tex = frozenset(writes)
             st = (fp, frozenset(mem), frozenset(tex))
-            op = w >> 28
+            op = w >> 28 & 15
+            if op == 6 and (w >> 7 & 31) >= 20:      # BNZ, BZ, JOIN: the core waits for all that is on its way
+                st = empty
             if op == 0x1:
                 into[tgt(w)] = _join(into[tgt(w)], st)
             if op == 0xF or (op == 0x1 and (w >> 25) & 7 == 7) or (op == 0 and (w >> 8) & 15 == 2 and (w >> 12) & 1):

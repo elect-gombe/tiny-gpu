@@ -26,10 +26,12 @@ module alu32f #(
     parameter PIPE = 1,
     parameter INTDIV = 1,
     parameter INTOPS = 1,    // 0: FP ops only (for a separate FP unit next to the integer lanes)
+    parameter U16 = 0,       // 1: FCVT kind 0 takes rs[15:0] as unsigned when rs[16] is set
     parameter HASF2I = 1,    // 0: no FCVT kind 1 (the core converts results behind the unit)
     parameter HASCMP = 1,    // 0: no FCMP
     parameter HASMUL = 1,    // 0: no FMUL (a multiplier in front does it)
-    parameter ONLY32 = 0     // 1 (with HAS32): every value is FP32-18 (no FP16 format)
+    parameter ONLY32 = 0,    // 1 (with HAS32): every value is FP32-18 (no FP16 format)
+    parameter FAST = 0       // 1: the same results with fewer LUTs in a row: the operands' order from a carry chain, the leading zeros from nm_oh
 ) (
     input  wire clk,
     input  wire en,
@@ -98,7 +100,16 @@ module alu32f #(
     // ---- adder (also carries the conversions)
     wire bsub = (op == OP_FSUB);
     wire [9+SW-2:0] ka = key(rs, f32), kb = key(rt, f32);
-    wire swap = kb > ka;
+    wire swap;
+    generate
+        if (FAST) begin : g_swap
+            wire [9+SW-1:0] kd;                            // kb > ka: the subtraction's borrow
+            addsub #(.W(9 + SW)) u_cmp (.a({1'b0, ka}), .b({1'b0, kb}), .sub(1'b1), .y(kd));
+            assign swap = kd[9+SW-1];
+        end else begin : g_cmp
+            assign swap = kb > ka;
+        end
+    endgenerate
     wire [31:0] xx = swap ? rt : rs, yy = swap ? rs : rt;
     wire sx = u_s(xx, f32) ^ (swap & bsub);
     wire sy = u_s(yy, f32) ^ (!swap & bsub);
@@ -167,7 +178,8 @@ module alu32f #(
     reg [AW-1:0] c_n;
     reg [15:0] f2i;
     // the two conversion shifts as multiplies by a power of two (DSPs)
-    wire [15:0] i2f_a = rs_b[15] ? -rs_b[15:0] : rs_b[15:0];
+    wire i2f_s = rs_b[15] && !(U16 != 0 && rs_b[16]);
+    wire [15:0] i2f_a = i2f_s ? -rs_b[15:0] : rs_b[15:0];
     wire [4:0] i2f_lz = lzc16(i2f_a);
     wire [31:0] i2f_p = i2f_a * (16'd1 << i2f_lz[3:0]);         // lz = 16 only for a = 0
     wire signed [10:0] f2i_e = $signed({1'b0, u_e(rs_b, f32_b)}) - $signed(11'(BIAS));
@@ -180,10 +192,10 @@ module alu32f #(
         reg [SW+15:0] v;
         c_s = 0; c_nan = 0; c_inf = 0; c_zero = 0; c_e = 0; c_n = 0;
         if (sub_b == 2'd0) begin                       // int16 -> float
-            a = rs_b[15] ? -rs_b[15:0] : rs_b[15:0];
+            a = i2f_a;
             lz = lzc16(a);
             tmp = {i2f_p[15:0], 16'd0};                 // a << lz
-            c_s = rs_b[15];
+            c_s = i2f_s;
             c_zero = (a == 0);
             c_e = 10'(BIAS + 15) - {5'd0, lz};
             c_n = {tmp[31:32-AW+1], |tmp[32-AW:0]};
@@ -242,11 +254,11 @@ module alu32f #(
     localparam I2F = ONLY32 && HAS32;
     wire [AW-1:0] iv = {1'b0, rs_b[15:0], {(AW-17){1'b0}}};
     wire        p_cvt = is_cvtf_b;
-    wire        p_s   = p_cvt ? (I2F ? rs_b[15] : c_s) : sx_b;
+    wire        p_s   = p_cvt ? (I2F ? i2f_s : c_s) : sx_b;
     wire [9:0]  p_e   = p_cvt ? (I2F ? 10'(BIAS + 16) : c_e) : ex_b;
-    wire [AW-1:0] p_mx = p_cvt ? (I2F ? (rs_b[15] ? {1'b1, {(AW-1){1'b0}}} : iv) : c_zero ? '0 : c_n) : mx_al;
-    wire [AW-1:0] p_my = p_cvt ? ((I2F && rs_b[15]) ? iv : '0) : my_al;
-    wire        p_sub = p_cvt ? (I2F && rs_b[15]) : (sx_b ^ sy_b);
+    wire [AW-1:0] p_mx = p_cvt ? (I2F ? (i2f_s ? {1'b1, {(AW-1){1'b0}}} : iv) : c_zero ? '0 : c_n) : mx_al;
+    wire [AW-1:0] p_my = p_cvt ? ((I2F && i2f_s) ? iv : '0) : my_al;
+    wire        p_sub = p_cvt ? (I2F && i2f_s) : (sx_b ^ sy_b);
     wire        p_nan = p_cvt ? (!I2F && c_nan) : an_b;
     wire        p_inf = p_cvt ? (!I2F && c_inf) : ai_b;
     wire        p_zs  = p_cvt ? (!I2F && c_s) : (sx_b & sy_b);          // sign of an exact zero
@@ -336,7 +348,13 @@ module alu32f #(
     // With ONLY32 such a result has at most AW - 4 bits and needs no rounding, so it goes around the
     // rounding adder (far: lz >= 2, far_r: its packed value; 0 when the exponent runs out).
     wire far = ONLY32 && HAS32 && !q_fmul && !(|a_sum[AW:AW-2]);
-    wire [9:0] far_e = q_e - {5'd0, lzcA(a_sum[AW-1:0])};
+    reg [4:0] far_lz;                                       // (used when far: then nm_oh[j] is set for lz = j + 2)
+    always @(*) begin
+        far_lz = 5'd0;
+        if (FAST) begin for (int j = 0; j < AW - 3; j = j + 1) if (nm_oh[j]) far_lz = far_lz | 5'(j + 2); end
+        else far_lz = lzcA(a_sum[AW-1:0]);
+    end
+    wire [9:0] far_e = q_e - {5'd0, far_lz};
     wire [AW-1:0] far_n = {nm_p[AW-5:0], 4'b0};
     wire [31:0] far_r = {q_s, (far_e[9] || far_e[8:0] == 9'd0) ? 31'd0 : {far_e[7:0], far_n[AW-2:3], 6'd0}};
 

@@ -1,0 +1,150 @@
+"""The program between a vertex and a pixel shader, as a driver makes it: a SPIR-V compute shader (text for tools/spv/spirv.py) that turns a pair of triangles' four
+vertex records into the rasterizer's record of 64 words with 28 numbers a triangle (band_ctl.sv, CTRL bits 4 and 5) and its line of the y table. A thread does a pair.
+
+Buffers: 0 vertex records, 1 four indices a pair (v0 v1 v2 + v0 v2 v3; one triangle: v3 = v0), 2 records, 3 y table (two words a pair; the second is not written),
+4 the pixel shader's constant memory (a derived number of a triangle is the word at an address made of its flat inputs).
+A pair without a pixel's centre in its box gets no record, only a line of the table that says so.
+Push constants: 0 first class of depth (int), 4 its scale: class = (depth - first) << scale >> 12 (run_setup.py, depth_class)."""
+W, H, NOLINES = 320, 240, 0x80007FFF
+
+
+class B:
+    """writes SPIR-V a value at a time; a value: (its name, its type)"""
+    def __init__(self):
+        self.n, self.body, self.const, self.made = 0, [], [], {}
+
+    def op(self, t, o, *a):
+        self.n += 1; r = f"%x{self.n}"; self.body.append(f"{r} = {o} %{t} " + " ".join(x[0] if isinstance(x, tuple) else str(x) for x in a)); return (r, t)
+
+    def lit(self, t, v):
+        if (t, v) not in self.made:
+            r = f"%c{len(self.made)}"; self.made[t, v] = (r, t); self.const.append(f"{r} = OpConstant %{t} {v!r}")
+        return self.made[t, v]
+
+    f = lambda s, v: s.lit("float", float(v))
+    u = lambda s, v: s.lit("uint", int(v))
+    i = lambda s, v: s.lit("int", int(v))
+
+    def bi(self, a, b, f, i):
+        if not isinstance(b, tuple):
+            b = self.lit(a[1], float(b) if a[1] == "float" else int(b))
+        return self.op(a[1], f if a[1] == "float" else i, a, b)
+
+    add = lambda s, a, b: s.bi(a, b, "OpFAdd", "OpIAdd")
+    sub = lambda s, a, b: s.bi(a, b, "OpFSub", "OpISub")
+    mul = lambda s, a, b: s.bi(a, b, "OpFMul", "OpIMul")
+    and_ = lambda s, a, b: s.bi(a, b, None, "OpBitwiseAnd")
+    or_ = lambda s, a, b: s.bi(a, b, None, "OpBitwiseOr")
+    shl = lambda s, a, b: s.bi(a, b, None, "OpShiftLeftLogical")
+    shr = lambda s, a, b: s.bi(a, b, None, "OpShiftRightLogical")
+    sar = lambda s, a, b: s.bi(a, b, None, "OpShiftRightArithmetic")
+    cast = lambda s, t, a: a if a[1] == t else s.op(t, "OpBitcast", a)
+    toint = lambda s, a: s.op("int", "OpConvertFToS", a)
+    tofloat = lambda s, a: s.op("float", "OpConvertSToF", a)
+    ext = lambda s, t, name, *a: s.op(t, "OpExtInst", "%glsl", name, *a)
+    sel = lambda s, c, a, b: s.op(a[1], "OpSelect", c, a, b)
+    def near(self, a):
+        """the nearest whole number to a, -65536 .. 65535 -> (as an int, as a float): 1.5 * 2^17 + a has it in its bits (18-bit numbers have no more behind it; those of 24 round down)"""
+        m = self.add(a, 196608.0); return self.sub(self.cast("int", self.shr(self.cast("uint", m), 6)), 0x48400000 >> 6), self.sub(m, 196608.0)
+
+    lt = lambda s, a, b: s.op("bool", "OpFOrdLessThan" if a[1] == "float" else "OpSLessThan", a, b)
+
+    def load(self, buf, at):
+        p = self.op("ps", "OpAccessChain", f"%b{buf}", self.i(0), at); return self.op("uint", "OpLoad", p)
+
+    def store(self, buf, at, v):
+        p = self.op("ps", "OpAccessChain", f"%b{buf}", self.i(0), at); self.body.append(f"OpStore {p[0]} {self.cast('uint', v)[0]}")
+
+
+def program(outputs, record, varyings, derived, count=28):
+    """outputs, record: the vertex shader's (Shader.info); varyings, derived: the pixel shader's -> SPIR-V assembly"""
+    b = B(); at = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["word"] for o in outputs}
+    g = b.op("ps_in", "OpAccessChain", "%gid", b.u(0)); k = b.op("uint", "OpLoad", g); p4 = b.shl(k, 2); vb = [b.mul(b.load(1, b.add(p4, i) if i else p4), record // 4) for i in range(4)]
+    get = lambda i, w: b.load(0, b.add(vb[i], w) if w else vb[i]); flo = lambda i, key: b.cast("float", get(i, at[key]))
+    rw = [b.op("float", "OpFDiv", b.f(1), flo(i, ("Position", 3))) for i in range(4)]
+    # the screen, 12.4
+    (sx, hx), (sy, hy) = (zip(*(b.near(b.add(b.mul(b.mul(flo(i, ("Position", c)), rw[i]), 8 * n), 8 * n)) for i in range(4))) for c, n in ((0, W), (1, H)))
+    r0 = b.shl(k, 6); put = lambda w, v: b.store(2, b.add(r0, w) if w else r0, v)
+    xy = [b.cast("uint", b.or_(b.and_(sx[i], 0xFFFF), b.shl(sy[i], 16))) for i in range(4)]
+    # a pair whose box has no pixel's centre on the screen: only its line of the y table (no lines), no record
+    mm = lambda o, s: b.ext("int", o, b.ext("int", o, s[0], s[1]), b.ext("int", o, s[2], s[3])); (x0, x1), (y0, y1) = ((mm("SMin", s), mm("SMax", s)) for s in (sx, sy))
+    none = [b.lt(b.ext("int", "SMin", b.sar(b.sub(hi, 8), 4), b.i(n - 1)), b.ext("int", "SMax", b.sar(b.add(lo, 7), 4), b.i(0))) for lo, hi, n in ((x0, x1, W), (y0, y1, H))]
+    c = b.op("bool", "OpLogicalOr", *none)[0]; b.body += ["OpSelectionMerge %seen None", f"OpBranchConditional {c} %empty %seen", "%empty = OpLabel"]
+    b.store(3, b.shl(k, 1), b.u(NOLINES)); b.body += ["OpReturn", "%seen = OpLabel"]
+    for i in range(4):
+        put(13 + i, xy[i])
+    X, Y = ([None] + [b.sub(s[i], s[0]) for i in (1, 2, 3)] for s in (sx, sy)); tri = []; sign = []
+    fx, fy = ([None] + [b.sub(s[i], s[0]) for i in (1, 2, 3)] for s in (hx, hy))
+    for p, q in ((1, 2), (2, 3)):
+        area = b.sub(b.mul(X[p], Y[q]), b.mul(Y[p], X[q])); sign.append(area); r = b.op("float", "OpFDiv", b.f(1), b.tofloat(area)); tri.append((p, q, *(b.mul(x, r) for x in (fy[q], fy[p], fx[p], fx[q]))))
+    word = lambda t, n: 20 + 16 * t + n if n > 11 else n if t == 0 else 29 if n == 11 else 17 + n
+    def plane(n, a):
+        """a: at the four vertices -> the first one's value and the steps for 1 / 16 pixel, of both triangles"""
+        d = [None] + [b.sub(a[i], a[0]) for i in (1, 2, 3)]
+        for t, (p, q, yq, yp, xp, xq) in enumerate(tri):
+            put(word(t, n), a[0]); put(word(t, n + 1), b.sub(b.mul(d[p], yq), b.mul(d[q], yp))); put(word(t, n + 2), b.sub(b.mul(d[q], xp), b.mul(d[p], xq)))
+    z = [b.mul(flo(i, ("Position", 2)), rw[i]) for i in range(4)]; plane(0, z); plane(3, rw); flat = {}
+    for v in varyings:
+        key = v["location"], v["component"]
+        if v["kind"] == "flat":
+            flat[v["tri"]] = x = get(0, at[key]); put(word(0, v["tri"]), x); put(word(1, v["tri"]), x)
+        else:
+            a = [flo(i, key) for i in range(4)]; plane(v["tri"], [b.mul(x, r) for x, r in zip(a, rw)] if v["kind"] == "perspective" else a)
+    OPS = {"ADD": b.add, "SUB": b.sub, "AND": b.and_, "OR": b.or_, "SHL": b.shl, "SHR": b.shr, "MUL": b.mul}
+    def tree(e):
+        if e[0] == "expr":
+            x, y = tree(e[2]), tree(e[3]); return OPS[e[1]](x, y)
+        return flat[e[1]] if e[0] == "t" else b.u(e[1]) if e[0] == "i" else {}[e[0]]      # (a number of the constant memory: not here yet)
+    for n, e in derived:
+        x = b.load(4, b.shr(tree(e), 2)); put(word(0, n), x); put(word(1, n), x)
+    lo, _ = b.near(b.mul(b.ext("float", "FMin", b.ext("float", "FMin", z[0], z[1]), b.ext("float", "FMin", z[2], z[3])), 65535))
+    neg = lambda s, bit: b.and_(b.shr(b.cast("uint", s), 31 - bit), 1 << bit)
+    put(12, b.or_(b.or_(b.and_(b.cast("uint", b.sub(lo, 32770)), 0xFFFF), neg(sign[0], 31)), neg(sign[1], 30)))
+    zc, zs = (b.op("int", "OpLoad", b.op("pp", "OpAccessChain", "%push", b.i(j))) for j in (0, 1)); cl = b.shr(b.cast("uint", b.and_(b.op("int", "OpShiftLeftLogical", b.sub(lo, zc), zs), 0xFFFF)), 12)
+    b.store(3, b.shl(k, 1), b.or_(b.and_(b.cast("uint", y0), 0xFFFF), b.shl(b.or_(b.and_(b.cast("uint", b.sub(y1, 8)), 0xFFF0), cl), 16)))
+    bufs = "\n".join(f"OpDecorate %b{j} DescriptorSet 0\nOpDecorate %b{j} Binding {j}" for j in range(5)); vars_ = "\n".join(f"%b{j} = OpVariable %pB StorageBuffer" for j in range(5))
+    return f"""OpCapability Shader
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %rta ArrayStride 4
+OpMemberDecorate %B 0 Offset 0
+OpDecorate %B Block
+{bufs}
+OpMemberDecorate %P 0 Offset 0
+OpMemberDecorate %P 1 Offset 4
+OpDecorate %P Block
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%bool = OpTypeBool
+%rta = OpTypeRuntimeArray %uint
+%B = OpTypeStruct %rta
+%pB = OpTypePointer StorageBuffer %B
+%ps = OpTypePointer StorageBuffer %uint
+{vars_}
+%P = OpTypeStruct %int %int
+%pP = OpTypePointer PushConstant %P
+%pp = OpTypePointer PushConstant %int
+%push = OpVariable %pP PushConstant
+%v3u = OpTypeVector %uint 3
+%pi3 = OpTypePointer Input %v3u
+%ps_in = OpTypePointer Input %uint
+%gid = OpVariable %pi3 Input
+""" + "\n".join(b.const) + "\n%main = OpFunction %void None %fn\n%l0 = OpLabel\n" + "\n".join(b.body) + "\nOpReturn\nOpFunctionEnd\n"
+
+
+def skin_place(text):
+    """skin.vert.spvasm with one output more: location 3, the vertex's place in the shadow map: three rows of a matrix (offset 144 of the uniform block, row-major mat4) times the world position"""
+    def r(a, b):
+        nonlocal text
+        assert text.count(a) == 1, a; text = text.replace(a, b)
+    r("%o_id %inst %pv", "%o_id %o_place %inst %pv"); r("OpDecorate %o_id Location 2\n", "OpDecorate %o_id Location 2\nOpDecorate %o_place Location 3\n")
+    r("OpDecorate %U Block\n", "OpMemberDecorate %U 4 RowMajor\nOpMemberDecorate %U 4 Offset 144\nOpMemberDecorate %U 4 MatrixStride 16\nOpDecorate %U Block\n"); r("%U = OpTypeStruct %m4 %m4 %v3 %float", "%U = OpTypeStruct %m4 %m4 %v3 %float %m4")
+    r("%o_id = OpVariable %pou Output\n", "%o_id = OpVariable %pou Output\n%po3 = OpTypePointer Output %v3\n%o_place = OpVariable %po3 Output\n")
+    r("OpStore %o_id %78\n", "OpStore %o_id %78\n%80 = OpAccessChain %pum %u %i4\n%81 = OpLoad %m4 %80\n%82 = OpMatrixTimesVector %v4 %81 %49\n%83 = OpVectorShuffle %v3 %82 %82 0 1 2\nOpStore %o_place %83\n")
+    return text

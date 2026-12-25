@@ -1,0 +1,146 @@
+; #version 450
+; layout(local_size_x = 8, local_size_y = 2) in;  layout(constant_id = 3) const uint SCALE = 2;
+; layout(std430, binding = 0) buffer A { uint total; uint most; uint count[4]; uint v[]; };
+; shared uint s[16];  shared uint sum;
+; void main() { uint l = gl_LocalInvocationIndex; uint x = v[gl_GlobalInvocationID.x + 8 * gl_NumWorkGroups.x * gl_GlobalInvocationID.y]; s[l] = x * SCALE; if (l == 0) sum = 0; barrier();
+;   uint a = s[(l + 5) & 15]; atomicAdd(sum, a); barrier(); if (l == 3) atomicAdd(total, sum); atomicMax(most, a);
+;   switch (x & 7) { case 0: case 5: atomicAdd(count[0], 1); break; case 1: atomicAdd(count[1], 1); case 2: atomicAdd(count[2], 1); break; default: atomicAdd(count[3], 1); }
+;   v[v.length() - 1 - gl_GlobalInvocationID.x - 8 * gl_NumWorkGroups.x * gl_GlobalInvocationID.y] = a + gl_WorkGroupID.y; }
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %lidx %gid %wid %nwg
+OpExecutionMode %main LocalSize 8 2 1
+OpDecorate %lidx BuiltIn LocalInvocationIndex
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %wid BuiltIn WorkgroupId
+OpDecorate %nwg BuiltIn NumWorkgroups
+OpDecorate %SCALE SpecId 3
+OpDecorate %a4 ArrayStride 4
+OpDecorate %rt ArrayStride 4
+OpMemberDecorate %A 0 Offset 0
+OpMemberDecorate %A 1 Offset 4
+OpMemberDecorate %A 2 Offset 8
+OpMemberDecorate %A 3 Offset 24
+OpDecorate %A Block
+OpDecorate %b DescriptorSet 0
+OpDecorate %b Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%bool = OpTypeBool
+%v2 = OpTypeVector %float 2
+%v3 = OpTypeVector %float 3
+%v4 = OpTypeVector %float 4
+%m4 = OpTypeMatrix %v4 4
+%i0 = OpConstant %int 0
+%i1 = OpConstant %int 1
+%i2 = OpConstant %int 2
+%i3 = OpConstant %int 3
+%u0 = OpConstant %uint 0
+%u1 = OpConstant %uint 1
+%u2 = OpConstant %uint 2
+%u3 = OpConstant %uint 3
+%f0 = OpConstant %float 0.0
+%f1 = OpConstant %float 1.0
+%u4 = OpConstant %uint 4
+%u5 = OpConstant %uint 5
+%u7 = OpConstant %uint 7
+%u8 = OpConstant %uint 8
+%u15 = OpConstant %uint 15
+%u16 = OpConstant %uint 16
+%sem = OpConstant %uint 264
+%SCALE = OpSpecConstant %uint 2
+%SCALE8 = OpSpecConstantOp %uint IMul %SCALE %u8
+%uv3 = OpTypeVector %uint 3
+%piu = OpTypePointer Input %uint
+%piu3 = OpTypePointer Input %uv3
+%lidx = OpVariable %piu Input
+%gid = OpVariable %piu3 Input
+%wid = OpVariable %piu3 Input
+%nwg = OpVariable %piu3 Input
+%a4 = OpTypeArray %uint %u4
+%rt = OpTypeRuntimeArray %uint
+%A = OpTypeStruct %uint %uint %a4 %rt
+%pA = OpTypePointer StorageBuffer %A
+%b = OpVariable %pA StorageBuffer
+%psu = OpTypePointer StorageBuffer %uint
+%a16 = OpTypeArray %uint %u16
+%pwa = OpTypePointer Workgroup %a16
+%pwu = OpTypePointer Workgroup %uint
+%s = OpVariable %pwa Workgroup
+%sum = OpVariable %pwu Workgroup
+%main = OpFunction %void None %fn
+%l0 = OpLabel
+%l = OpLoad %uint %lidx
+%10 = OpAccessChain %piu %gid %u0
+%11 = OpLoad %uint %10
+%12 = OpAccessChain %piu %nwg %u0
+%13 = OpLoad %uint %12
+%14 = OpIMul %uint %u8 %13
+%15 = OpAccessChain %piu %gid %u1
+%16 = OpLoad %uint %15
+%17 = OpIMul %uint %14 %16
+%18 = OpIAdd %uint %11 %17
+%19 = OpAccessChain %psu %b %i3 %18
+%x = OpLoad %uint %19
+%20 = OpAccessChain %pwu %s %l
+%21 = OpIMul %uint %x %SCALE8
+%22 = OpUDiv %uint %21 %u8
+OpStore %20 %22
+%23 = OpIEqual %bool %l %u0
+OpSelectionMerge %b2 None
+OpBranchConditional %23 %b1 %b2
+%b1 = OpLabel
+OpStore %sum %u0
+OpBranch %b2
+%b2 = OpLabel
+OpControlBarrier %u2 %u2 %sem
+%24 = OpIAdd %uint %l %u5
+%25 = OpBitwiseAnd %uint %24 %u15
+%26 = OpAccessChain %pwu %s %25
+%a = OpLoad %uint %26
+%27 = OpAtomicIAdd %uint %sum %u1 %u0 %a
+OpControlBarrier %u2 %u2 %sem
+%28 = OpIEqual %bool %l %u3
+OpSelectionMerge %b4 None
+OpBranchConditional %28 %b3 %b4
+%b3 = OpLabel
+%29 = OpAccessChain %psu %b %i0
+%30 = OpLoad %uint %sum
+%31 = OpAtomicIAdd %uint %29 %u1 %u0 %30
+OpBranch %b4
+%b4 = OpLabel
+%32 = OpAccessChain %psu %b %i1
+%33 = OpAtomicUMax %uint %32 %u1 %u0 %a
+%34 = OpBitwiseAnd %uint %x %u7
+OpSelectionMerge %sm None
+OpSwitch %34 %sd 0 %s0 5 %s0 1 %s1 2 %s2
+%sd = OpLabel
+%35 = OpAccessChain %psu %b %i2 %i3
+%36 = OpAtomicIIncrement %uint %35 %u1 %u0
+OpBranch %sm
+%s0 = OpLabel
+%37 = OpAccessChain %psu %b %i2 %i0
+%38 = OpAtomicIIncrement %uint %37 %u1 %u0
+OpBranch %sm
+%s1 = OpLabel
+%39 = OpAccessChain %psu %b %i2 %i1
+%40 = OpAtomicIIncrement %uint %39 %u1 %u0
+OpBranch %s2
+%s2 = OpLabel
+%41 = OpAccessChain %psu %b %i2 %i2
+%42 = OpAtomicIIncrement %uint %41 %u1 %u0
+OpBranch %sm
+%sm = OpLabel
+%43 = OpArrayLength %uint %b 3
+%44 = OpISub %uint %43 %u1
+%45 = OpISub %uint %44 %18
+%46 = OpAccessChain %psu %b %i3 %45
+%47 = OpAccessChain %piu %wid %u1
+%48 = OpLoad %uint %47
+%49 = OpIAdd %uint %a %48
+OpStore %46 %49
+OpReturn
+OpFunctionEnd

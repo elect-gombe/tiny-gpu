@@ -19,6 +19,7 @@ module tb;
     parameter integer KMIX = 0, KMIXN = 0;    // TEST 4: SDRAM words to write to dmix.hex after the launches (the blended matrices)
     parameter integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
+    parameter integer DUMP = 0;        // 1: all of the SDRAM to mem.hex at the end
     parameter integer FASTM = 1;       // 1: textures skip the SPI upload (most of a run's cycles; TEST 1 and the programs still use it)
     parameter integer SIMT = 400000000;   // ns until TIMEOUT
     parameter integer LAUNCHT = 0, TRACE = 0, TRC0 = 0, TRC1 = 2000000000;   // trace.txt for cycles TRC0..TRC1 (TRACE = 1; 2: while the band renderer runs, with R / T lines)   // TEST 3: launches, triangle-list block (SDRAM words), triangles a launch
@@ -35,7 +36,7 @@ module tb;
     wire [31:0] dq_o, dq; wire dq_oe;
     assign dq = dq_oe ? dq_o : 32'hzzzzzzzz;
     wire led_done, led_x; wire [15:0] fb_d;
-    band_host_system sys (.clk(clk), .btn_reset(rst), .led_done(led_done), .led_x(led_x),
+    band_host_system sys (.clk(clk), .clk2(clk), .btn_reset(rst), .led_done(led_done), .led_x(led_x),
         .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
         .pclk(clk), .preset(rst), .fb_x(10'd0), .fb_y(10'd0), .row_start(1'b0), .frame_start(1'b0), .fb_d(fb_d),
         .sd_clk(sd_clk), .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
@@ -83,15 +84,15 @@ module tb;
 
     integer f, r, i, k, t0, nreg, nmem;
     reg [8*8-1:0] tok; reg [31:0] a, d;
-    reg [31:0] prog [0:1023]; integer np;
-    reg [31:0] kprog [0:1023];
+    reg [31:0] prog [0:2047]; integer np;
+    reg [31:0] kprog [0:2047];
     // the program goes to SDRAM at PBASE with MEMWR bursts (8 words each), then CTRL A = 6 (GPU held in reset)
     task loadprog(input integer which);
         integer b, j;
         reg [31:0] w;
         begin
             np = 0;
-            while (np < 1024 && (which ? kprog[np] : prog[np]) !== UNSET) np = np + 1;
+            while (np < 2048 && (which ? kprog[np] : prog[np]) !== UNSET) np = np + 1;
             for (b = 0; b < (np + 7) / 8; b = b + 1) begin
                 status; while (st[4]) status;
                 frame_begin(8'h03, {3'd0, 21'(PBASE + b * 8)});
@@ -134,7 +135,7 @@ module tb;
                  sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.a_valid ,
                  sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.q_valid ,
                  sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.r_valid },
-                sys.\arb.busy , sys.\arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.w_mask , sys.\gpu_instance.cores[0].rast.raster_instance.w_pass );
+                sys.\arb.busy , sys.\arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.sarb.arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.w_mask , sys.\gpu_instance.cores[0].rast.raster_instance.w_pass );
         end
         if (sys.\dmem.tr_aw ) $fdisplay(tf, "AW %0d %h %h", cycles, sys.\dmem.tr_aa , sys.\dmem.tr_ad );
         if (sys.\dmem.tr_ar ) $fdisplay(tf, "AR %0d %h %h", cycles, sys.\dmem.tr_aa , sys.\dmem.tr_ad );
@@ -237,7 +238,7 @@ module tb;
         integer j, q;
         reg [31:0] w;
         begin
-            for (j = 0; j < 1024; j = j + 1) kprog[j] = UNSET;
+            for (j = 0; j < 2048; j = j + 1) kprog[j] = UNSET;
             $readmemh("kprog.hex", kprog);
             frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
             loadprog(1);
@@ -326,13 +327,14 @@ module tb;
     endtask
 
     initial begin
-        for (i = 0; i < 1024; i = i + 1) prog[i] = UNSET;
+        for (i = 0; i < 2048; i = i + 1) prog[i] = UNSET;
         $readmemh("prog.hex", prog);
         repeat (20) @(posedge clk); #1 rst = 0;
         repeat (200) @(posedge clk);
         if (TEST == 1) begin ktest; $finish; end
         if (TEST == 2) begin vtest; $finish; end
         if (TEST == 3) begin stest; if (KONLY) $finish; end
+        if (TEST == 5) $readmemh("frame.hex", mem.mem);      // (run_spv.py: records, textures and numbers as the SDRAM has them)
         if (TEST == 4) begin ftest; if (KONLY) $finish; end
         // shader: hold the GPU in reset, write the program, release
         frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
@@ -352,9 +354,26 @@ module tb;
                     frame_begin(8'h07, 24'd7); word(d); frame_end;
                     status; while (!st[5]) status;
                     frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
-                    for (i = 0; i < 1024; i = i + 1) prog[i] = UNSET;
+                    for (i = 0; i < 2048; i = i + 1) prog[i] = UNSET;
                     $readmemh("prog2.hex", prog);
                     loadprog(0);
+                    frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
+                end
+                else if (tok == "g") begin       // a launch: SDRAM words d + 1 .. 6: host registers 1 .. 6 (as in a launch list), 8 .. 23: the constants 16 .. 31 (I32)
+                    r = $fscanf(f, "%h", d); tex_flush;
+                    frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+                    for (i = 2; i < 7; i = i + 1) begin frame_begin(8'h07, 24'(i)); word(mem.mem[d + i]); frame_end; end
+                    frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
+                    reg_wr(5'd0, 32'd4); for (i = 0; i < 16; i = i + 1) reg_wr(5'd12, mem.mem[d + 8 + i]);
+                    frame_begin(8'h07, 24'd1); word(mem.mem[d + 1]); frame_end;
+                    a = cycles; frame_begin(8'h07, 24'd0); word(32'd2); frame_end;
+                    status; while (!st[5]) status;
+                    $display("MARK launch %h cycles=%0d", d, cycles - a);
+                end
+                else if (tok == "p") begin       // the program is at SDRAM word d from now on
+                    r = $fscanf(f, "%h", d); tex_flush;
+                    frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
+                    frame_begin(8'h07, 24'd6); word(d); frame_end;
                     frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
                 end
                 else if (tok == "c") begin r = $fscanf(f, "%d", a); $display("MARK cycle=%0d tag=%0d", cycles, a); end
@@ -371,6 +390,11 @@ module tb;
         end
         $fclose(f);
         $display("RESULT cycles=%0d reg_writes=%0d tex_bursts=%0d", cycles, nreg, nmem);
+        if (TEST == 5) begin
+            $display("KERNEL warp-cycles cyc=%0d iss=%0d fetch=%0d memw=%0d fpw=%0d op=%0d oth=%0d lost=%0d lw=%0d lfp=%0d lmul=%0d lmem=%0d mops=%0d mc=%0d",
+                sys.\gpu_instance.cores[0].wide.core_instance.n_cyc , sys.\gpu_instance.cores[0].wide.core_instance.n_iss , sys.\gpu_instance.cores[0].wide.core_instance.n_fetch , sys.\gpu_instance.cores[0].wide.core_instance.n_memw , sys.\gpu_instance.cores[0].wide.core_instance.n_fpw , sys.\gpu_instance.cores[0].wide.core_instance.n_op , sys.\gpu_instance.cores[0].wide.core_instance.n_oth , sys.\gpu_instance.cores[0].wide.core_instance.n_lost , sys.\gpu_instance.cores[0].wide.core_instance.n_lw , sys.\gpu_instance.cores[0].wide.core_instance.n_lfp , sys.\gpu_instance.cores[0].wide.core_instance.n_lmul , sys.\gpu_instance.cores[0].wide.core_instance.n_lmem , sys.\gpu_instance.cores[0].wide.core_instance.n_mops , sys.\gpu_instance.cores[0].wide.core_instance.n_mc );
+            $display("KERNEL dmem accesses=%0d misses=%0d writebacks=%0d busy=%0d fill_cycles=%0d", sys.\dmem.n_acc , sys.\dmem.n_miss , sys.\dmem.n_wb , sys.\dmem.n_busy , sys.\dmem.n_cfill );
+        end
         // read back 8 words of frame row 100 over SPI and compare with the model memory
         frame_begin(8'h04, 24'd100 * 256 + 24'd80); frame_end;
         status; while (st[4]) status;
@@ -384,6 +408,7 @@ module tb;
             for (i = 0; i < 64 * 256; i = i + 1) $fdisplay(f, "%h", mem.mem[KMAP + i]);
             $fclose(f);
         end
+        if (DUMP) $writememh("mem.hex", mem.mem);
         f = $fopen("fb.hex", "w");
         for (i = 0; i < NPIX; i = i + 1) begin
             d = mem.mem[(i / FBW) * 256 + (i % FBW) / 2];
@@ -394,7 +419,7 @@ module tb;
     end
 `ifdef DBG
     always @(posedge clk) if (cycles % 50000 == 0)
-        $display("DBG c=%0d rs=%0d bs=%0d tri=%0d n=%0d band=%0d ywr=%0d go=%0d kset=%0d st=%h", cycles,
+        $display("DBG c=%0d rs=%0d bs=%0d tri=%0d n=%0d band=%0d ywr=%0d go=%0d st=%h", cycles,
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.rs ,
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.bs ,
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.cur_tri ,
@@ -402,25 +427,22 @@ module tb;
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.band ,
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.ywr ,
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.go_render ,
-            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.kset , st);
+            st);
     always @(posedge clk) if (cycles % 50000 == 1 && cycles > 900000)
         $display("DBG2 arb=%b/%0d/%b/%b barb=%b/%0d/%b sarb=%b/%0d/%b dmem st=%0d mreq=%b sdc req=%b nb=%0d", sys.\arb.busy , sys.\arb.oh , sys.\arb.reqing , sys.\arb.c_req ,
-            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.oh ,
-            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.c_req ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.sarb.arb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.sarb.arb.oh ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.sarb.arb.c_req ,
             sys.\gpu_instance.cores[0].rast.raster_instance.sarb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.oh ,
             sys.\gpu_instance.cores[0].rast.raster_instance.sarb.c_req , sys.\dmem.st , sys.\dmem.m_req , sys.\sdc.req , sys.\sdc.nb );
 `endif
 `ifdef DBGSB
     always @(posedge clk) if (cycles % 20000 == 0)
-        $display("DBGSB c=%0d pc=%0d,%0d,%0d done=%b run=%b ibv=%b fet=%b br=%b mem=%b claim=%b mu=%b busy=%h,%h,%h", cycles,
+        $display("DBGSB c=%0d pc=%0d,%0d,%0d done=%b run=%b ibv=%b fet=%b br=%b mem=%b claim=%b", cycles,
             sys.\gpu_instance.cores[0].wide.core_instance.pc [0], sys.\gpu_instance.cores[0].wide.core_instance.pc [1],
             sys.\gpu_instance.cores[0].wide.core_instance.pc [2], sys.\gpu_instance.cores[0].wide.core_instance.done ,
             sys.\gpu_instance.cores[0].wide.core_instance.running , sys.\gpu_instance.cores[0].wide.core_instance.ibuf_valid ,
             sys.\gpu_instance.cores[0].wide.core_instance.fetching , sys.\gpu_instance.cores[0].wide.core_instance.sb_br ,
-            sys.\gpu_instance.cores[0].wide.core_instance.sb_mem , sys.\gpu_instance.cores[0].wide.core_instance.mem_claim ,
-            sys.\gpu_instance.cores[0].wide.core_instance.shlsu.mu_busy ,
-            sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [0], sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [1],
-            sys.\gpu_instance.cores[0].wide.core_instance.sb_busy [2]);
+            sys.\gpu_instance.cores[0].wide.core_instance.sb_mem , sys.\gpu_instance.cores[0].wide.core_instance.mem_claim );
 `endif
     initial begin
         #(SIMT); $display("TIMEOUT");

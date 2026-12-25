@@ -15,7 +15,7 @@ module dispatch #(
     input wire start,
 
     // Kernel Metadata
-    input wire [7:0] thread_count,
+    input wire [9:0] thread_count,
 
     // Core States
     input reg [NUM_CORES-1:0] core_done,
@@ -38,7 +38,7 @@ module dispatch #(
     reg [NUM_CORES-1:0] core_busy; // Which cores have a block?
     reg all_out;                   // every block was sent (a cycle late)
     // threads of the last block: 1 .. THREADS_PER_BLOCK
-    wire [7:0] rest = thread_count & 8'(THREADS_PER_BLOCK - 1);
+    wire [9:0] rest = thread_count & 10'(THREADS_PER_BLOCK - 1);
     wire [$clog2(THREADS_PER_BLOCK):0] last_threads = (rest == 0) ? THREADS_PER_BLOCK : rest;
     reg start_execution; // EDA: Unimportant hack used because of EDA tooling
 

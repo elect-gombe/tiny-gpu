@@ -28,11 +28,23 @@ import sbann
 INT, FLT = 0, 1
 
 
+REGS = int(os.environ.get("REGS", "32"))
+HI = {23: 32, 18: 33, 13: 34}
+
+
+def getr(w, sh):
+    return w >> sh & 31 | (w >> HI[sh] & 1) << 5
+
+
+def setr(w, sh, n):
+    return w & ~(31 << sh | 1 << HI[sh]) | (n & 31) << sh | (n >> 5) << HI[sh]
+
+
 def fields(w):
     """[(shift, file, writes?)] of the register fields the instruction uses"""
-    op, sub, f = w >> 28, (w >> 8) & 15, (w >> 12) & 1
+    op, sub, f = w >> 28 & 15, (w >> 8) & 15, (w >> 12) & 1
     RD, RS, RT = 23, 18, 13
-    if op in (3, 4, 5, 6):
+    if op in (3, 4, 5):                              # (6, 32-bit integers: not here, CMOV keeps some threads' old value)
         return [(RD, INT, 1), (RS, INT, 0), (RT, INT, 0)]
     if op == 2:
         return [(RS, INT, 0), (RT, INT, 0)]
@@ -69,8 +81,8 @@ def fields(w):
 def regs(w):
     r, d = set(), set()
     for sh, fl, wr in fields(w):
-        n = (w >> sh) & 31
-        if fl == INT and n >= 29:
+        n = getr(w, sh)
+        if fl == INT and 29 <= n <= 31:
             continue
         (d if wr else r).add((fl, n))
     return r, d
@@ -81,15 +93,15 @@ def target(w):
 
 
 def is_emit(w):
-    return w >> 28 == 0 and (w >> 8) & 15 == 2
+    return w >> 28 & 15 == 0 and (w >> 8) & 15 == 2
 
 
 def is_end(w):                                       # the warp ends: RET, EMITR
-    return w >> 28 == 15 or (is_emit(w) and (w >> 12) & 1 == 1)
+    return w >> 28 & 15 == 15 or (is_emit(w) and (w >> 12) & 1 == 1)
 
 
 def is_term(w):
-    return w >> 28 == 1 or is_end(w)
+    return w >> 28 & 15 == 1 or is_end(w)
 
 
 def _check(w):
@@ -117,8 +129,8 @@ def _block(ws, live_in, live_out, P, arrive, tail):
     opnd = []                                        # per instruction: [(shift, value, writes?)]
     for i, w in enumerate(ws):
         o = []
-        fs = [(sh, (fl, (w >> sh) & 31), wr) for sh, fl, wr in fields(w)]
-        fs = [f for f in fs if not (f[1][0] == INT and f[1][1] >= 29)]
+        fs = [(sh, (fl, getr(w, sh)), wr) for sh, fl, wr in fields(w)]
+        fs = [f for f in fs if not (f[1][0] == INT and 29 <= f[1][1] <= 31)]
         for sh, r, wr in fs:
             if not wr:
                 o.append((sh, cur[r], 0)); uses.setdefault(cur[r], set()).add(i)
@@ -139,10 +151,10 @@ def _block(ws, live_in, live_out, P, arrive, tail):
     last_nzp = last_tex = last_emit = None
     rg = lambda w: max(((w >> 11) & 3), 1)
     for i, w in enumerate(ws):
-        op = w >> 28
+        op = w >> 28 & 15
         if op in (7, 8):
             for j in range(i):
-                if (ws[j] >> 28) in (7, 8) and rg(ws[j]) == rg(w) and 8 in (op, ws[j] >> 28):
+                if (ws[j] >> 28 & 15) in (7, 8) and rg(ws[j]) == rg(w) and not (ws[j] ^ w) & COPY and 8 in (op, ws[j] >> 28 & 15):
                     dep(j, i, 1)
         if op == 1 and last_nzp is not None:
             dep(last_nzp, i, lat(last_nzp))
@@ -182,7 +194,7 @@ def _block(ws, live_in, live_out, P, arrive, tail):
     for r in through:
         held[r] = None
     want = {r for v, r in out_val.items() if v not in seat}    # registers that must end with a value
-    pool = {INT: [(INT, k) for k in range(29)], FLT: [(FLT, k) for k in range(32)]}
+    pool = {INT: [(INT, k) for k in range(REGS) if not 29 <= k <= 31], FLT: [(FLT, k) for k in range(REGS)]}
     ear = {}
     for i in range(n):
         ear[i] = max([arrive.get(vals[v][1], 0) for _, v, wr in opnd[i] if not wr and vals[v][0] < 0], default=0)
@@ -221,7 +233,7 @@ def _block(ws, live_in, live_out, P, arrive, tail):
         w = ws[i]
         for sh, v, wr in opnd[i]:
             if not wr:
-                w = (w & ~(31 << sh)) | (seat[v][1] << sh)
+                w = setr(w, sh, seat[v][1])
         for v in {v for _, v, wr in opnd[i] if not wr}:
             left[v] -= 1
         for v in closing:
@@ -229,7 +241,7 @@ def _block(ws, live_in, live_out, P, arrive, tail):
         fin[i] = s + lat(i)
         if dv:
             v = dv[0]; seat[v] = reg; want.discard(reg if v in out_val else None)
-            w = (w & ~(31 << 23)) | (reg[1] << 23)
+            w = setr(w, 23, reg[1])
             if left[v] or v in out_val:
                 held[reg] = v
         order.append(i); res.append(w)
@@ -244,12 +256,12 @@ def _block(ws, live_in, live_out, P, arrive, tail):
     if term:
         w = ws[-1]
         for sh, v, wr in opnd[-1]:
-            w = (w & ~(31 << sh)) | (seat[v][1] << sh)
+            w = setr(w, sh, seat[v][1])
         s = max(t, ear[n - 1])
         if is_end(w):                                # waits for everything in flight
             s = max([s] + list(fin.values()) + [arrive.get(r, 0) for r in live_in])
         res.append(w); order.append(n - 1)
-        t = s + (BRANCH if w >> 28 == 1 else 1)
+        t = s + (BRANCH if w >> 28 & 15 == 1 else 1)
     fly = {}
     for v, r in out_val.items():
         f = fin[vals[v][0]] if vals[v][0] >= 0 else arrive.get(r, 0)
@@ -263,7 +275,7 @@ class _Prog:
 
     def __init__(self, words, entry):
         n = len(words)
-        start = {0} | {target(w) for w in words if w >> 28 == 1} | {i + 1 for i, w in enumerate(words) if is_term(w)}
+        start = {0} | {target(w) for w in words if w >> 28 & 15 == 1} | {i + 1 for i, w in enumerate(words) if is_term(w)}
         start |= {entry} if entry else set()
         start = sorted(s for s in start if s < n)
         at = {a: k for k, a in enumerate(start)}
@@ -271,8 +283,8 @@ class _Prog:
         for a, b in zip(start, start[1:] + [n]):
             w = words[b - 1]
             self.ws.append(list(words[a:b])); self.ix.append(list(range(a, b)))
-            self.br.append(at[target(w)] if w >> 28 == 1 else None)
-            always = w >> 28 == 1 and (w >> 25) & 7 == 7
+            self.br.append(at[target(w)] if w >> 28 & 15 == 1 else None)
+            always = w >> 28 & 15 == 1 and (w >> 25) & 7 == 7
             self.nx.append(None if is_end(w) or always or b == n else at[b])
         self.entry = at[entry] if entry else None
 
@@ -344,7 +356,7 @@ class _Prog:
                     for r, c in out[x][4].items():
                         # what the wait for the branch does not cover
                         tail[k][r] = max(tail[k].get(r, 0), min(c, P["TAIL"]) - gap)
-        slots = [sum(2 if 0xA <= w >> 28 <= 0xE else 1 for w in ws) for ws in self.ws]
+        slots = [sum(2 if 0xA <= (w >> 28 & 15) <= 0xE else 1 for w in ws) for ws in self.ws]
         cost = sum(f * (b[2] + P["SLOT"] * s) for f, b, s in zip(fr, out, slots))
         return cost, [(b[0], b[1]) for b in out]
 
@@ -358,7 +370,7 @@ class _Prog:
             rd, wr = set(), set()                    # by the instructions that stay above
             for i, w in enumerate(self.ws[k]):
                 r, d = regs(w)
-                op, sub = w >> 28, (w >> 8) & 15
+                op, sub = w >> 28 & 15, (w >> 8) & 15
                 pure = op in (3, 4, 5, 9, 0xA, 0xB, 0xC, 0xE) or (op == 0 and 3 <= sub <= 11)
                 if pure and not (r & wr) and not (d & (rd | wr)) and \
                    not any(d & lin[o] for p in pred for o in self.succ(p) if o != k):
@@ -406,6 +418,18 @@ def schedule(words, env=os.environ, lat=(9, 4, 30), entry=0, bias=0):
     return g.emit(best[1])
 
 
+COPY = 1 << 48                                       # a word of the second iteration (unroll); taken off by for_env
+
+
+def unroll(words):
+    """two iterations of the program's loop side by side (the count must be even). The scheduler gives the second one
+    registers of its own; its memory accesses never meet the first one's"""
+    e = max(i for i, w in enumerate(words) if (w >> 28 & 15) == 1 and target(w) <= i)
+    s = target(words[e])
+    assert (words[e - 1] >> 28 & 15) == 2 and not any((w >> 28 & 15) == 1 for w in words[:e] + words[e + 1:])
+    return words[:e - 1] + [w | COPY for w in words[s:e]] + words[e:]
+
+
 def for_env(words, src, env, lat=(9, 4, 30), entry=0, bias=0):
     """(words, src, entry) scheduled (SCHED=0: not) on an FPRF build; src: the same lines in the
     new order (registers as written before renaming, for the trace)"""
@@ -413,7 +437,12 @@ def for_env(words, src, env, lat=(9, 4, 30), entry=0, bias=0):
         return words, src, entry
     if bias:                                         # a shader next to a kernel: SH_LFP, SH_SCHED_BIAS, ...
         env = {k[3:]: v for k, v in env.items() if k.startswith("SH_")}
+    un = not bias and env.get("UNROLL") == "2"
+    if un:
+        words = unroll(words)
     new, order, entry = schedule(words, env, lat, entry, bias)
+    if un:                                           # (no source beside it)
+        return [w & ~COPY for w in new], "\n".join(f"; {w & ~COPY:016x}" for w in new) + "\n", entry
     lines = [l.split(";")[0].strip() for l in src.splitlines()]
     ins = [l for l in lines if l and not l.endswith(":")]
     return new, "\n".join(ins[i] for i in order) + "\n", entry

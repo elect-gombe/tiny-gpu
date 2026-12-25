@@ -1,0 +1,201 @@
+; #version 450
+; layout(location = 0) in vec3 pos;  layout(location = 1) in vec3 normal;  layout(location = 2) in vec2 uv;  layout(location = 3) in uvec4 bone;  layout(location = 4) in vec4 weight;
+; layout(set = 0, binding = 0) uniform U { mat4 viewproj; layout(row_major) mat4 world; vec3 light; float k; };
+; layout(set = 0, binding = 1) readonly buffer Bones { mat4 bones[]; };
+; layout(location = 0) out vec2 o_uv;  layout(location = 1) out float o_light;  layout(location = 2) flat out uint o_id;
+; void main() { mat4 m = bones[bone.x] * weight.x + ... (a loop over 4, in which weights of 0 are passed over with continue);
+;   vec4 p = world * (m * vec4(pos, 1)); gl_Position = viewproj * p; o_uv = uv; o_light = max(dot(normalize(mat3(m) * normal), light), 0) * k; o_id = gl_InstanceIndex; }
+OpCapability Shader
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %pos %normal %uv %bone %weight %o_uv %o_light %o_id %inst %pv
+OpDecorate %pos Location 0
+OpDecorate %normal Location 1
+OpDecorate %uv Location 2
+OpDecorate %bone Location 3
+OpDecorate %weight Location 4
+OpDecorate %o_uv Location 0
+OpDecorate %o_light Location 1
+OpDecorate %o_id Location 2
+OpDecorate %o_id Flat
+OpDecorate %inst BuiltIn InstanceIndex
+OpMemberDecorate %PV 0 BuiltIn Position
+OpMemberDecorate %PV 1 BuiltIn PointSize
+OpMemberDecorate %PV 2 BuiltIn ClipDistance
+OpMemberDecorate %PV 3 BuiltIn CullDistance
+OpDecorate %PV Block
+OpMemberDecorate %U 0 ColMajor
+OpMemberDecorate %U 0 Offset 0
+OpMemberDecorate %U 0 MatrixStride 16
+OpMemberDecorate %U 1 RowMajor
+OpMemberDecorate %U 1 Offset 64
+OpMemberDecorate %U 1 MatrixStride 16
+OpMemberDecorate %U 2 Offset 128
+OpMemberDecorate %U 3 Offset 140
+OpDecorate %U Block
+OpDecorate %u DescriptorSet 0
+OpDecorate %u Binding 0
+OpDecorate %rtm ArrayStride 64
+OpMemberDecorate %Bones 0 ColMajor
+OpMemberDecorate %Bones 0 NonWritable
+OpMemberDecorate %Bones 0 Offset 0
+OpMemberDecorate %Bones 0 MatrixStride 16
+OpDecorate %Bones BufferBlock
+OpDecorate %b DescriptorSet 0
+OpDecorate %b Binding 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%bool = OpTypeBool
+%v2 = OpTypeVector %float 2
+%v3 = OpTypeVector %float 3
+%v4 = OpTypeVector %float 4
+%m4 = OpTypeMatrix %v4 4
+%i0 = OpConstant %int 0
+%i1 = OpConstant %int 1
+%i2 = OpConstant %int 2
+%i3 = OpConstant %int 3
+%u0 = OpConstant %uint 0
+%u1 = OpConstant %uint 1
+%u2 = OpConstant %uint 2
+%u3 = OpConstant %uint 3
+%f0 = OpConstant %float 0.0
+%f1 = OpConstant %float 1.0
+%i4 = OpConstant %int 4
+%m3 = OpTypeMatrix %v3 3
+%uv4 = OpTypeVector %uint 4
+%U = OpTypeStruct %m4 %m4 %v3 %float
+%pU = OpTypePointer Uniform %U
+%u = OpVariable %pU Uniform
+%rtm = OpTypeRuntimeArray %m4
+%Bones = OpTypeStruct %rtm
+%pBones = OpTypePointer Uniform %Bones
+%b = OpVariable %pBones Uniform
+%a1 = OpTypeArray %float %u1
+%PV = OpTypeStruct %v4 %float %a1 %a1
+%pPV = OpTypePointer Output %PV
+%pv = OpVariable %pPV Output
+%pum = OpTypePointer Uniform %m4
+%pu3 = OpTypePointer Uniform %v3
+%puf = OpTypePointer Uniform %float
+%pi2 = OpTypePointer Input %v2
+%pi3 = OpTypePointer Input %v3
+%pi4 = OpTypePointer Input %v4
+%pif = OpTypePointer Input %float
+%piu4 = OpTypePointer Input %uv4
+%piu = OpTypePointer Input %uint
+%pii = OpTypePointer Input %int
+%po2 = OpTypePointer Output %v2
+%po4 = OpTypePointer Output %v4
+%pof = OpTypePointer Output %float
+%pou = OpTypePointer Output %uint
+%pos = OpVariable %pi3 Input
+%normal = OpVariable %pi3 Input
+%uv = OpVariable %pi2 Input
+%bone = OpVariable %piu4 Input
+%weight = OpVariable %pi4 Input
+%inst = OpVariable %pii Input
+%o_uv = OpVariable %po2 Output
+%o_light = OpVariable %pof Output
+%o_id = OpVariable %pou Output
+%pfm = OpTypePointer Function %m4
+%pfv = OpTypePointer Function %v4
+%pfi = OpTypePointer Function %int
+%zero4 = OpConstantComposite %v4 %f0 %f0 %f0 %f0
+%zerom = OpConstantComposite %m4 %zero4 %zero4 %zero4 %zero4
+%main = OpFunction %void None %fn
+%l0 = OpLabel
+%m = OpVariable %pfm Function
+%i = OpVariable %pfi Function
+%p = OpVariable %pfv Function
+OpStore %m %zerom
+OpStore %i %i0
+OpBranch %head
+%head = OpLabel
+OpLoopMerge %merge %cont None
+OpBranch %test
+%test = OpLabel
+%10 = OpLoad %int %i
+%11 = OpSLessThan %bool %10 %i4
+OpBranchConditional %11 %body %merge
+%body = OpLabel
+%12 = OpLoad %int %i
+%13 = OpAccessChain %pif %weight %12
+%14 = OpLoad %float %13
+%15 = OpFOrdEqual %bool %14 %f0
+OpSelectionMerge %go None
+OpBranchConditional %15 %skip %go
+%skip = OpLabel
+OpBranch %cont
+%go = OpLabel
+%16 = OpAccessChain %piu %bone %12
+%17 = OpLoad %uint %16
+%18 = OpAccessChain %pum %b %i0 %17
+%19 = OpLoad %m4 %18
+%20 = OpMatrixTimesScalar %m4 %19 %14
+%21 = OpLoad %m4 %m
+%22 = OpCompositeExtract %v4 %21 0
+%23 = OpCompositeExtract %v4 %20 0
+%24 = OpFAdd %v4 %22 %23
+%25 = OpCompositeExtract %v4 %21 1
+%26 = OpCompositeExtract %v4 %20 1
+%27 = OpFAdd %v4 %25 %26
+%28 = OpCompositeExtract %v4 %21 2
+%29 = OpCompositeExtract %v4 %20 2
+%30 = OpFAdd %v4 %28 %29
+%31 = OpCompositeExtract %v4 %21 3
+%32 = OpCompositeExtract %v4 %20 3
+%33 = OpFAdd %v4 %31 %32
+%34 = OpCompositeConstruct %m4 %24 %27 %30 %33
+OpStore %m %34
+OpBranch %cont
+%cont = OpLabel
+%35 = OpLoad %int %i
+%36 = OpIAdd %int %35 %i1
+OpStore %i %36
+OpBranch %head
+%merge = OpLabel
+%40 = OpAccessChain %pum %u %i1
+%41 = OpLoad %m4 %40
+%42 = OpLoad %m4 %m
+%43 = OpLoad %v3 %pos
+%44 = OpCompositeExtract %float %43 0
+%45 = OpCompositeExtract %float %43 1
+%46 = OpCompositeExtract %float %43 2
+%47 = OpCompositeConstruct %v4 %44 %45 %46 %f1
+%48 = OpMatrixTimesVector %v4 %42 %47
+%49 = OpMatrixTimesVector %v4 %41 %48
+OpStore %p %49
+%50 = OpAccessChain %pum %u %i0
+%51 = OpLoad %m4 %50
+%52 = OpLoad %v4 %p
+%53 = OpMatrixTimesVector %v4 %51 %52
+%54 = OpAccessChain %po4 %pv %i0
+OpStore %54 %53
+%55 = OpLoad %v2 %uv
+OpStore %o_uv %55
+%60 = OpCompositeExtract %v4 %42 0
+%61 = OpVectorShuffle %v3 %60 %60 0 1 2
+%62 = OpCompositeExtract %v4 %42 1
+%63 = OpVectorShuffle %v3 %62 %62 0 1 2
+%64 = OpCompositeExtract %v4 %42 2
+%65 = OpVectorShuffle %v3 %64 %64 0 1 2
+%66 = OpCompositeConstruct %m3 %61 %63 %65
+%67 = OpLoad %v3 %normal
+%68 = OpMatrixTimesVector %v3 %66 %67
+%69 = OpExtInst %v3 %glsl Normalize %68
+%70 = OpAccessChain %pu3 %u %i2
+%71 = OpLoad %v3 %70
+%72 = OpDot %float %69 %71
+%73 = OpExtInst %float %glsl FMax %72 %f0
+%74 = OpAccessChain %puf %u %i3
+%75 = OpLoad %float %74
+%76 = OpFMul %float %73 %75
+OpStore %o_light %76
+%77 = OpLoad %int %inst
+%78 = OpBitcast %uint %77
+OpStore %o_id %78
+OpReturn
+OpFunctionEnd

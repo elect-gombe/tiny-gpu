@@ -13,7 +13,7 @@ if [ -n "${NET-}" ]; then
   cp "$NET" "$OUT/prj.vg"; SRC=$OUT/prj.vg; TYPE=netlist; RUN=pnr
 elif [ "${RTL:-0}" = 1 ]; then
   SRC=$(python3 "$G/rtl_src.py" "$OUT/src" WARPS_PER_CORE=${WARPS:-4} FP_LANES=${FP_LANES:-4} HAS_DIV=0 RCP=1 LOGIC=1 DCH=4 BHB=3 PP=1 TCTS=3 TCWAYS=1 \
-    ATTR=0 FMA=1 SUBMIT=${SUBMIT:-0} HASCMP=${HASCMP:-0} PAIRS=${PAIRS:-1} LIT=${LIT:-1} FP_IREG=0 FP_FPIPE=${FP_FPIPE:-3} SB=2 SBX=0 VM=1 HALF=${HALF:-0} FP16=0 FPRF=1)
+    ATTR=0 FMA=1 SUBMIT=${SUBMIT:-0} HASCMP=${HASCMP:-0} PAIRS=${PAIRS:-1} LIT=${LIT:-1} FP_IREG=0 FP_FPIPE=${FP_FPIPE:-3} SB=2 SBX=0 VM=1 HALF=${HALF:-0} FP16=0 FPRF=1 ${PARX:-})
 else
   yowasp-yosys -q -p "read_json syn/build/lutexp_$1/top.json; write_verilog -simple-lhs -decimal -noattr -defparam -renameprefix gen $OUT/top.v"
   python3 "$G/fix_tlvds.py" "$OUT/top.v"

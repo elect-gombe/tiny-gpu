@@ -41,7 +41,7 @@ module spi_host (
     output reg m_go, output reg m_we, output reg [20:0] m_addr,
     output reg ctl_reset,
     output reg ctl_start,
-    output reg dcr_we, output reg [7:0] dcr_d,
+    output reg dcr_we, output reg [9:0] dcr_d,
     output reg [12:0] n_ent,           // entries of the launch's list (0: not told)
     output reg [20:0] dbase,
     output reg [20:0] dbase1,
@@ -105,7 +105,7 @@ module spi_host (
             end
             if (c_we) case (c_a)
                 3'd0: if (l_we) l_last <= c_d[0]; else begin ctl_reset <= c_d[0]; ctl_start <= c_d[1]; end
-                3'd1: begin dcr_we <= !l_we; dcr_d <= c_d[7:0]; n_ent <= c_d[28:16]; end        // (a list's: written after the reset)
+                3'd1: begin dcr_we <= !l_we; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; end        // (a list's: written after the reset)
                 3'd2: dbase <= {c_d[20:3], 3'b000};
                 3'd3: dbase1 <= {c_d[20:3], 3'b000};
                 3'd4: dbase2 <= {c_d[20:3], 3'b000};

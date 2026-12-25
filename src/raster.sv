@@ -49,6 +49,7 @@ module raster #(
     parameter TEXC = 0,            // 1: texture in SDRAM behind tex_cache.sv (up to 256 x 256)
     parameter BAND = 0,            // 1: band rendering (band_ctl.sv): frame in SDRAM, FB_W x FB_H up to 1023
     parameter PAIRS = 0,           // band_ctl: a record is two triangles (two constant slots)
+    parameter T28 = 0,             // LIT: CTRL bit 5 (with bit 4): records of 28 numbers a triangle (band_ctl), numbers 16 .. 27 where c_t16 is high; and still the 16 constants of all triangles
     parameter LIT = 0,             // PAIRS: 12 constants a triangle, the last three the light's plane
     parameter SLB = PAIRS ? 4 : 3, // log2 constant slots (up to 5, a block RAM of 512 words)
     parameter SLW = LIT ? 5 : 4,   // log2 words of a slot (LIT: constants 16 .. 24 with CTRL bit 4; SLB + SLW: at most 9)
@@ -140,7 +141,7 @@ module raster #(
     // constant memory (ATTR = 0): 8 slots of 16 32-bit words, one slot per triangle in flight.
     // The host (or band_ctl) writes the next triangle's words to CDATA (12) in order; CMD draw
     // closes the slot. The core reads with LDC (address a cycle before the data).
-    input wire [8:0] c_raddr,
+    input wire [8:0] c_raddr, input wire c_t16,
     output reg [31:0] c_q,
     output reg [31:0] c2_q,                    // the word before c_q's
     output wire preload_f_we,                  // FPIN: the pixel's x, y as FP32 for F0, F1, beside the first two steps
@@ -160,6 +161,7 @@ module raster #(
     // Host registers
     // ------------------------------------------------------------------
     reg mode;
+    reg full;                          // T28: CTRL bit 5
     reg ext;                           // CTRL bit 4: records with three planes more (band_ctl)
     reg [2:0] npre;                    // registers to preload (1..5)
     // The triangle registers are written into a shadow set (h_*). CMD draw marks it pending;
@@ -204,7 +206,7 @@ module raster #(
         if (reset) begin
             tex_base <= 21'd0;
             tex_lw <= 4'd6; tex_lh <= 4'd6;
-            mode <= 1'b0; ext <= 1'b0;
+            mode <= 1'b0; ext <= 1'b0; full <= 1'b0;
             npre <= 3'd5;
             tex_waddr <= 0;
             clear_color <= 16'h0000;
@@ -212,7 +214,7 @@ module raster #(
         end else if (rw_we) begin
             case (rw_addr)
                 5'd0: begin
-                    mode <= reg_wdata[0]; ext <= LIT && reg_wdata[4];
+                    mode <= reg_wdata[0]; ext <= LIT && reg_wdata[4]; full <= T28 && reg_wdata[5];
                     npre <= (reg_wdata[3:1] == 3'd0 || reg_wdata[3:1] > 3'd5) ? 3'd5 : reg_wdata[3:1];
                 end
                 5'd1: clear_go <= rw_wdata[1] && !BAND;
@@ -448,9 +450,12 @@ module raster #(
     // BAND, LIT, CTRL bit 4 = 0: constants 16 .. 31 are the same for all triangles: slot 0's upper half, which register 12 writes
     // (a write to CTRL starts at 16 again), while nothing is drawn
     wire cf_we = BAND && LIT && cd_we;
-    wire [8:0] c_ra = (LIT && !ext && c_raddr[4]) ? {4'd0, c_raddr[4:0]} : c_raddr;
+    // full: a slot holds the triangle's numbers 0 .. 27, and the last four words of slots 0 .. 3 the 16 constants of all triangles
+    function automatic [8:0] uw(input [3:0] j); uw = {2'b00, j[3:2], 3'b111, j[1:0]}; endfunction
+    wire [8:0] c_ra = full ? (c_t16 ? {c_raddr[8:5], 1'b1, c_raddr[3:0]} : c_raddr[4] ? uw(c_raddr[3:0]) : c_raddr) :
+                      (LIT && !ext && c_raddr[4]) ? {4'd0, c_raddr[4:0]} : c_raddr;
     wire cm_we = BAND ? bc_we || cf_we : cd_we;
-    wire [SLB+SLW-1:0] cm_a = cf_we ? (SLB+SLW)'({1'b1, ck}) : {pslot + SLB'(BAND && bc_n), SLW'(BAND ? bc_k : {1'b0, ck})};
+    wire [SLB+SLW-1:0] cm_a = (cf_we && full) ? (SLB+SLW)'(uw(ck)) : cf_we ? (SLB+SLW)'({1'b1, ck}) : {pslot + SLB'(BAND && bc_n), SLW'(BAND ? bc_k : {1'b0, ck})};
     wire [31:0] cm_d = BAND && !cf_we ? bc_d : rw_wdata;
     generate if (!ATTR) begin : cmemg
         (* ram_style = "block", no_rw_check *) reg [31:0] cmem [0:(1 << (SLB + SLW))-1];     // (never the slot being written)
@@ -460,9 +465,10 @@ module raster #(
         end
         if (FPIN) begin : c2                   // a second copy, one word on, for a second read port
             (* ram_style = "block", no_rw_check *) reg [31:0] cmem2 [0:(1 << (SLB + SLW))-1];
-            wire [SLB+SLW-1:0] ck2 = cm_a + 1'b1;
+            wire [SLB+SLW-1:0] ck2 = (cf_we && full) ? (SLB+SLW)'(uw(ck + 4'd1)) : cm_a + 1'b1;
+            wire cm_we2 = cm_we && !(full && !cf_we && cm_a[4:0] == 5'd27);       // (its next word is a constant's)
             always @(posedge clk) begin
-                if (cm_we) cmem2[ck2] <= cm_d;
+                if (cm_we2) cmem2[ck2] <= cm_d;
                 c2_q <= cmem2[c_ra[SLB+SLW-1:0]];
             end
         end else begin : noc2
@@ -923,7 +929,7 @@ module raster #(
     // ------------------------------------------------------------------
     // BAND: binning, band order, write-out
     // ------------------------------------------------------------------
-    wire pipe_idle = !(QFE && qf_any) && !tri_pend && !scanning && !pl_busy && !(|running) && !emit_valid && !(|w_mask);
+    wire pipe_idle = !(QFE && qf_any) && !tri_pend && !scanning && !pl_busy && !(|running) && !emit_pre && !emit_valid && !(|w_mask);
     wire render_busy;
 `ifdef TINYGPU_QSTATS
     // Simulation only (run_frame.py STATS=1): how full the quads are. qs_h: covered pixels of the quads the scanner drops (early Z),
@@ -985,13 +991,13 @@ module raster #(
         (* keep *) wire [31:0] n_tri_bands, n_carry;
         wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
         band_ctl #(.CB(CB), .BHB(BHB), .H12(H12), .RQ(RQ), .PAIRS(PAIRS), .LIT(LIT), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
-            .clk(clk), .reset(reset), .ext(ext), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
+            .clk(clk), .reset(reset), .ext(ext), .full(full), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
             .bin_busy(bin_busy), .render_busy(render_busy),
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
-            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .bc_we(bc_we), .bc_k(bc_k), .bc_n(bc_n), .bc_d(bc_d), .rec_got(rec_got), .rec_take(rec_take), .box_we(box_we), .box(box), .org(bc_org), .eg_we(eg_we), .eg_i(eg_i), .eg_a(eg_a), .eg_b(eg_b), .eg_e(eg_e), .slot_ok(slot_ok), .tri_go(tri_go), .tri_pend(tri_pend), .pipe_idle(pipe_idle),
+            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .bc_we(bc_we), .bc_k(bc_k), .bc_n(bc_n), .bc_d(bc_d), .rec_got(rec_got), .rec_take(rec_take), .box_we(box_we), .box(box), .org(bc_org), .eg_we(eg_we), .eg_i(eg_i), .eg_a(eg_a), .eg_b(eg_b), .eg_e(eg_e), .slot_ok(slot_ok), .tri_go(tri_go), .tri_pend(tri_pend), .back_busy(2'b00), .band_fin(), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(zclr_go), .zclr_busy(zclearing),

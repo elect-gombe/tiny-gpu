@@ -36,6 +36,8 @@ module fpga_band_host #(
     parameter HASCMP = 1,
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
+    parameter I32 = 0,                       // 1: 32-bit integers, 64-bit instructions (band_host_system); needs RF2X = 2
+    parameter RF2X = 0,                      // 2: the register files read and write on both edges of clk_ser (rf_u2x.sv)
     parameter FMA = 0
 ) (
     input wire clk,               // 27 MHz
@@ -103,8 +105,8 @@ module fpga_band_host #(
     assign IO_sdram_dq = dq_oe ? dq_o : 32'hzzzzzzzz;
     band_host_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
-        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
-        .clk(clk_gpu), .btn_reset(reset), .led_done(done), .led_x(unused_x),
+        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .I32(I32), .RF2X(RF2X), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
+        .clk(clk_gpu), .clk2(clk_ser), .btn_reset(reset), .led_done(done), .led_x(unused_x),
         .spi_sclk(spi_sclk), .spi_mosi(spi_mosi), .spi_cs_n(spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(reset_pix), .fb_x(fx), .fb_y(fy), .row_start(row_start),
         .frame_start(frame_start), .fb_d(fb_d),

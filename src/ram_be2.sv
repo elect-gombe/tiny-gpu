@@ -23,7 +23,12 @@ module ram_be2 #(
     assign q = {o[18+W-1:18], o[W-1:0]};
     SDPX9B #(.READ_MODE(1'b0), .BIT_WIDTH_0(36), .BIT_WIDTH_1(36), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
         .DO(o), .DI(d), .BLKSELA(3'b000), .BLKSELB(3'b000), .ADA({a9, 1'b0, {2{we[1]}}, {2{we[0]}}}), .ADB({b9, 5'b00000}),
-        .CLKA(clk), .CLKB(clk), .CEA(|we), .CEB(1'b1), .OCE(1'b1), .RESETA(1'b0), .RESETB(1'b0));
+        .CLKA(clk), .CLKB(clk), .CEA(|we), .CEB(1'b1), .OCE(1'b1),
+`ifdef TG_GW5A
+        .RESET(1'b0));              // (the Arora V parts have one reset here)
+`else
+        .RESETA(1'b0), .RESETB(1'b0));
+`endif
 `else
     (* ram_style = "block", no_rw_check *) reg [2*W-1:0] m [0:(1 << AB) - 1];
     reg [2*W-1:0] qr;

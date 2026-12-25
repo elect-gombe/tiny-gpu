@@ -1,12 +1,14 @@
 """Copies the sources into DIR in the form Gowin's synthesis wants: RAM styles as its own attributes, the top's parameter
-defaults replaced (its tool has no parameter override). Usage: rtl_src.py DIR NAME=VALUE ...  Prints the files."""
+defaults replaced (its tool has no parameter override). Usage: [TOP=file of the board top] [GW5A=1: an Arora V part] rtl_src.py DIR NAME=VALUE ...  Prints the files."""
 import glob, os, re, sys
 out = sys.argv[1]
 par = dict(a.split('=') for a in sys.argv[2:])
 os.makedirs(out, exist_ok=True)
+TOP = os.environ.get('TOP', 'syn/host/fpga_band_host.sv')
 STY = {'ram_style = "block"': 'syn_ramstyle="block_ram"', 'ram_style = "distributed"': 'syn_ramstyle="distributed_ram"',
        'rom_style = "block"': 'syn_romstyle="block_rom"'}
-for f in sorted(glob.glob('src/*.sv')) + ['syn/host/' + n + '.sv' for n in ('spi_host', 'dmem_sd', 'band_host_system', 'fpga_band_host')]:
+X = ['syn/x138/' + n + '.sv' for n in ('dcache_dp', 'dmem_mb', 'tex_cache_w', 'tri_setup', 'raster_x', 'band_host_system')] if os.environ.get('X138') else ['syn/host/band_host_system.sv']
+for f in sorted(glob.glob('src/*.sv')) + [('syn/x138/spi_host_x.sv' if n == 'spi_host' and os.environ.get('X138') else 'syn/host/' + n + '.sv') for n in ('spi_host', 'dmem_sd')] + X + [TOP]:
     t = open(f).read()
     def conv(m):
         a = next((g for s, g in STY.items() if re.search(r'\b' + re.escape(s), m[1])), None)
@@ -20,8 +22,8 @@ for f in sorted(glob.glob('src/*.sv')) + ['syn/host/' + n + '.sv' for n in ('spi
     def lanes(m):
         return '\n'.join('%s%s%s /* synthesis syn_ramstyle="registers" */;' % (m[1], m[2], d.strip()) for d in m[3].split(','))
     t = re.sub(r'(?m)^( *)(reg \[[^\]]*\] )((?:\w+ \[T-1:0\](?:, )?)+);', lanes, t)
-    if f.endswith(('ram_be2.sv', 'frcp_tab.sv', 'tmds_tab.sv')): t = '`define TG_GOWIN\n' + t
-    if f.endswith('fpga_band_host.sv'):
+    if f.endswith(('ram_be2.sv', 'frcp_tab.sv', 'rf_2x.sv', 'rf_u2x.sv', 'tmds_tab.sv')): t = '`define TG_GOWIN\n' + ('`define TG_GW5A\n' if os.environ.get('GW5A') else '') + t
+    if f == TOP:
         for k, v in par.items():
             t, n = re.subn(r'(parameter %s = )\d+' % k, r'\g<1>' + v, t)
             assert n == 1, k

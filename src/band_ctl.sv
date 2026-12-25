@@ -32,6 +32,8 @@
 // the raster unit has two band buffers and draws the next band while the last one is written
 // out.
 module band_ctl #(
+    parameter XM = 0,               // 1: DDR3, a memory port for every client (x_*: 0 records, 128 bits, 1 write-out, 2 y table)
+    parameter CORES = 1, parameter CORE = 0,    // this unit draws the bands CORE, CORE + CORES, ..
     parameter CB = 10,              // coordinate bits
     parameter BHB = 3,              // log2 band height
     parameter RQ = 2,               // ATTR = 0: records on their way or waiting (2 or 4)
@@ -56,7 +58,7 @@ module band_ctl #(
     input wire clk,
     input wire reset,
 
-    input wire ext,
+    input wire ext, input wire full,                       // full (host register 0, bits 4 and 5): 64 words, 28 numbers a triangle: words 32 .. 47 the first one's 12 .. 27, 48 .. 63 the second one's
     input wire [20:0] fb_base,
     input wire [20:0] r_base,
     input wire [20:0] b_base,       // unused (kept for the host register map)
@@ -91,6 +93,8 @@ module band_ctl #(
     input wire slot_ok,                          // ATTR = 0: the constant slot they go to is free
     output reg tri_go,                           // like the host's CMD draw
     input wire tri_pend,
+    input wire [1:0] back_busy,                  // XM: warps, EMITs or the ROP still have quads for band buffer 0, 1
+    output wire band_fin,                        // XM: no more triangles for this band
     input wire pipe_idle,                        // scanner, warps and ROP have nothing left
 
     output reg [CB-1:0] band_y0,
@@ -118,6 +122,13 @@ module band_ctl #(
     input wire m_rd_valid,
     input wire [31:0] m_rdata,
     input wire m_done,
+
+    output wire [2:0] x_req, output wire [2:0] x_we, output wire [20:0] x_addr [2:0], output wire [5:0] x_nb [2:0], output wire [31:0] x_wdata,
+    input wire [2:0] x_ack, input wire x_wr_next, input wire [2:0] x_rd_valid, input wire [127:0] x_rec, input wire [31:0] x_y, input wire [2:0] x_done,
+    // XM: triangles for tri_setup.sv, the second line of the write-out
+    output wire rt_v, input wire rt_ready, output wire [31:0] rt_p0, output wire [31:0] rt_p1, output wire [31:0] rt_p2, output wire rt_neg, output wire [15:0] rt_z,
+    output wire o_req, output wire [20:0] o_addr, input wire o_ack, input wire o_wr_next, input wire o_done, output reg [7:0] o_k,
+    output reg bw_we, output reg [2:0] bw_k, output reg [127:0] bw_d,       // XM: a record's words 4 k .. 4 k + 3
 
     (* keep *) output reg [31:0] n_tri_bands,    // statistics: triangle-band loads
     (* keep *) output reg [31:0] n_carry         // statistics: always 0 now
@@ -151,10 +162,19 @@ module band_ctl #(
     assign c_wr_next[0] = 1'b0; assign c_wr_next[4:1] = a_wr_next;
     assign c_rd_valid[0] = 1'b0; assign c_rd_valid[4:1] = a_rd_valid;
     assign c_done[0] = 1'b0; assign c_done[4:1] = a_done;
+    wire [31:0] yr = XM ? x_y : m_rdata;
+    assign x_req = {a_req[3], a_req[1], a_req[0]}; assign x_we = 3'b010; assign x_addr[0] = a_addr[0]; assign x_addr[1] = a_addr[1]; assign x_addr[2] = a_addr[3];
+    assign x_nb[0] = a_nb[0]; assign x_nb[1] = a_nb[1]; assign x_nb[2] = a_nb[3]; assign x_wdata = a_wdata[1];
+    generate if (XM) begin : xarb
+        assign m_req = 1'b0; assign m_we = 1'b0; assign m_addr = 21'd0; assign m_nb = 6'd1; assign m_wdata = 32'd0;
+        assign a_ack = {x_ack[2], 1'b0, x_ack[1:0]}; assign a_wr_next = {2'b00, x_wr_next, 1'b0};
+        assign a_rd_valid = {x_rd_valid[2], 2'b00, x_rd_valid[0]}; assign a_done = {x_done[2], 1'b0, x_done[1:0]};
+    end else begin : sarb
     sd_arb #(.N(4)) arb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
         .c_wdata(a_wdata), .c_ack(a_ack), .c_wr_next(a_wr_next), .c_rd_valid(a_rd_valid), .c_done(a_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
+    end endgenerate
 
     // ------------------------------------------------------------------
     // submit phase: serialise the shadow record to SDRAM (no bins)
@@ -181,8 +201,12 @@ module band_ctl #(
 
     // write-out (client 2)
     reg fl_busy, fl_req;
+    reg fl_pend;                                 // XM: a band is walked, its warps are not done: written out when they are
     reg [CB-1:0] fl_y0;
     reg fl_clr;
+    reg o_r; reg [1:0] o_dn;
+    wire fl_dn = XM ? (&(o_dn | {o_done, c_done[2]})) : c_done[2];
+    assign o_req = o_r; assign o_addr = fb_base + {fl_y0 + fl_line + 1'b1, 8'd0};
 
     always @(*) begin
         c_req[0] = 1'b0; c_we[0] = 1'b0; c_addr[0] = 21'd0; c_nb[0] = 6'd1; c_wdata[0] = 32'd0;
@@ -208,7 +232,7 @@ module band_ctl #(
     reg c2_req;
     reg rf_ahead;                                // the queue head's record is asked for already
     always @(*) begin
-        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = r_base + ((ATTR || PAIRS) ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0}); c_nb[1] = (PAIRS && LIT) ? (ext ? 6'd7 : 6'd4) : (ATTR || PAIRS) ? 6'd3 : 6'd2; c_wdata[1] = 32'd0;
+        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = r_base + ((ATTR || PAIRS) ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0}); c_nb[1] = (PAIRS && LIT) ? (full ? 6'd8 : ext ? 6'd7 : 6'd4) : (ATTR || PAIRS) ? 6'd3 : 6'd2; c_wdata[1] = 32'd0;
     end
 
     // record word -> shadow register (address 0: none)
@@ -238,7 +262,7 @@ module band_ctl #(
                R_CHK = 4'd4, R_WR = 4'd5, R_END = 4'd6, R_NEXT = 4'd7, R_DONE = 4'd8,
                R_WAITNOPP = 4'd9, R_BX = 4'd11, R_ZW = 4'd12, R_CY = 4'd13, R_BY = 4'd14;      // (R_CY, R_BY: PAIRS)
     localparam ZSE = ZS && PP;                  // R_NEXT goes through a Z clear (R_ZW)
-    localparam [3:0] R_GO = ZSE ? R_ZW : R_NEXT;
+    localparam [3:0] R_GO = (ZSE && !XM) ? R_ZW : R_NEXT;       // (XM: the walker waits for the Z clear, not the records)
     reg [3:0] rs;
     reg [NBB-1:0] band, lastb;
     reg go_render;
@@ -312,36 +336,49 @@ module band_ctl #(
     reg [31:0] n_v3 [0:RQ-1]; reg [RQ-1:0] n_neg2, n_no2;
     reg [RQB-1:0] n_aw, n_cw, n_ct;                        // entry: next request's, next words', next to be taken
     reg [31:0] n_base [0:RQ-1][0:2]; reg [RQ-1:0] n_neg; reg [15:0] n_zmin [0:RQ-1]; reg [CB-1:0] n_by0 [0:RQ-1], n_by1 [0:RQ-1];
-    wire f_w = !ATTR && c_rd_valid[1];
+    wire f_x = XM && c_rd_valid[1];               // (four words a beat, fk[2:0] counts beats)
+    wire f_xe = f_x && fk[2:0] == (LIT ? 3'd7 : 3'd5);
+    wire f_w = !XM && !ATTR && c_rd_valid[1];
     wire f_fl = f_w && (PAIRS ? fk == 6'd12 : fk[3:0] == 4'd12);      // (the signs and the depth)
     wire f_ext = PAIRS && LIT && ext;             // (a triangle waits for its last constant)
-    wire f_end1 = f_w && (PAIRS ? fk == (f_ext ? 6'd40 : LIT ? 6'd15 : 6'd12) : fk[3:0] == 4'd12);
-    wire f_end2 = PAIRS && f_w && fk == (f_ext ? 6'd53 : LIT ? 6'd29 : 6'd22);
+    wire f_end1 = f_w && (PAIRS ? fk == (full ? 6'd47 : f_ext ? 6'd40 : LIT ? 6'd15 : 6'd12) : fk[3:0] == 4'd12);
+    wire f_end2 = PAIRS && f_w && fk == (full ? 6'd63 : f_ext ? 6'd53 : LIT ? 6'd29 : 6'd22);
     wire f_end = f_end1 || f_end2;
     wire f_c2 = PAIRS && (LIT ? fk >= 6'd17 && fk <= 6'd29 && fk != 6'd28 : fk >= 6'd14 && fk <= 6'd22);            // the second triangle's constants
-    wire f_x1 = PAIRS && LIT && fk[5] && fk[4:0] <= 5'd8, f_x2 = PAIRS && LIT && fk[5] && fk[4:0] >= 5'd13 && fk[4:0] <= 5'd21;
+    wire f_x1 = PAIRS && LIT && fk[5] && (full ? !fk[4] : fk[4:0] <= 5'd8), f_x2 = PAIRS && LIT && fk[5] && (full ? fk[4] : fk[4:0] >= 5'd13 && fk[4:0] <= 5'd21);
     wire p_free = PAIRS ? (rec_take && n_2nd) : f_end;          // (a place in the queue is free; not PAIRS: nc has it then)
     wire skip2nd = PAIRS && n_2nd && n_no2[n_ct];
-    assign rec_take = !ATTR && (rs == R_BAND) && (nc != '0);
-    wire f_go = !ATTR && render_busy && hq_any && !hq_end && ((PAIRS ? {1'b0, nf} : {1'b0, nf} + nc) < (RQB+2)'(RQ)) && !c2_req && slot_ok;
+    assign rec_take = !ATTR && (rs == R_BAND) && (nc != '0) && (!XM || rt_ready || skip2nd);
+    assign rt_v = XM && (rs == R_BAND) && (nc != '0) && !skip2nd;
+    assign rt_p0 = n_base[n_ct][0]; assign rt_p1 = n_2nd ? n_base[n_ct][2] : n_base[n_ct][1]; assign rt_p2 = n_2nd ? n_v3[n_ct] : n_base[n_ct][2];
+    assign rt_neg = n_2nd ? n_neg2[n_ct] : n_neg[n_ct]; assign rt_z = n_zmin[n_ct];
+    wire f_go = !ATTR && render_busy && hq_any && !hq_end && ((PAIRS != 0 ? {1'b0, nf} : {1'b0, nf} + nc) < (RQB+2)'(RQ)) && !c2_req && slot_ok;
     reg take_d; reg [15:0] t_zmin;
     always @(posedge clk) begin
         bc_we <= f_w && (PAIRS ? (fk <= (LIT ? 6'd11 : 6'd8) || f_c2 || f_x1 || f_x2) : (fk[3:0] <= 4'd8)); bc_d <= m_rdata;
-        bc_k <= {PAIRS && LIT && fk[5], f_c2 ? (LIT ? fk[3:0] - (fk[3:0] == 4'd13 ? 4'd2 : 4'd1) : fk[3:0] + 4'd2) : f_x2 ? fk[3:0] + 4'd3 : fk[3:0]};
+        bc_k <= (full && fk[5]) ? 5'd12 + {1'b0, fk[3:0]} : {PAIRS && LIT && fk[5], f_c2 ? (LIT ? fk[3:0] - (fk[3:0] == 4'd13 ? 4'd2 : 4'd1) : fk[3:0] + 4'd2) : f_x2 ? fk[3:0] + 4'd3 : fk[3:0]};
         bc_n <= f_ext && f_c2;                    // (the slot after pslot: the first triangle is not complete yet)
-        rec_got <= f_end;
+        rec_got <= f_end || f_xe;                // (XM: both triangles' constants)
+        bw_we <= f_x; bw_k <= fk[2:0]; bw_d <= x_rec;
         take_d <= rec_take;
         if (reset || ATTR || rs == R_IDLE) begin nf <= '0; nc <= '0; n_aw <= '0; n_cw <= '0; n_ct <= '0; n_2nd <= 1'b0; end
         else begin
             nf <= nf + (RQB+1)'(f_go) - (RQB+1)'(p_free);
-            nc <= nc + (RQB+2)'(f_end) - (RQB+2)'(rec_take);
+            nc <= nc + (RQB+2)'(f_end) + (f_xe ? (RQB+2)'(2) : (RQB+2)'(0)) - (RQB+2)'(rec_take);
             if (c2_req && c_ack[1]) begin n_by0[n_aw] <= ye[CB-1:0]; n_by1[n_aw] <= ye[2*CB-1:CB]; n_aw <= n_aw + 1'b1; end
             if (f_w && !fk[5] && !fk[4] && (LIT ? fk[3:0] >= 4'd13 : fk[3:0] >= 4'd9 && fk[3:0] <= 4'd11)) n_base[n_cw][fk[1:0] - 2'd1] <= m_rdata;
             if (f_fl) begin
                 n_neg[n_cw] <= m_rdata[31]; n_neg2[n_cw] <= m_rdata[30]; n_zmin[n_cw] <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
             end
             if (PAIRS && f_w && fk == (LIT ? 6'd16 : 6'd13)) begin n_v3[n_cw] <= m_rdata; n_no2[n_cw] <= m_rdata == n_base[n_cw][0]; end
-            if (PAIRS ? f_end2 : f_end1) n_cw <= n_cw + 1'b1;
+            if (f_x && !LIT && fk[2:0] == 3'd2) begin n_base[n_cw][0] <= x_rec[63:32]; n_base[n_cw][1] <= x_rec[95:64]; n_base[n_cw][2] <= x_rec[127:96]; end
+            if (f_x && fk[2:0] == 3'd3) begin
+                n_neg[n_cw] <= x_rec[31]; n_neg2[n_cw] <= x_rec[30]; n_zmin[n_cw] <= {!x_rec[15], x_rec[14:0]};
+                if (LIT) begin n_base[n_cw][0] <= x_rec[63:32]; n_base[n_cw][1] <= x_rec[95:64]; n_base[n_cw][2] <= x_rec[127:96]; end
+                else begin n_v3[n_cw] <= x_rec[63:32]; n_no2[n_cw] <= x_rec[63:32] == n_base[n_cw][0]; end
+            end
+            if (f_x && LIT && fk[2:0] == 3'd4) begin n_v3[n_cw] <= x_rec[31:0]; n_no2[n_cw] <= x_rec[31:0] == n_base[n_cw][0]; end
+            if (XM ? f_xe : PAIRS ? f_end2 : f_end1) n_cw <= n_cw + 1'b1;
             if (rec_take && (!PAIRS || n_2nd)) n_ct <= n_ct + 1'b1;
             if (PAIRS && rec_take) n_2nd <= !n_2nd;
         end
@@ -420,8 +457,8 @@ module band_ctl #(
     reg [2*CB-1:0] yq;                           // the word's lines
     // a word is {max y - 8 (the low 4 bits: depth class, 0 the nearest), min y} of the vertices in signed 12.4:
     // the lines whose pixel centres (16 y + 8) are in between, the first one rounded down to an even one, clipped to the frame
-    wire signed [12:0] ly0 = ($signed({m_rdata[15], m_rdata[15:0]}) + 17'sd7) >>> 4;
-    wire signed [12:0] ly1 = $signed({m_rdata[31], m_rdata[31:20]});
+    wire signed [12:0] ly0 = ($signed({yr[15], yr[15:0]}) + 17'sd7) >>> 4;
+    wire signed [12:0] ly1 = $signed({yr[31], yr[31:20]});
     wire signed [12:0] y0_n = ly0[12] ? 13'sd0 : {ly0[12:1], 1'b0};
     wire signed [12:0] y1_n = (ly1 > FB_H - 1) ? FB_H - 1 : ly1;
     reg [3:0] yq_z;
@@ -436,7 +473,7 @@ module band_ctl #(
     reg [NBB-1:0] cs_lo, cs_hi;                  // so far
     reg cs_we; reg [8:0] cs_wa; reg [2*NBB-1:0] cs_wd;
     reg sk_v;                                    // cs_q belongs to wtri
-    wire sk_chk = (wband != 0) && (wtri[4:0] == 5'd0) && (next_id[15:14] == 2'd0);
+    wire sk_chk = (wband != NBB'(CORE)) && (wtri[4:0] == 5'd0) && (next_id[15:14] == 2'd0);
     wire sk_out = (cs_q[NBB-1:0] > wband) || (cs_q[2*NBB-1:NBB] < wband);
     wire yq_t = yq_v && yq_id == wtri[4:0] && wtri != next_id;
     wire yq_hit = yq_ne && ({1'b0, yq[CB-1:0]} <= wy1) && ({1'b0, yq[2*CB-1:CB]} >= {1'b0, wy0});
@@ -461,11 +498,11 @@ module band_ctl #(
         yq_v <= ybusy && c_rd_valid[4];
         yq <= {y1_n[CB-1:0], y0_n[CB-1:0]};
         yq_ne <= ly0 <= y1_n && !ly1[12];     // (ly0 before it is rounded down to a quad: no pixel row between them, never drawn)
-        yq_z <= m_rdata[19:16];
+        yq_z <= yr[19:16];
         yq_id <= rid;
         if (reset || (rs == R_IDLE && !go_render)) begin
             y_req <= 1'b0; ybusy <= 1'b0; yend <= 1'b0; wrun <= 1'b0;
-            wtri <= 16'd0; wband <= 0; wy0 <= 0;
+            wtri <= 16'd0; wband <= NBB'(CORE); wy0 <= CB'(CORE * BH);
         end else begin
             if (go_render) wrun <= 1'b1;
             if (c_ack[4]) y_req <= 1'b0;
@@ -475,7 +512,7 @@ module band_ctl #(
             if (yend) ybusy <= 1'b0;             // (the last word was tested a cycle ago)
             if (yq_t && !(yq_hit && hq_full)) begin
                 wtri <= wtri + 16'd1;
-                cs_we <= (wband == 0) && ((&wtri[4:0]) || wtri + 16'd1 == next_id);
+                cs_we <= (wband == NBB'(CORE)) && ((&wtri[4:0]) || wtri + 16'd1 == next_id);
                 if (&wtri[4:0]) begin cs_lo <= '1; cs_hi <= '0; end
                 else begin cs_lo <= yl; cs_hi <= yh; end
             end
@@ -490,8 +527,8 @@ module band_ctl #(
                     end
                 end else if (!hq_full) begin
                     wtri <= 16'd0;
-                    wband <= wband + 1'b1; wy0 <= wy0 + BH;
-                    if (wband == lastb) wrun <= 1'b0;
+                    wband <= wband + NBB'(CORES); wy0 <= wy0 + CB'(CORES * BH);
+                    if (32'(wband) + CORES > 32'(lastb)) wrun <= 1'b0;
                 end
             end
         end
@@ -528,7 +565,8 @@ module band_ctl #(
     always @(posedge clk) if (hq_we) hq[hq_wa] <= (sc_mv && !hq_push) ? he : {yq_z, wtri, hq_wy};
 
     // the queue's head is given back once its record is here, or when its end mark is used
-    assign hq_pop = (ATTR ? (rs == R_CHK) : (c2_req && c_ack[1])) || (rs == R_END && !fl_busy);
+    assign hq_pop = (ATTR ? (rs == R_CHK) : (c2_req && c_ack[1])) || (rs == R_END && !fl_busy && !fl_pend);
+    assign band_fin = XM && rs == R_BAND && hq_any && hq_end && nf == '0 && nc == '0;
     assign rec_start = ATTR && c_ack[1];
 `ifdef TINYGPU_STATS
     reg rc_tail = 1'b0;                          // words after the last one needed still come
@@ -547,7 +585,7 @@ module band_ctl #(
         zclr_go <= 1'b0;
         if (reset) begin
             bs <= B_IDLE; rs <= R_IDLE; next_id <= 16'd0; go_render <= 1'b0;
-            c3_req <= 1'b0; c2_req <= 1'b0; fl_req <= 1'b0; fl_busy <= 1'b0; fl_clr <= 1'b0;
+            c3_req <= 1'b0; c2_req <= 1'b0; fl_req <= 1'b0; fl_busy <= 1'b0; fl_clr <= 1'b0; fl_pend <= 1'b0;
             band_set <= 1'b0; band <= 0; band_y0 <= 0;
             n_tri_bands <= 0; n_carry <= 0;    // statistics: counted only with TINYGPU_STATS (simulation)
             rk <= 5'd0; fk <= 6'd0; wk <= 4'd0; ph <= 2'd0;
@@ -594,13 +632,18 @@ module band_ctl #(
 
             // ---------------- write-out (client 2) ----------------
             if (fl_req && c_ack[2]) fl_req <= 1'b0;
+            if (fl_pend && !back_busy[fl_set]) begin fl_pend <= 1'b0; fl_busy <= 1'b1; fl_req <= 1'b1; o_r <= 1'b1; end
             if (c_wr_next[2]) fl_k <= fl_k + 8'd1;
-            if (fl_busy && !fl_clr && c_done[2]) begin
-                fl_k <= 8'd0;
-                if (fl_line == BH - 1 || fl_y0 + fl_line == FB_H - 1) begin
+            if (o_wr_next) o_k <= o_k + 8'd1;
+            if (o_ack) o_r <= 1'b0;
+            if (reset) begin o_r <= 1'b0; o_dn <= 2'b00; end
+            else o_dn <= fl_dn ? 2'b00 : o_dn | {o_done, c_done[2]};
+            if (fl_busy && !fl_clr && fl_dn) begin
+                fl_k <= 8'd0; o_k <= 8'd0;
+                if (fl_line == BH - (XM ? 2 : 1) || fl_y0 + fl_line == FB_H - 1) begin
                     fl_clr <= 1'b1; clr_go <= 1'b1; clr_set <= fl_set;
                 end else begin
-                    fl_line <= fl_line + 1'b1; fl_req <= 1'b1;
+                    fl_line <= fl_line + (XM ? 2'd2 : 2'd1); fl_req <= 1'b1; o_r <= XM != 0;
                 end
             end
             if (fl_busy && fl_clr && !clr_go && !clr_busy) begin fl_busy <= 1'b0; fl_clr <= 1'b0; end
@@ -611,7 +654,8 @@ module band_ctl #(
             // stream the record into the shadow registers and capture the fields needed for
             // the band-start correction
             if (!ATTR) begin
-                if (f_w) fk <= PAIRS ? (fk == (!LIT ? 6'd23 : ext ? 6'd55 : 6'd31) ? 6'd0 : fk + 6'd1) : {2'b0, fk[3:0] + 4'd1};
+                if (f_x) fk <= fk[2:0] == (LIT ? 3'd7 : 3'd5) ? 6'd0 : fk + 6'd1;
+                if (f_w) fk <= PAIRS ? (fk == (!LIT ? 6'd23 : full ? 6'd63 : ext ? 6'd55 : 6'd31) ? 6'd0 : fk + 6'd1) : {2'b0, fk[3:0] + 4'd1};
                 if (rs == R_IDLE) fk <= 6'd0;
                 if (f_go) c2_req <= 1'b1;
             end
@@ -627,7 +671,7 @@ module band_ctl #(
             case (rs)
                 R_IDLE: if (go_render) begin
                     go_render <= 1'b0;
-                    band <= 0; band_y0 <= 0; band_set <= 1'b0;
+                    band <= NBB'(CORE); band_y0 <= CB'(CORE * BH); band_set <= 1'b0;
                     clr_go <= 1'b1; clr_set <= 1'b0;
                     rs <= R_CLR;
                 end
@@ -638,7 +682,7 @@ module band_ctl #(
                 R_NEXT: rs <= R_BAND;
                 R_BAND: if (rec_take) begin
                     if (!PAIRS) begin t_by0 <= n_by0[n_ct]; t_by1 <= n_by1[n_ct]; end
-                    if (!skip2nd) rs <= R_CHK;
+                    if (!skip2nd && !XM) rs <= R_CHK;
                 end else if (hq_any && !(!ATTR && (nf != '0 || nc != '0 || p1_v))) begin
                     if (hq_end) begin
                         if (!tri_pend && !tri_go && pipe_idle) rs <= R_END;
@@ -680,18 +724,19 @@ module band_ctl #(
                     ek <= ek + 2'd1;                 // (p1 .. p2 above)
                     if (ek == 2'd2) rs <= R_BAND;
                 end
-                R_END: if (!fl_busy) begin
-                    fl_busy <= 1'b1; fl_req <= 1'b1; fl_set <= band_set; fl_y0 <= band_y0; fl_line <= 0; fl_k <= 0;
-                    if (band == lastb) rs <= R_DONE;
+                R_END: if (!fl_busy && !fl_pend) begin
+                    if (XM) fl_pend <= 1'b1; else begin fl_busy <= 1'b1; fl_req <= 1'b1; end
+                    fl_set <= band_set; fl_y0 <= band_y0; fl_line <= 0; fl_k <= 0; o_k <= 0;
+                    if (32'(band) + CORES > 32'(lastb)) rs <= R_DONE;
                     else begin
-                        band <= band + 1'b1; band_y0 <= band_y0 + BH;
+                        band <= band + NBB'(CORES); band_y0 <= band_y0 + CB'(CORES * BH);
                         if (PP) begin band_set <= !band_set; rs <= R_GO; zclr_go <= ZSE; end
                         else rs <= R_WAITNOPP;
                     end
                 end
                 R_WAITNOPP: if (!fl_busy && !fl_req) rs <= R_NEXT;
                 R_ZW: if (!zclr_go && !zclr_busy) rs <= R_NEXT;
-                R_DONE: if (!fl_busy && !fl_req) rs <= R_IDLE;
+                R_DONE: if (!fl_busy && !fl_req && !fl_pend) rs <= R_IDLE;
                 default: rs <= R_IDLE;
             endcase
         end

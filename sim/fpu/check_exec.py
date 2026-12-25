@@ -28,8 +28,8 @@ def main():
     root = C.ROOT
     net = os.path.join(work, 'dut.v')
     rcp = os.environ.get('RCP', '1')
-    cmd = ('read_slang -j 1 --top fp_exec -G NFP=%d -G RCP=%s -G ONLY32=%d %s/src/addsub.sv %s/src/fpu32r.sv %s/src/frcp.sv %s/src/fp_exec.sv; '
-           'hierarchy -top fp_exec; proc; flatten; opt_clean; write_verilog -noattr %s' % (nfp, rcp, o32, root, root, root, root, net))
+    cmd = ('read_slang -j 1 --top fp_exec -G NFP=%d -G RCP=%s -G ONLY32=%d %s/src/addsub.sv %s/src/fpu32r.sv %s/src/frcp.sv %s/src/frcp_tab.sv %s/src/fp_exec.sv; '
+           'hierarchy -top fp_exec; proc; flatten; opt_clean; write_verilog -noattr %s' % (nfp, rcp, o32, root, root, root, root, root, net))
     if os.environ.get('GATES'):        # (the ROM in logic: cells_sim.v has no block RAM model)  check the LUT / ALU netlist of syn/host/synth.sh's mapping steps instead
         it = '&st;&dch,-f;&if,-a,-K,4;&mfs'
         sg = 'synth_gowin -top fp_exec -family gw2a -nowidelut -nodsp -nobram -noiopads'

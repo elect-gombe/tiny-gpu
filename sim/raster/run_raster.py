@@ -417,6 +417,21 @@ def _gtexi_src():
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
+def _gtexh_src():
+    """gtexi's picture at the cost of a shadow and toon shader: four more planes, two more texture reads, each after the last one (shadow depth,
+    then the ramp), a chain of colour arithmetic. All of it ends in R21 - R21, added to the colour, so the frame stays gtexi's"""
+    L = ["main:", "FMAC.32 F11, F0, #1", "FMAC.32 F12, F0, #4", "FMAC.32 F15, F0, #7",
+         "FMAC.32 F2, F0, #1", "FMAC.32 F3, F0, #4", "FMAC.32 F4, F0, #7", "FMAC.32 F5, F0, #4",
+         "FMAI.32 R14, F1, F11, #2", "FMAI.32 R12, F1, F12, #5", "FMAI.32 R13, F1, F15, #8",
+         "FMAI.32 R16, F1, F3, #5", "FMAI.32 R17, F1, F4, #8", "FMA.32 F6, F1, F2, #2", "FMA.32 F7, F1, F5, #5",
+         "TEX R12, R12, R13", "TEX R18, R16, R17", "FCVT.32 F8, R18, 0", "FADD.32 F8, F8, F6", "FMUL.32 F8, F8, F7", "FCVT.32 R19, F8, 1",
+         "TEX R20, R19, R17", "FCVT.32 F9, R20, 0", "FCVT.32 F10, R12, 0"]
+    for c in (16, 17, 18):                         # a channel: light, shadow, ramp
+        L += [f"FMUL.32 F{c}, F9, F7", f"FADD.32 F{c}, F{c}, F10", f"FMUL.32 F{c}, F{c}, F6", f"FADD.32 F{c}, F{c}, F8"]
+    L += ["FADD.32 F16, F16, F17", "FADD.32 F16, F16, F18", "FCVT.32 R21, F16, 1", "SUB R21, R21, R21", "ADD R12, R12, R21", "EMITRZ R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
 TOON_THR = 0.2                       # N . L below which a pixel is in the shade
 TOON_K = (0x39E7, 0x00E3)            # what the shade takes off: 1/4 of every colour, 1/8 more of green and blue (SHADE in core_pipe_wide.sv)
 
@@ -509,6 +524,7 @@ def gen_shaders():
     SHADERS["gtexf"] = _gtexf_src(False)
     SHADERS["gtexq"] = _gtexq_src()
     SHADERS["gtexi"] = _gtexi_src()
+    SHADERS["gtexh"] = _gtexh_src()
     SHADERS["gtoon"] = _gtoon_src()
     SHADERS["gdepth"] = _gdepth_src()
     if SELF:
@@ -558,7 +574,7 @@ def gen_attrs(gp, px, py, org=None):
 
 
 def shade_model(name, texel, z):
-    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexi", "gtoon", "gself", "gselfx", "gdepth", "gtexcf", "gslow"):          # (gtoon: toon_model does the rest)
+    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexi", "gtexh", "gtoon", "gself", "gselfx", "gdepth", "gtexcf", "gslow"):          # (gtoon: toon_model does the rest)
         return texel
     if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
@@ -774,7 +790,7 @@ def main():
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = rgb565(16, 16, 24)
-    npre = int(env.get("NPRE", "2" if shader in ("gtexq", "gtexi", "gtoon") else "3"))                  # shaders read R1 z, R2 u, R3 v only
+    npre = int(env.get("NPRE", "2" if shader in ("gtexq", "gtexi", "gtexh", "gtoon") else "3"))                  # shaders read R1 z, R2 u, R3 v only
     cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
     if texc:                                          # texture to SDRAM in tile order
         base = 0x180000

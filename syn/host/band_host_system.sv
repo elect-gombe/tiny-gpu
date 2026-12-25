@@ -37,9 +37,12 @@ module band_host_system #(
     parameter HASCMP = 1,
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
+    parameter I32 = 0,              // 1: 32-bit integer registers, 64-bit instructions (core_pipe_wide.sv), data addresses of the whole memory (dmem_sd AB)
+    parameter RF2X = 0,             // I32: how the register files are built (clk2: twice clk, or clk itself for the model of rf_u2x.sv)
     parameter FMA = 0               // with ATTR = 0: FMA with a triangle constant
 ) (
     input wire clk,
+    input wire clk2,
     input wire btn_reset,
     output wire led_done,
     output wire led_x,
@@ -82,19 +85,20 @@ module band_host_system #(
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
 
+    localparam IW = I32 ? 64 : 32, DAB = I32 ? 23 : 18;
     // program memory in SDRAM (pbase, written by the host with MEMWR): an instruction cache miss
     // reads its aligned 8 words as one burst (core ICFILL = 1), the words go straight to the core
     wire p_valid; wire [9:0] p_addr [0:0];
-    wire [31:0] p_data_a [0:0];
+    wire [IW-1:0] p_data_a [0:0];
     reg pf_req, pf_busy;
     reg [6:0] pf_line;
     reg pf_l;                           // the read is the launch list's (the GPU is in reset then)
 
     // compute data memory: SDRAM words dbase + A / 2 through a small cache (dmem_sd.sv)
     wire [DCH-1:0] d_rvalid, d_wvalid, d_rready, d_wready;
-    wire [17:0] d_raddr [DCH-1:0];
-    wire [17:0] d_waddr [DCH-1:0];
-    wire [17:0] d_raddr_q [DCH-1:0];
+    wire [DAB-1:0] d_raddr [DCH-1:0];
+    wire [DAB-1:0] d_waddr [DCH-1:0];
+    wire [DAB-1:0] d_raddr_q [DCH-1:0];
     wire [15:0] d_wdata [DCH-1:0];
     wire [2:0] sm_out;
     wire [DCH-1:0] d_wwide; wire [15:0] d_wdata_hi [DCH-1:0];
@@ -114,7 +118,7 @@ module band_host_system #(
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
     wire vm_we, vm_we2; wire [11:0] vm_a, vm_a2; wire [15:0] vm_d, vm_q, vm_d2, vm_q2;
-    dmem_sd #(.PAR(PAR), .CH(DCH), .VM(VM), .PAIRS(PAIRS), .LIT(LIT)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
+    dmem_sd #(.IX(I32 != 0 ? 8 : 6), .AB(DAB), .PAR(PAR), .CH(DCH), .VM(VM), .PAIRS(PAIRS), .LIT(LIT)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
         .flush(g_done && !done_d), .busy(dm_busy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
@@ -134,15 +138,19 @@ module band_host_system #(
             if (s_done[4]) pf_busy <= 1'b0;
         end
     end
-    assign s_req[4] = pf_req; assign s_we[4] = 1'b0; assign s_addr[4] = pf_l ? {l_addr, 3'b000} : {pbase[12:2], pf_line, 3'b000};
+    assign s_req[4] = pf_req; assign s_we[4] = 1'b0; assign s_addr[4] = pf_l ? {l_addr, 3'b000} : I32 ? {pbase[12:3], pbase[2] | pf_line[6], pf_line[5:0], 4'b0000} : {pbase[12:2], pf_line, 3'b000};      // (I32, a program of more than 512 words: pbase a multiple of 2048)
     assign l_ack = l_req && !pf_busy; assign l_we = pf_l && s_rd_valid[4]; assign l_end = pf_l && s_done[4];
-    assign s_nb[4] = 6'd1; assign s_wdata[4] = 32'd0;
-    wire p_ready = s_rd_valid[4];
-    assign p_data_a[0] = m_rdata;
+    assign s_nb[4] = (I32 && !pf_l) ? 6'd2 : 6'd1; assign s_wdata[4] = 32'd0;
+    wire p_ready;
+    generate if (I32) begin : ins64          // two SDRAM words an instruction, the lower half first
+        reg p_h; reg [31:0] p_lo;
+        always @(posedge clk) begin if (pf_req) p_h <= 1'b0; else if (s_rd_valid[4]) p_h <= !p_h; if (s_rd_valid[4]) p_lo <= m_rdata; end
+        assign p_ready = s_rd_valid[4] && p_h && !pf_l; assign p_data_a[0] = {m_rdata, p_lo};
+    end else begin : ins32 assign p_ready = s_rd_valid[4]; assign p_data_a[0] = m_rdata; end endgenerate
     assign led_x = 1'b0;
     // host buffer (one BSRAM): MEMWR fills it from SPI and then bursts it to SDRAM, MEMRD bursts
     // SDRAM into it and then SPI sends it (one command at a time, so one 8-word buffer serves both)
-    (* ram_style = "block", no_rw_check *) reg [31:0] hbuf [0:7];
+    (* ram_style = "distributed", no_rw_check *) reg [31:0] hbuf [0:7];
     reg [2:0] hw_k, hr_k;
     reg h_req;
     wire hb_we = wb_we || s_rd_valid[2];
@@ -185,11 +193,11 @@ module band_host_system #(
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(1), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
-        .ICACHE_LINES(256), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
+        .ICACHE_LINES(I32 ? 512 : 256), .I32(I32), .RF2X(RF2X), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(DAB), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
     ) gpu_instance (
-        .clk(clk), .reset(g_reset), .start(ctl_start), .done(g_done),
+        .clk(clk), .clk2(clk2), .reset(g_reset), .start(ctl_start), .done(g_done),
         .device_control_write_enable(dcr_we), .device_control_data(dcr_d),
         .program_mem_read_valid(p_valid), .program_mem_read_address(p_addr),
         .program_mem_read_ready(p_ready), .program_mem_read_data(p_data_a),

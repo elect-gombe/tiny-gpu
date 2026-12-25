@@ -51,7 +51,7 @@ TL0 = 16
 # triangles a launch. A block does CHUNK / 128 iterations of 4 triangles, and the warps' blocks must stay
 # within dmem_sd's 128 slots, or a load waits for a slot that only a blocked warp can free (docs/speed.md 21)
 PAIRS = int(os.environ.get("PAIRS", "0"))     # 1: kernel_p, two triangles a record
-LIT = int(os.environ.get("LIT", "1" if os.environ.get("SHADER") == "gtoon" else "0"))       # PAIRS: 1: a fourth plane, the light at the vertices (word 3 of a vertex)
+LIT = int(os.environ.get("LIT", "1" if os.environ.get("SHADER") == "gtoon" or os.environ.get("X138") else "0"))       # PAIRS: 1: a fourth plane, the light at the vertices (word 3 of a vertex)
 CHUNK = int(os.environ.get("CHUNK", "256" if PAIRS else "512"))       # (pairs take two slots each)
 LBLK = 1 << 14        # SDRAM words between launches' triangle-list blocks (dmem_sd's DMA needs base1, base2 on 2^14)
 
@@ -324,7 +324,7 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=
         LDR R14, R2, {hdr.format(5)}
         CONST R15, #12
         CONST R20, #1
-        CONST R23, #127
+        CONST R23, #{(1 << int(os.environ.get('SLW', '9'))) - 1 if os.environ.get('X138') else 127}
         CONST R24, #6
         CONST R25, #8
         MUL R27, %blockIdx, R1
@@ -506,6 +506,8 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=
         BRn LOOP
         RET
 """
+    if os.environ.get("X138"):
+        L = L.replace("        STR R26, R20, #57, @2\n", "")
     return L
 
 
@@ -1025,11 +1027,11 @@ def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", mor
     prog, _, entry = sched.for_env(prog, RR.SHADERS[shader], env, RR.SHADER_LAT, labels.get("main", 0), RR.SHADER_BIAS)
     prog = sbann.for_env(prog, env)
     with open(os.path.join(out, f"prog{name}.hex"), "w") as f:
-        f.write("".join(f"{w:08x}\n" for w in prog))
+        f.write("".join(f"{w & 0xFFFFFFFF:08x}\n" + (f"{w >> 32:08x}\n" if env.get("IW") == "64" else "") for w in prog))
     if clear is None:
-        clear = RR.rgb565(168, 180, 196) if LIT else RR.rgb565(16, 16, 24)     # (light: the shadow on the floor shows)
+        clear = RR.rgb565(168, 180, 196) if LIT and shader != "gtexi" and shader != "gtexh" else RR.rgb565(16, 16, 24)     # (light: the shadow on the floor shows)
     base = 0x180000
-    cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi', 'gtoon', 'gdepth', 'gselfx') else 3) << 1) | (16 if env.get('SHADER') == 'gselfx' else 0):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
+    cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi', 'gtexh', 'gtoon', 'gdepth', 'gselfx') else 3) << 1) | (16 if env.get('SHADER') == 'gselfx' else 0):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
     if tex is not None:
         cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
     cmds += [f"18 {entry:x}"]
