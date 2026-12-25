@@ -15,6 +15,7 @@ toon      $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 HANDS=0 python3 syn/host/run_f
 self      $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/host/run_frame.py
 selfx     $HOST SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 EXT=1 HANDS=0 python3 syn/host/run_frame.py
 shc       python3 tools/shc/test.py
+spv       python3 tools/spv/test.py
 selfc     $HOST SHC=1 SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/host/run_frame.py
 selfb     $HOST SHC=1 CULL=1 SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/host/run_frame.py
 selfh     $HOST CULL=1 SHADER=gtoon OUTLINE=1.0 SHADOW=1 SELF=1 HANDS=0 python3 syn/host/run_frame.py

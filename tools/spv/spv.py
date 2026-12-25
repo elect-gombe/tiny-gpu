@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Vulkan shaders for a tiny-gpu with 32-bit integer registers: SPIR-V -> C++ (tocpp.py, rt.h) -> clang -O2 -> LLVM IR -> core32.py -> assembly.
+
+  python3 tools/spv/spv.py FILE.spv | FILE.spvasm [-e ENTRY] [-s STATE.json] [-o out.s] [--cpp | --ir] [-v]
+  compile(module's bytes, state) -> Shader: text, info (descriptors, varyings, outputs, work group ...: what a driver needs), data (the constant arrays' words)"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import core32                                              # noqa: E402
+import spirv                                               # noqa: E402
+import tocpp                                               # noqa: E402
+from spirv import Err                                      # noqa: E402
+
+CLANG = os.environ.get("SHC_CLANG", "clang")
+FLAGS = ["--target=armv7-none-eabi", "-std=c++20", "-O2", "-ffreestanding", "-fno-exceptions", "-fno-rtti", "-fwrapv", "-ffp-contract=off", "-fno-math-errno", "-fno-vectorize", "-fno-slp-vectorize", "-fno-strict-aliasing",
+         "-fno-jump-tables", "-fno-finite-loops", "-mllvm", "-unroll-runtime=false", "-mllvm", "-replexitval=never", "-w"]
+
+
+class Shader:
+    def __init__(self, text, info, data, cpp, ir):
+        self.text, self.info, self.data, self.cpp, self.ir = text, info, data, cpp, ir
+
+
+def to_ir(cpp):
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "shader.cpp"); open(p, "w").write(cpp)
+        r = subprocess.run([CLANG, *FLAGS, "-I", HERE, "-S", "-emit-llvm", "-o", "-", p], capture_output=True, text=True)
+    if r.returncode:
+        raise Err("clang: " + r.stderr[:3000])
+    return r.stdout
+
+
+def compile(data, state=None, nreg=(32, 32), target="full", threads=16):
+    """threads: of a warp, for the 138K core"""
+    c = tocpp.Cpp(data, state); cpp = c.text(); ir = to_ir(cpp); info = {**c.info, "stage": c.model, "local": c.local, "threads": threads}
+    try:
+        t, words = core32.compile_ir(ir, "sh_main", nreg, info, target)
+    except Err as e:
+        e.cpp, e.ir = cpp, ir; raise
+    return Shader(t, info, words, cpp, ir)
+
+
+def load(path):
+    b = open(path, "rb").read()
+    return b if b[:4] in (b"\x03\x02\x23\x07", b"\x07\x23\x02\x03") else spirv.assemble(b.decode())
+
+
+def state_of(path):
+    s = json.load(open(path)); key = lambda k: tuple(int(x) for x in k.split(","))
+    return {**s, "spec": {int(k): v for k, v in s.get("spec", {}).items()}, "vertex": {int(k): v for k, v in s.get("vertex", {}).items()}, "images": {key(k): v for k, v in s.get("images", {}).items()}}
+
+
+def main():
+    p = argparse.ArgumentParser(description="SPIR-V shaders for tiny-gpu with 32-bit integers")
+    p.add_argument("file"); p.add_argument("-e", "--entry"); p.add_argument("-s", "--state", help="JSON: what the pipeline knows (tocpp.Cpp)"); p.add_argument("-o"); p.add_argument("--regs", type=int, default=32); p.add_argument("--target", choices=("full", "138k"), default="full"); p.add_argument("--words", action="store_true", help="138k: each instruction's 64-bit word before it")
+    p.add_argument("--cpp", action="store_true"); p.add_argument("--ir", action="store_true"); p.add_argument("-v", action="store_true", help="what a driver needs and counts, to stderr")
+    a = p.parse_args()
+    try:
+        s = state_of(a.state) if a.state else {}
+        if a.entry:
+            s["entry"] = a.entry
+        if a.cpp:
+            print(tocpp.Cpp(load(a.file), s).text(), end=""); return
+        r = compile(load(a.file), s, (a.regs, a.regs), "138k" if a.words else a.target)
+    except Err as e:
+        sys.exit(f"spv: {e}")
+    t = r.ir if a.ir else r.text
+    if a.words and not a.ir:
+        import k138
+        t = "".join(f"{'' if l.endswith(':') else ' ' * 16 if w is None else f'{w:016x}'}{l}\n" for l, w in k138.words(t))
+    if a.v:
+        print("\n".join(f"{k}: {v}" for k, v in r.info.items()), file=sys.stderr)
+    open(a.o, "w").write(t) if a.o else print(t, end="")
+
+
+if __name__ == "__main__":
+    main()
