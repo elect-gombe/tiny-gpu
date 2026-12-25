@@ -65,8 +65,8 @@ for n, ps in nets.items():
         q = p.split('[')[0]                         # (~: through an inverter, a LUT more)
         if i == d and p in OUTP or q in CTL or q in OUTP: continue
         t, su = inp(i, p.rstrip('~')); w = .3 * (p[-1] == '~') + (0.0 if q in ('CIN', 'SIA', 'CASI') and kind[d] == kind[i] or kind[i][:4] == 'MUX2' else .02 if q == 'D' and kind[i][:3] == 'DFF' and pl[d] == pl[i] and kind[d][:3] != 'DFF' else 4.5 if far else wire(d, i, SLOW[many]))
-        if TG:                                      # the same for anneal.cpp: wire delay fixed, or by the distance (-1, -3 .. -5: many ends; -2: none in the same slot) + what an inverter adds
-            fix = 0.0 if q in ('CIN', 'SIA', 'CASI') and kind[d] == kind[i] or kind[i][:4] == 'MUX2' else -2 if q == 'D' and kind[i][:3] == 'DFF' and kind[d][:3] != 'DFF' else 4.5 if far else (-1, -3, -4, -5)[many]
+        if TG:                                      # the same for anneal.cpp: wire delay fixed, or by the distance (-1, -3 .. -5: many ends; -2: none in the same slot, -13 .. -15: that with many ends) + what an inverter adds
+            fix = 0.0 if q in ('CIN', 'SIA', 'CASI') and kind[d] == kind[i] or kind[i][:4] == 'MUX2' else (-2, -13, -14, -15)[many] if q == 'D' and kind[i][:3] == 'DFF' and kind[d][:3] != 'DFF' else 4.5 if far else (-1, -3, -4, -5)[many]
             ex = .3 * (p[-1] == '~'); TG.write('%s %d %d %.1f %.3f\n' % ('a' if t is not None else 'e', d, i, fix, ex + (t if t is not None else su)))
         if t is None: end.append((d, i, w, su, p))
         else: fan[d].append((i, w, t)); fin[i].append((d, w, t))
@@ -107,11 +107,14 @@ print('loops %d; worst slack clk_gpu %.2f (%.1f MHz), clk_rf %.2f; late ends %d,
 sh = lambda i: re.sub(r'\d+', '#', re.sub(r'core\[0\]\.sys/|gpu_instance/|cores\[0\]\.(wide|rast)\.|_s\d*$', '', name[i]))
 seen = collections.OrderedDict()
 for e in ends:
-    if e[0] >= 0: break
+    if e[0] >= float(os.environ.get('SLK', 0)): break
     a = e[1]; hops = [e[2]]
     while a is not None: hops.append(a); a = fr[a][e[3]]
     seen.setdefault((sh(hops[-1]), sh(e[2])), []).append((e[0], hops))
 for q, v in list(seen.items())[:int(os.environ.get('SHOW', 12))]: print('%7.2f x%-5d %s > %s, %d cells' % (v[0][0], len(v), q[0][-48:], q[1][-52:], len(v[0][1])))
+for q, v in list(seen.items())[:int(os.environ.get('DET', 0))]:                # DET=n: the worst path of the first n groups, cell by cell: arrival, where, name
+    c = next(e[3] for e in ends if e[2] == v[0][1][0]); print('--', q[0], '>', q[1])
+    for h in reversed(v[0][1]): print('   %7.2f %-14s %s' % (arr[h][c] if arr[h][c] > -INF / 2 else 0, str(pl[h]), name[h][-70:]))
 if arcs:
     near = float(os.environ.get('NEAR', 3)); W = {}
     def add(a, b, s, w):

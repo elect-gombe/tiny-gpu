@@ -591,11 +591,13 @@ module core_pipe_wide #(
                     wire f1 = s1_hf, f2 = s2_hf, f3 = s3_f;   // which file (FPRF)
                     wire rsf = ib_sf[gw], rtf = ib_tf[gw];
                     wire [RB-1:0] d1 = fd(s1_ins), d2 = fd(s2_ins), d3 = s3_rd;
-                    function automatic hit(input [RB-1:0] r, input pr, input v, input [RB-1:0] d);
-                        hit = v && (pr ? (r[RB-1:1] == d[RB-1:1]) : (r == d));
-                    endfunction
-                    assign hz_rs = ib_rs[gw] && (hit(rs, p, w1 && (f1 == rsf), d1) || hit(rs, p, w2 && (f2 == rsf), d2) || hit(rs, p, w3 && (f3 == rsf), d3));
-                    assign hz_rt = ib_rt[gw] && (hit(rt, p, w1 && (f1 == rtf), d1) || hit(rt, p, w2 && (f2 == rtf), d2) || hit(rt, p, w3 && (f3 == rtf), d3));
+                    wire [2:0] qs, qt; wire [RB-1:0] dd [2:0]; assign dd[0] = d1; assign dd[1] = d2; assign dd[2] = d3;
+                    for (genvar k = 0; k < 3; k = k + 1) begin : eq
+                        wire us, ut; eq_l #(.N(RB - 1)) s (.a(rs[RB-1:1]), .b(dd[k][RB-1:1]), .y(us)), t (.a(rt[RB-1:1]), .b(dd[k][RB-1:1]), .y(ut));
+                        assign qs[k] = us && (p || rs[0] == dd[k][0]); assign qt[k] = ut && (p || rt[0] == dd[k][0]);       // (p: a pair)
+                    end
+                    assign hz_rs = ib_rs[gw] && ((w1 && (f1 == rsf) && qs[0]) || (w2 && (f2 == rsf) && qs[1]) || (w3 && (f3 == rsf) && qs[2]));
+                    assign hz_rt = ib_rt[gw] && ((w1 && (f1 == rtf) && qt[0]) || (w2 && (f2 == rtf) && qt[1]) || (w3 && (f3 == rtf) && qt[2]));
                     assign hz_rd = ((wf[1:0] != 2'd3) && (sb_fpq[gw] > {1'b0, wf[1:0]})) || (!wf[2] && sb_ld[gw]) || (!wf[3] && sb_tex[gw]);
                     assign st_op[gw] = hz_rs || hz_rt;
                     assign st_fpw[gw] = (wf[1:0] != 2'd3) && (sb_fpq[gw] > {1'b0, wf[1:0]});
@@ -933,11 +935,22 @@ module core_pipe_wide #(
     wire s1_cst = s1_ldk || (s1_valid && is_ldc_f(s1_ins));
     wire [IW-1:0] c_ins = (DUAL != 0 && !s1_cst) ? s1f_ins : s1_ins; wire [WB-1:0] c_w = (DUAL != 0 && !s1_cst) ? s1f_w : s1_w;      // (LDK, LDC never go beside an FP instruction)
     wire s1_fma = (FMA != 0) && (c_ins[31:28] == OP_FMUL) && c_ins[11];
-    assign c_t16 = (I32 != 0) && (s1_ldk || s1_fma) && c_ins[IW-27];
+    // UW: the constant's number (bit 5: c_t16, bit 4: c_raddr's bit 10) is chosen at the issue, with copies for every two quads (timing: from s1_ins it was decoded on the way to block RAMs all over the chip)
+    localparam CKR = UW && DUAL == 0 && I32 != 0; wire [5:0] ckn [TG-1:0]; wire [TG-1:0] ckl; wire [WB-1:0] ckw [TG-1:0];
+    if (CKR) begin : ckr
+        wire [IW-1:0] ii = ibuf[issue_w]; wire ik = |(iss_oh & ib_ldk & ~ib_ldc);
+        for (genvar q = 0; q < TG; q = q + 2) begin : c
+            reg [5:0] num /* synthesis syn_preserve = 1 */; reg ldc /* synthesis syn_preserve = 1 */; reg [WB-1:0] w /* synthesis syn_preserve = 1 */;
+            always @(posedge clk) if (issue_fire) begin num <= {ii[IW-27], ik ? ii[IW-28 -: 5] : {ii[4], ii[10:7]}}; ldc <= |(iss_oh & ib_ldc); w <= issue_w; end
+            assign ckn[q] = num; assign ckl[q] = ldc; assign ckw[q] = w;
+            if (q + 1 < TG) begin : o assign ckn[q+1] = num; assign ckl[q+1] = ldc; assign ckw[q+1] = w; end
+        end
+    end else begin : nckr for (genvar q = 0; q < TG; q = q + 1) begin : c assign ckn[q] = '0; assign ckl[q] = 1'b0; assign ckw[q] = '0; end end
+    assign c_t16 = CKR ? ckn[0][5] && !ckl[0] : (I32 != 0) && (s1_ldk || s1_fma) && c_ins[IW-27];
     for (genvar q = 0; q < TG; q = q + 1) begin : cra
         wire [9:0] ldc_a = rf_rs[s1_w * T + 4 * q][9:0] + {4'b0000, fkh(s1_ins), s1_ins[17:14]};
         reg [9:0] ldc_ix; always @(posedge clk) ldc_ix <= ldc_a;
-        assign c_raddr[q] = !RASTER ? 11'd0 : s1_ldk ? {s1_ins[IW-28], wt_base[s1_w][q] | {6'd0, s1_ins[IW-29 -: 4]}} : s1_fma ? {c_ins[4], wt_base[c_w][q] | {6'd0, c_ins[10:7]}} :
+        assign c_raddr[q] = !RASTER ? 11'd0 : CKR ? (ckl[q] ? {1'b0, ldc_ix} : {ckn[q][4], wt_base[ckw[q]][q] | {6'd0, ckn[q][3:0]}}) : s1_ldk ? {s1_ins[IW-28], wt_base[s1_w][q] | {6'd0, s1_ins[IW-29 -: 4]}} : s1_fma ? {c_ins[4], wt_base[c_w][q] | {6'd0, c_ins[10:7]}} :
                             {1'b0, SWAP ? ldc_ix : ldc_a};
     end
     wire s2_ldc = RASTER && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_LDC);
@@ -1607,6 +1620,13 @@ module core_pipe_wide #(
         wire [AB:0] b_wa = {!(fp_iw || (ld_i && !LDA)), b_fp ? {fp_done_w, fp_done_rd} : (pl_f || LDA) ? {pl_w, preload_fa} : {mw, ml_rd[mw]}};
         wire a_any = a_wb || xi_v || (tx_go && !spr(tex_rd)) || pl_go || (LDA && (ld_f || (ld_i && !spr(ml_rd[mw])))), b_any = b_fp || (!LDA && (ld_f || (ld_i && !spr(ml_rd[mw])))) || pl_f;
         wire a_all = !a_wb && !xi_v && !a_tx && !a_ld;
+        // (RF2X = 2: the write addresses for the edge after, a copy for every four lanes: one register for all lanes was routed 10 ns)
+        wire [AB:0] a_wq [TG-1:0], b_wq [TG-1:0];
+        for (genvar q = 0; q < TG; q = q + 1) begin : wac
+            reg [AB:0] a /* synthesis syn_preserve = 1 */; reg [AB:0] b /* synthesis syn_preserve = 1 */;
+            always @(posedge clk) begin a <= a_wa; b <= b_wa; end
+            assign a_wq[q] = a; assign b_wq[q] = b;
+        end
         wire [T-1:0] a_am = am[a_wa[AB-1:RB]], b_am = am[b_wa[AB-1:RB]];
 `ifdef TINYGPU_STATS
         always @(posedge clk) begin
@@ -1634,7 +1654,7 @@ module core_pipe_wide #(
             wire [31:0] uq1, uq2;              // RF2X = 2: the operands, integers or F
             if (RF2X == 2) begin : urf
                 rf_u2x #(.AB(AB), .SWAP(1)) rf (.clk(clk), .clk2(clk2), .mid(rf_mid[gl]),
-                    .wei(a_any && (a_all || a_am[gl]) && !(s3_wq[gl / 8] && s3_no[gl])), .wai(a_wa),
+                    .wei(a_any && (a_all || a_am[gl]) && !(s3_wq[gl / 8] && s3_no[gl])), .wai(a_wa), .wai_q(a_wq[gl / 4]), .waf_q(b_wq[gl / 4]),
                     .wdi({s3_wq[gl / 8] ? s3_val_hi[gl] : lsu_out_hi[gl] & {16{a_lh && (ml_f[mw] || shlsu.r_two)}},
                           (s3_wq[gl / 8] ? s3_val[gl] : xi_v ? xi_d[gl] : a_tx ? tex_res[gl] : a_ld ? lsu_out[mw * T + gl] : preload_d[gl]) & (a_wa[AB] ? FMSK : 16'hFFFF)}),
                     .wef(b_any && (pl_f || b_am[gl])), .waf(b_wa),
@@ -1991,6 +2011,12 @@ module core_pipe_wide #(
 endmodule
 
 // a & b, a & ~b, b & ~a, each if asked for, or c: two LUTs and the multiplexer behind them (GW5A)
+// a == b from LUTs for two bits each (from == the synthesis makes a carry chain: more cells, and all of them in one row)
+module eq_l #(parameter N = 5) (input wire [N-1:0] a, input wire [N-1:0] b, output wire y);
+    localparam H = (N + 1) / 2; wire [2*H-1:0] x = (2*H)'(a), z = (2*H)'(b); wire [H-1:0] ne /* synthesis syn_keep=1 */;
+    for (genvar i = 0; i < H; i = i + 1) begin : p assign ne[i] = x[2*i] != z[2*i] || x[2*i+1] != z[2*i+1]; end
+    assign y = ~|ne;
+endmodule
 module bit_ab(input wire a, input wire b, input wire kab, input wire kanb, input wire kbna, input wire c, output wire y);
     wire x1 /* synthesis syn_keep=1 */; wire x0 /* synthesis syn_keep=1 */;
     assign x1 = (b ? kab : kanb) | c; assign x0 = (b & kbna) | c;

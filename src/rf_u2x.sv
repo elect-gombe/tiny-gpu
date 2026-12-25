@@ -14,6 +14,7 @@ module rf_u2x #(
     input wire wef, input wire [AB:0] waf, input wire [31:0] wdf,
     input wire [AB:0] ra1_early, input wire [AB:0] ra2_early,
     input wire [AB:0] ra1_q, input wire [AB:0] ra2_q,           // SWAP: the same a clk later
+    input wire [AB:0] wai_q, input wire [AB:0] waf_q,           // SWAP: wai, waf a clk later
     output wire [31:0] rd1, output wire [31:0] rd2
 );
 `ifdef TG_GOWIN
@@ -21,7 +22,7 @@ module rf_u2x #(
     if (SWAP) begin : w1 always @(posedge clk) begin wi <= wei; ai <= wai; di <= wdi; wf <= wef; af <= waf; df <= wdf; end end
     else begin : w0 always @(posedge clk2) if (!mid) begin wi <= wei; ai <= wai; di <= wdi; wf <= wef; af <= waf; df <= wdf; end end
     wire rdn = (SWAP != 0) ? mid : !mid;         // this clk2 edge reads
-    wire [9:0] a = 10'(!rdn ? ai : (SWAP != 0) ? ra1_q : ra1_early), b = 10'(!rdn ? af : (SWAP != 0) ? ra2_q : ra2_early);
+    wire [9:0] a = 10'(!rdn ? (SWAP != 0 ? wai_q : ai) : (SWAP != 0) ? ra1_q : ra1_early), b = 10'(!rdn ? (SWAP != 0 ? waf_q : af) : (SWAP != 0) ? ra2_q : ra2_early);
     for (genvar i = 0; i < 2; i = i + 1) begin : m
         DPB #(.READ_MODE0(1'b0), .READ_MODE1(1'b0), .WRITE_MODE0(2'b00), .WRITE_MODE1(2'b00), .BIT_WIDTH_0(16), .BIT_WIDTH_1(16),
               .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (

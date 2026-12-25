@@ -51,8 +51,8 @@ module dcache_dp #(
     end
     // ---- 1
     for (genvar c = 0; c < CH; c = c + 1) begin : mt
-        // (written out, and each once: from == and != the synthesis made three carry chains a lane)
-        wire [AW-1:0] x0 = ra[c] ^ a1[0], x1 = ra[c] ^ a1[1]; wire e0 /* synthesis syn_keep=1 */; wire e1 /* synthesis syn_keep=1 */; assign e0 = ~|x0; assign e1 = ~|x1;
+        // (each once, from LUTs: from == and != the synthesis made three carry chains a lane)
+        wire e0, e1; eq_l #(.N(AW)) q0 (.a(ra[c]), .b(a1[0]), .y(e0)), q1 (.a(ra[c]), .b(a1[1]), .y(e1));
         assign m1[0][c] = w1 ? o1[c] : ask[c] && rv[c] && e0;
         assign m1[1][c] = !w1 && ask[c] && rv[c] && e1 && !e0;
     end

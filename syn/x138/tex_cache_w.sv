@@ -44,13 +44,18 @@ module tex_cache_w #(
     wire [15:0] dq [3:0];
     reg [3:0] hit, miss; reg al; reg [15:0] ma; reg more;
     reg [3:0] inm;                     // the lane's tile is on its way
+    wire [3:0] teq; wire [NM-1:0] tm [3:0];       // the tag read is the lane's; the lane's tile is this one of those on their way
+    for (genvar l = 0; l < 4; l = l + 1) begin : cmp
+        wire [15:0] a = s_a[ai][l]; wire [9:0] ts = {tag_of(a), set_of(a)};
+        eq_l #(.N(5)) h (.a(at[l]), .b({1'b1, tag_of(a)}), .y(teq[l]));
+        for (genvar m = 0; m < NM; m = m + 1) begin : w eq_l #(.N(10)) i (.a(m_t[m]), .b(ts), .y(tm[l][m])); end
+    end
     always @(*) begin
         al = 1'b0; ma = '0; more = 1'b0;
         for (int l = 0; l < 4; l = l + 1) begin
-            hit[l] = s_n[ai][l] && at[l] == {1'b1, tag_of(s_a[ai][l])};
+            hit[l] = s_n[ai][l] && teq[l];
             miss[l] = s_n[ai][l] && !hit[l];
-            inm[l] = 1'b0;
-            for (int m = 0; m < NM; m = m + 1) if (mv[m] && m_t[m] == {tag_of(s_a[ai][l]), set_of(s_a[ai][l])}) inm[l] = 1'b1;
+            inm[l] = |(mv & tm[l]);
         end
         for (int l = 3; l >= 0; l = l - 1) if (miss[l] && !inm[l]) begin al = 1'b1; ma = s_a[ai][l]; end
         // (a tile that takes the place of one still on its way waits)

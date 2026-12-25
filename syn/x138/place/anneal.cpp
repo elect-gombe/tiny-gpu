@@ -34,7 +34,7 @@ vector<float> nwt;    // nets of WT, that only pull: their weight
 // TG (sta.py): timing. The delays are worked out anew TN times in a run, and every wire pulls with a weight that grows while the slack through it is below MARG
 // and falls while it is above, so that paths do not take turns at being late.
 struct Arc{int d,i; float fix,t,lam; bool end;}; vector<Arc> A; vector<int> topo,fst,lst; vector<char> k2; vector<float> lau; vector<array<float,2>> at,rq; size_t NB=0; vector<int> bc,bg; double TGAIN=8,MARG=.7,TSTEP=.05;
-inline float dly(const Arc&a){ if(a.fix>=0)return a.fix; int d=abs(c[a.d].y-c[a.i].y)+abs(c[a.d].x-c[a.i].x); return d==0?(a.fix==-2?.02:.1):d<3?.2+.05*d:(.3+.053*d)*(a.fix==-3?1.2:a.fix==-4?1.6:a.fix==-5?2:1); }
+inline float dly(const Arc&a){ if(a.fix>=0)return a.fix; int d=abs(c[a.d].y-c[a.i].y)+abs(c[a.d].x-c[a.i].x); return d==0?(a.fix==-2||a.fix<-12?.02:.1):d<3?.2+.05*d:(.3+.053*d)*(a.fix==-3||a.fix==-13?1.2:a.fix==-4||a.fix==-14?1.6:a.fix==-5||a.fix==-15?2:1); }
 void tprep(){ int n=c.size(); stable_sort(A.begin(),A.end(),[](const Arc&p,const Arc&q){return p.d<q.d;}); fst.assign(n+1,0); for(auto&a:A)fst[a.d+1]++; for(int i=0;i<n;i++)fst[i+1]+=fst[i];
   vector<int> dg(n,0); for(auto&a:A)if(!a.end&&lau[a.i]<0)dg[a.i]++; topo.clear(); for(int i=0;i<n;i++)if(!dg[i])topo.push_back(i);
   for(size_t k=0;k<topo.size();k++)for(int j=fst[topo[k]];j<fst[topo[k]+1];j++)if(!A[j].end&&lau[A[j].i]<0&&--dg[A[j].i]==0)topo.push_back(A[j].i); }
@@ -147,6 +147,47 @@ int main(int a,char**v){
     if(!A.empty()&&int(el*TN)>tn){tn=el*TN;retime(false);}
     if(int(el*40)>rep){rep=el*40; h=hot(mx); if(rep%4==0){printf("%3.0f%% T %.2f wire %.0f peak %.0f over %.1f moves %lldM acc %.2f\n",el*100,tp,tot,mx,h,it/1000000,acc/(double)it);if(!A.empty())printf("     slack clk_gpu %.2f clk_rf %.2f, late %d, in all %.0f, pulling %zu\n",w0,w1,late,sum,net.size()-NB);fflush(stdout);}}
   }
+  // REP=SECONDS (with TG): then the paths still late are mended: a cell on one goes to where it and its neighbours on the path are in time, by exact slacks (nothing beside it moves in the
+  // same round); a few LUTs of thousands are always left far from their paths by the annealing, each worth some ns
+  if(!A.empty()&&getenv("REP")){ auto r0=chrono::steady_clock::now(); double lim=atof(getenv("REP")),WQ=getenv("REPW")?atof(getenv("REPW")):40,GM=getenv("REPM")?atof(getenv("REPM")):.6; const float I=1e9; int n=c.size();
+    vector<vector<int>> fi(n); for(size_t j=0;j<A.size();j++)fi[A[j].i].push_back(j); vector<int> lk(n,-1); vector<float> gs(G.size()); vector<Cell> best; double bs_=-I; int since=0;
+    auto lim_=[&](const Arc&q){return array<float,2>{(SW?k2[q.i]:0)?10.f:20.f,(SW||k2[q.i])?10.f:20.f};};
+    auto rqa=[&](const Arc&q,int k,float w){float r=q.end?lim_(q)[k]-w:lau[q.i]>=0?I:rq[q.i][k]-w;return r;};
+    vector<Grp> HG; for(int i:hard){Grp g;g.m={i};g.dx={0};g.w=0;gof[i]=G.size()+HG.size();HG.push_back(g);} vector<float> hs_;
+    // what is late through group g as it stands: arcs from and to outside
+    auto pen=[&](Grp&g,float&ws){ double P=0; ws=I; bool one=g.m.size()==1; auto add=[&](float s){ws=min(ws,s);if(s<GM){float z=(GM-s)/GM;z*=z;P+=z*z;}};
+      for(int i:g.m){ float an[2]={at[i][0],at[i][1]},rn[2]={I,I};
+        if(one&&lau[i]<0){an[0]=an[1]=-I;for(int j:fi[i])if(!A[j].end){float w=dly(A[j])+A[j].t;for(int k=0;k<2;k++)if(at[A[j].d][k]>-I/2)an[k]=max(an[k],at[A[j].d][k]+w);}}
+        for(int j=fst[i];j<fst[i+1];j++){auto&q=A[j];float w=dly(q)+q.t;for(int k=0;k<2;k++)rn[k]=min(rn[k],rqa(q,k,w));}
+        for(int j=fst[i];j<fst[i+1];j++){auto&q=A[j];if(gof[q.i]==gof[i])continue;float w=dly(q)+q.t;for(int k=0;k<2;k++)if(an[k]>-I/2)add(rqa(q,k,w)-an[k]);}
+        for(int j:fi[i]){auto&q=A[j];if(gof[q.d]==gof[i])continue;float w=dly(q)+q.t;for(int k=0;k<2;k++)if(at[q.d][k]>-I/2){if(q.end)add(lim_(q)[k]-w-at[q.d][k]);else if(lau[i]<0)add((one?rn[k]:rq[i][k])-w-at[q.d][k]);}} }
+      return P; };
+    for(int rd=0;;rd++){ timing(false,w0,w1,late,sum); double q=min(w0,w1)*200+sum; if(q>bs_+.5){bs_=q;best=c;since=0;}else since++;
+      double t=chrono::duration<double>(chrono::steady_clock::now()-r0).count(); if(rd%20==0||since>60||t>lim)printf("mend %d: slack clk_gpu %.2f clk_rf %.2f, late %d, in all %.0f ns, %.0f s\n",rd,w0,w1,late,sum,t); if(t>lim||since>60||(late==0&&min(w0,w1)>GM))break;
+      gs.assign(G.size()+HG.size(),I); for(auto&a_:A){float w=dly(a_)+a_.t,sl=I;for(int k=0;k<2;k++)if(at[a_.d][k]>-I/2)sl=min(sl,rqa(a_,k,w)-at[a_.d][k]);if(sl<GM){if(gof[a_.d]>=0)gs[gof[a_.d]]=min(gs[gof[a_.d]],sl);if(gof[a_.i]>=0)gs[gof[a_.i]]=min(gs[gof[a_.i]],sl);}}
+      hs_.assign(gs.begin()+G.size(),gs.end());
+      vector<pair<float,int>> o; for(size_t g=0;g<G.size();g++)if(gs[g]<GM)o.push_back({gs[g]+(float)u()*1.5f,(int)g}); sort(o.begin(),o.end()); if(o.size()>6000)o.resize(6000); int moved=0;
+      for(auto&e:o){ Grp&g=G[e.second]; bool ok=true; for(int i:g.m)ok=ok&&lk[i]!=rd; if(!ok)continue; int M=g.m.size(); int y0=c[g.m[0]].y,x0=c[g.m[0]].x-g.dx[0]; float w_; double P0=pen(g,w_); if(P0<=0)continue;
+        vector<array<int,2>> nb; for(int i:g.m){ for(int j:fi[i])if(A[j].fix<0&&gof[A[j].d]!=gof[i]){float w=dly(A[j])+A[j].t;for(int k=0;k<2;k++)if(at[A[j].d][k]>-I/2&&(A[j].end?lim_(A[j])[k]:rq[i][k])-w-at[A[j].d][k]<GM){nb.push_back({c[A[j].d].y,c[A[j].d].x});break;}}
+          for(int j=fst[i];j<fst[i+1];j++)if(A[j].fix<0&&gof[A[j].i]!=gof[i]){float w=dly(A[j])+A[j].t;for(int k=0;k<2;k++)if(at[i][k]>-I/2&&rqa(A[j],k,w)-at[i][k]<GM){nb.push_back({c[A[j].i].y,c[A[j].i].x});break;}} }
+        if(nb.empty())continue; auto pos=[&](int y,int x){for(int j=0;j<M;j++){auto&q_=c[g.m[j]];q_.y=y;q_.x=x+g.dx[j];}};
+        vector<array<double,3>> cd; for(int z=0;z<70;z++){ auto&p=nb[rnd()%nb.size()],&q_=nb[rnd()%nb.size()]; double f_=z%3==0?0:u(); int J=z<35?2:5,ny=int(p[0]+(q_[0]-p[0])*f_)+int(rnd()%(2*J+1))-J,nx=int(p[1]+(q_[1]-p[1])*f_)-g.w/2+int(rnd()%(2*J+1))-J;
+          if(z>=60){ny=y0+int(rnd()%9)-4;nx=x0+int(rnd()%9)-4;} if(!okg(g,ny,nx)||(ny==y0&&nx==x0))continue; pos(ny,nx); double P=pen(g,w_); pos(y0,x0); if(P<P0-.0005)cd.push_back({P,(double)ny,(double)nx}); }
+        sort(cd.begin(),cd.end()); if(cd.size()>8)cd.resize(8); double be=-.01; int by=-1,bx=-1;
+        auto crowd=[&](int y,int x,int sg){double d=0;for(int j=0;j<M;j++){auto&q_=c[g.m[j]];int w=wt(q_.k)*sg,z=wf(q_.k)*sg,X=x+g.dx[j];if(w){double L=lo[y][X]/4.0;lo[y][X]+=w;d+=over(L+w/4.0,LC)-over(L,LC);}if(z){double F=fo[y][X]/4.0;fo[y][X]+=z;d+=over(F+z/4.0,FC)-over(F,FC);}}return d;};
+        double off=crowd(y0,x0,-1); for(auto&k_:cd){ int ny=k_[1],nx=k_[2]; double d=off+crowd(ny,nx,1); crowd(ny,nx,-1); pos(ny,nx); for(int n_:g.nt)if(n_<(int)NB)d+=wl(n_)-nc[n_]; pos(y0,x0); double E=WQ*(k_[0]-P0)+d; if(E<be){be=E;by=ny;bx=nx;} }
+        if(by<0){crowd(y0,x0,1);continue;} crowd(by,bx,1); pos(by,bx); moved++; for(int n_:g.nt)if(n_<(int)NB)nc[n_]=wl(n_);
+        for(int i:g.m){lk[i]=rd;for(int j:fi[i])lk[A[j].d]=rd;for(int j=fst[i];j<fst[i+1];j++)lk[A[j].i]=rd;} }
+      // block RAMs and multipliers: to a site of their kind, changing places with what is there
+      for(auto&g:HG){ int i=g.m[0]; if(lk[i]==rd||hs_[gof[i]-G.size()]>=GM)continue; Cell o_=c[i]; int m=o_.k==6?2:1,k0=(o_.x-2)/3; float w_; double P0=pen(g,w_),be=-.01; int by=-1,bk=-1; if(P0<=0)continue;
+        for(int y=0;y<H;y++)for(int k=0;k+m<=60;k++){ bool ok=true; for(int j=0;j<m;j++)ok=ok&&(o_.k==4?bs(y,k+j):ds(y,k+j)); if(!ok||(y==o_.y&&k==k0))continue; int e=own[y][k]; if(m==2&&own[y][k+1]!=e||e==i)continue; if(e>=0&&(c[e].k!=o_.k||inch[e]||lk[e]==rd))continue;
+          double Q0=0,Q1=0,d=0; if(e>=0)Q0=pen(HG[gof[e]-G.size()],w_); c[i].y=y;c[i].x=3*k+2; double P=pen(g,w_); if(P<P0-.0005){ if(e>=0){c[e].y=o_.y;c[e].x=o_.x;Q1=pen(HG[gof[e]-G.size()],w_);} double E=WQ*(P-P0+Q1-Q0);
+            if(E<be){for(int n_:cn[i])if(n_<(int)NB)d+=wl(n_)-nc[n_]; if(e>=0)for(int n_:cn[e])if(n_<(int)NB)d+=wl(n_)-nc[n_]; if(E+d<be){be=E+d;by=y;bk=k;}} if(e>=0){c[e].y=y;c[e].x=3*k+2;} } c[i]=o_; }
+        if(by<0)continue; int e=own[by][bk]; c[i].y=by;c[i].x=3*bk+2; if(e>=0){c[e].y=o_.y;c[e].x=o_.x;} for(int j=0;j<m;j++)own[o_.y][k0+j]=e; for(int j=0;j<m;j++)own[by][bk+j]=i; moved++;
+        for(int q_:{i,e})if(q_>=0){lk[q_]=rd;for(int n_:cn[q_])if(n_<(int)NB)nc[n_]=wl(n_);for(int j:fi[q_])lk[A[j].d]=rd;for(int j=fst[q_];j<fst[q_+1];j++)lk[A[j].i]=rd;} }
+      if(!moved&&since>5)break; }
+    c=best; for(auto&r:lo)for(int&z:r)z=0; for(auto&r:fo)for(int&z:r)z=0; for(auto&g:G)for(int i:g.m){lo[c[i].y][c[i].x]+=wt(c[i].k);fo[c[i].y][c[i].x]+=wf(c[i].k);} tot=0; for(size_t n_=0;n_<NB;n_++)tot+=nc[n_]=wl(n_);
+    timing(false,w0,w1,late,sum); printf("mended: slack clk_gpu %.2f clk_rf %.2f, late %d, in all %.0f ns\n",w0,w1,late,sum); }
   h=hot(mx); double ml=0; int nl=0; for(auto&r:lo)for(auto&z:r){double q=z/4.0;ml=max<double>(ml,q);nl+=q>8;} int hs[12]={}; for(auto&r:lo)for(auto&z:r)if(z)hs[min(11,(z+3)/4)]++; printf("tiles by slots used:");for(int i=1;i<12;i++)printf(" %d:%d",i,hs[i]);puts("");
   printf("end wire %.0f peak %.0f, tiles above 8 LUTs: %d\n",tot,mx,nl);
   for(int y=0;y<H;y+=6){for(int x=0;x<Wd;x+=8){double q=0;int n=0;for(int i=y;i<min(H,y+6);i++)for(int j=x;j<min(Wd,x+8);j++){q+=dem[i][j];n++;}printf("%4.0f",q/n);}puts("");}
