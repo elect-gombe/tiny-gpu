@@ -54,9 +54,11 @@ Gowin EDA, GW2AR-18:
 | | Logic | BSRAM | clk_gpu |
 |---|---|---|---|
 | 28 numbers, 2 KB cache, placed and routed | 16,087 (78%) | 43 of 46 | 73.4 MHz, no violation |
-| with the 8 KB cache, synthesis only | 16,173 (78%) | 43 of 46 | not placed yet |
+| with the 8 KB cache (these sources), placed and routed | 16,341 (79%) | 43 of 46 | 67.6 MHz, no violation |
 
-The placement was searched by an annealer outside this repository. Of its three seeds one had no violation; the thin path (0.073 ns) goes from the instruction buffer to the address of the register file that runs at twice the clock.
+63 MHz is needed. CLS 87%, registers 7,655. (The logic cells in the table further up are from synthesis alone.) The placement was searched by an annealer outside this repository, every cell held in its place, and routed by Gowin's tool.
+Whether it passes depends on the seed: one of five had no violation. All violations were between the two clocks, from the instruction buffer and the issue logic to the address of the register file that runs at twice the clock
+(slack 0.389 ns in the build that passed, -0.066 to -1.550 in the others); within clk_gpu all five had time to spare. That path should be shorter before the circuit grows further.
 
 ## What does not run
 
