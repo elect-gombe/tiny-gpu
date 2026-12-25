@@ -1,4 +1,4 @@
-// gstasa : gpusa4 with a choice of timing. GSTA=1 (default): the engine of gstaeng.cs on the GPU, every GEV rounds; GSTA=0: the old one on the CPU. SEED=n: another run of chance.
+// gmsa.cs : the placer (gstasa.exe, built by gmmake.ps1 together with gstaeng.cs and gmods.cs). GSTA=1 (default): the engine of gstaeng.cs on the GPU, every GEV rounds; GSTA=0: the old one on the CPU. SEED=n: another run of chance.
 // gpusa DIR OUT.pl SECONDS T0 T1 K ACTIVE NF [CLAIMTILES]: annealing on the GPU (OpenCL of the graphics driver). Soft cells only, hard blocks stand still.
 // A round: load of every tile and the two outermost groups of every net are counted afresh; every group looks at K places and takes one of them, or stays,
 // with the odds of the temperature (heat bath); of those that would disturb one another (same small net, same new tile) one goes, the rest wait.
