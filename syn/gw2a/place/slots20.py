@@ -4,7 +4,8 @@ constraints that pin the whole placement for Gowin. DIR: the output of export20.
 Rules of a tile, learnt from Gowin's own placements and from what it refused (README.md): eight
 LUT slots, registers in slots 0..5, one control set a pair of slots, carry chains from slot 1 on,
 and a register fed from another tile never in the slot of a MUX2. A tile that does not work out
-gives away the group with the most room in time to the nearest tile that takes it.
+gives away the group with the most room in time to the nearest tile that takes it. Then the groups
+on late paths are moved to better places (lib/refine20.py), for REFINE seconds (60; 0: not at all).
 """
 
 import array
@@ -15,6 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
 from graph20 import N, Timing, bram_columns, is_clb, load  # noqa: E402
+from refine20 import refine  # noqa: E402
 
 netlist, DIR, placement, out_pl, out_cst, board = sys.argv[1:7]
 LUT, FF, ALU, RAM16, BSRAM, MULT36, MUX2, FIXED, DSP = 0, 1, 2, 3, 4, 6, 7, 8, 9
@@ -28,6 +30,7 @@ g = load(netlist)
 cells, ins, out, nets = g.cells, g.ins, g.out, g.nets
 G, START, CS = pickle.load(open(DIR + '/groups.pickle', 'rb'))
 K = read('k')
+REFINE = float(os.environ.get('REFINE') or 60)
 P = [tuple(map(int, l.split()[1:3])) for l in open(placement)]
 slack = Timing(g, P, read('dt', 'f')).cell_slacks()
 print('worst slack before', round(min(slack), 3))
@@ -139,6 +142,9 @@ def pieces(m):
 PIECES = [pieces(m) for m, _, _ in G]
 
 
+LIMIT = [20000]  # states looked at for one tile
+
+
 def search(L):
     L = sorted(L, key=lambda p: (len(p.first) > 1, -len(p.luts), -len(p.regs), p.regs))
     if sum(len(p.luts) for p in L) > 8 or sum(len(p.regs) for p in L) > 6:
@@ -149,7 +155,7 @@ def search(L):
         if k == len(L):
             return True
         tries[0] += 1
-        if tries[0] > 20000:
+        if tries[0] > LIMIT[0]:
             return False
         p, seen = L[k], set()
         for b in p.first:
@@ -285,7 +291,7 @@ def place_wide(k):
 
 
 home = [z for z in home if small(z[0])]
-for k in wide:
+for k in sorted(wide, key=group_slack.__getitem__) if REFINE else wide:
     place_wide(k)
 home.sort(key=lambda z: group_slack[z[0]])
 for z in home:
@@ -300,6 +306,15 @@ for z in home:
     tile[t].add(z)
     gy[k], gx[k] = t
 print('moved, by tiles', sorted(far.items()))
+if REFINE:
+    for k in range(len(G)):  # where the cells are now
+        for o, p in enumerate(PIECES[k]):
+            for i in p.cells:
+                P[i] = (gy[k], gx[k] + o)
+    LIMIT[0] = 300
+    refine(
+        g, P, read('dt', 'f'), [m for m, _, _ in G], small, tile, gy, gx, works, is_clb, REFINE,
+    )  # fmt: skip
 
 slot, Q = {}, list(P)
 for t, v in tile.items():
