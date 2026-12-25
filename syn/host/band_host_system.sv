@@ -96,6 +96,7 @@ module band_host_system #(
     wire [17:0] d_waddr [DCH-1:0];
     wire [17:0] d_raddr_q [DCH-1:0];
     wire [15:0] d_wdata [DCH-1:0];
+    wire [2:0] sm_out;
     wire [DCH-1:0] d_wwide; wire [15:0] d_wdata_hi [DCH-1:0];
     wire [15:0] d_rdata [DCH-1:0];
     wire [15:0] d_rdata_hi [DCH-1:0];
@@ -116,7 +117,7 @@ module band_host_system #(
     dmem_sd #(.PAR(PAR), .CH(DCH), .VM(VM), .PAIRS(PAIRS), .LIT(LIT)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
         .flush(g_done && !done_d), .busy(dm_busy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
-        .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .ww(d_wwide), .wd_hi(d_wdata_hi),
+        .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
         .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
         .m_wdata(s_wdata[3]), .m_rd_valid(s_rd_valid[3]), .m_rdata(m_rdata), .m_done(s_done[3]),
         // its shared memory's DMA (region 2: setup records), last in line
@@ -183,7 +184,7 @@ module band_host_system #(
 
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
-        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(1), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(256), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(32),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
@@ -196,7 +197,7 @@ module band_host_system #(
         .data_mem_read_ready(d_rready), .data_mem_read_data(d_rdata), .data_mem_read_data_hi(d_rdata_hi),
         .data_mem_write_valid(d_wvalid), .data_mem_write_address(d_waddr),
         .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wready),
-        .data_mem_write_wide(d_wwide), .data_mem_write_data_hi(d_wdata_hi),
+        .data_mem_write_wide(d_wwide), .data_mem_write_data_hi(d_wdata_hi), .sm_out(sm_out),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
         .fb_clk(clk), .fb_raddr('0), .fb_rdata(), .reg_ready(reg_ready),

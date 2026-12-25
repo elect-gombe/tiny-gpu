@@ -1,0 +1,144 @@
+; #version 450
+; layout(local_size_x = 1) in;
+; struct S { vec3 a; float b; layout(row_major) mat2x3 r; mat2x3 c; };                       // r, c: 2 columns of 3
+; layout(std430, binding = 0) buffer I { uint i, j; S s[]; };   layout(std430, binding = 1) buffer O { float o[18]; layout(row_major) mat2x3 q; };
+; void main() { uint k = gl_WorkGroupID.x; o[0] = s[k].r[i][j]; o[1] = s[k].c[i][j]; vec3 v = s[k].r[i]; o[2..4] = v; v = s[k].c[i]; o[5..7] = v; o[8] = s[k].b; o[9] = s[k].a[j];
+;   S t = s[k]; o[10] = t.r[1][2]; o[11] = t.c[1][0]; o[12] = t.r[0][1]; q = s[k].c; q[i] = s[k].a; q[i][j] = 9.0; }
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %wid
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %wid BuiltIn WorkgroupId
+OpMemberDecorate %S 0 Offset 0
+OpMemberDecorate %S 1 Offset 12
+OpMemberDecorate %S 2 RowMajor
+OpMemberDecorate %S 2 Offset 16
+OpMemberDecorate %S 2 MatrixStride 8
+OpMemberDecorate %S 3 ColMajor
+OpMemberDecorate %S 3 Offset 48
+OpMemberDecorate %S 3 MatrixStride 16
+OpDecorate %rs ArrayStride 80
+OpMemberDecorate %I 0 Offset 0
+OpMemberDecorate %I 1 Offset 4
+OpMemberDecorate %I 2 Offset 16
+OpDecorate %I Block
+OpDecorate %a18 ArrayStride 4
+OpMemberDecorate %O 0 Offset 0
+OpMemberDecorate %O 1 RowMajor
+OpMemberDecorate %O 1 Offset 72
+OpMemberDecorate %O 1 MatrixStride 8
+OpDecorate %O Block
+OpDecorate %in DescriptorSet 0
+OpDecorate %in Binding 0
+OpDecorate %out DescriptorSet 0
+OpDecorate %out Binding 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%v3 = OpTypeVector %float 3
+%m23 = OpTypeMatrix %v3 2
+%i0 = OpConstant %int 0
+%i1 = OpConstant %int 1
+%i2 = OpConstant %int 2
+%i3 = OpConstant %int 3
+%i4 = OpConstant %int 4
+%i5 = OpConstant %int 5
+%i6 = OpConstant %int 6
+%i7 = OpConstant %int 7
+%i8 = OpConstant %int 8
+%i9 = OpConstant %int 9
+%i10 = OpConstant %int 10
+%i11 = OpConstant %int 11
+%i12 = OpConstant %int 12
+%u0 = OpConstant %uint 0
+%u18 = OpConstant %uint 18
+%nine = OpConstant %float 9.0
+%uv3 = OpTypeVector %uint 3
+%piu3 = OpTypePointer Input %uv3
+%piu = OpTypePointer Input %uint
+%wid = OpVariable %piu3 Input
+%S = OpTypeStruct %v3 %float %m23 %m23
+%rs = OpTypeRuntimeArray %S
+%I = OpTypeStruct %uint %uint %rs
+%pI = OpTypePointer StorageBuffer %I
+%in = OpVariable %pI StorageBuffer
+%a18 = OpTypeArray %float %u18
+%O = OpTypeStruct %a18 %m23
+%pO = OpTypePointer StorageBuffer %O
+%out = OpVariable %pO StorageBuffer
+%psu = OpTypePointer StorageBuffer %uint
+%psf = OpTypePointer StorageBuffer %float
+%ps3 = OpTypePointer StorageBuffer %v3
+%psm = OpTypePointer StorageBuffer %m23
+%psS = OpTypePointer StorageBuffer %S
+%main = OpFunction %void None %fn
+%l0 = OpLabel
+%10 = OpAccessChain %piu %wid %u0
+%k = OpLoad %uint %10
+%11 = OpAccessChain %psu %in %i0
+%i = OpLoad %uint %11
+%12 = OpAccessChain %psu %in %i1
+%j = OpLoad %uint %12
+%13 = OpAccessChain %psf %in %i2 %k %i2 %i %j
+%14 = OpLoad %float %13
+%15 = OpAccessChain %psf %out %i0 %i0
+OpStore %15 %14
+%16 = OpAccessChain %psf %in %i2 %k %i3 %i %j
+%17 = OpLoad %float %16
+%18 = OpAccessChain %psf %out %i0 %i1
+OpStore %18 %17
+%19 = OpAccessChain %ps3 %in %i2 %k %i2 %i
+%20 = OpLoad %v3 %19
+%21 = OpCompositeExtract %float %20 0
+%22 = OpCompositeExtract %float %20 1
+%23 = OpCompositeExtract %float %20 2
+%24 = OpAccessChain %psf %out %i0 %i2
+OpStore %24 %21
+%25 = OpAccessChain %psf %out %i0 %i3
+OpStore %25 %22
+%26 = OpAccessChain %psf %out %i0 %i4
+OpStore %26 %23
+%27 = OpAccessChain %ps3 %in %i2 %k %i3 %i
+%28 = OpLoad %v3 %27
+%29 = OpCompositeExtract %float %28 0
+%30 = OpCompositeExtract %float %28 1
+%31 = OpCompositeExtract %float %28 2
+%32 = OpAccessChain %psf %out %i0 %i5
+OpStore %32 %29
+%33 = OpAccessChain %psf %out %i0 %i6
+OpStore %33 %30
+%34 = OpAccessChain %psf %out %i0 %i7
+OpStore %34 %31
+%35 = OpAccessChain %psf %in %i2 %k %i1
+%36 = OpLoad %float %35
+%37 = OpAccessChain %psf %out %i0 %i8
+OpStore %37 %36
+%38 = OpAccessChain %psf %in %i2 %k %i0 %j
+%39 = OpLoad %float %38
+%40 = OpAccessChain %psf %out %i0 %i9
+OpStore %40 %39
+%41 = OpAccessChain %psS %in %i2 %k
+%t = OpLoad %S %41
+%42 = OpCompositeExtract %float %t 2 1 2
+%43 = OpAccessChain %psf %out %i0 %i10
+OpStore %43 %42
+%44 = OpCompositeExtract %float %t 3 1 0
+%45 = OpAccessChain %psf %out %i0 %i11
+OpStore %45 %44
+%46 = OpCompositeExtract %float %t 2 0 1
+%47 = OpAccessChain %psf %out %i0 %i12
+OpStore %47 %46
+%48 = OpAccessChain %psm %in %i2 %k %i3
+%49 = OpLoad %m23 %48
+%50 = OpAccessChain %psm %out %i1
+OpStore %50 %49
+%51 = OpAccessChain %ps3 %in %i2 %k %i0
+%52 = OpLoad %v3 %51
+%53 = OpAccessChain %ps3 %out %i1 %i
+OpStore %53 %52
+%54 = OpAccessChain %psf %out %i1 %i %j
+OpStore %54 %nine
+OpReturn
+OpFunctionEnd

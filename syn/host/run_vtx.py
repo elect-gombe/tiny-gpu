@@ -100,7 +100,12 @@ def kernel():
     return "\n".join(L) + "\n"
 
 
-def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
+X138 = bool(os.environ.get("X138"))
+T = int(os.environ.get("T", "4"))            # lanes of a warp
+SMASK = (2 << int(os.environ.get("SLW", "9"))) - 1 if X138 else 255      # vertex records in the shared memory (twice its slots) - 1
+
+
+def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None, view=None):
     """the vertex kernel for FPRF (F0..F31, LDR.F): the same FP ops in the same order (bit-exact).
     Positions F0..F2, accumulators F3..F6, offsets F7..F9 (loaded once), the 16 matrix words
     F10..F25, products F26..F31 in turn. The vertex record comes from dmem_sd's shared memory
@@ -111,16 +116,17 @@ def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
     light, width: the vertex has a normal n (words 8 .. 13). n goes through the matrix's rows 0, 1 and 3, a rotation times one factor a row
     (right, down, away from the eye). light = (a, b, c): word 3 is a n0 + b n1 + c n3, N . L; width = (a, b): the vertex moves by a n0, b n1 on the screen (12.4), and away in depth.
     union (with light) = (a, b): one program for the vertex, its outline and its shadow, 8 words out: 0 .. 3 as above; 4: how far the outline's vertex moves,
-    {b n1 + 128, a n0 + 128}; 5 .. 7 the shadow's x, y, depth, worked out from this vertex's x, y, w before the division (14 numbers at region 0, run_setup.py shadow_numbers)."""
+    {b n1 + 128, a n0 + 128}; 5 .. 7 the shadow's x, y, depth, worked out from this vertex's x, y, w before the division (14 numbers at region 0, run_setup.py shadow_numbers).
+    view: words 8 .. 10: x, y, depth seen from the light, 3 rows of 4 numbers (region 0, word view) times this vertex's x, y, w and 1 (no division)."""
     nrm = light is not None or width is not None
     L = ["CONST R25, #1", "CONST R24, #0",
          "LDR R1, R24, #0, @1", "LDR R2, R24, #5, @1", "LDR R4, R24, #12, @1", "LDR R3, R24, #4, @1",
          "LDR.F F7, R24, #6, @1", "LDR.F F8, R24, #8, @1", "LDR.F F9, R24, #10, @1",
          "MUL R6, %blockIdx, R2", "ADD R6, R6, %threadIdx",
          f"CONST R26, #{stride}", "MUL R27, R6, R26", "ADD R3, R3, R27",
-         "CONST R2, #4", "CONST R7, #2",
+         "LDR R2, R24, #13, @1" if X138 else "CONST R2, #4", "CONST R7, #2",
          "LOOP:",
-         "CONST R0, #255", "AND R0, R6, R0", "CONST R26, #5", "SHL R0, R0, R26",
+         f"CONST R0, #{SMASK}", "AND R0, R6, R0", "CONST R26, #5", "SHL R0, R0, R26",
          "LDR.F F0, R0, #0, @2", "LDR.F F1, R0, #2, @2", "LDR.F F2, R0, #4, @2", "LDR R5, R0, #6, @2",
          *(["LDR.F F29, R0, #8, @2", "LDR.F F30, R0, #10, @2", "LDR.F F31, R0, #12, @2"] if nrm else []),
          "STR R0, R7, #25, @2"]
@@ -150,7 +156,7 @@ def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
                 tmp = 26 + (tmp - 25) % nt
             else:
                 L += [f"FADD.32 F{acc[r]}, F{acc[r]}, F{t}"]
-                if vil and r == 3 and not union:
+                if vil and r == 3 and not union and view is None:
                     L += ["FRCP.32 F6, F6"]
     def normal():
         o = []
@@ -176,7 +182,17 @@ def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
             L += [f"FADD.32 F{26 + r}, F{26 + r}, F{13 + 4 * r}"]
         L += ["FRCP.32 F28, F28", "FMUL.32 F26, F26, F28", "FMUL.32 F27, F27, F28", "FMUL.32 F28, F28, F23",
               "FADD.32 F26, F26, F7", "FADD.32 F27, F27, F8", "FADD.32 F28, F28, F22"]
-        L += [f"FCVT.32 R{10 + k}, F{26 + k}, 1" for k in range(3)] + [f"STR R3, R{10 + k}, #{5 + k}" for k in range(3)] + ["FRCP.32 F6, F6"]
+        L += [f"FCVT.32 R{10 + k}, F{26 + k}, 1" for k in range(3)] + [f"STR R3, R{10 + k}, #{5 + k}" for k in range(3)]
+    if view is not None:
+        assert vil and stride >= 11
+        L += [f"LDR.F F{10 + k}, R24, #{view + 2 * k}" for k in range(12)]
+        for r in range(3):
+            L += [f"FMUL.32 F{26 + r}, F{10 + 4 * r}, F3"]
+            for k, a in ((1, 4), (2, 6)):
+                L += [f"FMUL.32 F29, F{10 + 4 * r + k}, F{a}", f"FADD.32 F{26 + r}, F{26 + r}, F29"]
+            L += [f"FADD.32 F{26 + r}, F{26 + r}, F{13 + 4 * r}", f"FCVT.32 R{10 + r}, F{26 + r}, 1", f"STR R3, R{10 + r}, #{8 + r}"]
+    if union or view is not None:
+        L += ["FRCP.32 F6, F6"]
     if vil:      # x, y, z side by side: each waits for its own result while the others run
         L += [f"FMUL.32 F{acc[k]}, F{acc[k]}, F6" for k in range(3)]
         L += [f"FADD.32 F{acc[k]}, F{acc[k]}, F{7 + k}" for k in range(3)]
@@ -196,12 +212,64 @@ def kernel_f(stride=3, light=None, width=None, away=0, plain=False, union=None):
     return "\n".join(L) + "\n"
 
 
-def kernel_mix():
+def kernel_f2(stride=8, light=None):
+    """kernel_f for two vertices at a time (X138, V2): vertices j and j + T have the same matrix (the host's order, run_frame.py), so its
+    numbers are loaded once for both. The same operations on each, bit-exact. Block b: 2 T vertices from b * word 5 on, the next word 13 later."""
+    V = ((0, 3, 0, 3, 26), (10, 13, 8, 9, 11))      # each vertex: F position / normal, F sums, R slot, R out, R results
+    COL, TMP = (20, 24), (17, 18, 19, 28, 29, 30, 31)
+    L = ["CONST R25, #1", "CONST R24, #0",
+         "LDR R1, R24, #0, @1", "LDR R2, R24, #5, @1", "LDR R4, R24, #12, @1", "LDR R3, R24, #4, @1",
+         "LDR.F F7, R24, #6, @1", "LDR.F F8, R24, #8, @1", "LDR.F F9, R24, #10, @1",
+         "MUL R6, %blockIdx, R2", "ADD R6, R6, %threadIdx",
+         f"CONST R26, #{stride}", "MUL R27, R6, R26", "ADD R3, R3, R27",
+         "LDR R2, R24, #13, @1", "CONST R7, #2", "CONST R14, #5", f"CONST R15, #{SMASK}", f"CONST R16, #{32 * T}", f"CONST R17, #{stride * T}",
+         "LOOP:", "AND R0, R6, R15", "SHL R0, R0, R14", "ADD R8, R0, R16", "ADD R9, R3, R17"]
+    nt = [0]
+    def tmp():
+        nt[0] += 1
+        return TMP[(nt[0] - 1) % len(TMP)]
+    for p, _, s, _, _ in V:
+        L += [f"LDR.F F{p + k}, R{s}, #{2 * k}, @2" for k in range(3)]
+    L += ["LDR R5, R0, #6, @2"] + ([] if light else ["STR R0, R7, #25, @2", "STR R8, R7, #25, @2"])
+    def product(rows, last):
+        """sums = these rows of the matrix (3 columns) x the vector; last: the 4th column is added"""
+        ld = lambda c: [f"LDR.F F{COL[c % 2] + k}, R5, #{2 * (4 * c + r)}" for k, r in enumerate(rows)]
+        out = ld(0)
+        for c in range(3 + last):
+            if c + 1 < 3 + last:
+                out += ld(c + 1)
+            for p, a, _, _, _ in V:
+                for r in range(len(rows)):
+                    m = COL[c % 2] + r
+                    if c == 3:
+                        out += [f"FADD.32 F{a + r}, F{a + r}, F{m}"]
+                    elif c == 0:
+                        out += [f"FMUL.32 F{a + r}, F{m}, F{p}"]
+                    else:
+                        t = tmp(); out += [f"FMUL.32 F{t}, F{m}, F{p + c}", f"FADD.32 F{a + r}, F{a + r}, F{t}"]
+        return out
+    L += product(range(4), 1) + [f"FRCP.32 F{a + 3}, F{a + 3}" for _, a, _, _, _ in V]
+    for _, a, _, o, i in V:
+        L += [f"FMUL.32 F{a + k}, F{a + k}, F{a + 3}" for k in range(3)] + [f"FADD.32 F{a + k}, F{a + k}, F{7 + k}" for k in range(3)]
+        L += [f"FCVT.32 R{i + k}, F{a + k}, 1" for k in range(3)] + [f"STR R{o}, R{i + k}, #{k}" for k in range(3)]
+    if light:                            # word 3: N . L, as in kernel_f
+        for p, _, s, _, _ in V:
+            L += [f"LDR.F F{p + k}, R{s}, #{8 + 2 * k}, @2" for k in range(3)] + [f"STR R{s}, R7, #25, @2"]
+        L += product((0, 1, 3), 0)
+        for k, x in enumerate(light):
+            t = tmp(); L += [f"CONST.F F{t}, #{hi16(x)}"] + [f"FMUL.32 F{a + k}, F{a + k}, F{t}" for _, a, _, _, _ in V]
+        for _, a, _, o, i in V:
+            L += [f"FADD.32 F{a}, F{a}, F{a + 1}", f"FADD.32 F{a}, F{a}, F{a + 2}", f"FCVT.32 R{i}, F{a}, 1", f"STR R{o}, R{i}, #3"]
+    L += ["ADD R6, R6, R2", "ADD R3, R3, R4", "SUB R1, R1, R25", "CMP R1, R24", "BRn LOOP", "RET"]
+    return "\n".join(L) + "\n"
+
+
+def kernel_mix():        # (X138: the results go through region 3, whose lines the cache does not read first)
     """Blends pairs of bone matrices (BDEF2): out = a wa + b wb, 16 numbers, one thread a pair; launched before the vertices.
     Pair j's slot (region 2, filled by the DMA, given back like the vertex kernel's): 0 a's, 1 b's, 2 out's address (region 0),
     4 wa, 6 wb (FP32). Header (region 1): 0 iterations, 5 four times that."""
     L = ["CONST R25, #1", "CONST R24, #0", "LDR R1, R24, #0, @1", "LDR R2, R24, #5, @1",
-         "MUL R6, %blockIdx, R2", "ADD R6, R6, %threadIdx", "CONST R4, #4", "CONST R7, #2", "CONST R8, #255", "CONST R9, #5",
+         "MUL R6, %blockIdx, R2", "ADD R6, R6, %threadIdx", "LDR R4, R24, #13, @1" if X138 else "CONST R4, #4", "CONST R7, #2", f"CONST R8, #{SMASK}", "CONST R9, #5",
          "LOOP:", "AND R0, R6, R8", "SHL R0, R0, R9",
          "LDR R10, R0, #0, @2", "LDR R11, R0, #1, @2", "LDR R12, R0, #2, @2", "LDR.F F0, R0, #4, @2", "LDR.F F1, R0, #6, @2",
          "STR R0, R7, #25, @2"]
@@ -210,7 +278,7 @@ def kernel_mix():
         a, b = 2, 2 + n
         L += [f"LDR.F F{a + k}, R10, #{2 * (c + k)}" for k in range(n)] + [f"LDR.F F{b + k}, R11, #{2 * (c + k)}" for k in range(n)]
         L += [f"FMUL.32 F{a + k}, F{a + k}, F0" for k in range(n)] + [f"FMUL.32 F{b + k}, F{b + k}, F1" for k in range(n)]
-        L += [f"FADD.32 F{a + k}, F{a + k}, F{b + k}" for k in range(n)] + [f"STR.F R12, F{a + k}, #{2 * (c + k)}" for k in range(n)]
+        L += [f"FADD.32 F{a + k}, F{a + k}, F{b + k}" for k in range(n)] + [f"STR.F R12, F{a + k}, #{2 * (c + k)}" + (", @3" if X138 else "") for k in range(n)]
     L += ["ADD R6, R6, R4", "SUB R1, R1, R25", "CMP R1, R24", "BRn LOOP", "RET"]
     return "\n".join(L) + "\n"
 
@@ -261,18 +329,18 @@ def model_light(acc, g):
     return o
 
 
-def kernel_copy(w, h, tu, tv):
-    """w x h pixels of a frame (region 0: 512 a line) to the texture (region 1: tiles of 8 x 8, 4 words a row) from (4 tu, 4 tv) on, 4 x 4 at a time: a block 4 lines.
+def kernel_copy(w, h, tu, tv, dx=0):
+    """w x h pixels of a frame (region 0: 512 a line) to the texture (region 1: tiles of 8 x 8, 4 words a row) from (4 tu, 4 tv) on, 4 x 4 at a time: a block 4 lines. dx: the frame's first pixel.
     Integer registers: the F registers do not keep a word's low 6 bits"""
     n = w // 4
-    L = ["CONST R20, #1", "CONST R21, #4", "CONST R22, #512", "CONST R23, #2048", "CONST R24, #64", "CONST R18, #32", f"CONST R25, #{n - 1}", f"CONST R1, #{-(-n // 4)}",
-         "MUL R2, %blockIdx, R21", "MUL R3, R2, R22", f"CONST R4, #{tv}", "ADD R4, R4, %blockIdx", "AND R5, R4, R20", "SHR R4, R4, R20", "MUL R4, R4, R23", "MUL R5, R5, R18", "ADD R4, R4, R5",
+    L = ["CONST R20, #1", "CONST R21, #4", "CONST R22, #512", "CONST R23, #2048", "CONST R24, #64", "CONST R18, #32", f"CONST R25, #{n - 1}", f"CONST R1, #{-(-n // T)}", f"CONST R26, #{T}",
+         "MUL R2, %blockIdx, R21", "MUL R3, R2, R22", *([f"CONST R4, #{dx}", "ADD R3, R3, R4"] if dx else []), f"CONST R4, #{tv}", "ADD R4, R4, %blockIdx", "AND R5, R4, R20", "SHR R4, R4, R20", "MUL R4, R4, R23", "MUL R5, R5, R18", "ADD R4, R4, R5",
          f"CONST R17, #{tu}", "OR R6, %threadIdx, %threadIdx", "CONST R19, #0",
          "LOOP:", "MIN R7, R6, R25", "MUL R8, R7, R21", "ADD R8, R8, R3",
          "ADD R7, R7, R17", "AND R10, R7, R20", "SHR R7, R7, R20", "MUL R7, R7, R24", "MUL R10, R10, R21", "ADD R9, R4, R7", "ADD R9, R9, R10"]
     for r in range(4):
         L += [f"LDR R{11 + k}, R8, #{k}" for k in range(4)] + [f"STR R9, R{11 + k}, #{8 * r + k}, @1" for k in range(4)] + (["ADD R8, R8, R22"] if r < 3 else [])
-    return "\n".join(L + ["ADD R6, R6, R21", "SUB R1, R1, R20", "CMP R1, R19", "BRn LOOP", "RET"]) + "\n"
+    return "\n".join(L + ["ADD R6, R6, R26", "SUB R1, R1, R20", "CMP R1, R19", "BRn LOOP", "RET"]) + "\n"
 
 
 def model_shadow(acc, g, offs):

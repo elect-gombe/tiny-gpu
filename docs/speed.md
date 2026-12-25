@@ -339,7 +339,7 @@ no-fill for overwritten lines.
 | ADD / SUB / MUL / DIV / CMP | 12:0 unused | |
 | LDR / STR | region 12:11, offset #k 10:5 | bits 4:0 unused |
 | FP ops | .32 (FP32-18 pair) 12, FCVT kind / FRCP 11:10, FMA 11 + constant k 10:7 | FCVT kind 0 int16->float, 1 float->int16, 2 the other format, 3 FRCP |
-| 0 group | sub-op 11:8 (1 TEX, 2 EMIT, 3 AND, 4 OR, 5 SHL, 6 SHR, 7 CSCALE, 8 MULHU, 9 LDC, 10 MIN, 11 MAX) | EMIT.R 12; LDC word k 17:14, high half 13, bit 12 unused; sub-ops 12..15 free |
+| 0 group | sub-op 11:8 (1 TEX, 2 EMIT, 3 AND, 4 OR, 5 SHL, 6 SHR, 7 CSCALE, 8 MULHU, 9 LDC, 10 MIN, 11 MAX) | EMIT.R 12; LDC word k 17:14, high half 13, bit 12 unused; 12 SHADE (section 41); sub-ops 13..15 free |
 
 New instructions go into the 0 group or into unused bits of existing ones.
 
@@ -1641,23 +1641,38 @@ How often a record is fetched, all three passes of the frame at 25 s (3,814 reco
 | 640 x 240 | 5,999 | 8,950 | 6,675 | 5,104 | 4,867 | **4,527** |
 | 640 x 480 | 8,950 | 14,844 | 10,103 | 6,911 | 5,791 | **5,543** |
 
-Today, 320 x 240 in bands of 320 x 8: 5,999 (tiles of 64 x 40: 3,945).
+Today, 320 x 240 in bands of 320 x **12** (section 33; earlier versions of this text said 8): 5,052 at 25 s, 5,268 at 85 s.
 
-Pieces of 64 x 64 need no further BSRAM: colour and Z are in four banks of 1,024 words, of which a band of 320 x 8 uses 640. Record visits at 25 s:
-3,829 (320 x 240), 4,349 (640 x 240), 4,939 (640 x 480).
+Tiles of 64 x 64 need no further BSRAM: colour and Z are in four banks of 1,024 words, of which a band of 320 x 12 uses 960 and a tile all. Record visits, 25 s / 85 s:
+3,829 / 4,133 (320 x 240), 4,349 / 4,449 (640 x 240), 4,939 / 4,972 (640 x 480). So at 320 x 240 tiles save 22 to 24% of the visits, and 640 x 240 has 14 to 16% fewer than 320 x 240 today.
+
+What tiles would take in logic (an estimate from the sources, **not synthesized**), logic cells:
+
+| | |
+|---|---|
+| the walk in two directions, a tile's x and y | + 30 |
+| the y table word: first and last tile in x and y (4 x 4 bits) and the depth class, instead of lines; the setup kernel works them out | - 20 to 0 |
+| the triangle's box clipped to the tile in x too | + 40 to 60 |
+| the pixel's place in the bank: joined bits instead of 160 r + x / 2 | - 20 to - 10 |
+| the write-out in pieces of 64 pixels, x in its address | + 20 to 30 |
+| 640 wide: line distance in the frame, scan-out of 640 pixels | + 40 to 80 |
+| together | about + 100 to 200 (0.5 to 1% of the chip) |
+
+Not in it: the setup kernel gets about 12 instructions a pair longer, writing a line in 5 or 10 pieces costs about 10 SDRAM cycles more each (some 10,000 to 25,000 cycles a frame),
+and twice the pixels are nearly twice the drawing: the shader's length decides (section 40), not the visits.
 
 Section 38's passes ran on the placed netlist too (build l1, 96 triangles of the frame at 25 s, all three passes): 0 mismatches in matrices, records and pixels.
 The merged program of section 39 ran on the same placed netlist (the same 96 triangles): 0 mismatches as well.
 
 ## 40. Shadows of the model on itself (2026-12-24)
 
-`SELF=1` with section 39's options. **No change to the circuit**: everything is ordinary instructions, on the build of section 38.
+`SELF=1` with section 39's options: ordinary instructions, first on the build of section 38 (commit 3c53076); then two small changes to the circuit made the pixel shader shorter.
 
 1. The points are seen from the light, without perspective: a linear map of the vertex's x, y, w (`kernel_l`, 12 numbers a frame, `self_numbers`), only for the vertices of
    triangles that cast a shadow. Triangles turned away from the light are left out (1,372 -> 705 at 25 s; one texel of the two frames differs).
 2. They are drawn like a frame of their own, 52 x 56 pixels, with a shader of 3 instructions whose colour is the depth (`gdepth`).
 3. `kernel_copy` puts that map into an unused part of the model's texture (184, 132), in the texture's order.
-4. The pixel shader (`gself`, 47 instructions, `gtoon` 19) goes back from X, Y and the depth to the light's view (12 numbers a frame), looks the map up and compares.
+4. The pixel shader (`gself`, 47 instructions at first, now 39; `gtoon` 19) goes back from X, Y and the depth to the light's view (12 numbers a frame), looks the map up and compares.
    So a triangle needs no more planes. The map is turned about the light so that its x does not depend on Y (two instructions less).
 
 52 x 56 is enough at 320 x 240: in a floating-point sketch 64 x 64 and 256 x 256 look the same. The margin is 1.5 texels and 0.15 units: with 1 texel 78 pixels of the frame at
@@ -1668,10 +1683,116 @@ Display off, HANDS=0, all with 0 mismatches (map, records, pixels):
 | | geometry | map drawn | map copied, shader changed | drawing | sum | frames/s |
 |---|---|---|---|---|---|---|
 | 25 s, without | 692,016 | - | - | 610,944 | 1,302,960 | 48.4 |
-| 25 s, SELF=1 | 851,712 | 95,568 | 71,328 | 1,512,816 | 2,534,400 | 24.9 |
-| 85 s, SELF=1 | 851,712 | 91,104 | 71,184 | 791,088 | 1,808,064 | 34.8 |
+| 25 s, programs only | 851,712 | 95,568 | 71,328 | 1,512,816 | 2,534,400 | 24.9 |
+| 25 s, **constants of the frame** | 851,712 | 95,568 | 67,520 | 1,273,056 | 2,290,832 | **27.5** |
+| 25 s, `EXT=1` | 1,143,312 | 94,272 | 57,104 | 1,034,880 | 2,332,544 | 27.0 |
+| 85 s, programs only | 851,712 | 91,104 | 71,184 | 791,088 | 1,808,064 | 34.8 |
+| 85 s, **constants of the frame** | 851,712 | 91,104 | 67,376 | 690,144 | 1,703,312 | **37.0** |
+| 85 s, `EXT=1` | 1,143,312 | 89,952 | 57,104 | 661,488 | 1,954,832 | 32.2 |
 
 (The sum is from the first launch to the last pixel, with the register writes in between.) While drawing no warp is free 78% of the time: the shader's length decides.
 
+The two changes (constants have numbers 0 .. 31 now: FMA, FMAC, FMAI bits 10:7 and 4; a slot is 32 words, the block RAM was half empty):
+
+- **Constants of the frame** (the default): with CTRL bit 4 = 0 the numbers 16 .. 31 are the same words for every triangle. Host register 12 writes them one after the other
+  (a write to CTRL starts at 16 again) while nothing is drawn. A product and a sum with them are one instruction: 47 -> 39.
+- **Three planes more a triangle** (`EXT=1`, CTRL bit 4 = 1): the raster unit reads 56 words a pair instead of 32; the record after the pair's, whose y word has no lines, holds the
+  planes 16 .. 24. Here: the texel in the map and the depth from the light, which the one vertex program works out as well (words 8 .. 10, 12 a vertex, 336 in the ring). The pixel shader
+  has 29 instructions, but the setup is 34% longer (SDRAM busy 78% of it), so it loses here; it should pay with few, large triangles (not measured).
+  Such a launch does one iteration a thread: with two, 16 threads need more than dmem_sd's 128 slots and wait for ever.
+
+Gowin, both in: Logic 14,509 (section 38's build 14,744: the constants' address needs no adder any more), registers 6,394, BSRAM 43, DSP 16, 63.246 MHz, 0 violations.
+
+**A bug found on the way** (dmem_sd.sv, in all builds since the early answer of shared-memory reads, l1 included): a load whose slot was filled in just the cycle of its first look was
+answered with the word of the next pick's address, another lane's. About one load a frame; here one record of 8,473 had another vertex. Such a load looks again now, a cycle later; a
+simulation check compares the address of every answer.
+
 - Tried, not taken: skipping the look-up for outline and floor pixels (their light plane is 0) with a branch: drawing 4% slower.
 - The F registers do not keep the low 6 bits of a word (FP32-18), so `kernel_copy` moves the map through integer registers. With LDR.F / STR.F every other texel was up to 63 too near.
+
+## 41. The shade in one instruction (2026-12-24)
+
+The pixel shaders worked out the darker colour with 7 ordinary instructions (two shifts, two masks, an addition, a product, a subtraction) and one more for the light's sign. Now `SHADE rd, rs, rt`
+(sub-op 12): rt < 0: the RGB565 colour rs less 1/4 of red and 1/4 + 1/8 of green and of blue; else rs. The amounts are fixed in the circuit (`TOON_K` in run_raster.py is the model's copy).
+Instructions a quad: `gtoon` 19 -> 12, `gself` 39 -> 31, `gselfx` 29 -> 21.
+
+Display off, HANDS=0, SELF=1, 0 mismatches (map, records, pixels):
+
+| | geometry | drawing | sum | frames/s |
+|---|---|---|---|---|
+| 25 s, before | 851,712 | 1,273,056 | 2,290,832 | 27.5 |
+| 25 s, SHADE | 851,712 | 1,134,816 | 2,146,176 | **29.4** |
+| 85 s, before | 851,712 | 690,144 | 1,703,312 | 37.0 |
+| 85 s, SHADE | 851,712 | 632,544 | 1,639,296 | **38.4** |
+
+Without SELF (`gtoon`, outline, shadow on the floor): 25 s 1,302,960 -> 1,187,904 (48.4 -> 53.0), 85 s 1,062,912 (56.9 -> 59.3).
+
+Gowin: Logic 14,743 (+234), registers 6,394, BSRAM 43, DSP 16, 63.039 MHz, 0 violations, 0.010 ns left. The longest path is the choice of the next instruction (ibuf -> ibuf), not SHADE.
+
+What else the circuit could do, compared on a cycle model of the core with an endless supply of quads (cycles a quad, `gtoon` / a mix with `gself`; the order of the instructions searched anew for each):
+
+| | cycles a quad | |
+|---|---|---|
+| section 40's core | 19.3 / 35.8 | |
+| SHADE | 13.3 / 29.8 | taken |
+| 6 warps | 17.9 / 33.7 | did not finish routing before |
+| an FP and an integer instruction of two warps at once | 18.1 / 35.4 | the instruction buffers run empty |
+| the same, two instructions a look-up | 17.9 / 31.4 | cost not known, surely large |
+| FP results a cycle earlier | 18.5 / 36.0 | |
+
+The kernels wait for memory, not for the lanes: with a product and a sum of registers in one instruction (timing only, the numbers were wrong) they took 3.5% less. Records of half the size for the
+outline and the shadow on the floor, which need the depth's plane only, would take 53,000 cycles off the setup (timing only, not built).
+
+**A second race in dmem_sd.sv** (found by the shader compiler's search for other orders of instructions): with PAIRS a thread has two slots, but the setup programs of the outline and the floor's shadow load
+from the first one only. Loads wait until their slot is filled, stores do not, so a store into the second slot could come before its filling and be written over by the list's entry. With one such order
+9 stores a frame came too early and 4 words of a record were wrong; none with this section's programs. Now a load waits for both slots of the pair (geometry 851,712 -> 856,032 cycles, 0.5% more), and a
+simulation check reports a store that comes too early.
+The two frames with SELF: 2,150,496 (29.3 frames a second) and 1,643,616 (38.3), 0 mismatches.
+
+Gowin with it: Logic 14,854, registers 6,393, BSRAM 43, DSP 16, 64.945 MHz, 0 violations, 0.475 ns left (the placement differs: the choice of the next instruction is not the longest path here).
+
+## 42. Three bugs, what a frame does not need, and sites for the block RAMs (2026-12-24)
+
+**Bugs in the core and its data memory** (GitHub issues 11 to 13, found by the shader compiler's work; no program of the frames so far met the first two). `sim/hangs/run_hangs.py` runs the three
+small programs of the issues; each failed before and passes now (`sim/check.sh hangs`).
+
+- 11: a warp's count of FP instructions in flight had 3 bits. 8 products in a row made it 0, and an instruction that should wait for them read an old register. It has 4 bits now; the
+  comparison of the wait field still sees 3 (4 and more are 4 .. 7), so the issue path is as long as before.
+- 12: the lane answered last was never chosen while the data memory was idle: a launch of 1 thread stopped at its first load. Now it is chosen when no other lane asks. (Chosen like the others, it
+  was asked again and again while its result had no place to go: 1.2% more cycles for vertices and setup.)
+- 13: the data memory answers in order, so a load of a slot 128 ahead of the oldest one in use waited for ever, and with it everybody else, the warp that had to finish that slot included. A warp whose
+  last slot is 65 or more ahead (in steps of 32) now issues no memory instruction until the others are nearer (`SMH`). No slower: 686,960 cycles for vertices and setup without, 687,680 with it.
+
+**`BRp`: may the whole warp skip this?** `CMP rs, rt` now sets the free p bit when rs != rt and rs is negative in all four threads. A program can leave out work none of its threads needs with
+`CMP rs, %threadIdx; BRp`. The setup program of the shader compiler skips a group of 4 pairs that are turned away, off the screen or without a pixel's centre in their box. That is how bug 13 came up in
+a real frame: warps that skip get ahead of the others.
+
+**Bands nobody needs.** The render command takes the number of the last band (bits 20:16, 0: all). The shadow map uses 5 of the 20 bands; the others were cleared and written to SDRAM for nothing.
+
+| compiled programs, `CULL=1`, display off | 25 s | 85 s |
+|---|---|---|
+| before | 1,323,840 (47.6) | 1,178,256 (53.5) |
+| bands left out | 1,278,192 (49.3) | 1,132,032 (55.7) |
+| and groups of empty pairs skipped | 1,249,392 (50.4) | 1,112,592 (56.6) |
+
+All with 0 mismatches. Skipping gives less than the 5 to 6% estimated: a group is left out only if all 4 pairs are empty, and the others pay for the question.
+
+**Less logic.** The two TMDS encoders with 260 LUTs became two block RAMs (`src/tmds_tab.sv`, written by `syn/gen_tmds_tab.py`; the symbols of 840,010 lines are the same), and the quad queue has 2 entries
+instead of 4. Not taken: `MEMQ=0` (about 280 less, 0.8% more cycles).
+
+**Sites for the block RAMs and multipliers.** `syn/gowin/place/` (after the 138K board's scripts) reads a placed build of Gowin's, searches a placement of all cells by simulated annealing in a minute
+(wire length 28% shorter than Gowin's own in its measure) and writes the sites of the block RAMs and multipliers to `syn/gowin/sites.cst`. `RTL=1 syn/gowin/run.sh` uses them (`SITES=0`: not); everything else
+stays with Gowin's placer. On section 41's circuit that took the routing from 4:02 to 1:39 and the slack from 0.475 to 0.556 ns. With every cell held in a window of +- 1 tile the router did not end.
+
+Gowin's figures of this section's circuit, all with 0 violations at 63 MHz (clk_gpu):
+
+| | Logic | routing | slack |
+|---|---|---|---|
+| section 41 | 14,854 | 4:02 | 0.475 ns |
+| now, no sites | 14,523 (71%) | 4:06 | 0.056 ns |
+| now, with sites found on a build shortly before | 14,522 (71%) | 1:05 | 0.027 ns |
+| now, with sites found on this circuit (`sites.cst`) | 14,522 (71%) | 1:02 | 0.055 ns (63.221 MHz) |
+
+Registers 6,384, BSRAM 45 of 46, CLS 85%. So the sites make the routing faster, but not the clock: the slack is as thin as in section 41's first build. The longest path goes from the instruction in EXEC to the
+FP lanes' exponent difference. The synthesis gives the same result for the same sources, but small changes elsewhere move it by up to 300 cells (14,413 to 14,726 for three ways to write the fixes).
+Not simulated on the placed netlist.

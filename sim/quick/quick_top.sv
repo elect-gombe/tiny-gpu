@@ -51,6 +51,7 @@ module quick_top #(
         assign emit_color[16*i +: 16] = ec[i]; assign emit_z[16*i +: 16] = ez[i];
     end
     wire [11:0] txa, txb;
+    wire [10:0] cra [(T+3)/4-1:0]; wire [31:0] crq [(T+3)/4-1:0]; assign c_raddr = cra[0][6:0]; assign crq[0] = c_q;      // (T = 4: one quad)
     wire unused_pre; wire [1:0] unused_prew;
     core_pipe_wide #(
         .DATA_MEM_ADDR_BITS(18), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_ADDR_BITS(10), .PROGRAM_MEM_DATA_BITS(32),
@@ -68,6 +69,6 @@ module quick_top #(
         .tq_valid(tq_valid), .tq_w(tq_w), .tq_rd(tq_rd), .tq_a(tqa), .tq_pop(tq_pop),
         .tr_valid(tr_valid), .tr_w(tr_w), .tr_rd(tr_rd), .tr_d(trd),
         .emit_pre(unused_pre), .emit_pre_w(unused_prew), .emit_valid(emit_valid), .emit_w(emit_w),
-        .emit_color(ec), .emit_z(ez), .emit_ok(1'b1), .c_raddr(c_raddr), .c_q(c_q), .tr_ready(tr_ready), .preload_ok(pl_ok)
+        .emit_color(ec), .emit_z(ez), .emit_ok(1'b1), .c_raddr(cra), .c_q(crq), .tr_ready(tr_ready), .preload_ok(pl_ok)
     );
 endmodule

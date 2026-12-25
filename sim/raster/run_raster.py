@@ -417,19 +417,31 @@ def _gtexi_src():
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
+def _gtexh_src():
+    """gtexi's picture at the cost of a shadow and toon shader: four more planes, two more texture reads, each after the last one (shadow depth,
+    then the ramp), a chain of colour arithmetic. All of it ends in R21 - R21, added to the colour, so the frame stays gtexi's"""
+    L = ["main:", "FMAC.32 F11, F0, #1", "FMAC.32 F12, F0, #4", "FMAC.32 F15, F0, #7",
+         "FMAC.32 F2, F0, #1", "FMAC.32 F3, F0, #4", "FMAC.32 F4, F0, #7", "FMAC.32 F5, F0, #4",
+         "FMAI.32 R14, F1, F11, #2", "FMAI.32 R12, F1, F12, #5", "FMAI.32 R13, F1, F15, #8",
+         "FMAI.32 R16, F1, F3, #5", "FMAI.32 R17, F1, F4, #8", "FMA.32 F6, F1, F2, #2", "FMA.32 F7, F1, F5, #5",
+         "TEX R12, R12, R13", "TEX R18, R16, R17", "FCVT.32 F8, R18, 0", "FADD.32 F8, F8, F6", "FMUL.32 F8, F8, F7", "FCVT.32 R19, F8, 1",
+         "TEX R20, R19, R17", "FCVT.32 F9, R20, 0", "FCVT.32 F10, R12, 0"]
+    for c in (16, 17, 18):                         # a channel: light, shadow, ramp
+        L += [f"FMUL.32 F{c}, F9, F7", f"FADD.32 F{c}, F{c}, F10", f"FMUL.32 F{c}, F{c}, F6", f"FADD.32 F{c}, F{c}, F8"]
+    L += ["FADD.32 F16, F16, F17", "FADD.32 F16, F16, F18", "FCVT.32 R21, F16, 1", "SUB R21, R21, R21", "ADD R12, R12, R21", "EMITRZ R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
 TOON_THR = 0.2                       # N . L below which a pixel is in the shade
-TOON_K = (0x39E7, 0x00E3)            # what the shade takes off: 1/4 of every colour, 1/8 more of green and blue
+TOON_K = (0x39E7, 0x00E3)            # what the shade takes off: 1/4 of every colour, 1/8 more of green and blue (SHADE in core_pipe_wide.sv)
 
 
 def _gtoon_src():
-    """gtexi with a fourth plane, the light N . L worked out at the vertices (2^13 = 1): against a threshold; the shade is darker and warmer.
-    Ordinary instructions only"""
-    L = [f"CONST R24, #{int(TOON_THR * 8192)}", "CONST R25, #15", f"CONST R26, #{TOON_K[0]}", f"CONST R27, #{TOON_K[1]}", "CONST R28, #2", "CONST R23, #3",
+    """gtexi with a fourth plane, the light N . L worked out at the vertices (2^13 = 1): against a threshold; the shade is darker and warmer (SHADE)"""
+    L = [f"CONST R24, #{int(TOON_THR * 8192)}",
          "main:", "FMAC.32 F11, F0, #1", "FMAC.32 F12, F0, #4", "FMAC.32 F15, F0, #7", "FMAC.32 F10, F0, #10",
          "FMAI.32 R14, F1, F11, #2", "FMAI.32 R12, F1, F12, #5", "FMAI.32 R13, F1, F15, #8", "FMAI.32 R15, F1, F10, #11",
-         "TEX R12, R12, R13", "SUB R15, R15, R24", "SHR R15, R15, R25",
-         "SHR R16, R12, R28", "AND R16, R16, R26", "SHR R17, R12, R23", "AND R17, R17, R27", "ADD R16, R16, R17", "MUL R16, R16, R15",
-         "SUB R12, R12, R16", "EMITRZ R12, R14"]
+         "TEX R12, R12, R13", "SUB R15, R15, R24", "SHADE R12, R12, R15", "EMITRZ R12, R14"]
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
@@ -437,27 +449,33 @@ SELF = None                           # the self-shadow (syn/host/run_frame.py S
 SELF_REG = ("g", "ua", "uc", "ud", "va", "vb", "vc", "vd", "da", "db", "dc", "dd")
 
 
+SELF_C = ("uc", "ua", "vc", "va", "vb", "dc", "da", "db", "one")       # the frame's constants 16 .. (raster.sv register 12)
+
+
 def _gself_src(num):
     """gtoon and a look into a map of depths seen from the light, in an unused part of the texture. num: 12 numbers (FP32 words) of the frame:
     t = 1 / (depth + g) goes back to the eye's distance; u = (ua X + uc) t + ud, v and d = (a X + b Y + c) t + d: the pixel's texel in the map and its
-    own depth from the light, less a margin (the map lies so that u does not need Y). Ordinary instructions only. (FPIN: R2, R3 are X, Y)"""
-    f = {n: f"F{16 + i}" for i, n in enumerate(SELF_REG)}
-    L = []
-    for (hi, lo), n in zip(num, SELF_REG):
-        L += [f"CONST.F {f[n]}, #{hi}", f"CONST.F F28, #{lo}", f"FADD.32 {f[n]}, {f[n]}, F28"]
+    own depth from the light, less a margin (the map lies so that u does not need Y). No instruction of its own (FPIN: R2, R3 are X, Y); the products'
+    numbers and 1 are constants 16 .. 24 of the frame (SELF_C), so a product and a sum are one instruction"""
+    n = dict(zip(SELF_REG, num)); c = lambda x: 16 + SELF_C.index(x); L = []
+    reg = {"g": "F16", "ud": "F17", "vd": "F18", "dd": "F19"}
+    for k, f in reg.items():
+        L += [f"CONST.F {f}, #{n[k][0]}", f"CONST.F F28, #{n[k][1]}", f"FADD.32 {f}, {f}, F28"]
     t = [x.strip() for x in _gtoon_src().strip().split("\n")]
-    i = t.index("main:")
-    L += t[:i + 1]
-    t = t[i + 1:]
-    j = next(k for k, x in enumerate(t) if x.startswith("TEX"))
-    k = next(k for k, x in enumerate(t) if x.startswith("SHR R15"))
-    L += t[:k + 1]
-    L += ["FCVT.32 F2, R2, 0", "FCVT.32 F3, R3, 0", "FCVT.32 F4, R14, 0", f"FADD.32 F4, F4, {f['g']}", "FRCP.32 F4, F4",
-          f"FMUL.32 F5, F2, {f['ua']}", f"FADD.32 F5, F5, {f['uc']}", "FMUL.32 F5, F5, F4", f"FADD.32 F5, F5, {f['ud']}", "FCVT.32 R5, F5, 1"]
-    for x, (a, b, r) in {"v": ("F6", "F7", "R6"), "d": ("F8", "F9", "R7")}.items():
-        L += [f"FMUL.32 {a}, F2, {f[x + 'a']}", f"FMUL.32 {b}, F3, {f[x + 'b']}", f"FADD.32 {a}, {a}, {b}", f"FADD.32 {a}, {a}, {f[x + 'c']}",
-              f"FMUL.32 {a}, {a}, F4", f"FADD.32 {a}, {a}, {f[x + 'd']}", f"FCVT.32 {r}, {a}, 1"]
-    L += ["TEX R8, R5, R6", "SUB R8, R8, R7", "SHR R8, R8, R25", "OR R15, R15, R8", *t[k + 1:]]
+    k = next(k for k, x in enumerate(t) if x.startswith("SUB R15"))
+    L += t[:k + 1] + ["FCVT.32 F2, R2, 0", "FCVT.32 F3, R3, 0", "FCVT.32 F4, R14, 0", "FADD.32 F4, F4, F16", "FRCP.32 F4, F4"]
+    for f, x, r in (("F5", "u", "R5"), ("F6", "v", "R6"), ("F7", "d", "R7")):
+        L += [f"FMAC.32 {f}, F2, #{c(x + 'a')}"] + ([f"FMA.32 {f}, F3, {f}, #{c(x + 'b')}"] if x != "u" else []) + [f"FMUL.32 {f}, {f}, F4", f"FMAI.32 {r}, {f}, {reg[x + 'd']}, #{c('one')}"]
+    L += ["TEX R8, R5, R6", "SUB R8, R8, R7", "OR R15, R15, R8", *t[k + 1:]]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+def _gselfx_src():
+    """gself with the texel and the depth from the light as three planes more of the triangle (constants 16 .. 24: band_ctl ext)"""
+    t = [x.strip() for x in _gtoon_src().strip().split("\n")]
+    j = t.index("TEX R12, R12, R13"); k = next(k for k, x in enumerate(t) if x.startswith("SUB R15"))
+    L = t[:j] + ["FMAC.32 F2, F0, #17", "FMAC.32 F3, F0, #20", "FMAC.32 F4, F0, #23", "FMAI.32 R5, F1, F2, #18", "FMAI.32 R6, F1, F3, #21", "FMAI.32 R7, F1, F4, #24"]
+    L += t[j:k + 1] + ["TEX R8, R5, R6", "SUB R8, R8, R7", "OR R15, R15, R8", *t[k + 1:]]
     return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
 
 
@@ -506,10 +524,14 @@ def gen_shaders():
     SHADERS["gtexf"] = _gtexf_src(False)
     SHADERS["gtexq"] = _gtexq_src()
     SHADERS["gtexi"] = _gtexi_src()
+    SHADERS["gtexh"] = _gtexh_src()
     SHADERS["gtoon"] = _gtoon_src()
     SHADERS["gdepth"] = _gdepth_src()
     if SELF:
-        SHADERS["gself"] = _gself_src(SELF["num"])
+        if SELF.get("ext"):
+            SHADERS["gselfx"] = _gselfx_src()
+        else:
+            SHADERS["gself"] = _gself_src(SELF["num"])
     # gtexcf (and gtexc, gtexcs): R1 is the slot (one of 8) of the constants, so R1 == R0 can also be
     # another triangle in the same slot: right only while a warp never sits out 8 triangles
     SHADERS["gtexcf"] = _gtexf_src(True)
@@ -552,7 +574,7 @@ def gen_attrs(gp, px, py, org=None):
 
 
 def shade_model(name, texel, z):
-    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexi", "gtoon", "gself", "gdepth", "gtexcf", "gslow"):          # (gtoon: toon_model does the rest)
+    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexi", "gtexh", "gtoon", "gself", "gselfx", "gdepth", "gtexcf", "gslow"):          # (gtoon: toon_model does the rest)
         return texel
     if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
@@ -600,6 +622,12 @@ def model(tris, tex, shader, clear=0x0000, ties=None):
                 c = texel if shader in ("persp", "persp8") else shade_model(shader, texel, z)
                 if shader == "gtoon":
                     c = toon_model(c, li[0])
+                elif shader == "gselfx":
+                    tu, tv = (u >> 8) & 255, (v >> 8) & 255; x0, y0, mw, mh = SELF["at"]
+                    assert not (x0 <= tu < x0 + mw and y0 <= tv < y0 + mh), f"texel {tu}, {tv} is in the map"
+                    if len(li) > 1:           # (an outline or a shadow on the floor: its light is 0 anyway)
+                        assert x0 <= li[1] >> 8 < x0 + mw and y0 <= li[2] >> 8 < y0 + mh, f"{li[1:]} at {px}, {py}: outside the map"
+                    c = toon_model(c, 0 if len(li) > 1 and ((tex[(li[2] >> 8) << 8 | li[1] >> 8] - li[3]) & 0xFFFF) >> 15 else li[0])
                 elif shader == "gself":
                     tu, tv = (u >> 8) & 255, (v >> 8) & 255; x0, y0, mw, mh = SELF["at"]
                     assert not (x0 <= tu < x0 + mw and y0 <= tv < y0 + mh), f"texel {tu}, {tv} is in the map"
@@ -762,7 +790,7 @@ def main():
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = rgb565(16, 16, 24)
-    npre = int(env.get("NPRE", "2" if shader in ("gtexq", "gtexi", "gtoon") else "3"))                  # shaders read R1 z, R2 u, R3 v only
+    npre = int(env.get("NPRE", "2" if shader in ("gtexq", "gtexi", "gtexh", "gtoon") else "3"))                  # shaders read R1 z, R2 u, R3 v only
     cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
     if texc:                                          # texture to SDRAM in tile order
         base = 0x180000

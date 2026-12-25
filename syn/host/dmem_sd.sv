@@ -26,7 +26,7 @@
 //   SDRAM base1 + 8 + 8 j (triangle-list entry j: words 0..15), the kernel reads them, writes its
 //   record into the same slot and finally data word 25 = any odd number; the DMA then writes the slot's 32 words to
 //   SDRAM base2 + 16 j, in order of j, and clears word 25. A load from a slot the DMA has not
-//   filled yet waits. Kernels address slot j as (j % 256) * 32 (A[12] = j's bit 7, not stored):
+//   filled yet waits (PAIRS: of either slot of its pair). Kernels address slot j as (j % 256) * 32 (A[12] = j's bit 7, not stored):
 //   a load of j >= out_p + 128 (the slot still holds j - 128) then waits too. j counts from 0 at inv; the DMA fills at most 128 slots ahead of the oldest
 //   record not written out, so the kernel must work on triangles about in order (within 128).
 //   busy stays high while a finished record waits to be written out. Word 25 = 2 instead
@@ -40,6 +40,7 @@
 // > A read also answers every other channel waiting for the same address (all lanes loading
 //   one matrix element or header word cost one access).
 module dmem_sd #(
+    parameter IX = 6,           // log2 of the cache's lines (32 bytes each); a sweep takes as many cycles
     parameter CH = 4,
     parameter FAST = 1,
     parameter SM = 1,
@@ -92,6 +93,7 @@ module dmem_sd #(
     output wire [31:0] n_wdata,
     input wire n_rd_valid,
     input wire n_done,
+    output wire [2:0] sm_out,               // SM: the oldest slot in use (mod 256) / 32
     // VM: the vertex memory, 4096 x 16, read data a cycle after the address
     output wire vm_we, output wire [11:0] vm_a, output wire [15:0] vm_d, input wire [15:0] vm_q,
     output wire vm_we2, output wire [11:0] vm_a2, output wire [15:0] vm_d2, input wire [15:0] vm_q2      // its second port
@@ -116,8 +118,8 @@ module dmem_sd #(
     reg [CH-1:0] same_a, ans, ans2;
     wire [17:0] nA2;
 
-    wire [5:0] idx = A[9:4];
-    (* ram_style = "distributed" *) reg [9:0] tag [0:63];      // {dirty, valid, A[17:10]}
+    wire [IX-1:0] idx = A[4 +: IX];
+    (* ram_style = "distributed" *) reg [9:0] tag [0:(1<<IX)-1];      // {dirty, valid, A[17:10]}
     wire [9:0] te = tag[idx];
     wire vm_sel = VM && A[17:15] == 3'd1;    // the vertex memory (below): always a hit
     wire nofill = op_w && (A[17:15] == 3'd7) && !(te[8] && te[9]);     // a store that takes the line without reading it
@@ -138,14 +140,14 @@ module dmem_sd #(
     wire nsel = (st == S_IDLE) || (st == S_RD) || (st == S_ACK) || (st == S_LOOK && qv && !op_w && (sm_sel || vm_sel));
     assign nA = (ERD && nsel) ? (rv[pc_w] ? ra[pc_w] : wa[pc_w]) : A;
     assign nA2 = (ERD && nsel) ? (rv[pc2_w] ? ra[pc2_w] : wa[pc2_w]) : A2;
-    wire [8:0] raddr = (st == S_WB) ? {idx, k} : {nA[9:4], nA[3:1]};
+    wire [IX+2:0] raddr = (st == S_WB) ? {idx, k} : {nA[4 +: IX], nA[3:1]};
     wire fill_we = (st == S_FILL) && m_rd_valid;
     wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel && !vm_sel;
     // one tag write port, always line idx: a fill, a store hit, the sweep (S_FL, after its write-back too)
     wire t_fill = (st == S_FILL) && m_done;
     wire t_clr = (st == S_FL) && !(te[9] && te[8] && !drop && !drop1);
     always @(posedge clk) if (t_fill || hw_we || t_clr) tag[idx] <= {hw_we, !t_clr, A[17:10]};
-    ram_be2 #(.W(16), .AB(9)) m (.clk(clk), .we({fill_we || (hw_we && (A[0] || op_ww)), fill_we || (hw_we && !A[0])}),
+    ram_be2 #(.W(16), .AB(IX + 3)) m (.clk(clk), .we({fill_we || (hw_we && (A[0] || op_ww)), fill_we || (hw_we && !A[0])}),
         .wa({idx, fill_we ? k : A[3:1]}), .wd(fill_we ? m_rdata : {op_ww ? Dh : D, D}), .ra(raddr), .q(q));
 
     reg [20:0] rbase;
@@ -181,17 +183,18 @@ module dmem_sd #(
     always @(posedge clk) if (!reset && (st == S_LOOK || st == S_RD))
         for (int c = 0; c < CH; c = c + 1) if (rv[c] && raq[c] != ra[c]) $display("ERROR dmem_sd: read address not registered, t=%0t", $time);
 `endif
-    reg pick, pick2; reg [CB-1:0] pc, pc2;
+    reg pick, pick2, any; reg [CB-1:0] pc, pc2;
     always @(*) begin
         // (the lowest channel first: all channels of one instruction are answered before the next one's come, so none starves)
-        pick = 1'b0; pc = '0; pick2 = 1'b0; pc2 = '0;
+        // (in S_IDLE the channel answered last comes after the others: alone it is chosen, too)
+        pick = FAST && st == S_IDLE && (rv[cur] || wv[cur]); pc = cur; pick2 = 1'b0; pc2 = '0; any = 1'b0;
         for (int c = 0; c < CH; c = c + 1) begin
             // rr / wr high: that channel was answered last cycle and its valid drops this cycle
             // (answered assumes a hit: after a miss the choice is not used; so it does not wait for the tag, timing)
             // (the second channel is left out here even if it was not answered after all: it is chosen a cycle later then)
             if ((rv[c] || wv[c]) && !(st == S_LOOK && op_w ? ans[c] : (st == S_RD || st == S_LOOK) && (same_a[c] || ans[c])) &&
                 !(FAST && ans[c]) && !(FAST && st == S_LOOK && ans2[c])) begin
-                if (!pick) begin pick = 1'b1; pc = c[CB-1:0]; end
+                if (!any) begin any = 1'b1; pick = 1'b1; pc = c[CB-1:0]; end
                 else if (!pick2) begin pick2 = 1'b1; pc2 = c[CB-1:0]; end
             end
         end
@@ -250,23 +253,40 @@ module dmem_sd #(
     reg [7:0] mk;                       // finished records not written out yet
     reg run;                            // a kernel runs (inv .. flush): the DMA may fill slots
     wire [12:0] fill_n = in_p - out_p;  // 0..128
+    assign sm_out = out_p[7:5];
     // a slot's address carries j's bit 7 in A[12] ((j % 256) * 32): a load of j >= out_p + 128 waits
     // filled = j < in_p. The low 8 bits decide: j - in_p is -128 .. -1 (the 128 slots) or, not filled yet, 0 .. a few
     // (only the threads in flight are ahead of the filling), so its bit 7 is the answer.
-    wire [7:0] a_rel = A[12:5] - in_p[7:0];
+    // (PAIRS: until both slots of a pair are filled: a thread stores into its second slot, too, after loads from the first one only,
+    // and the filling of the second one may come much later, after records written out)
+    localparam [7:0] PR = PAIRS ? 8'd1 : 8'd0;
+    wire [7:0] a_rel = (A[12:5] | PR) - in_p[7:0];
     wire sm_ready = a_rel[7];
     // A's slot was filled already in the pick cycle (before S_LOOK's word was read): the pointers of
     // that cycle against A, so the compare is not behind the pick (timing)
     reg [7:0] in_d;
     always @(posedge clk) in_d <= in_p[7:0];
-    wire [7:0] pa_rel = A[12:5] - in_d;
+    wire [7:0] pa_rel = (A[12:5] | PR) - in_d;
     wire pa_ready = pa_rel[7];
-    wire [7:0] pa_rel2 = A2[12:5] - in_d;
+    wire [7:0] pa_rel2 = (A2[12:5] | PR) - in_d;
     assign pa_ready2 = pa_rel2[7];
 `ifdef TINYGPU_STATS
-    wire [7:0] ck_rel = A[12:5] - out_p[7:0];
+    // a store does not wait for the filling: one that comes first is written over by the list's entry
+    wire [7:0] cs_rel = A[12:5] - in_p[7:0], cs_rel2 = A2[12:5] - in_p[7:0];
+    always @(posedge clk) if (!reset && run) begin
+        if (sa_we && A[4:0] < 5'd16 && !cs_rel[7]) $display("ERROR dmem_sd: a store to slot %0d (mod 256), word %0d, before it is filled (in %0d out %0d), t=%0t", A[12:5], A[4:0], in_p, out_p, $time);
+        if (sa_we2 && A2[4:0] < 5'd16 && !cs_rel2[7]) $display("ERROR dmem_sd: a store to slot %0d (mod 256), word %0d, before it is filled (in %0d out %0d), t=%0t", A2[12:5], A2[4:0], in_p, out_p, $time);
+    end
+    wire [7:0] ck_rel = (A[12:5] | PR) - out_p[7:0];
     always @(posedge clk) if (!reset && st == S_LOOK && sm_sel && !op_w && sm_ready != ({5'd0, ck_rel} < fill_n))
         $display("ERROR dmem_sd: slot ready wrong, j = %0d (mod 256) in %0d out %0d, t=%0t", A[12:5], in_p, out_p, $time);
+`endif
+`ifdef TINYGPU_STATS
+    reg [17:0] nA_d;                    // a read is answered with the word the bank was asked for a cycle before
+    always @(posedge clk) begin
+        nA_d <= nA;
+        if (!reset && sm_sel && !op_w && (st == S_RD || early) && nA_d != A) $display("ERROR dmem_sd: shared memory read of %h answered with %h's word, t=%0t", A, nA_d, $time);
+    end
 `endif
     // qv: S_LOOK's q / sq hold A's word (read in the pick cycle): not after a fill, not when the pick
     // cycle also stored (the cache's read of the same word gives the old value, the SM port reads A)
@@ -284,7 +304,7 @@ module dmem_sd #(
     wire [20:0] in_a = base1 + 21'd8 + {5'd0, in_p, 3'd0};
     wire in4 = (in_a[4:3] == 2'd0) && !(&fill_n[6:2]);          // (fill_n < 124)
     reg in_end;                         // all read (4 at a time: maybe a few more)
-    always @(posedge clk) in_end <= !inv && (n_ent != 13'd0) && (in_p >= n_ent);
+    always @(posedge clk) in_end <= !inv && (n_ent != 13'd0) && (in_p >= n_ent) && !(PAIRS && in_p[0]);
     always @(posedge clk) begin
         sb_we_lo <= 1'b0; sb_we_hi <= 1'b0; in_inc <= 1'b0;
         if (reset || inv) begin
@@ -393,7 +413,7 @@ module dmem_sd #(
             if (flush) fbusy <= 1'b1;
             case (st)
                 S_IDLE: if (fbusy) begin
-                    A[9:4] <= 6'd0; st <= S_FL;
+                    A[4 +: IX] <= '0; st <= S_FL;
                 end else if (pick) begin
                     cur <= pc;
                     op_w <= !rv[pc];
@@ -407,10 +427,10 @@ module dmem_sd #(
                     else if (sm_sel) begin
                         // shared memory: a store is done now, a load once its slot is filled
                         if (op_w) st <= S_IDLE;
-                        else if (sm_ready) st <= S_RD;
+                        else if (sm_ready && !qv) st <= S_RD;       // (qv: the bank read the next pick's word in this cycle, not A's: look again)
                     end else if (!hit && te[8] && te[9]) begin
                         // write the old line back first
-                        A_save <= A; A[17:10] <= te[7:0]; evict <= 1'b1;
+                        A_save <= A; A[17:4+IX] <= te[7:IX-6]; evict <= 1'b1;
                         m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
                     end else if (!hit) begin m_req <= 1'b1; m_we <= 1'b0; st <= S_FILL; end
                     else if (op_w) st <= vm_sel ? S_IDLE : S_ACK;
@@ -446,11 +466,11 @@ module dmem_sd #(
                 S_FL: begin                // sweep: write back each dirty line (unless drop), clear its tag
                     k <= 3'd0; drop1 <= 1'b0;
                     if (!t_clr) begin
-                        A[17:10] <= te[7:0];
+                        A[17:4+IX] <= te[7:IX-6];
                         m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
                     end else begin
-                        A[9:4] <= A[9:4] + 6'd1;
-                        if (idx == 6'd63) begin fbusy <= 1'b0; drop <= 1'b0; used <= 1'b0; st <= S_IDLE; end
+                        A[4 +: IX] <= idx + 1'b1;
+                        if (&idx) begin fbusy <= 1'b0; drop <= 1'b0; used <= 1'b0; st <= S_IDLE; end
                     end
                 end
                 default: st <= S_IDLE;

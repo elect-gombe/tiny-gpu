@@ -19,5 +19,5 @@ done
 EXE=$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")
 MD=$EXE.vl; rm -rf "$MD"; mkdir -p "$MD"
 verilator --binary --timing -j 0 --top-module tb --timescale 1ns/1ns -Wno-fatal -Wno-lint -Wno-style \
-    -CFLAGS "${VLOPT:--O1}" --Mdir "$MD" -o "$EXE" $ARGS > "$MD/build.log" 2>&1 \
+    --output-split 15000 --output-split-cfuncs 5000 -CFLAGS "${VLOPT:--O1}" --Mdir "$MD" -o "$EXE" $ARGS > "$MD/build.log" 2>&1 \
     || { tail -40 "$MD/build.log" >&2; exit 1; }

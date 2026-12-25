@@ -1,6 +1,36 @@
 `default_nettype none
 `timescale 1ns/1ns
 
+// 18 x 18 bits without a sign in one DSP: GW5A's multiplier is 27 x 18 with a sign, so a's top bit goes round it, through the DSP's
+// own adder. (Named here: inferred from a product and a sum, Gowin's synthesis stops with an internal error, SP00019.)
+module mul18u (input wire [17:0] a, input wire [17:0] b, output wire [35:0] y);
+`ifdef TG_GW5A
+    wire [47:0] d; assign y = d[35:0];
+    MULTALU27X18 #(.C_SEL(1'b1), .ADD_SUB_0(1'b0), .ADD_SUB_1(1'b0), .CASI_SEL(1'b0), .ACC_SEL(1'b0), .A_SEL(1'b0), .P_SEL(1'b0)) m (
+        .DOUT(d), .CASO(), .SOA(), .A({9'd0, b}), .B({1'b0, a[16:0]}), .C({13'd0, b & {18{a[17]}}, 17'd0}), .D(26'd0), .SIA(27'd0), .CASI(48'd0),
+        .ACCSEL(1'b0), .PSEL(1'b0), .ASEL(1'b0), .PADDSUB(1'b0), .CSEL(1'b0), .CASISEL(1'b0), .ADDSUB(2'b00), .CLK(2'b00), .CE(2'b11), .RESET(2'b00));
+`else
+    assign y = a * b;
+`endif
+endmodule
+
+// FP32-18 -> int16, toward zero, saturating, NaN -> 0 (core_pipe_wide's f2i16), the shift and the sign in one DSP: 45 LUTs, not 125.
+// The 16 bits of the significand times 2^k, k = exponent - 126 = 1 .. 15, less than nothing if negative; 2^16 - 1 more then: toward zero.
+module f2i16d (input wire [31:0] f, output wire [15:0] y);
+    wire [3:0] k = f[26:23] + 4'd2; wire s = f[31];
+    wire lo = f[30:23] < 8'd127 || (f[30:23] == 8'hFF && f[22:6] != 0), hi = f[30:23] >= 8'd142;
+    wire [15:0] b = 16'd1 << k; wire [15:0] p;
+`ifdef TG_GW5A
+    wire [47:0] d; assign p = d[31:16];
+    MULTALU27X18 #(.C_SEL(1'b1), .DYN_ADD_SUB_0("TRUE"), .ADD_SUB_1(1'b0), .CASI_SEL(1'b0), .ACC_SEL(1'b0), .A_SEL(1'b0), .P_SEL(1'b0)) m (
+        .DOUT(d), .CASO(), .SOA(), .A({11'd0, 1'b1, f[22:8]}), .B({2'b00, b}), .C({32'd0, {16{s}}}), .D(26'd0), .SIA(27'd0), .CASI(48'd0),
+        .ACCSEL(1'b0), .PSEL(1'b0), .ASEL(1'b0), .PADDSUB(1'b0), .CSEL(1'b0), .CASISEL(1'b0), .ADDSUB({1'b0, s}), .CLK(2'b00), .CE(2'b11), .RESET(2'b00));
+`else
+    wire [31:0] u = {1'b1, f[22:8]} * b; assign p = s ? 16'(({16'd0, {16{s}}} - u) >> 16) : u[31:16];
+`endif
+    assign y = (p & {16{!lo && !hi}}) | ({s, {15{!s}}} & {16{hi && !lo}});
+endmodule
+
 // FP16 + reduced FP32 ("FP32-18") lane ALU, one shared datapath.
 //
 // FP32-18 keeps the FP32 bit layout (1 sign, 8 exponent, 23 fraction bits) but only
@@ -26,10 +56,14 @@ module alu32f #(
     parameter PIPE = 1,
     parameter INTDIV = 1,
     parameter INTOPS = 1,    // 0: FP ops only (for a separate FP unit next to the integer lanes)
+    parameter U16 = 0,       // 1: FCVT kind 0 takes rs[15:0] as unsigned when rs[16] is set
     parameter HASF2I = 1,    // 0: no FCVT kind 1 (the core converts results behind the unit)
     parameter HASCMP = 1,    // 0: no FCMP
     parameter HASMUL = 1,    // 0: no FMUL (a multiplier in front does it)
-    parameter ONLY32 = 0     // 1 (with HAS32): every value is FP32-18 (no FP16 format)
+    parameter HASADD = 1,    // 0: FMUL only (that multiplier)
+    parameter ONLY32 = 0,    // 1 (with HAS32): every value is FP32-18 (no FP16 format)
+    parameter DSP1 = 0,      // 1 (ONLY32): a significand's top bit goes round the multipliers, which are 17 x 18 bits then (GW5A: one DSP with its adder, not two)
+    parameter FAST = 0       // 1: the same results with fewer LUTs in a row: the operands' order from a carry chain, the leading zeros from nm_oh
 ) (
     input  wire clk,
     input  wire en,
@@ -98,7 +132,16 @@ module alu32f #(
     // ---- adder (also carries the conversions)
     wire bsub = (op == OP_FSUB);
     wire [9+SW-2:0] ka = key(rs, f32), kb = key(rt, f32);
-    wire swap = kb > ka;
+    wire swap;
+    generate
+        if (FAST) begin : g_swap
+            wire [9+SW-1:0] kd;                            // kb > ka: the subtraction's borrow
+            addsub #(.W(9 + SW)) u_cmp (.a({1'b0, ka}), .b({1'b0, kb}), .sub(1'b1), .y(kd));
+            assign swap = kd[9+SW-1];
+        end else begin : g_cmp
+            assign swap = kb > ka;
+        end
+    endgenerate
     wire [31:0] xx = swap ? rt : rs, yy = swap ? rs : rt;
     wire sx = u_s(xx, f32) ^ (swap & bsub);
     wire sy = u_s(yy, f32) ^ (!swap & bsub);
@@ -153,7 +196,11 @@ module alu32f #(
     // the product the rest of the way.
     wire al_far = dc_b >= 5'(SW);
     wire [SW-1:0] al_oh = al_far ? SW'(1) : (SW'(1) << (5'(SW - 1) - dc_b));
-    wire [2*SW-1:0] q_al = u_sig(yy_b, f32_b) * al_oh;
+    wire [SW-1:0] al_sg = u_sig(yy_b, f32_b);
+    wire [2*SW-1:0] q_al;
+    generate if (!HASADD) begin : g_al0 assign q_al = '0;
+    end else if (DSP1) begin : g_al1 mul18u u_al (.a(al_oh), .b(al_sg), .y(q_al));
+    end else begin : g_al2 assign q_al = al_sg * al_oh; end endgenerate
     wire [2:0] al_top = q_al[SW-1:SW-3];
     wire [2:0] al_far_sh = dc_b - 5'(SW - 1);             // 1 .. 4 (AW = SW + 3)
     wire [2:0] al_top_r = al_far ? (al_top >> al_far_sh) : al_top;
@@ -167,7 +214,8 @@ module alu32f #(
     reg [AW-1:0] c_n;
     reg [15:0] f2i;
     // the two conversion shifts as multiplies by a power of two (DSPs)
-    wire [15:0] i2f_a = rs_b[15] ? -rs_b[15:0] : rs_b[15:0];
+    wire i2f_s = rs_b[15] && !(U16 != 0 && rs_b[16]);
+    wire [15:0] i2f_a = i2f_s ? -rs_b[15:0] : rs_b[15:0];
     wire [4:0] i2f_lz = lzc16(i2f_a);
     wire [31:0] i2f_p = i2f_a * (16'd1 << i2f_lz[3:0]);         // lz = 16 only for a = 0
     wire signed [10:0] f2i_e = $signed({1'b0, u_e(rs_b, f32_b)}) - $signed(11'(BIAS));
@@ -180,10 +228,10 @@ module alu32f #(
         reg [SW+15:0] v;
         c_s = 0; c_nan = 0; c_inf = 0; c_zero = 0; c_e = 0; c_n = 0;
         if (sub_b == 2'd0) begin                       // int16 -> float
-            a = rs_b[15] ? -rs_b[15:0] : rs_b[15:0];
+            a = i2f_a;
             lz = lzc16(a);
             tmp = {i2f_p[15:0], 16'd0};                 // a << lz
-            c_s = rs_b[15];
+            c_s = i2f_s;
             c_zero = (a == 0);
             c_e = 10'(BIAS + 15) - {5'd0, lz};
             c_n = {tmp[31:32-AW+1], |tmp[32-AW:0]};
@@ -210,7 +258,10 @@ module alu32f #(
     // ---- multiplier (FMUL of both formats and integer MUL share it)
     wire [MULW-1:0] ma = (is_fmul_b || !INTOPS) ? MULW'(u_sig(rs_b, f32_b)) : MULW'(rs_b[15:0]);
     wire [MULW-1:0] mb = (is_fmul_b || !INTOPS) ? MULW'(u_sig(rt_b, f32_b)) : MULW'(rt_b[15:0]);
-    wire [2*MULW-1:0] prod = ma * mb;
+    wire [2*MULW-1:0] prod;
+    generate if (!HASMUL && !INTOPS) begin : g_mu0 assign prod = '0;          // (a named DSP stays, also if nobody reads it)
+    end else if (DSP1 && !INTOPS) begin : g_mu1 mul18u u_mu (.a(ma), .b(mb), .y(prod));
+    end else begin : g_mu2 assign prod = ma * mb; end endgenerate
     wire [9:0] m_e = u_e(rs_b, f32_b) + u_e(rt_b, f32_b) - 10'(BIAS);
     wire m_s = u_s(rs_b, f32_b) ^ u_s(rt_b, f32_b);
     wire m_zin = u_zero(rs_b, f32_b) || u_zero(rt_b, f32_b);
@@ -242,11 +293,11 @@ module alu32f #(
     localparam I2F = ONLY32 && HAS32;
     wire [AW-1:0] iv = {1'b0, rs_b[15:0], {(AW-17){1'b0}}};
     wire        p_cvt = is_cvtf_b;
-    wire        p_s   = p_cvt ? (I2F ? rs_b[15] : c_s) : sx_b;
+    wire        p_s   = p_cvt ? (I2F ? i2f_s : c_s) : sx_b;
     wire [9:0]  p_e   = p_cvt ? (I2F ? 10'(BIAS + 16) : c_e) : ex_b;
-    wire [AW-1:0] p_mx = p_cvt ? (I2F ? (rs_b[15] ? {1'b1, {(AW-1){1'b0}}} : iv) : c_zero ? '0 : c_n) : mx_al;
-    wire [AW-1:0] p_my = p_cvt ? ((I2F && rs_b[15]) ? iv : '0) : my_al;
-    wire        p_sub = p_cvt ? (I2F && rs_b[15]) : (sx_b ^ sy_b);
+    wire [AW-1:0] p_mx = p_cvt ? (I2F ? (i2f_s ? {1'b1, {(AW-1){1'b0}}} : iv) : c_zero ? '0 : c_n) : mx_al;
+    wire [AW-1:0] p_my = p_cvt ? ((I2F && i2f_s) ? iv : '0) : my_al;
+    wire        p_sub = p_cvt ? (I2F && i2f_s) : (sx_b ^ sy_b);
     wire        p_nan = p_cvt ? (!I2F && c_nan) : an_b;
     wire        p_inf = p_cvt ? (!I2F && c_inf) : ai_b;
     wire        p_zs  = p_cvt ? (!I2F && c_s) : (sx_b & sy_b);          // sign of an exact zero
@@ -276,6 +327,7 @@ module alu32f #(
     wire [AW-1:0] q_mx, q_my; wire [2*MULW-1:0] q_prod;
     assign {q_fadd, q_fmul, q_cvt, q_fmt, q_ires, q_nzp, q_s, q_e, q_mx, q_my, q_sub, q_nan, q_inf, q_zs,
             q_ms, q_me, q_prod, q_mzin, q_mnan, q_minf, q_unused} = q2;
+    wire q_mul = !HASADD || (HASMUL && q_fmul);
 
     // ------------------------------------------------------------------
     // stage 2
@@ -335,8 +387,14 @@ module alu32f #(
     wire [2*(AW-3)-1:0] nm_p = a_sum[AW-3:2] * nm_oh;
     // With ONLY32 such a result has at most AW - 4 bits and needs no rounding, so it goes around the
     // rounding adder (far: lz >= 2, far_r: its packed value; 0 when the exponent runs out).
-    wire far = ONLY32 && HAS32 && !q_fmul && !(|a_sum[AW:AW-2]);
-    wire [9:0] far_e = q_e - {5'd0, lzcA(a_sum[AW-1:0])};
+    wire far = ONLY32 && HAS32 && !q_mul && !(|a_sum[AW:AW-2]);
+    reg [4:0] far_lz;                                       // (used when far: then nm_oh[j] is set for lz = j + 2)
+    always @(*) begin
+        far_lz = 5'd0;
+        if (FAST) begin for (int j = 0; j < AW - 3; j = j + 1) if (nm_oh[j]) far_lz = far_lz | 5'(j + 2); end
+        else far_lz = lzcA(a_sum[AW-1:0]);
+    end
+    wire [9:0] far_e = q_e - {5'd0, far_lz};
     wire [AW-1:0] far_n = {nm_p[AW-5:0], 4'b0};
     wire [31:0] far_r = {q_s, (far_e[9] || far_e[8:0] == 9'd0) ? 31'd0 : {far_e[7:0], far_n[AW-2:3], 6'd0}};
 
@@ -350,7 +408,7 @@ module alu32f #(
         reg hi, s, r_nan, r_inf, r_zero, zs;
         reg [2*SW-1:0] pp;
         sum = a_sum;
-        if (q_fmul) begin
+        if (q_mul) begin
             pp = q_prod[2*SW-1:0];
             hi = pp[2*SW-1];
             if (!hi) pp = pp << 1;
@@ -381,7 +439,7 @@ module alu32f #(
 
     always @(posedge clk) begin
         if (en) begin
-            out <= (q_fadd || q_fmul || q_cvt) ? fres : {16'd0, q_ires};
+            out <= (q_fadd || q_mul || q_cvt) ? fres : {16'd0, q_ires};
             nzp <= q_nzp;
         end
     end

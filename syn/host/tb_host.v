@@ -134,7 +134,7 @@ module tb;
                  sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.a_valid ,
                  sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.q_valid ,
                  sys.\gpu_instance.cores[0].rast.raster_instance.tcache.cache.r_valid },
-                sys.\arb.busy , sys.\arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.w_mask , sys.\gpu_instance.cores[0].rast.raster_instance.w_pass );
+                sys.\arb.busy , sys.\arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.sarb.arb.oh , sys.\gpu_instance.cores[0].rast.raster_instance.w_mask , sys.\gpu_instance.cores[0].rast.raster_instance.w_pass );
         end
         if (sys.\dmem.tr_aw ) $fdisplay(tf, "AW %0d %h %h", cycles, sys.\dmem.tr_aa , sys.\dmem.tr_ad );
         if (sys.\dmem.tr_ar ) $fdisplay(tf, "AR %0d %h %h", cycles, sys.\dmem.tr_aa , sys.\dmem.tr_ad );
@@ -405,8 +405,8 @@ module tb;
             sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.kset , st);
     always @(posedge clk) if (cycles % 50000 == 1 && cycles > 900000)
         $display("DBG2 arb=%b/%0d/%b/%b barb=%b/%0d/%b sarb=%b/%0d/%b dmem st=%0d mreq=%b sdc req=%b nb=%0d", sys.\arb.busy , sys.\arb.oh , sys.\arb.reqing , sys.\arb.c_req ,
-            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.oh ,
-            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.arb.c_req ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.sarb.arb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.sarb.arb.oh ,
+            sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.sarb.arb.c_req ,
             sys.\gpu_instance.cores[0].rast.raster_instance.sarb.busy , sys.\gpu_instance.cores[0].rast.raster_instance.sarb.oh ,
             sys.\gpu_instance.cores[0].rast.raster_instance.sarb.c_req , sys.\dmem.st , sys.\dmem.m_req , sys.\sdc.req , sys.\sdc.nb );
 `endif

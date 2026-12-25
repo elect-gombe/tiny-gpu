@@ -1,0 +1,70 @@
+; #version 450
+; vec2 at[3] = vec2[](vec2(0.0, -0.5), vec2(0.5, 0.5), vec2(-0.5, 0.5));  layout(location = 0) out vec3 c;
+; void main() { gl_Position = vec4(at[gl_VertexIndex], 0.0, 1.0); c = vec3(gl_VertexIndex == 0, gl_VertexIndex == 1, gl_VertexIndex == 2); }
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %pv %vi %c
+OpMemberDecorate %PV 0 BuiltIn Position
+OpMemberDecorate %PV 1 BuiltIn PointSize
+OpDecorate %PV Block
+OpDecorate %vi BuiltIn VertexIndex
+OpDecorate %c Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%bool = OpTypeBool
+%v2 = OpTypeVector %float 2
+%v3 = OpTypeVector %float 3
+%v4 = OpTypeVector %float 4
+%m4 = OpTypeMatrix %v4 4
+%i0 = OpConstant %int 0
+%i1 = OpConstant %int 1
+%i2 = OpConstant %int 2
+%i3 = OpConstant %int 3
+%u0 = OpConstant %uint 0
+%u1 = OpConstant %uint 1
+%u2 = OpConstant %uint 2
+%u3 = OpConstant %uint 3
+%f0 = OpConstant %float 0.0
+%f1 = OpConstant %float 1.0
+%fh = OpConstant %float 0.5
+%fn5 = OpConstant %float -0.5
+%arr = OpTypeArray %v2 %u3
+%c0 = OpConstantComposite %v2 %f0 %fn5
+%c1 = OpConstantComposite %v2 %fh %fh
+%c2 = OpConstantComposite %v2 %fn5 %fh
+%tab = OpConstantComposite %arr %c0 %c1 %c2
+%ppa = OpTypePointer Private %arr
+%pp2 = OpTypePointer Private %v2
+%at = OpVariable %ppa Private
+%PV = OpTypeStruct %v4 %float
+%pPV = OpTypePointer Output %PV
+%pv = OpVariable %pPV Output
+%po4 = OpTypePointer Output %v4
+%po3 = OpTypePointer Output %v3
+%c = OpVariable %po3 Output
+%pii = OpTypePointer Input %int
+%vi = OpVariable %pii Input
+%main = OpFunction %void None %fn
+%l0 = OpLabel
+OpStore %at %tab
+%10 = OpLoad %int %vi
+%11 = OpAccessChain %pp2 %at %10
+%12 = OpLoad %v2 %11
+%13 = OpCompositeExtract %float %12 0
+%14 = OpCompositeExtract %float %12 1
+%15 = OpCompositeConstruct %v4 %13 %14 %f0 %f1
+%16 = OpAccessChain %po4 %pv %i0
+OpStore %16 %15
+%17 = OpIEqual %bool %10 %i0
+%18 = OpSelect %float %17 %f1 %f0
+%19 = OpIEqual %bool %10 %i1
+%20 = OpSelect %float %19 %f1 %f0
+%21 = OpIEqual %bool %10 %i2
+%22 = OpSelect %float %21 %f1 %f0
+%23 = OpCompositeConstruct %v3 %18 %20 %22
+OpStore %c %23
+OpReturn
+OpFunctionEnd

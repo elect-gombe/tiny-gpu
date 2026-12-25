@@ -1,0 +1,119 @@
+; #version 450
+; layout(local_size_x = 16) in;
+; layout(std430, binding = 0) buffer B { uint v[]; };
+; layout(push_constant) uniform P { uint most; };
+; uint steps(uint n) { uint i = 0; while (n > 1) { if (i >= most) return ~0u; n = (n % 2 == 0) ? n / 2 : 3 * n + 1; i++; } return i; }
+; void main() { uint k = gl_GlobalInvocationID.x; v[k] = steps(v[k]); }
+OpCapability Shader
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gl_GlobalInvocationID
+OpExecutionMode %main LocalSize 16 1 1
+OpSource GLSL 450
+OpName %main "main"
+OpName %steps "steps(u1;"
+OpDecorate %gl_GlobalInvocationID BuiltIn GlobalInvocationId
+OpDecorate %rta ArrayStride 4
+OpMemberDecorate %B 0 Offset 0
+OpDecorate %B Block
+OpDecorate %b DescriptorSet 0
+OpDecorate %b Binding 0
+OpMemberDecorate %P 0 Offset 0
+OpDecorate %P Block
+%void = OpTypeVoid
+%3 = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%bool = OpTypeBool
+%pf_uint = OpTypePointer Function %uint
+%8 = OpTypeFunction %uint %pf_uint
+%rta = OpTypeRuntimeArray %uint
+%B = OpTypeStruct %rta
+%pB = OpTypePointer StorageBuffer %B
+%b = OpVariable %pB StorageBuffer
+%P = OpTypeStruct %uint
+%pP = OpTypePointer PushConstant %P
+%p = OpVariable %pP PushConstant
+%pp_uint = OpTypePointer PushConstant %uint
+%ps_uint = OpTypePointer StorageBuffer %uint
+%v3uint = OpTypeVector %uint 3
+%pi_v3 = OpTypePointer Input %v3uint
+%pi_u = OpTypePointer Input %uint
+%gl_GlobalInvocationID = OpVariable %pi_v3 Input
+%u0 = OpConstant %uint 0
+%u1 = OpConstant %uint 1
+%u2 = OpConstant %uint 2
+%u3 = OpConstant %uint 3
+%um = OpConstant %uint 4294967295
+%i0 = OpConstant %int 0
+%i1 = OpConstant %int 1
+%main = OpFunction %void None %3
+%5 = OpLabel
+%k = OpVariable %pf_uint Function
+%param = OpVariable %pf_uint Function
+%50 = OpAccessChain %pi_u %gl_GlobalInvocationID %u0
+%51 = OpLoad %uint %50
+OpStore %k %51
+%52 = OpLoad %uint %k
+%53 = OpLoad %uint %k
+%54 = OpAccessChain %ps_uint %b %i0 %53
+%55 = OpLoad %uint %54
+OpStore %param %55
+%56 = OpFunctionCall %uint %steps %param
+%57 = OpAccessChain %ps_uint %b %i0 %52
+OpStore %57 %56
+OpReturn
+OpFunctionEnd
+%steps = OpFunction %uint None %8
+%n = OpFunctionParameter %pf_uint
+%11 = OpLabel
+%i = OpVariable %pf_uint Function
+%t = OpVariable %pf_uint Function
+OpStore %i %u0
+OpBranch %h
+%h = OpLabel
+OpLoopMerge %merge %cont None
+OpBranch %test
+%test = OpLabel
+%20 = OpLoad %uint %n
+%21 = OpUGreaterThan %bool %20 %u1
+OpBranchConditional %21 %body %merge
+%body = OpLabel
+%22 = OpLoad %uint %i
+%23 = OpAccessChain %pp_uint %p %i0
+%24 = OpLoad %uint %23
+%25 = OpUGreaterThanEqual %bool %22 %24
+OpSelectionMerge %sm None
+OpBranchConditional %25 %early %sm
+%early = OpLabel
+OpReturnValue %um
+%sm = OpLabel
+%26 = OpLoad %uint %n
+%27 = OpUMod %uint %26 %u2
+%28 = OpIEqual %bool %27 %u0
+OpSelectionMerge %m2 None
+OpBranchConditional %28 %even %odd
+%even = OpLabel
+%29 = OpLoad %uint %n
+%30 = OpUDiv %uint %29 %u2
+OpStore %t %30
+OpBranch %m2
+%odd = OpLabel
+%31 = OpLoad %uint %n
+%32 = OpIMul %uint %u3 %31
+%33 = OpIAdd %uint %32 %u1
+OpStore %t %33
+OpBranch %m2
+%m2 = OpLabel
+%34 = OpLoad %uint %t
+OpStore %n %34
+%35 = OpLoad %uint %i
+%36 = OpIAdd %uint %35 %i1
+OpStore %i %36
+OpBranch %cont
+%cont = OpLabel
+OpBranch %h
+%merge = OpLabel
+%37 = OpLoad %uint %i
+OpReturnValue %37
+OpFunctionEnd
