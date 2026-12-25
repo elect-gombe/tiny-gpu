@@ -62,3 +62,29 @@ Gowinでの作り直し: 1つのフォルダに、回路を `net.vg`、配置を
 - [Apicula](https://github.com/YosysHQ/apicula) 0.36 のチップデータ。Ubuntu-24.04 の `~/oss/py` に置いていた
 - 配線のグラフ、遅延の表、GPUの配置の入力など、上の2つから作った中間ファイル
 - 動作の検査のプログラム（`gsim.cpp`、`fsgsim.cpp`）はこのフォルダにあるが、実行ファイルは各自で作る
+## 整理するときの注意
+
+作業用に書いたままなので、1行に詰め込んだ所が多い（最長は `gsim.cpp` の1,760文字）。整形や改名で動かなくなる所がある。
+
+- **`gmsa.cs` は自動生成。** `gmmake.ps1` を実行するたびに `mkgmsa.py` が `gstasa.cs` から作り直すので、直接直しても消える。
+- **`mkgmsa.py` は `gstasa.cs` の文字列を探して置き換える。** 片方だけを整形すると、置き換える場所が見つからなくなる。2つ一緒に直し、できた `gmsa.cs` が同じ動きをするかを確かめる。
+- **Pythonは、ほかのファイルの中身を文字列として読み、切り出して実行している。** 切り出しの目印になっている行や名前を変えると、読む側が動かなくなる。
+
+| 読まれるファイル | 読む側 |
+|---|---|
+| `sta.py` | `gnet.py` `fsgnet.py` `rtx.py` `sdfcmp.py` |
+| `rt1.py` | `tm8.py` `fsdump.py` `fslook.py` `fsprep.py` `fsproof.py` |
+| `rcheck.py` | `fsprep.py` `fsproof.py` `fswrite.py` |
+| `export.py` | `rexport2.py` `gnet.py` `fsgnet.py` |
+| `tmfit.py` | `tm4.py` `tm10.py` |
+| `tm4.py` | `tm10.py` |
+| `tm10.py` | `sta.py` |
+| `rexport2.py` | `tm8.py` |
+| `gnet.py` | `letters.py` |
+| `rtm.py` | `rtx.py` |
+| `fslook.py` | `fswrite.py` |
+| `fsvocab.py` | `fspark.py` |
+| `celltest.py` | `mkcst3.py` |
+
+- `gsim.cpp` `fsgsim.cpp` `rroute3.cpp` `rtime.h` `rmove.h` は文字列として読まれていないので、整形ツールにそのままかけられる。
+- `fsgsim.cpp` は `gsim.cpp` とほとんど同じ内容。1本にまとめられる。
