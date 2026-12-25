@@ -36,11 +36,18 @@ module dcache_dp #(
     wire [CH-1:0] m1 [1:0];                     // the lanes stage 1 serves
     wire [CH-1:0] ask = (rv | wv) & ~taken, need = ask & ~(v1 ? m1[0] | m1[1] : '0);
     wire any0 = |need, w0 = !(|(need & rv));
-    reg [CB-1:0] c0, c1;
+    // (by fours: which four, and which of each four; lane after lane it was a chain of ten LUTs. Nobody uses c0, c1 when no lane asks)
+    localparam FG = (CH + 3) / 4, FB = (FG > 1) ? $clog2(FG) : 1;
+    reg [CB-1:0] c0, c1; reg [FB-1:0] f0, f1; wire [FG-1:0] fa; wire [2*FG-1:0] i0, i1; wire [FG*4-1:0] askp; assign askp = need;      // (not named n4: Gowin's synthesis gives its own nets such names, and stopped)
+    for (genvar f = 0; f < FG; f = f + 1) begin : four
+        assign fa[f] = |askp[4*f +: 4];
+        assign i0[2*f +: 2] = {!askp[4*f] && !askp[4*f+1], !askp[4*f] && (askp[4*f+1] || !askp[4*f+2])}; assign i1[2*f +: 2] = {askp[4*f+3] || askp[4*f+2], askp[4*f+3] || (!askp[4*f+2] && askp[4*f+1])};
+    end
     always @(*) begin
-        c0 = '0; c1 = '0;
-        for (int c = CH - 1; c >= 0; c = c - 1) if (need[c]) c0 = CB'(c);
-        for (int c = 0; c < CH; c = c + 1) if (need[c]) c1 = CB'(c);
+        f0 = '0; f1 = '0;
+        for (int f = FG - 1; f >= 0; f = f - 1) if (fa[f]) f0 = FB'(f);
+        for (int f = 0; f < FG; f = f + 1) if (fa[f]) f1 = FB'(f);
+        c0 = CB'({f0, i0[2*f0 +: 2]}); c1 = CB'({f1, i1[2*f1 +: 2]});
     end
     // ---- 1
     for (genvar c = 0; c < CH; c = c + 1) begin : mt

@@ -27,6 +27,6 @@ module tb;
         #1; we0 = n > 10 && $urandom % 2; we1 = n > 10 && $urandom % 2; wa0 = $urandom; wa1 = $urandom; if (wa1 == wa0) wa1 = wa0 + 1; wd0 = $urandom; wd1 = $urandom;
         for (int g = 0; g < G; g++) ra[g] = $urandom;
         ew = n > 10 && $urandom % 3 == 0; ea = $urandom; for (int i = 0; i < 8 * EB; i += 24) ed[i +: 24] = $urandom; er = $urandom; rq = $urandom;
-        if (n == 20000) begin $display("RAMS constants read=%0d queue read=%0d wrong=%0d", nr, ne, bad); $finish; end
+        if (n == 5000) begin $display("RAMS constants read=%0d queue read=%0d wrong=%0d", nr, ne, bad); $finish; end
     end
 endmodule

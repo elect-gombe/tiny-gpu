@@ -229,7 +229,7 @@ module dmem_mb #(
     reg o_lag; reg [11:0] o_left; reg [20:0] o_ad;
     wire [SLW-1:0] oi = wq_p[SLW-1:0];
     wire os = (PN > 1) && wq_p[1];                          // the port of the next record
-    wire o_wn = 12'(wq_p[12:1] - op) < 12'd31;
+    reg o_wn; always @(posedge clk) o_wn <= !reset && 12'(wq_p[12:1] - op) < 12'd30;       // (from the cycle before, when it was one less at most: timing)
     wire do_gap = o_left == 12'd0 && o_lag && wq_p != k_p && o_wn;
     wire do_rl = o_left != 12'd0 && o_wn && rls[oi[SLW-1:LS]];
     wire do_wq = o_left != 12'd0 && o_wn && fin[oi[SLW-1:LS+1]] && !w_req[os] && wo < 5'd12;
