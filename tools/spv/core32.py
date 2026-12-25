@@ -38,7 +38,7 @@ class M:
         return [x for x in self.s if isinstance(x, V)] + ([self.d] if self.tied else [])
 
     def effect(self):
-        return self.op.split(".")[0] in ("ST", "ATOM", "CAS", "BARRIER", "KILL", "EMIT", "BR", "BNZ", "BZ", "EXIT")
+        return self.op.split(".")[0] in ("ST", "ATOM", "CAS", "BARRIER", "KILL", "KILLIF", "EMIT", "BR", "BNZ", "BZ", "EXIT", "EMITR", "EMITRZ")
 
     def __repr__(self):
         return f"{self.op} {self.d} {self.s} {self.q or ''} {self.to or ''}"
@@ -380,7 +380,21 @@ class Select:
                 raise Err("an image chosen at run time")
             self.out.append(M("TEXEL", d, [self.reg(a[0]), self.reg(a[1])], a[2][1]))
         elif f == "__tg_quad":
-            self.out.append(M("QUAD", d, [self.reg(a[0])], ("left", "right", "upper", "lower")[a[1][1]]))
+            self.out.append(M("QUAD", d, [self.reg(a[0])], ("left", "right", "upper", "lower", "q0", "q1", "q2")[a[1][1]]))
+        elif f in ("__tg_near", "__tg_nearf"):
+            self.out.append(M("NEAR" + ".F" * (f[-1] == "f"), d, [self.reg(a[0])], a[1][1] if f[-1] == "r" else 0))
+        elif f == "__tg_wrap":
+            self.out.append(M("WRAP", d, [self.reg(a[0]), a[1]]))
+        elif f == "__tg_sat":
+            self.out.append(M("SAT", d, [self.reg(a[0])], (a[1], a[2])))
+        elif f in ("__tg_short", "__tg_tx"):
+            self.out.append(M("SHORT" if f[-1] == "t" else "TX", d, [self.reg(a[0])]))
+        elif f in ("__tg_tex", "__tg_pack"):
+            self.out.append(M("TEX" if f[-1] == "x" else "PACK", d, [self.reg(x) if f[-1] == "x" else x for x in a]))
+        elif f == "__tg_chan":
+            self.out.append(M("CHAN", d, [self.reg(a[0])], a[1][1]))
+        elif f == "__tg_killif":
+            self.out.append(M("KILLIF", None, [self.reg(a[0])]))
         elif f in ("__tg_barrier", "__tg_kill"):
             self.out.append(M("BARRIER" if f[5] == "b" else "KILL"))
         elif f == "__tg_emit":
@@ -733,8 +747,10 @@ class Alloc:
                         body.append(f"BR {lab(c)}"); used.add(c)
                     continue
                 if m.op.split(".")[0] in ("LD", "ST", "ATOM", "CAS", "LDC"):
-                    mem = m.op[0] == "S" or m.op[0] in "AC"; base = s[: len(s) - 1] if mem else s; off, sp = m.q
+                    mem = m.op[0] == "S" or m.op[0] in "AC"; base = s[: len(s) - 1] if mem else s; off, sp, *k = m.q; off += k[0] * self.frame // 2 if k else 0
                     ad = "[" + " + ".join(base + ([f"#{off}"] if off or not base else [])) + "]"; ops = ([] if m.d is None else [reg(m.d)]) + [ad] + (s[-1:] if mem else []); body.append(f"{m.op} {', '.join(ops)}" + (f", @{sp}" if sp != "c" else "")); continue
+                if m.op in ("FMA", "FMAC", "FMAI") and self.launch:
+                    body.append(f"{m.op} {', '.join([reg(m.d)] + s)}, #{m.q}"); continue
                 q = [] if m.q is None else [f"c[{m.q}]" if m.op == "TEXEL" else str(m.q)]
                 body.append(" ".join([m.op, ", ".join(([] if m.d is None else [reg(m.d)]) + s + q)]).strip())
             out.append((b, body))

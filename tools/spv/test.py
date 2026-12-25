@@ -29,11 +29,11 @@ close = lambda got, want, tol: abs(got - want) <= tol * max(1, abs(want))
 WARP = [16]
 
 
-def compile(data, state=None, nreg=(32, 32)):
+def compile(data, state=None, nreg=(32, 32), tri=12):
     """nreg None: for the 138K core, and what has a word of its own is read back from it"""
     if nreg is not None:
         return spv.compile(data, state, nreg)
-    sh = spv.compile(data, state, target="138k", threads=WARP[0]); sh.text, sh.info["words"], sh.info["rest"] = k138.through_words(sh.text); return sh
+    sh = spv.compile(data, state, target="138k", threads=WARP[0], tri=tri); sh.text, sh.info["words"], sh.info["rest"] = k138.through_words(sh.text); return sh
 
 
 def const(sh, desc=(), push=(), **words):
@@ -151,10 +151,10 @@ def skin(rnd, warp, nreg, fp18):
 
 def toon(rnd, warp, nreg, fp18):
     """quads at places all over a triangle; the reference samples and filters by itself"""
-    st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": rnd.choice(("rgba8", "rgb565"))}; sh = compile(spv.load(path("toon.frag")), st, nreg=nreg)
+    st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": rnd.choice(("rgba8", "rgb565")) if nreg else "rgb565"}; sh = compile(spv.load(path("toon.frag")), st, nreg=nreg, tri=12 if warp == 4 else 28)      # (138k: a core with 12 numbers a triangle, and one with 28)
     w, h, sw = 16, 8, 32; tex = [rnd.getrandbits(24) | rnd.choice((255, 255, 255, 40)) << 24 for _ in range(w * h)]; dep = [rnd.uniform(0, 1) for _ in range(sw * sw)]; D = sh.info["descriptors"]
     fetch = lambda x, y, d: tex[y * w + x] if d == D[1, 0] else b_of(dep[y * sw + x])
-    tint = [[rnd.uniform(0, 1) for _ in range(4)] for _ in range(2)]; limit = .4; push = [*fbits(tint), b_of(limit)]; c = const(sh, {(1, 0): (0, 0, w, h), (1, 1): (0, 0, sw, sw)}, push); bad = []; seen = dict(kill=0, pink=0, dark=0, lit=0)
+    tint = [[rnd.uniform(0, 1) for _ in range(4)] for _ in range(2)]; limit = .4; push = [*fbits(tint), b_of(limit)]; c = const(sh, {(1, 0): (0, 0, w, h), (1, 1): (512, 0, sw, sw)}, push); store = np.array(tex + [b_of(x) for x in dep], U); bad = []; seen = dict(kill=0, pink=0, dark=0, lit=0)
     for tri in range(6):
         f = rnd.uniform; steep = tri == 5; iw = [f(.5, 1), f(-1e-3, 1e-3), f(-1e-3, 1e-3)]; pl = {}; T = np.zeros(256, U); T[:6] = fbits([f(.2, .8), 1e-3, -1e-3, *iw]); ident = rnd.randrange(4)
         for v in sh.info["varyings"]:
@@ -163,7 +163,13 @@ def toon(rnd, warp, nreg, fp18):
                 T[v["tri"]] = ident; continue
             s = .3 if steep and k[0] == 0 else 6e-3; pl[k] = [f(-1, 1) if k[0] == 0 else f(.1, .8) if k[0] == 1 else f(.1, .7), f(-s, s) if not steep or k[0] else s, f(-s, s)]; T[v["tri"]: v["tri"] + 3] = fbits(pl[k])
         n = 64; qx = np.array([2 * (k // 4 % 8) + k % 2 for k in range(n)]); qy = np.array([2 * (k // 32) + k // 2 % 2 for k in range(n)]); dx, dy = qx * 3. + .5 * 0, qy * 3.
-        m = sim32.Machine(sh.text, np.zeros(1, U), c, T, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, texel=fetch, fp18=fp18); got = m.run(n, dict(dx=dx, dy=dy, px=qx, py=qy), warp=max(warp, 4))
+        z0 = f_of(int(T[0])); sim32.scaled(sh.info, T)
+        for k, e in sh.info.get("derived", ()):              # (what the setup looks up)
+            T[k] = c[sim32.tree(e, c, T) // 4]
+        mem = np.concatenate([store, T]); T138 = T.copy()
+        if sh.info.get("tri_pointer"):
+            T138[11] = 2 * len(store); T138[12:16] = 0x7FC00000      # (the rasterizer has 12 words a triangle)
+        m = sim32.Machine(sh.text, mem, c, T138, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, texel=fetch, fp18=fp18); got = m.run(n, dict(dx=dx, dy=dy, px=qx, py=qy), warp=max(warp, 4))
         def at(k, j):
             p = pl[k]; return (p[0] + p[1] * dx[j] + p[2] * dy[j]) / (iw[0] + iw[1] * dx[j] + iw[2] * dy[j])
         def lin(u, v, W, H, wrap, g):
@@ -171,7 +177,7 @@ def toon(rnd, warp, nreg, fp18):
             return (t[0] * (1 - a) + t[1] * a) * (1 - b) + (t[2] * (1 - a) + t[3] * a) * b
         for j in range(n):
             u, v = at((0, 0), j), at((0, 1), j); q = j & ~3; col = [lin(u, v, w, h, True, lambda x, y: (tex[y * w + x] >> 8 * i & 255) / 255) for i in range(4)]
-            if abs(col[3] - .5) < 1e-3:
+            if abs(col[3] - .5) < (6e-3 if fp18 else 1e-3):
                 continue
             if col[3] < .5:
                 seen["kill"] += 1
@@ -179,8 +185,8 @@ def toon(rnd, warp, nreg, fp18):
                     bad.append((tri, j, "not discarded"))
                 continue
             l, ref = at((1, 0), j), at((3, 2), j); pcf = [lin(*(min(max(at((3, i), j), 0), 1) for i in (0, 1)), sw, sw, False, lambda x, y: ref + e <= FL(dep[y * sw + x])) if l > 0 else 1. for e in (-1e-5, 1e-5)]
-            fw = abs(at((0, 0), q + (j & 2) + 1) - at((0, 0), q + (j & 2))) + abs(at((0, 0), q + 2 + (j & 1)) - at((0, 0), q + (j & 1)))
-            if abs(pcf[0] - pcf[1]) > 1e-3 or abs(l * pcf[0] - limit) < 1e-3 or abs(fw - .25) < 1e-3 or fp18 and abs(fw - .25) < .01:
+            fw = abs(at((0, 0), q + (j & 2) + 1) - at((0, 0), q + (j & 2))) + abs(at((0, 0), q + 2 + (j & 1)) - at((0, 0), q + (j & 1))); fc = abs(at((0, 0), q + 1) - at((0, 0), q)) + abs(at((0, 0), q + 2) - at((0, 0), q))      # (138K: one difference for the four)
+            if abs(pcf[0] - pcf[1]) > 1e-3 or abs(l * pcf[0] - limit) < 1e-3 or abs(fw - .25) < 1e-3 or fp18 and (abs(fw - .25) < .01 or abs(fc - .25) < .01 or (fc > .25) != (fw > .25)):
                 continue                                    # (too close to a limit to say which side)
             dark = l * pcf[0] < limit; seen["dark" if dark else "lit"] += 1; col = [x * (.625 if dark else 1) * t for x, t in zip(col[:3], tint[ident & 1])] + [col[3]]
             if fw > .25:
@@ -188,11 +194,45 @@ def toon(rnd, warp, nreg, fp18):
             if got[j] is None:
                 bad.append((tri, j, "discarded", col)); continue
             g = [(got[j][0] >> s & k) / k for s, k in (((11, 31), (5, 63), (0, 31)) if st["color"] == "rgb565" else ((0, 255), (8, 255), (16, 255), (24, 255)))]; s = [31, 63, 31] if st["color"] == "rgb565" else [255] * 4
-            if any(abs(x - y) * k > .5 + (.6 if fp18 else .02) for x, y, k in zip(g, col, s)) or abs(got[j][1] - (f_of(int(T[0])) + 1e-3 * dx[j] - 1e-3 * dy[j])) > 1e-4:
+            if any(abs(x - y) * k > .5 + (.6 if fp18 else .02) for x, y, k in zip(g, col, s)) or abs(got[j][1] - (z0 + 1e-3 * dx[j] - 1e-3 * dy[j])) > 1e-4:
                 bad.append((tri, j, g, col))
     if min(seen.values()) == 0:
         bad.append(("a way of the shader was not tried", seen))
     return sh, bad
+
+
+def cel(rnd, warp, nreg, fp18):
+    """the 138K core's own texture unit, a shadow map in the same texture: the reference takes the texels by itself; without that unit (nreg given): the same shader, images in memory"""
+    S = rnd.random() < .5; W, H, mx, my, mw, mh = 256, 256, 130, 60, 40, 48; unit = nreg is None; name = "celshadow.frag" if S else "cel.frag"
+    I = {(1, 0): dict(filter="nearest", wrap="inside", format="rgb565", at=(0, 0), size=(W, H)), (1, 1): dict(filter="nearest", wrap="inside", format="d15", at=(mx, my), size=(mw, mh))} if unit else {(1, 0): dict(filter="nearest", wrap="repeat"), (1, 1): dict(filter="nearest", wrap="clamp", format="r32f")}
+    sh = compile(spv.load(path(name)), {"images": I, "color": "rgb565"}, nreg=nreg, tri=rnd.choice((12, 28)) if unit else 12); bad = []; seen = dict.fromkeys(("lit", "dark"), 0); f = rnd.uniform
+    tex = np.array([rnd.getrandbits(16) for _ in range(W * H)], U).reshape(H, W); dep = np.array([rnd.randrange(32768) for _ in range(mw * mh)], U).reshape(mh, mw); limit = .3; push = [*fbits([1.] * 8), b_of(limit)]
+    if unit:
+        tex[my: my + mh, mx: mx + mw] = dep; store = np.zeros(4, U); c = const(sh, {}, push);
+    else:
+        ex = lambda x, k: (x * 255 + k // 2) // k; store = np.concatenate([(ex(tex >> 11, 31) | ex(tex >> 5 & 63, 63) << 8 | ex(tex & 31, 31) << 16 | 255 << 24).ravel(), fbits((dep / 32767).ravel())]).astype(U); at = {(1, 0): (0, 0, W, H), (1, 1): (4 * W * H, 0, mw, mh)}; c = const(sh, {k: v for k, v in at.items() if k in sh.info["descriptors"]}, push)
+    for tri in range(6):
+        T = np.zeros(256, U); pl = {}; z0 = f(.2, .8); T[:3] = fbits([z0, 1e-3, -1e-3]); T[3:6] = fbits([1, 0, 0])
+        for v in sh.info["varyings"]:
+            k = v["location"], v["component"]; s = 1e-3; pl[k] = [f(.05, .35) if k[0] == 0 else f(.2, .4) if k[0] == 1 else f(.1, .7), f(-s, s), f(-s, s)]; T[v["tri"]: v["tri"] + 3] = fbits(pl[k])
+        n = 64; qx = np.array([2 * (k // 4 % 8) + k % 2 for k in range(n)]); qy = np.array([2 * (k // 32) + k // 2 % 2 for k in range(n)]); dx, dy = qx * 3., qy * 3.; sim32.scaled(sh.info, T)
+        for k, e in sh.info.get("derived", ()):
+            T[k] = c[sim32.tree(e, c, T) // 4]
+        mem = np.concatenate([store, T]); T138 = T.copy()
+        if sh.info.get("tri_pointer"):
+            T138[11] = 2 * len(store); T138[12:16] = 0x7FC00000
+        fetch = lambda x, y, d: int(store[(y * W + x) if d == sh.info["descriptors"][1, 0] else W * H + y * mw + x])
+        m = sim32.Machine(sh.text, mem, c, T138, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, fp18=fp18, texel=fetch); m.unit = tex.ravel(); got = m.run(n, dict(dx=dx, dy=dy, px=qx, py=qy), warp=max(warp, 4)); g = lambda k, j: pl[k][0] + pl[k][1] * dx[j] + pl[k][2] * dy[j]
+        for j in range(n):
+            u, v = g((0, 0), j) * W, g((0, 1), j) * H; l = g((1, 0), j); near = min(abs(x - round(x)) for x in (u, v)) < .02 or abs(l - limit) < 1e-3; dark = l < limit
+            if S:
+                a, b, r = g((3, 0), j) * mw, g((3, 1), j) * mh, g((3, 2), j); near |= min(abs(x - round(x)) for x in (a, b)) < .02; t = dep[int(b), int(a)] / 32767; near |= abs(t - r) < 1e-3; dark |= t < r
+            if near:
+                continue
+            t = int(tex[int(v), int(u)]); seen["dark" if dark else "lit"] += 1; k = (.75, .625, .625) if dark else (1, 1, 1); w = [(t >> 11) * k[0], (t >> 5 & 63) * k[1], (t & 31) * k[2]]; q = int(got[j][0]) if got[j] else 0; q = (q >> 11, q >> 5 & 63, q & 31)
+            if got[j] is None or any(abs(x - y) > ((1.7 if unit else .6) if dark else 0 if unit else .6) for x, y in zip(q, w)) or abs(got[j][1] - (z0 + 1e-3 * dx[j] - 1e-3 * dy[j])) > 1e-4:
+                bad.append((tri, j, got[j], q, w, unit))
+    return sh, bad + ([("a way of the shader was not tried", seen)] if min(seen.values()) == 0 else [])
 
 
 # ---- random programs: nested if, else, loops with break and continue, on 32-bit integers; every thread has other numbers
@@ -307,7 +347,7 @@ def randoms(rnd, warp, nreg, fp18):
     return sh, bad
 
 
-SHADERS = [collatz, groups, blur, layout, triangle, skin, toon]
+SHADERS = [collatz, groups, blur, layout, triangle, skin, toon, cel]
 
 
 def whole(job):

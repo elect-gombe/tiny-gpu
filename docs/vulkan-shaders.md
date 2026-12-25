@@ -77,12 +77,18 @@ The circuit is built in the branch `tang-console-138k`, in stages. This target w
 
 - Registers: R0 .. R28 and F0 .. F31. R29: block, R30: threads of a warp, R31: thread.
 - Words of the first stage (`--words` shows them): `[63:32]` number, `[31:28]` 6, `[27:23]` rd, `[22:18]` rs, `[17:13]` rt, `[12]` the number instead of rt, `[11:7]` operation, `[6] [5] [4]` rs, rt, rd is an F register, `[3:0]` wait number.
-  Operations 0 .. 18: `ADD SUB AND OR XOR SHL SHR MUL MULHU CMP.eq CMP.lt CMP.ltu CMOV MOV CMPF.eq CMPF.lt CMPF.le LD ST`; the address of LD and ST is rs + number in 16-bit words, 18 bits (the top two: the region), so a byte address is halved first (a SHR for each address and block). CMOV looks at bit 0 of rs: what may be more than 0 or 1 is compared with 0 first. `BITS` is a MOV between the two kinds.
+  Operations 0 .. 18: `ADD SUB AND OR XOR SHL SHR MUL MULHU CMP.eq CMP.lt CMP.ltu CMOV MOV CMPF.eq CMPF.lt CMPF.le LD ST`; the address of LD and ST is rs + number in 16-bit words, 23 bits (bit 22 set: the other 22 are a place in the whole memory, up to 8 MB; clear: 18 bits, the top two of them the region), so a byte address is halved first (a SHR for each address and block). CMOV looks at bit 0 of rs: what may be more than 0 or 1 is compared with 0 first. `BITS` is a MOV between the two kinds.
 - Split up: `SAR` 3 instructions, `MULHS` 7, `MIN MAX FMIN FMAX` 3, `CMP.ne le leu` and `CMPF.ne nlt nle` 1 or 2 (none more before a branch), `FMA` 2 (rounded twice), "is it a number?" 2 or 3 on integers; `FABS`, `FNEG`: AND, XOR on an F register.
 - A number or `c[k]`, `t[k]` as an operand of an FP instruction gets a MOV of its own, once a block.
-- No word yet: `QUAD`, `TEXEL`, `EMIT`, `KILL`, `BARRIER`, atomics; `t[16]` on; which side of the triangle, the place in a point.
+- No word yet: atomics, `BARRIER` where a work group is not in one warp (else it needs none), which side of the triangle, the place in a point.
+- Pixels, with ordinary instructions: one `EMITR` at the end (rgb565, depth 0 .. 65535); a discarded pixel gets the depth 0xFFFF, and in a shader with derivatives it goes on for its neighbours (`if (..) discard;`). Derivatives: each thread writes its number to its own memory and reads others' (one difference for the four pixels; `dFdxFine`: its own neighbour's). Texels: LD from rows of 32-bit words; linear filtering mixes with 8-bit parts (rgba8), and a clamped texture is followed by a row and a texel of anything (read, but its part is 0). A pixel shader that writes to memory is refused: pixels outside the triangle would write too.
+- A triangle has 12 numbers, t[0] .. t[11]. More (`info["tri_pointer"]`): t[0] .. t[10] are the first 11, t[11] is the address, in 16-bit words, of all of them in memory. `info["derived"]`: numbers after the inputs' that the triangle's setup looks up in the constant memory (an array indexed by a flat input). `tools/spv/export.py` writes `toon` out for a simulation with the rasterizer.
+- `info["scaled"]`: (k, factor, summand), 32-bit floats: the setup stores the plane of numbers k .. k + 2 times the factor, the summand added to the first (`sim32.scaled`). The shader's cut to an integer is then part of its last FMA (`FMAI`); the depth's plane is such a one.
+- The raster unit's own texture (256 x 256 texels of 16 bits, `TEX`): an image with `"at": (x, y), "size": (w, h)` in the state is a part of it. The nearest texel only, `"wrap": "inside"` (the shader keeps to 0 .. 1; nothing clamps), `"format"`: `rgb565`, or `d15` (depth * 32767) for `sampler2DShadow`. A texel that is only multiplied by a factor stays packed: `SHADE` for (3/4, 5/8, 5/8) chosen by a condition, shifts for a chosen k/32 with one or two bits, else one integer product; these cut downwards, up to 2 steps of a channel off.
+- What that is worth, instructions: `cel.frag` 14 (99 with images in memory; written by hand 12), `celshadow.frag` 24 (151; by hand 21). On top of the 24: perspective correction 15, a linear filter for the colour 115, for the shadow map 58.
 - Branches: `BNZ / BZ rs, L, J` (bit 0 of rs; `[41:32]` L, `[42]` L = J, `[57:48]` J, `[58]` J comes next), `JOIN` at the start of every J, one `EXIT` where all threads have met. The threads that go to L run first; 16 levels. A loop is left at L, so that its turns take no levels. `BR`: the core's old word.
 - `FADD FSUB FMUL FRCP` have the core's old words (`.32`). Its numbers: 18 bits, to the nearest, even at a tie; subnormal ones are 0; `FRCP` is up to 4.6 units of the last place off. Its comparisons take NaN for a large number, so a comparison with NaN may give anything.
+- `FMA rd, rs, rt, #k` = rs * C[k] + rt, `FMAC rd, rs, #k` = rs * C[k] + C[k - 1], `FMAI`: the first as a 16-bit integer that stops at its ends (so a colour is clamped for nothing). C: t[0] .. t[15], c[16] .. c[31]. The core had them; they round twice, the same bits as FMUL and FADD.
 - `LDK rd, #k` (operation 19): t[k] for k < 16, else one of 16 numbers that the driver sets for each launch.
 - Conversions: `FCVTU` / `FCVTS` (the low 16 bits, without / with sign, to a float), `FCVTI` (a float to 16 bits, toward zero). An integer or a float whose range can be seen from the code (`Range`: masks, shifts, clamp ...) takes 1 (3 with a sign); any other: `UTOF`, `ITOF` 5, `FTOU` 10, `FTOI` 13, `FLOOR` 6 below 2^16 (sin, exp2, textures), else about 20.
 - Addresses are made in 16-bit words from the start where they are multiples and addresses that the driver gives (a slot can hold one halved); else a SHR.
@@ -90,21 +96,22 @@ The circuit is built in the branch `tang-console-138k`, in stages. This target w
 
 What a driver does for a launch (`info["slots"]`, `Machine.launch`):
 
-- c[16] .. c[31] = the slots in their order: `("c", byte)` that number of the constant memory; `("sr", name)` the first thread's `wgx` (of the row's first work group), `wgy`, `wgz`, `vertex`, `instance`, `vout`; `("half", byte)`, `("srhalf", "vout")` the same divided by 2; `("const",)`, `("shared",)`, `("private",)` the addresses, in 16-bit words, of a copy of the constant memory, the shared memory (`info["shared"]` bytes a work group), the threads' own memory (`info["frame"]` bytes for each thread that can run at a time: its number is R30 >> 16, plus R31).
+- c[16] .. c[31] = the slots in their order: `("c", byte)` that number of the constant memory; `("num", bits)` this number; `("expr", operation, operands ..)` what is the same for all threads, worked out by the driver (`sim32.tree` does it); `("sr", name)` the first thread's `wgx` (of the row's first work group), `wgy`, `wgz`, `vertex`, `instance`, `vout`; `("half", byte)`, `("srhalf", "vout")` the same divided by 2; `("const",)`, `("shared",)`, `("private",)` the addresses, in 16-bit words, of a copy of the constant memory, the shared memory (`info["shared"]` bytes a work group), the threads' own memory (`info["frame"]` bytes for each thread that can run at a time: its number is R30 >> 16, plus R31).
+- A buffer or texture anywhere in the 8 MB: its descriptor's address is 0x800000 + the byte address (halved: 0x400000 + half of it), t[11] likewise.
 - One launch is one row of work groups (`wgy`, `wgz` are the same for all) or one instance, at most 256 blocks. A thread's number is R29 * threads of a warp (`threads`, known when compiling) + R31; the program makes its work group, `lidx`, `vertex` and `vout` from it. A work group that is not a power of two: at most 256 threads, 4096 threads a launch.
 - Pixels: started with 3 registers, so that R2, R3 are x, y; F0, F1 are what the triangle's planes are made for.
 
 | Instructions (static) | full | 138k |
 |---|---|---|
 | collatz | 29 | 40 |
-| groups | 64 | 88 |
-| blur | 92 | 124 |
+| groups | 64 | 86 |
+| blur | 92 | 101 |
 | layout | 84 | 68 |
 | triangle | 23 | 28 |
-| skin | 374 | 364 |
-| toon | 296 | 432 |
+| skin | 374 | 360 |
+| toon | 304 | 275 |
 
-The tests run the 138K form too, with the core's 18-bit numbers: every line with a word is encoded, decoded and run from what was decoded. On the circuit: all 157 operations, `collatz`, `blur`, `skin`, `triangle` and random programs with branches and loops inside each other.
+The tests run the 138K form too, with the core's 18-bit numbers: every line with a word is encoded, decoded and run from what was decoded. On the circuit: all 157 operations, `collatz`, `blur`, `skin`, `triangle`, `toon` (its pixels' places and results through the memory: there is no rasterizer in that test) and random programs with branches and loops inside each other.
 
 ## The constant memory
 

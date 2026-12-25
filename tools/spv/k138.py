@@ -12,6 +12,7 @@ from spirv import Err
 OP = {n: k for k, n in enumerate("ADD SUB AND OR XOR SHL SHR MUL MULHU CMP.eq CMP.lt CMP.ltu CMOV MOV CMPF.eq CMPF.lt CMPF.le LD ST LDK BNZ BZ JOIN".split())}
 NAME = {k: n for n, k in OP.items()}
 FP = {"FADD": 0xA0001000, "FSUB": 0xB0001000, "FMUL": 0xC0001000, "FRCP": 0xE0001C00, "FCVTU": 0xE0001200, "FCVTS": 0xE0001000, "FCVTI": 0xE0001400}      # (the words that the core has had: .32)
+FMA = {"FMA": 0xC0001800, "FMAC": 0xC0001840, "FMAI": 0xC0001820}      # rd = rs * C[k] + rt; rs * C[k] + C[k - 1]; the first as a 16-bit integer. C: t[0] .. t[15], c[16] .. c[31]; 32 .. 47: t[16] .. t[31], in a core that has them (info["tri"], its number of t: 28)
 NREG = (29, 32)                                             # R29: block, R30: threads of a warp, R31: thread
 SWAP = ("ADD", "AND", "OR", "XOR", "MUL", "MULHU", "CMP.eq", "CMPF.eq", "FADD", "FMUL")
 S31 = 0x80000000
@@ -23,22 +24,45 @@ REGION = 0x10000                                            # region 1 of the me
 SPACE = "gsp"
 
 
+def derive(sel, M, V, info):
+    """words of the constant memory whose place is the same for a whole triangle (an array indexed by a flat input): more numbers of the triangle, which its setup looks up -> how many there are now
+    info["derived"]: [(number, its byte in the constant memory: ("expr", ..) of ("t", number), ("c", byte), ("i", n))]; info["scaled"]: planes that the setup multiplies (scaled())"""
+    total = max([v["tri"] + (1 if v["kind"] == "flat" else 3) for v in info.get("varyings", ())] or [0]); defs = singles(sel, V); found = {}
+    def tree(x, n=0):
+        if not isinstance(x, V):
+            return x[:2] if x[0] in "cit" else None
+        m = defs.get(x)
+        if m is None or n > 8 or m.op not in PURE | {"MOV"} or m.op in ("BITS", "FRCP") or m.op[0] == "F":
+            return None
+        s = [tree(y, n + 1) for y in m.s]; return None if None in s else s[0] if m.op == "MOV" else ("expr", m.op, *s)
+    l = [(m, tree(m.s[0])) for _, l in sel.code for m in l if m.op in ("LDC", "LDC.F") and m.s]; l = [(m, ("expr", "ADD", t, ("i", u32(m.q[0])))) for m, t in l if t and "'t'" in repr(t)]
+    if total <= 12 < total + len({t for _, t in l}):
+        l = []
+    for m, t in l:
+        k = found.setdefault(t, total + len(found)); m.op, m.s, m.q = "MOV.F" if m.d.k == "F" else "MOV", [("t", k, m.d.k)], None
+    info["derived"] = [(k, t) for t, k in found.items()]; return total + len(found)
+
+
+def reserved(sel, V):
+    """the slots that a program cannot do without"""
+    more = {("private",)}
+    for _, l in sel.code:
+        for m in l:
+            if m.op.startswith("LDC") or any(not isinstance(x, V) and x[0] == "c" for x in m.s):
+                more.add(("const",))
+            if m.op == "SR" and m.q in ("wgx", "wgy", "wgz", "vertex", "instance", "vout"):
+                more.add(("sr", m.q)); more |= {("srhalf", "vout")} if m.q == "vout" else set()
+            if isinstance(m.q, tuple) and m.q[1] == "s":
+                more.add(("shared",))
+    return more
+
+
 class Launch:
     """what a launch gives the program: slots (c[16] .. c[31]), registers that are filled at the start, the threads' own memory"""
     def __init__(self, sel, M, V, info):
-        self.sel, self.M, self.V, self.info = sel, M, V, info; self.slots = []; self.pins = {}; self.entry = []; self.made = {}; uses = collections.Counter(); more = {("private",)}
-        for _, l in sel.code:
-            for m in l:
-                uses.update(x[1] for x in m.s if not isinstance(x, V) and x[0] == "c")
-                if m.op.startswith("LDC"):
-                    more.add(("const",))
-                if m.op == "SR" and m.q in ("wgx", "wgy", "wgz", "vertex", "instance", "vout"):
-                    more.add(("sr", m.q)); more |= {("srhalf", "vout")} if m.q == "vout" else set()
-                if isinstance(m.q, tuple) and m.q[1] == "s":
-                    more.add(("shared",))
-        if len(uses) + len(more) > 16:
-            more.add(("const",))
-        self.fixed = {b for b, _ in uses.most_common(16 - len(more))}; self.room = 16 - len(more) - len(self.fixed); self.threads = info.get("threads", 16)
+        self.sel, self.M, self.V, self.info = sel, M, V, info; self.slots = []; self.pins = {}; self.entry = []; self.made = {}; self.quad = None; take = info.pop("take"); more = reserved(sel, V)
+        self.fixed = {k[1] for k in take if k[0] == "c"}; self.room = 16 - len(more) - len(take); self.lits = {k for k in take if k[0] == "num"}
+        self.threads = info.get("threads", 16)
 
     def slot(self, *k):
         if k not in self.slots:
@@ -78,9 +102,16 @@ class Launch:
         n = math.prod(self.info.get("local") or (1,)); g = self.group()
         return self.at_entry("lidx", lambda p: p("AND", [self.tid(), ("i", n - 1)]) if n & n - 1 == 0 else p("SUB", [self.tid(), p("MUL", [g, ("i", n)])]))
 
+    def own(self, which="private"):
+        """the thread's own memory, or that of a neighbour in its 2 x 2 pixels. (R30: threads of a warp, above them the number of the warp's place times that: what runs at the same time has places of its own)"""
+        place = self.at_entry("place", lambda p: p("SHR", [self.pin("R", 30), ("i", 16)])); base = self.at_entry("base", lambda p: p("LDK", [self.slot("private")])); me = self.pin("R", 31)
+        side = {"left": ("AND", 0xFFFFFFFE), "right": ("OR", 1), "upper": ("AND", 0xFFFFFFFD), "lower": ("OR", 2)}.get(which)
+        if which == "quad":                                 # (the first of the four)
+            return self.at_entry(which, lambda p: p("SUB", [self.own(), p("MUL", [p("AND", [me, ("i", 3)]), ("stride", 0)])]))
+        return self.at_entry(which, lambda p: p("ADD", [p("MUL", [p("ADD", [place, p(side[0], [me, ("i", side[1])]) if side else me]), ("stride", 0)]), base]))
+
     def private(self):
-        """(R30: threads of a warp, above them the number of the warp's place times that: what runs at the same time has places of its own)"""
-        return self.at_entry("private", lambda p: p("ADD", [p("MUL", [p("ADD", [p("SHR", [self.pin("R", 30), ("i", 16)]), self.pin("R", 31)]), ("stride", 0)]), p("LDK", [self.slot("private")])]))
+        return self.own()
 
     def shared(self):
         g = self.group(); return self.at_entry("shared", lambda p: p("ADD", [p("MUL", [g, ("i", (self.info["shared"] + 3 & ~3) // 2)]), p("LDK", [self.slot("shared")])]))
@@ -101,11 +132,11 @@ def aligned(b):
 class Range:
     """what a register's number can be at most, where that is easy to see: (least, greatest) or None"""
     def __init__(self, defs, V, local):
-        self.defs, self.V, self.local, self.memo = defs, V, local, {}
+        self.defs, self.V, self.local, self.memo, self.u = defs, V, local, {}, {}
 
     def __call__(self, x):
         if not isinstance(x, self.V):
-            return (s32(x[1]),) * 2 if x[0] == "i" else (struct.unpack("<f", struct.pack("<I", x[1]))[0],) * 2 if x[0] == "f" else None
+            return (s32(x[1]),) * 2 if x[0] == "i" else (struct.unpack("<f", struct.pack("<I", x[1]))[0],) * 2 if x[0] == "f" else self.u.get(x[1])
         if x not in self.memo:
             self.memo[x] = None; r = [self.of(m) for m in self.defs.get(x, ())]
             self.memo[x] = None if not r or None in r else (min(a for a, _ in r), max(b for _, b in r))
@@ -128,6 +159,10 @@ class Range:
         if op in ("MINU", "MIN"):
             a, b = f(0), f(1); r = [q for q in (a, b) if q]
             return (0, min(q[1] for q in r if q[0] >= 0)) if op == "MINU" and any(q[0] >= 0 for q in r) else (min(a[0], b[0]), min(a[1], b[1])) if a and b else None
+        if op == "SHORT":
+            return 0, 32767
+        if op == "SAT":
+            return 0, 65535
         a = f(0) if s else None
         if op in ("FMIN", "FMAX"):
             a, b = a or (-INF, INF), f(1) or (-INF, INF); g = min if op == "FMIN" else max; return g(a[0], b[0]), g(a[1], b[1])
@@ -163,6 +198,357 @@ class Range:
         return None if r[0] != r[0] or r[1] != r[1] else (r[0] - abs(r[0]) * 1e-4, r[1] + abs(r[1]) * 1e-4)      # (rounding)
 
 
+def pixels(sel, M, ways):
+    """one EMIT, at the end, where all threads have met; what is not to be written gets the depth 0xFFFF (nothing is nearer than that to anything)"""
+    c, z, dead = sel.new("R"), sel.new("R"), None; start = [M("MOV", c, [("i", 0)]), M("MOV", z, [("i", 0xFFFF)])] if ways else []
+    for _, l in sel.code:
+        for k, m in enumerate(l):
+            if m.op.split(".")[0] in ("ST", "ATOM", "CAS") and m.q[1] != "p":
+                raise Err("a pixel shader that writes to memory (138K: pixels outside the triangle would write too)")
+            if m.op == "KILL" and not (l[k + 1].op == "EXIT" or l[k + 1].op == "BR" and l[k + 1].to == ["exit"]):
+                dead = dead or sel.new("R"); l[k] = M("MOV", dead, [("i", 1)])
+            if m.op == "KILLIF":
+                dead = dead or sel.new("R"); l[k] = M("CMOV", dead, [m.s[0], ("i", 1)], tied=True)
+        l[:] = [m for m in l if m.op != "KILL"]
+    for _, l in sel.code:
+        k = next((k for k, m in enumerate(l) if m.op == "EMIT"), None)
+        if k is not None:
+            l[k: k + 1] = [M("MOV", c, [l[k].s[0]]), M("DEPTH", z, [l[k].s[1]])] + ([M("CMOV", z, [dead, ("i", 0xFFFF)], tied=True)] if dead else [])
+        if l[-1].op == "EXIT":
+            l[-1] = M("EMITR", None, [c, z])
+    sel.code[0][1][:0] = start + ([M("MOV", dead, [("i", 0)])] if dead else [])
+
+
+PURE = {"ADD", "SUB", "MUL", "MULHU", "AND", "OR", "XOR", "SHL", "SHR", "SAR", "MIN", "MAX", "MINU", "MAXU", "FADD", "FSUB", "FMUL", "FMIN", "FMAX", "FABS", "FNEG", "FRCP", "ITOF", "UTOF", "BITS", "BITS.F"}
+
+
+def singles(sel, V):
+    """the registers that one instruction writes, whole -> that instruction"""
+    n = collections.Counter(m.d for _, l in sel.code for m in l if isinstance(m.d, V)); return {m.d: m for _, l in sel.code for m in l if isinstance(m.d, V) and n[m.d] == 1 and not m.tied}
+
+
+def hoist(sel, M, V, info):
+    """what is the same for all threads of a launch and takes instructions becomes one number that the driver works out: ("u", ("expr", ..), kind) -> their ranges"""
+    defs = singles(sel, V); memo = {}; every = {}
+    for _, l in sel.code:
+        for m in l:
+            if isinstance(m.d, V):
+                every.setdefault(m.d, []).append(m)
+    rng = Range(every, V, 1)
+    def tree(x):
+        """-> (the number as a tuple, its operations) or None"""
+        if not isinstance(x, V):
+            return (x[:2], 0) if x[0] in "cif" else None
+        if x not in memo:
+            memo[x] = None; m = defs.get(x)
+            if m and m.op in ("MOV", "MOV.F"):
+                memo[x] = tree(m.s[0])
+            elif m and (m.op in PURE or m.op[:3] == "CMP"):
+                s = [tree(y) for y in m.s]
+                if None not in s and sum(n for _, n in s) < 12:
+                    memo[x] = ("expr", m.op, *(t for t, _ in s)), sum(n for _, n in s) + 1
+        return memo[x]
+    def leaves(t):
+        return {t} if t[0] == "c" else set() if t[0] != "expr" else set().union(*map(leaves, t[2:]))
+    for _, l in sel.code:
+        for m in l:
+            if isinstance(m.d, V):
+                tree(m.d)
+    val = {}; need = []; raw = set(); lits = []             # need: what each block takes from outside; lits: what a factor in C saves there
+    for _, l in sel.code:
+        w = set(); n = collections.Counter(); mul = {m.d: m.s[k][1] for m in l if m.op == "FMUL" and m.d in defs for k in (0, 1) if not isinstance(m.s[k], V) and m.s[k][0] == "f"}
+        for m in l:
+            if m.op in ("SAT", "DEPTH"):
+                n[m.q[0][1] if m.op == "SAT" else 0x477FFF00] += 2
+            if m.op in ("FADD", "FSUB") and isinstance(m.s[0], V) and m.s[0] in mul:
+                n[mul[m.s[0]]] += 1
+            if isinstance(m.d, V) and memo.get(m.d):
+                continue
+            for x in m.s:
+                q = tree(x) if isinstance(x, V) else None
+                if q and q[0][0] == "c" and aligned(q[0][1]):
+                    raw.add(q[0][1])
+                elif q and leaves(q[0]):
+                    w.add(q[0]); val[q[0]] = rng(x)
+                elif not isinstance(x, V) and x[0] == "c":
+                    w.add(x[:2]) if not aligned(x[1]) else raw.add(x[1])
+        need.append(w); lits.append({k: v + 1 for k, v in n.items()})
+    def cost(take):
+        c = 0
+        for w, n in zip(need, lits):
+            seen = set(); todo = list(w)
+            while todo:
+                x = todo.pop()
+                if x in seen or x[0] in "if":
+                    continue
+                seen.add(x); c += 1 if x in take else 2 if x[0] == "c" else 5 if x[1] in ("ITOF", "UTOF") and x[2][:2] not in (("expr", "AND"), ("expr", "SHR")) else 1; todo += [] if x in take or x[0] == "c" else x[2:]
+            c -= sum(v for k, v in n.items() if ("num", k) in take)
+        return c
+    def parts(x):
+        return {x} | (set().union(*map(parts, x[2:])) if x[0] == "expr" else set())
+    every = {p for w in need for x in w for p in parts(x) if p[0] in ("c", "expr") and leaves(p)} | {("num", k) for n in lits for k in n}; every = sorted(every, key=repr); take = set(); now = cost(take)
+    for _ in range(max(4, 16 - info["reserved"] - len(raw))):
+        best = min(((cost(take | {x}), not any(x in w for w in need), j) for j, x in enumerate(every) if x not in take), default=None)
+        if best is None or best[0] > now:                   # (one that saves nothing alone may do so with the next)
+            break
+        now = best[0]; take.add(every[best[2]])
+    for x in sorted(take, key=repr):
+        if cost(take - {x}) <= now:
+            take.discard(x)
+    info["take"] = take
+    for _, l in sel.code:
+        for m in l:
+            if isinstance(m.d, V) and memo.get(m.d) and memo[m.d][0] in take and m.op not in ("MOV", "MOV.F"):
+                m.op, m.s, m.q = "MOV.F" if m.d.k == "F" else "MOV", [("u", memo[m.d][0], m.d.k)], None
+            else:
+                m.s = [("u", memo[x][0], x.k) if isinstance(x, V) and memo.get(x) and memo[x][0] in take else x for x in m.s]
+    while True:                                             # (what only they needed)
+        used = {x for _, l in sel.code for m in l for x in m.reads()}; n = 0
+        for _, l in sel.code:
+            k = [m for m in l if m.effect() or m.d in used]; n += len(l) - len(k); l[:] = k
+        if not n:
+            return val
+
+
+def packed(sel, M, V):
+    """CHAN, PACK: a texel's three channels, each times the same number in 0 .. 1, stay packed: 32nds of the number, all channels in one product; else in floating point"""
+    one = singles(sel, V); defs = collections.defaultdict(list)
+    for _, l in sel.code:
+        for m in l:
+            if isinstance(m.d, V):
+                defs[m.d].append(m)
+    rng = Range(defs, V, 1); f = lambda x: ("f", struct.unpack("<I", struct.pack("<f", x))[0])
+    def leaves(x):
+        m = one.get(x) if isinstance(x, V) else None
+        return leaves(m.s[0]) + leaves(m.s[1]) if m and m.op == "FMUL" else leaves(m.s[0]) if m and m.op == "MOV.F" else [x]
+    def texel(s):
+        """-> (the texel, the numbers that all channels are multiplied by) or None"""
+        q = [leaves(x) for x in s]; t = set(); r = []
+        for i, l in enumerate(q):
+            c = [x for x in l if isinstance(x, V) and x in one and one[x].op == "CHAN" and one[x].q == i]
+            if len(c) != 1:
+                return None
+            t.add(one[c[0]].s[0]); r.append(sorted((x for x in l if x is not c[0] and x != f(1.)), key=repr))
+        return (t.pop(), r[0]) if len(t) == 1 and r[0] == r[1] == r[2] and all((g := rng(x)) and g[0] >= 0 and g[1] <= 1.001 for x in r[0]) else None
+    def chosen(x):
+        """c ? k : 1 or c ? 1 : k -> (c, k, is it the first?)"""
+        m = defs.get(x, ()) if isinstance(x, V) else ()
+        if [q.op for q in m] == ["MOV.F", "CMOV.F"] and m[1].s[0] in one and all(not isinstance(q.s[-1], V) and q.s[-1][0] == "f" for q in m):
+            a, b = (struct.unpack("<f", struct.pack("<I", q.s[-1][1]))[0] for q in m); return (m[1].s[0], b, True) if a == 1 else (m[1].s[0], a, False) if b == 1 else None
+    def shade(s):
+        """the texel, or 3/4, 5/8, 5/8 of it where a condition says so: SHADE -> (texel, condition, is it dark where that is 1?)"""
+        q = [leaves(x) for x in s]; t = {one[x].s[0] for i, l in enumerate(q) for x in l if isinstance(x, V) and x in one and one[x].op == "CHAN" and one[x].q == i}; k = [[chosen(x) for x in l if not (isinstance(x, V) and x in one and one[x].op == "CHAN")] for l in q]
+        if len(t) == 1 and all(len(l) == 2 and len(c) == 1 and c[0] for l, c in zip(q, k)) and [c[0][1] for c in k] == [.75, .625, .625] and len({(c[0][0], c[0][2]) for c in k}) == 1:
+            return t.pop(), k[0][0][0], k[0][0][2]
+    part = {}
+    for _, l in sel.code:                                   # (found before anything is changed)
+        for m in l:
+            if m.op == "PACK":
+                if shade(m.s):
+                    m.op, m.q = "SHADE", shade(m.s); continue
+                t = texel(m.s); c = chosen(t[1][0]) if t and len(t[1]) == 1 else None; k = c and round(c[1] * 32)
+                if c and c[1] * 32 == k and 0 < k < 32 and bin(k).count("1") <= 2:      # one or two shifts
+                    m.op, m.q = "PARTS", (t[0], c[0], c[2], k); continue
+                if t and len(t[1]) == 1 and isinstance(t[1][0], V) and all(q.op in ("MOV.F", "CMOV.F") and not isinstance(q.s[-1], V) and q.s[-1][0] == "f" for q in defs[t[1][0]]):
+                    part.setdefault(t[1][0], sel.new("R"))  # numbers chosen by conditions: chosen as integers
+                m.q = t
+    for _, l in sel.code:
+        n = []
+        def put(op, s, d=None, q=None, k="R", tied=False):
+            d = d or sel.new(k); n.append(M(op, d, s, q, tied)); return d
+        for m in l:
+            if m.op == "SHADE":
+                t, c, dark = m.q; put("SHADE", [t, put("SHL", [c, ("i", 15)]) if dark else put("SUB", [c, ("i", 1)])], m.d)
+            elif m.op == "PARTS":
+                t, c, dark, k = m.q; x = None
+                for j in range(1, 6):
+                    if k >> 5 - j & 1:
+                        y = put("AND", [put("SHR", [t, ("i", j)]), ("i", (31 >> j) << 11 | (63 >> j) << 5 | 31 >> j)]); x = y if x is None else put("ADD", [x, y])
+                a, b = (x, t) if dark else (t, x); put("MOV", [b], m.d); put("CMOV", [c, a], m.d, tied=True)
+            elif m.op == "PACK" and m.q:
+                (t, s), m.q = m.q, None
+                if not s:
+                    put("MOV", [t], m.d); continue
+                if len(s) == 1 and s[0] in part:
+                    k = part[s[0]]
+                else:
+                    x = s[0]
+                    for y in s[1:]:
+                        x = put("FMUL", [x, y], k="F")
+                    k = put("SAT", [x], q=(f(32.), f(.5)))
+                x = put("AND", [put("OR", [put("SHL", [t, ("i", 16)]), t]), ("i", 0x07E0F81F)]); x = put("AND", [put("SHR", [put("MUL", [x, k]), ("i", 5)]), ("i", 0x07E0F81F)]); put("OR", [x, put("SHR", [x, ("i", 16)])], m.d)      # (above the low 16 bits: nothing that EMITR takes)
+            elif m.op == "PACK":                            # 5 or 6 bits before the point of 16, half of one added: where SAT stops is where the number is clamped
+                r, g, b = (put("SAT", [x], q=(f(a), f(-a / 2))) for x, a in zip(m.s, (63488., 64512., 63488.)))
+                put("XOR", [put("OR", [put("OR", [put("AND", [r, ("i", 0xF800)]), put("AND", [put("SHR", [g, ("i", 5)]), ("i", 0x7E0)])]), put("SHR", [b, ("i", 11)])]), ("i", 0x8410)], m.d)
+            elif m.op == "CHAN":
+                w, a = ((11, 31), (5, 63), (0, 31))[m.q]; x = put("SHR", [m.s[0], ("i", w)]) if w else m.s[0]; put("FMUL", [put("UTOF", [put("AND", [x, ("i", a)])], k="F"), f(1 / a)], m.d)
+            else:
+                n.append(m)
+                if m.d in part:
+                    put("MOV" if m.op == "MOV.F" else "CMOV", m.s[:-1] + [("i", round(32 * struct.unpack("<f", struct.pack("<I", m.s[-1][1]))[0]))], part[m.d], tied=m.op != "MOV.F")
+        l[:] = n
+    while True:
+        used = {x for _, l in sel.code for m in l for x in m.reads()}; k = 0
+        for _, l in sel.code:
+            n = [m for m in l if m.effect() or m.d in used]; k += len(l) - len(n); l[:] = n
+        if not k:
+            return
+
+
+def scaled(sel, V, L):
+    """int(plane * number + number), the plane needed for nothing else: the driver gives the plane's three numbers so (info["scaled"]: (its first number, factor, summand), 32 bits each)"""
+    one = singles(sel, V); uses = {}; out = []; made = lambda x, op: one[x] if isinstance(x, V) and x in one and one[x].op == op else None
+    for _, l in sel.code:
+        for m in l:
+            for x in m.s:
+                if isinstance(x, V):
+                    uses.setdefault(x, []).append(m)
+    alone = lambda x: len(uses.get(x, ())) == 1
+    def pin(x):
+        while isinstance(x, V) and x in one and one[x].op == "MOV.F" and isinstance(one[x].s[0], V):
+            x = one[x].s[0]
+        return L.pins.get(x)
+    many = collections.Counter(m.s[0][1] for _, l in sel.code for m in l if m.op == "LDK")
+    def lit(x):
+        m = made(x, "MOV.F"); return m.s[0][1] if m and not isinstance(m.s[0], V) and m.s[0][0] == "f" else None
+    def product(x, f):
+        """x = y * z -> (y, f(z))"""
+        m = made(x, "FMUL"); return next(((m.s[1 - j], f(m.s[j])) for j in (0, 1) if f(m.s[j]) is not None), None) if m and alone(x) else None
+    def number(x):
+        m = made(x, "LDK"); return m.s[0][1] if m and alone(x) and many[m.s[0][1]] == 1 and (m.s[0][1] < 16 or m.s[0][1] >= 32) else None
+    def split(x, f):
+        """x = y + z, f(z) known -> (y, f(z))"""
+        m = made(x, "FADD"); return next(((m.s[1 - j], f(m.s[j])) for j in (0, 1) if f(m.s[j]) is not None), None) if m and alone(x) else None
+    at = lambda k: k if k < 16 else k - 16
+    for _, l in sel.code:
+        for m in l:
+            if m.op != "FCVTI" or m.d not in one:
+                continue
+            a = split(m.s[0], lit); b = product(a[0], lit) if a else None; p = b[0] if b else None
+            y = made(p, "FADD") if p is not None and alone(p) else None
+            if not y:
+                continue
+            for j in (0, 1):
+                dy = product(y.s[j], number); r = split(y.s[1 - j], number) if dy else None; dx = product(r[0], number) if r else None
+                if dx and all(pin(q) == n for q, n in ((dx[0], 0), (dy[0], 1))) and at(dx[1]) == at(r[1]) + 1 and at(dy[1]) == at(r[1]) + 2:
+                    m.s = [p]; out.append((at(r[1]), b[1], a[1])); break
+    L.info["scaled"] = out
+
+
+def fuse(sel, M, V, L):
+    """after legal: the same thing once a block, numbers folded into addresses, products and sums in one instruction where a factor is one of C's 32 numbers (it rounds twice too: the same bits)"""
+    pure = {"ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "MUL", "MULHU", "LDK", "FADD", "FSUB", "FMUL", "FCVTU", "FCVTS", "FCVTI", "FRCP", "BITS", "BITS.F"}; num = lambda x: not isinstance(x, V) and x[0] == "i"
+    def plus(m):
+        """x + number -> (x, number)"""
+        return (m.s[0], m.s[1][1] if m.op == "ADD" else u32(-m.s[1][1])) if m and m.op in ("ADD", "SUB") and isinstance(m.s[0], V) and num(m.s[1]) else None
+    while True:
+        change = False; one = singles(sel, V); same = {}
+        for _, l in sel.code:
+            seen = {}; ver = collections.Counter()
+            for m in l:
+                m.s = [same.get(x, x) if isinstance(x, V) else x for x in m.s]
+                if m.op in ("MOV", "MOV.F", "BITS") and m.d in one and isinstance(m.s[0], V) and m.s[0] in one and m.s[0].k == m.d.k:
+                    same[m.d] = m.s[0]; change = True; continue
+                if (m.op in pure or m.op[:3] == "CMP") and m.d in one:
+                    k = (m.op, m.d.k, *((x, ver[x]) for x in (sorted(m.s, key=lambda x: x.n) if m.op in SWAP and all(isinstance(x, V) for x in m.s) else m.s)))
+                    if k in seen:
+                        same[m.d] = seen[k]; change = True
+                    seen.setdefault(k, m.d)
+                ver[m.d] += 1
+        for _, l in sel.code:
+            n = []
+            for m in l:
+                m.s = [same.get(x, x) if isinstance(x, V) else x for x in m.s]
+                if m.d in same:
+                    continue
+                a = one.get(m.s[0]) if m.s and isinstance(m.s[0], V) else None; p = plus(a)
+                if plus(m) and p and p[0] in one:
+                    m.op, m.s, change = "ADD", [p[0], ("i", u32(p[1] + plus(m)[1]))], True
+                elif m.op == "SHL" and num(m.s[1]) and p and p[0] in one and one[p[0]].op == "SHR" and one[p[0]].s[0].k == "F" and num(one[p[0]].s[1]) and 0 < m.s[1][1] < one[p[0]].s[1][1] <= 6:      # (the low 6 bits of an F register are 0)
+                    s = one[p[0]].s; v = sel.new("R"); n.append(M("SHR", v, [s[0], ("i", s[1][1] - m.s[1][1])])); m.op, m.s, change = "ADD", [v, ("i", u32(p[1] << m.s[1][1]))], True
+                elif m.op == "FCVTU" and a and a.op == "AND" and a.s[1] == ("i", 0xFFFF) and a.s[0] in one:
+                    m.s, change = [a.s[0]], True
+                elif m.op in ("LD", "LD.F", "ST", "ST.F") and m.q[1] == "g" and p and p[0] in one:
+                    m.s[0], m.q, change = p[0], ((m.q[0] + p[1] + S31 & 0xFFFFFFFF) - S31, "g"), True
+                elif m.op in ("LD", "LD.F", "ST", "ST.F") and m.q[1] == "g" and a and a.op == "ADD" and all(isinstance(x, V) and x in one for x in a.s):
+                    for j in (0, 1):
+                        q = plus(one[a.s[j]])
+                        if q and q[0] in one:
+                            v = sel.new("R"); n.append(M("ADD", v, [a.s[1 - j], q[0]])); m.s[0], m.q, change = v, ((m.q[0] + q[1] + S31 & 0xFFFFFFFF) - S31, "g"), True; break
+                n.append(m)
+            l[:] = n
+        used = {x for _, l in sel.code for m in l for x in m.reads()} | set(L.pins) | set(L.made.values())
+        for _, l in sel.code:
+            l[:] = [m for m in l if m.effect() or m.d in used]
+        if not change:
+            break
+    scaled(sel, V, L); used = {x for _, l in sel.code for m in l for x in m.reads()} | set(L.pins) | set(L.made.values())
+    for _ in range(4):
+        for _, l in sel.code:
+            l[:] = [m for m in l if m.effect() or m.d in used]
+        used = {x for _, l in sel.code for m in l for x in m.reads()} | set(L.pins) | set(L.made.values())
+    one = singles(sel, V); uses = {}; lit = {}
+    for b, l in sel.code:
+        for m in l:
+            for x in m.reads():
+                uses.setdefault(x, []).append((b, m))
+    for b, l in sel.code:                                   # a word that is only used as a float: loaded as one
+        for m in l:
+            u = uses.get(m.d, ())
+            if m.op == "LD" and m.d in one and u and all(q.op == "BITS.F" for _, q in u):
+                m.op = "LD.F"; m.d = V("F", m.d.n)
+                for _, q in u:
+                    q.op, q.s = "MOV.F", [m.d]
+    def constant(x, room=True):
+        """-> the number of a word of C, or None"""
+        m = one.get(x)
+        if m and m.op == "LDK":
+            return m.s[0][1]
+        if m and m.op == "MOV.F" and not isinstance(m.s[0], V) and m.s[0][0] == "f" and (room and (("num", m.s[0][1]) in L.lits or len(L.slots) + len(L.lits - set(L.slots)) < 16) or ("num", m.s[0][1]) in L.slots):
+            return ("num", m.s[0][1])
+    index = lambda k: L.slot(*k)[1] if isinstance(k, tuple) else k
+    for b, l in sel.code:
+        for m in list(l):
+            if m.op != "FMUL" or m.d not in one:
+                continue
+            def still(x, a, b):
+                """is x between a and b not written to?"""
+                if x in one:
+                    return True
+                i, j = (next(j for j, r in enumerate(l) if r is q) for q in (a, b)); return i < j and all(r.d is not x for r in l[i: j])
+            u = uses.get(m.d, ()); f = [(constant(m.s[j]), m.s[1 - j]) for j in (1, 0)]; f = sorted((x for x in f if x[0] is not None), key=lambda x: isinstance(x[0], tuple))
+            def sum_(q):
+                """the other summand, or its number"""
+                if q.op == "FADD" and q.s.count(m.d) == 1:
+                    return q.s[1 - q.s.index(m.d)]
+                o = one.get(q.s[1]) if q.op == "FSUB" and q.s[0] is m.d and q.s[1] is not m.d else None
+                return ("f", o.s[0][1] ^ S31) if o and o.op == "MOV.F" and not isinstance(o.s[0], V) and o.s[0][0] == "f" else None
+            if not f or not u or any(c != b or sum_(q) is None or not still(f[0][1], m, q) for c, q in u) or isinstance(f[0][0], tuple) and len(l) and all(x in one and one[x].op == "MOV.F" for x in m.s):
+                continue
+            k, x = index(f[0][0]), f[0][1]
+            for _, q in u:
+                y = sum_(q); j = next(j for j, r in enumerate(l) if r is q)
+                if not isinstance(y, V):
+                    if (b, y) not in lit:
+                        lit[b, y] = sel.new("F"); l.insert(0, M("MOV.F", lit[b, y], [y])); j += 1; one[lit[b, y]] = l[0]
+                    y = lit[b, y]
+                c = constant(y, False)
+                if c is not None and index(c) == k - 1 and k % 16:
+                    q.op, q.s, q.q = "FMAC", [x], k
+                else:
+                    q.op, q.s, q.q = "FMA", [x, y], k
+                    v = uses.get(q.d, ())
+                    if len(v) == 1 and v[0][0] == b and v[0][1].op == "FCVTI" and q.d in one and all(still(z, q, v[0][1]) for z in q.s):
+                        r = v[0][1]; r.op, r.s, r.q = "FMAI", q.s, k; q.op, q.s, q.q = "MOV.F", [("f", 0)], None
+            for q in [m]:
+                l.remove(q)
+    one = singles(sel, V); uses = collections.Counter(x for _, l in sel.code for m in l for x in m.reads())
+    for _, l in sel.code:                                   # the depth's top bit: EMITRZ turns it
+        z = one.get(l[-1].s[1]) if l[-1].op == "EMITR" else None
+        if z and z.op == "XOR" and z.s[1] == ("i", 0x8000) and uses[z.d] == 1 and z in l:
+            l[-1].op, l[-1].s[1] = "EMITRZ", z.s[0]; l.remove(z)
+
+
 def legal(sel, M, V, info):
     """rewrites the selected blocks: numbers only in place of rt, constant memory by a MOV of its own, addresses of @g in 16-bit words, conditions 0 or 1, conversions in parts -> Launch"""
     ends = [l for _, l in sel.code if l and l[-1].op == "EXIT"]          # one way out, where all threads meet
@@ -170,7 +556,14 @@ def legal(sel, M, V, info):
         for l in ends:
             l[-1] = M("BR", to=["exit"])
         sel.code.append(("exit", [M("EXIT")]))
-    inv = {}; defs = {}; L = Launch(sel, M, V, info); rng = Range(defs, V, math.prod(info.get("local") or (1,)))
+    if info.get("stage") == "Fragment":
+        pixels(sel, M, len(ends) > 1)
+    packed(sel, M, V)
+    warps = info.get("threads", 16) % math.prod(info.get("local") or (1,)) == 0          # (a work group is in one warp: its threads have met where a barrier is)
+    for _, l in sel.code:
+        l[:] = [m for m in l if not (m.op == "BARRIER" and warps)]
+    info["numbers"] = derive(sel, M, V, info); tn = info.get("tri", 12); tri = info["numbers"] > tn; info["tri_pointer"] = tri; info["reserved"] = len(reserved(sel, V)); ranges = hoist(sel, M, V, info)
+    inv = {}; defs = {}; L = Launch(sel, M, V, info); rng = Range(defs, V, math.prod(info.get("local") or (1,))); rng.u = ranges
     for _, l in sel.code:
         for m in l:
             if isinstance(m.d, V):
@@ -187,15 +580,21 @@ def legal(sel, M, V, info):
     size = {id(m): rng(m.s[0]) for _, l in sel.code for m in l if m.op in ("ITOF", "UTOF", "FTOI", "FTOU", "FLOOR")}
     same = {}                                               # a register that holds what another one has already
     for _, l in sel.code:
-        out = []; near = {}; half = {}; whole = {}
+        out = []; near = {}; half = {}; whole = {}; stored = None
         def new(k="R"):
             return sel.new(k)
         def put(op, d, s, q=None, tied=False):
             half.pop(d, None)
-            if op in ("MOV", "MOV.F") and not isinstance(s[0], V) and s[0][0] in "ct":
+            if op in ("MOV", "MOV.F") and not isinstance(s[0], V) and s[0][0] in "ctu":
                 k = s[0]
-                if k[0] == "t" and k[1] < 16:
-                    op, s = "LDK", [("i", k[1])]
+                if k[0] == "u":
+                    op, s = "LDK", [L.slot(*k[1])]
+                elif k[0] == "t" and k[1] < (11 if tri else max(tn, 16)):
+                    op, s = "LDK", [("i", k[1] if k[1] < 16 else k[1] + 16)]
+                elif k[0] == "t":                           # (t[11]: where all of the triangle's numbers are in memory)
+                    if "tri" not in near:
+                        near["tri"] = put("LDK", new(), [("i", 11)])
+                    op, s, q = "LD.F" if d.k == "F" else "LD", [near["tri"]], (2 * k[1], "g")
                 elif k[0] == "c" and k[1] in L.fixed:
                     op, s = "LDK", [L.slot("c", k[1])]
                 elif k[0] == "c":
@@ -299,7 +698,9 @@ def legal(sel, M, V, info):
             v = ftou(new(), x); put("MOV", d, [v]); return put("CMOV", d, [put("SHR", new(), [x, ("i", 31)]), put("SUB", new(), [reg(("i", 0)), v])], tied=True)
         for m in l:
             m.s = [same.get(x, x) if isinstance(x, V) else x for x in m.s]; op, d, s = m.op, m.d, m.s
-            if op in ("MOV", "MOV.F") and not isinstance(s[0], V) and s[0][0] in "ct" and len(defs[d]) == 1 and s[0][-1] == d.k:
+            if op in ("MOV", "MOV.F") and not isinstance(s[0], V) and s[0][0] in "if" and len(defs.get(d, ())) == 1 and (s[0][0] == "f") == (d.k == "F"):
+                same[d] = s[0]; continue
+            if op in ("MOV", "MOV.F") and not isinstance(s[0], V) and s[0][0] in "ctu" and len(defs[d]) == 1 and s[0][-1] == d.k:
                 if s[0] in near:
                     same[d] = near[s[0]]
                 else:
@@ -311,6 +712,17 @@ def legal(sel, M, V, info):
                 put("LDK", d, [L.slot("sr", m.q)]); continue
             if op == "SR" and m.q in ("lidx", "px", "py") or op == "SR.F" and m.q in ("dx", "dy"):
                 put(op.replace("SR", "MOV"), d, [L.lidx() if m.q == "lidx" else L.pin(d.k, {"px": 2, "py": 3, "dx": 0, "dy": 1}[m.q])]); continue
+            if op == "QUAD":                                # through the threads' own memory: each writes its number, then reads its neighbour's
+                if L.quad is None:
+                    L.quad = sel.frame; sel.frame += 4
+                x = reg(s[0]); a = (L.quad // 2, "p"); f = ".F" if x.k == "F" else ""
+                if stored is not x:
+                    put("ST" + f, None, [L.private(), x], a); stored = x
+                if m.q[0] == "q":
+                    put("LD" + (".F" if d.k == "F" else ""), d, [L.own("quad")], a + (int(m.q[1]),)); continue
+                put("LD" + (".F" if d.k == "F" else ""), d, [L.own(m.q)], a); continue
+            if op == "DEPTH":                               # 0 .. 1 -> 0 .. 65535, the nearest; what is outside goes to the end it is at
+                t = put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(("f", 0x477FFF00))]), reg(("f", 0xC7000000))]); put("XOR", d, [put("FCVTI", new(), [t]), ("i", 0x8000)]); continue      # (-32768 .. 32767: FCVTI stops there)
             if op in ("ITOF", "UTOF"):
                 if s[0] in whole and op == "ITOF":          # (of a floor: it is there already, but for the 1)
                     f, c = whole[s[0]]; put("FSUB", d, [f, put("FCVTU", new("F"), [c])])
@@ -319,6 +731,17 @@ def legal(sel, M, V, info):
                 continue
             if op in ("FTOI", "FTOU"):
                 ftoi(d, s[0], size[id(m)], op == "FTOI"); continue
+            if op in ("NEAR", "NEAR.F"):                    # a + 3 * 2^16 has no bits left for a fraction
+                x = put("FADD", new("F"), [reg(s[0]), reg(("f", 0x48400000))])
+                put("FSUB", d, [x, reg(("f", 0x48400000))]) if d.k == "F" else put("SUB", d, [put("SHR", new(), [x, ("i", 6 - m.q)]), ("i", 0x48400000 >> 6 - m.q)]); continue
+            if op == "WRAP":
+                x = reg(s[0]); cmov(d, put("CMP.lt", new(), [x, ("i", 0)]), two("ADD", new(), x, s[1]), x); continue
+            if op == "SAT":
+                put("FCVTI", d, [put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(m.q[0])]), reg(m.q[1])])]); continue
+            if op == "SHORT":
+                put("FCVTI", d, [reg(s[0])]); continue
+            if op == "TX":
+                put("LD", d, [reg(s[0])], (0, "g")); continue
             if op == "FLOOR":
                 x, r = reg(s[0]), size[id(m)]
                 if r and 0 <= r[0] and r[1] < 32768:
@@ -351,13 +774,15 @@ def legal(sel, M, V, info):
                 flip(d, two("CMPF." + {"ne": "eq", "nlt": "lt", "nle": "le"}[op[5:]], new(), *s))
             elif op in ("MIN", "MAX", "MINU", "MAXU"):
                 a, b = s if isinstance(s[0], V) else s[::-1]; u = "u" if op[-1] == "U" else ""
-                if op[:3] == "MIN":
+                if num(b):                                  # (a stays where it is, which is often its last use)
+                    c = two("CMP.lt" + u, new(), reg(b), a) if op[:3] == "MIN" else two("CMP.lt" + u, new(), a, b); cmov(d, c, b, a)
+                elif op[:3] == "MIN":
                     cmov(d, two("CMP.lt" + u, new(), a, b), a, b)
                 else:                                       # a < b: b, else a
                     cmov(d, two("CMP.lt" + u, new(), a, b), b, a)
             elif op in ("FMIN", "FMAX"):                    # (the number if a is no number)
                 a, b = s if isinstance(s[0], V) else s[::-1]
-                c = two("CMPF.lt", new(), a, b) if op == "FMIN" else two("CMPF.lt", new(), reg(b), a); cmov(d, c, a, b)
+                c = two("CMPF.lt", new(), reg(b), a) if op == "FMIN" else two("CMPF.lt", new(), a, b); cmov(d, c, b, a)
             elif op == "SAR":                               # x + 2^31 is not negative: shifted, less the shifted 2^31
                 x, n = s; y = put("XOR", new(), [reg(x), ("i", S31)])
                 if num(n):
@@ -400,7 +825,7 @@ def legal(sel, M, V, info):
             else:
                 m.s = [reg(x) for x in s]; out.append(m)
         l[:] = out
-    sel.code[0][1][:0] = L.entry; L.entry = []; return L
+    sel.code[0][1][:0] = L.entry; L.entry = []; fuse(sel, M, V, L); return L
 
 
 # ---- words
@@ -419,8 +844,14 @@ def encode(line, at=None, pc=None):
     op, _, r = line.strip().partition(" "); a = [x.strip() for x in r.split(",")] if r else []; base = op.replace(".F", "") if op not in OP else op
     if op in FP and all(re.fullmatch(r"[RF]\d+", x) for x in a):
         return FP[op] | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
+    if op in FMA:
+        k = int(a[-1][1:]); return FMA[op] | (k & 15) << 7 | (k >> 4 & 1) << 4 | (k >> 5) << 37 | sum(_reg(x)[0] << k for x, k in zip(a[:-1], (23, 18, 13)))
     if op == "EXIT":
         return 0xF0000000
+    if op in ("EMITR", "EMITRZ"):
+        return 0x1200 | (op[-1] == "Z") << 4 | _reg(a[0])[0] << 18 | _reg(a[1])[0] << 13
+    if op in ("TEX", "SHADE"):
+        return (0x100 if op == "TEX" else 0xC00) | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
     if op == "JOIN":
         return 6 << 28 | 1 << 12 | OP[op] << 7
     if op == "BR":
@@ -453,10 +884,17 @@ def encode(line, at=None, pc=None):
 
 def decode(w, name=None):
     """a word -> the line that core32.py would write; name: labels by place"""
+    if w >> 28 & 15 == 0 and w & 0x1FEF == 0x1200:
+        return f"EMITR{'Z' * (w >> 4 & 1)} R{w >> 18 & 31}, R{w >> 13 & 31}"
+    if w >> 28 & 15 == 0 and w & 0x1FFF in (0x100, 0xC00):
+        return f"{'TEX' if w & 0x100 else 'SHADE'} R{w >> 23 & 31}, R{w >> 18 & 31}, R{w >> 13 & 31}"
     if w >> 28 & 15 == 1:
         return f"BR {name[(w >> 12 & 3) << 8 | w & 255]}"
     if w == 0xF0000000:
         return "EXIT"
+    for op, k in FMA.items():
+        if w >> 32 in (0, 32) and w & 0xF0001860 == k:
+            return f"{op} " + ", ".join(f"{q}{w >> x & 31}" for q, x in zip({"FMAC": "FF", "FMAI": "RFF"}.get(op, "FFF"), (23, 18, 13))) + f", #{w >> 7 & 15 | (w >> 4 & 1) << 4 | w >> 32}"
     for op, k in FP.items():
         if w & 0xF0001FFF == k and w >> 32 == 0:
             return f"{op} " + ", ".join(f"{q}{w >> x & 31}" for q, x in zip({"FCVTU": "FR", "FCVTS": "FR", "FCVTI": "RF"}.get(op, "FFF"), (23, 18) if k >> 28 == 14 else (23, 18, 13)))
@@ -479,15 +917,15 @@ def decode(w, name=None):
     return f"{op}{'.F' if op == 'CMOV' and d[0] == 'F' else ''} {d}, {s}, {x}"
 
 
-def words(text):
-    """-> [(line, its word or None)]; labels: (line, None) too"""
+def words(text, base=0):
+    """-> [(line, its word or None)]; labels: (line, None) too; base: where the program starts (branches are absolute)"""
     at, pc, out = {}, 0, []; lines = [l for l in text.split("\n") if l.strip()]
     for l in lines:
         if l.endswith(":"):
-            at[l[:-1]] = pc
+            at[l[:-1]] = pc + base
         else:
             pc += 1
-    assert pc <= 1024, "more than 1024 instructions"; pc = 0
+    assert base + pc <= 1024, "more than 1024 instructions"; pc = base
     for l in lines:
         if l.endswith(":"):
             out.append((l, None))

@@ -21,7 +21,7 @@ BIN = dict(IAdd="a + b", ISub="a - b", IMul="a * b", FAdd="a + b", FSub="a - b",
            ShiftRightLogical="a >> (b & 31)", ShiftRightArithmetic="(uint)((int)a >> (b & 31))", ShiftLeftLogical="a << (b & 31)", BitwiseOr="a | b", BitwiseXor="a ^ b", BitwiseAnd="a & b")
 UN = dict(ConvertFToU="f2u(a)", ConvertFToS="(uint)f2i(a)", ConvertSToF="(float)(int)a", ConvertUToF="(float)a", UConvert="a", SConvert="a", FConvert="a", QuantizeToF16="h2f(f2h(a))", SNegate="0u - a",
           FNegate="-a", LogicalNot="!a", Not="~a", IsNan="a != a", IsInf="(cast<uint>(a) & 0x7fffffff) == 0x7f800000u", BitReverse="bitrev(a)", BitCount="bitcount(a)",
-          **{k + s: f for s in ("", "Fine", "Coarse") for k, f in (("DPdx", "ddx(a)"), ("DPdy", "ddy(a)"), ("Fwidth", "fwidth(a)"))})
+          **{k + s: f + ("f(a)" if s == "Fine" else "(a)") for s in ("", "Fine", "Coarse") for k, f in (("DPdx", "ddx"), ("DPdy", "ddy"), ("Fwidth", "fwidth"))})
 G1 = {k: f"{f}(a)" for k, f in dict(RoundEven="roundeven", Round="roundeven", Trunc="trunc", FAbs="fabs", FSign="fsign", Floor="floor", Ceil="ceil", Fract="fract", Sin="sin", Cos="cos", Tan="tan", Asin="asin", Acos="acos",
       Atan="atan", Sinh="sinh", Cosh="cosh", Tanh="tanh", Asinh="asinh", Acosh="acosh", Atanh="atanh", Exp="exp", Log="log", Exp2="exp2", Log2="log2", Sqrt="sqrt", InverseSqrt="invsqrt", SAbs="uabs",
       FindILsb="findlsb", FindSMsb="findsmsb", FindUMsb="findumsb").items()}
@@ -42,7 +42,8 @@ LAMBDA = "__attribute__((always_inline))"
 
 class Cpp:
     """state: what the pipeline knows, all optional: {"entry": name, "spec": {id: number}, "vertex": {location: {"binding", "stride", "offset", "format", "rate"}},
-    "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui"}}, "color": "rgba8" | "rgb565"}"""
+    "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui"}}, "color": "rgba8" | "rgb565"}
+    138K: an image in the raster unit's texture: {"at": (x, y), "size": (w, h), "filter": "nearest", "wrap": "inside", "format": "rgb565" | "d15"}"""
 
     def __init__(self, data, state=None):
         self.st = state or {}; self.mod = spirv.read(data) if isinstance(data, (bytes, bytearray)) else data
@@ -430,7 +431,7 @@ class Cpp:
         elif self.model == "Fragment":
             c = self.info.pop("color", {}); x = [c.get(j, "1.f" if j == 3 else "0.f") for j in range(4)]; z = self.info.pop("depth", None)
             self.info["late_z"] = z is not None
-            q = "0u" if not c else f"unorm({x[0]}, 31.f) << 11 | unorm({x[1]}, 63.f) << 5 | unorm({x[2]}, 31.f)" if self.st.get("color") == "rgb565" else " | ".join(f"unorm({x[j]}, 255.f) << {8 * j}" for j in range(4))
+            q = "0u" if not c else f"rgb565({x[0]}, {x[1]}, {x[2]})" if self.st.get("color") == "rgb565" else " | ".join(f"unorm({x[j]}, 255.f) << {8 * j}" for j in range(4))
             r.append(f"__tg_emit({q}, {z or 'plane(0)'});")
         return r
 
@@ -451,7 +452,7 @@ class Cpp:
             o += self.function(f)
         o.append('extern "C" void sh_main() {'); o.append("    " + " ".join(f"{a} {b};" for a, b in mem) + f" G g{{{', '.join(b for _, b in mem)}}};")
         if self.model == "Fragment":
-            o.append("    float dx = __tg_srf(SR_DX), dy = __tg_srf(SR_DY); auto plane = [=](int k) " + LAMBDA + " { return __tg_tf(k + 1) * dx + (__tg_tf(k + 2) * dy + __tg_tf(k)); };")
+            o.append("    float dx = __tg_srf(SR_DX), dy = __tg_srf(SR_DY); auto plane = [=](int k) " + LAMBDA + " { return __tg_tf(k + 2) * dy + (__tg_tf(k + 1) * dx + __tg_tf(k)); };")
             if any(v["kind"] == "perspective" for v in self.info["varyings"]):
                 o.append("    float w = rcp(plane(3));")
         o += ["    " + x for x in init] + [f"    f{self.entry[1]}(g);"] + ["    " + x for x in self.finish()] + ["}"]
@@ -485,7 +486,13 @@ class Cpp:
                     for v, p in zip(i.a[::2], i.a[1::2]):
                         self.phi.setdefault(p, []).append((i.id, v))
         self.out = []; self.mems = decl; self.k = 0; labels = {a for _, l in blocks for i in l if i.op in ("Branch", "BranchConditional", "Switch") for a in (i.a[:1] if i.op == "Branch" else i.a[1:3] if i.op == "BranchConditional" else [i.a[1]] + i.a[3::2])}
+        at = dict(blocks); self.alone = {b: len(l) == 1 for b, l in blocks}; self.on = {}                     # `if (..) discard;` in a shader with derivatives: the pixel goes on for its neighbours, to where the if ends
+        if self.st.get("demote") and any(i.op.startswith(("DPd", "Fwidth")) for i in self.mod):
+            for _, l in blocks:
+                if len(l) > 1 and l[-2].op == "SelectionMerge" and l[-1].op == "BranchConditional" and at[l[-2].a[0]][0].op != "Unreachable":
+                    self.on.update({x: l[-2].a[0] for x in l[-1].a[1:3] if at[x][-1].op in ("Kill", "TerminateInvocation")}); labels |= {l[-2].a[0]}
         for b, l in blocks:
+            self.here = b
             if b in labels:
                 self.out.append(f"L{b}:;")
             for i in l:
@@ -548,11 +555,12 @@ class Cpp:
         elif o == "Branch":
             P(f"goto L{a[0]};")
         elif o == "BranchConditional":
-            P(f"if ({self.v(a[0])}) goto L{a[1]}; else goto L{a[2]};")
+            k = next((k for k in (1, 2) if a[k] in self.on and self.alone[a[k]]), None)
+            P(f"if ({self.v(a[0])}) goto L{a[1]}; else goto L{a[2]};" if k is None else f"__tg_killif({'!' * (k == 2)}({self.v(a[0])})); goto L{a[3 - k]};")
         elif o == "Switch":
             P(f"switch ({self.v(a[0])}) {{ " + " ".join(f"case {n}u: goto L{l};" for n, l in zip(a[2::2], a[3::2])) + f" default: goto L{a[1]}; }}")
         elif o in ("Kill", "TerminateInvocation"):
-            P("__tg_kill(); __builtin_unreachable();")
+            P("__tg_kill(); " + (f"goto L{self.on[self.here]};" if self.here in self.on else "__builtin_unreachable();"))
         elif o == "DemoteToHelperInvocation":
             P("__tg_kill();")
         elif o == "Unreachable":
@@ -728,6 +736,11 @@ class Cpp:
                 elif bit in (32, 64):
                     raise Err("textureGatherOffsets, sample operands")
         c = v(a[1])
+        if "at" in s:                                       # a part of the raster unit's texture: {"at": (x, y), "size": (w, h)}, texels
+            if (F, "Dref" in o) not in (("RGB565", False), ("D15", True)) or o not in ("ImageSampleImplicitLod", "ImageSampleExplicitLod", "ImageSampleDrefImplicitLod", "ImageSampleDrefExplicitLod") or linear or W != "INSIDE" or (ox, oy) != ("0", "0"):
+                raise Err(f"image {p.n[:2]}: the raster unit's texture gives the nearest texel of rgb565 images and compares d15 ones; wrap: inside")
+            x, y = ((k + 128) % 256 - 128 for k in s["at"]); xy = f"vec<float, 2>{{{{({c}).v[0], ({c}).v[1]}}}}"; q = f"{F}, {256 * x}, {256 * y}, {256 * s['size'][0]}, {256 * s['size'][1]}"
+            return f"unitshadow<{q}>({xy}, {v(a[2])})" if "Dref" in o else f"texel<{F}>::of(unit<{q}>({xy}))"
         if o == "ImageRead":
             x = f"space<1>::ld<uint>({self.pixel(p, a[1])})"; f = t[7]
             r = {4: f"unpacku<4>({x})", 3: f"texel<R32F>::of({x})", 24: f"texel<R32UI>::of({x})", 33: f"texel<R32UI>::of({x})"}.get(f)

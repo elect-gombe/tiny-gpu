@@ -36,9 +36,13 @@ def to_ir(cpp):
     return r.stdout
 
 
-def compile(data, state=None, nreg=(32, 32), target="full", threads=16):
-    """threads: of a warp, for the 138K core"""
-    c = tocpp.Cpp(data, state); cpp = c.text(); ir = to_ir(cpp); info = {**c.info, "stage": c.model, "local": c.local, "threads": threads}
+def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
+    """threads: of a warp, for the 138K core; tri: a triangle's numbers in the core (more: from memory)"""
+    if target == "138k":
+        if (state or {}).get("color", "rgb565") != "rgb565":
+            raise Err("a pixel of 32 bits (138K: rgb565)")
+        state = {**(state or {}), "color": "rgb565", "demote": True}
+    c = tocpp.Cpp(data, state); cpp = "#define TG_138K 1\n" * (target == "138k") + c.text(); ir = to_ir(cpp); info = {**c.info, "stage": c.model, "local": c.local, "threads": threads, "tri": tri}
     try:
         t, words = core32.compile_ir(ir, "sh_main", nreg, info, target)
     except Err as e:

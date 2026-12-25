@@ -6,6 +6,7 @@ import struct
 import numpy as np
 
 U, FL = np.uint32, np.float32
+FAR = 0x340000                                              # the word where Machine.far is (tb_i32.sv: 0x680000 in 16-bit words)
 np.seterr(all="ignore")
 
 
@@ -58,6 +59,24 @@ FLT = {"FADD": lambda a, b: a + b, "FSUB": lambda a, b: a - b, "FMUL": lambda a,
 CMPF = {"eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b, "nlt": lambda a, b: ~(a < b), "nle": lambda a, b: ~(a <= b)}
 
 
+def tree(x, const, tri=()):
+    """a number that the driver works out for a launch: ("expr", operation, operands ..) of ("c", byte), ("i" or "f", 32 bits); a triangle's setup: ("t", number) too"""
+    if x[0] != "expr":
+        return int(tri[x[1]]) if x[0] == "t" else int(const[x[1] // 4]) if x[0] == "c" else x[1]
+    op = x[1]; h = op.split(".")[0]; s = [np.array([tree(y, const, tri)], U) for y in x[2:]]; f = [y.view(FL) for y in s]
+    r = INT[op](*s) if op in INT else FLT[op](*f) if op in FLT else CMPF[op[5:]](*f) if h == "CMPF" else (I32(s[0]) if h == "ITOF" else s[0]).astype(FL) if h in ("ITOF", "UTOF") else s[0]
+    return int((r.view(U) if r.dtype == FL else r.astype(U))[0])
+
+
+def scaled(info, n):
+    """a triangle's numbers as the shader wants them: the planes in info["scaled"] times a number, plus a number (a driver's setup does that once)"""
+    f = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]
+    for k, m, a in info.get("scaled", ()):
+        for j in range(3):
+            n[k + j] = struct.unpack("<I", struct.pack("<f", f(n[k + j]) * f(m) + (f(a) if j == 0 else 0)))[0]
+    return n
+
+
 def parse(text):
     lab, code = {}, []
     for l in text.split("\n"):
@@ -90,7 +109,7 @@ class Machine:
     """mem: global memory (words, by byte address); const: the constant memory's words; tri: words; sr(name) -> a number or an array for each thread of all warps"""
     def __init__(self, text, mem, const=(), tri=(), shared=0, frame=0, fp18=False, texel=None, limit=2_000_000, nreg=(64, 64), k138=None):
         """k138: a Shader.info: the 138K core's rules: addresses of global memory in 16-bit words (18 bits), CMOV and branches look at bit 0, comparisons of F registers by order(); with fp18 its FPU, bit by bit; addresses from REGION on: what the driver sets up (launch)"""
-        self.k138 = k138
+        self.far = np.zeros(0, U); self.k138 = k138
         self.code = parse(text) if isinstance(text, str) else text; self.mem = mem; self.const = np.zeros(1024, U); self.const[: len(const)] = np.asarray(const, U); self.tri = np.zeros(256, U); self.tri[: len(tri)] = np.asarray(tri, U)
         self.shared, self.frame, self.fp18, self.texel, self.limit, self.nreg = np.zeros(max(shared // 4, 1), U), frame, fp18, texel, limit, nreg; self.steps = 0; self.ran = 0; self.depth = 0
 
@@ -99,7 +118,7 @@ class Machine:
         k = self.k138; self.uni = np.zeros(16, U); groups = n // math.prod(k.get("local") or (1,)) + 1; at = {"const": 0, "shared": 1024}; at["private"] = 1024 + groups * (k["shared"] + 3 & ~3) // 4; self.own = at["private"]; end = at["private"] + n * self.frame // 4; assert end <= 32768, "region 1 is too small"
         self.r1 = np.random.default_rng(n).integers(0, 2 ** 32, 32768, U); self.r1[:1024] = self.const; self.r1[1024: at["private"]] = 0
         for j, (w, *a) in enumerate(k["slots"]):
-            self.uni[j] = self.const[a[0] // 4] >> int(w == "half") if w in ("c", "half") else int(np.broadcast_to(np.asarray(sr[a[0]]), (n,))[0]) >> int(w == "srhalf") if w in ("sr", "srhalf") else 0x10000 + 2 * at[w]
+            self.uni[j] = a[0] if w == "num" else tree((w, *a), self.const) if w == "expr" else self.const[a[0] // 4] >> int(w == "half") if w in ("c", "half") else int(np.broadcast_to(np.asarray(sr[a[0]]), (n,))[0]) >> int(w == "srhalf") if w in ("sr", "srhalf") else 0x10000 + 2 * at[w]
 
     def run(self, n, sr, warp=4):
         """n threads that share the shared memory and meet at barriers, `warp` together -> what they emitted: [(colour, depth, alive)]"""
@@ -184,6 +203,11 @@ class Warp:
             alive = np.logical_or.reduce([s[2] for s in self.stack])
             assert (on == alive).all(), "a barrier that not all threads reach"
             self.wait = True; return
+        if h in ("EMITR", "EMITRZ"):
+            assert self.cj is None and not any(m.emitted[self.lo + k] for k in range(self.n)), "EMITR while threads wait, or twice"; top[2] = on & False
+            for k in range(self.n):
+                z = (int(self.R[a[1][1]][k]) ^ (0x8000 if h[-1] == "Z" else 0)) & 0xFFFF; m.emitted[self.lo + k] = None if z == 0xFFFF else (int(self.R[a[0][1]][k]) & 0xFFFF, z / 65535, True)
+            return
         if h == "KILL":
             self.helper |= on; return
         if h == "EMIT":
@@ -195,7 +219,7 @@ class Warp:
             return self.memory(op, h, a, on)
         d = a[0]
         if op == "LDK":
-            k = a[1][1]; r = np.full(self.n, m.tri[k] if k < 16 else m.uni[k - 16], U)
+            k = a[1][1]; r = np.full(self.n, m.tri[k] if k < 16 else m.uni[k - 16] if k < 32 else m.tri[k - 16], U)
         elif op in ("FCVTU", "FCVTS"):
             x = self.R[a[1][1]] & U(0xFFFF); r = (x if op == "FCVTU" else I32(x << U(16)) >> 16).astype(FL)
         elif op == "FCVTI":
@@ -208,6 +232,10 @@ class Warp:
                 r[k] = self.space(s, w[k], k)[0][self.space(s, w[k], k)[1]]
         elif h == "LDC":
             r = m.const[(self.addr(a[1]) >> 2) % 1024]
+        elif h == "TEX":                                    # m.unit: the raster unit's texture, 256 x 256 texels of 16 bits
+            r = m.unit[(self.R[a[2][1]] >> U(8) & U(255)) << U(8) | self.R[a[1][1]] >> U(8) & U(255)].astype(U)
+        elif h == "SHADE":                                  # where rt < 0 (16 bits): 1/4 less, 1/4 + 1/8 of green and blue
+            x = self.R[a[1][1]]; c = x & U(0xFFFF); r = np.where(self.R[a[2][1]] & U(0x8000), x - ((c >> U(2) & U(0x39E7)) + (c >> U(3) & U(0x00E3))), x)
         elif h == "TEXEL":
             x, y = self.get(a[1]), self.get(a[2]); r = np.array([m.texel(int(I32(x)[k]), int(I32(y)[k]), a[3][1]) if on[k] else 0 for k in range(self.n)], U)
         elif h == "QUAD":
@@ -222,6 +250,10 @@ class Warp:
                 f = m.k138 and m.fp18 and op != "MOV.F"; r = frcp(s[0]) if f and op == "FRCP" else flush(once(FLT[op](*(flush(x).astype(np.float64) for x in s)))) if f else FLT[op](*s)
             elif h == "CMPF":
                 r = CMPF[op[5:]](*(order(x) if m.k138 else x for x in s))
+            elif h in ("FMA", "FMAC", "FMAI") and m.k138:   # rs * C[k] + rt, or + C[k - 1]; C: t[0] .. t[15], c[16] .. c[31]
+                k = a[-1][1]; C = lambda k: cut(np.full(self.n, m.tri[k] if k < 16 else m.uni[k - 16] if k < 32 else m.tri[k - 16], U).view(FL)); x, y = self.F[a[1][1]], C(k - 1) if h == "FMAC" else self.F[a[2][1]]; assert h != "FMAC" or k % 16
+                g = lambda f, *s: flush(once(f(*(flush(z).astype(np.float64) for z in s)))) if m.fp18 else f(*s)
+                r = g(np.add, g(np.multiply, x, C(k)), y); r = np.clip(ftoi(r, -2 ** 31, 2 ** 31 - 1).view(np.int32), -32768, 32767).astype(U) & U(0xFFFF) if h == "FMAI" else r
             elif h == "FMA":                                # (rounds twice, like the core's)
                 r = self.rnd(s[0] * s[1]) + s[2]
             elif h in ("ITOF", "UTOF"):
@@ -267,9 +299,11 @@ class Warp:
         return (x & U(1) if self.m.k138 else x) != 0
 
     def addr(self, x, space=""):
-        q = (self.R[x[1]] if x[1] is not None else np.zeros(self.n, U)) + U(x[2] & 0xFFFFFFFF); return (q & U(0x3FFFF)) << U(1) if self.m.k138 else q
+        q = (self.R[x[1]] if x[1] is not None else np.zeros(self.n, U)) + U(x[2] & 0xFFFFFFFF); return (np.where(q & U(0x400000), q & U(0x7FFFFF), q & U(0x3FFFF)) << U(1)).astype(U) if self.m.k138 else q
 
     def space(self, s, w, k):
+        if self.m.k138 and w >= 0x200000:                  # (bit 22 of the address: a place in the whole memory)
+            assert 0 <= w - FAR < len(self.m.far), "an address outside the memory"; return self.m.far, w - FAR
         return (self.m.r1, w - 32768) if self.m.k138 and w >= 32768 else (self.m.mem, w) if s == "g" or self.m.k138 else (self.m.shared, w) if s == "s" else (self.priv[:, k], w)
 
     def memory(self, op, h, a, on):
