@@ -2,7 +2,7 @@
 
 `../anneal.cpp` の続き。GPU（OpenCL）で配置し、配線・タイミング計算・動作の検査・`.fs` の書き出しまで自作のプログラムで行う。入力の回路は `../data/net.vg.gz` と同じもの。
 
-Windows 10 + WSL（Ubuntu と Ubuntu-24.04）で使っていた作業用のプログラムを、そのまま集めたもの。**このフォルダだけで最初から最後まで動かした確認はしていない。**下の「足りないもの」も見ること。
+Windows 10 + WSL（Ubuntu と Ubuntu-24.04）で使っていた作業用のプログラムを集め、読めるように整理したもの。**このフォルダだけで最初から最後まで動かした確認はしていない。**下の「足りないもの」と「整理の後の確認」も見ること。
 
 ## 結果
 
@@ -38,13 +38,108 @@ Gowinでの作り直し: 1つのフォルダに、回路を `net.vg`、配置を
 
 | 段階 | プログラム |
 |---|---|
-| GPUの配置 | `gmmake.ps1`（`mkgmsa.py` が `gmsa.cs` を作り、`gmods.cs` `gstaeng.cs` と一緒にコンパイル）、`hot.ps1`（1回の冷却）、`cyc.ps1`（温度の上げ下げ） |
-| 配線 | `rroute3.cpp` `rtime.h` `rmove.h`、`r3m.sh`（種を変えて何本か）、`jr.ps1`（配置をいくつか配線して比べる） |
-| Gowin用の配置ファイル | `mkcst4.py`（16スレッド）、`mkcst8.py`（どちらも。16スレッドの配置で同じ行が出ることを毎回確かめる） |
-| Gowinの実行と要約 | `gwrun2.ps1` `gwtry2.ps1` `trsum.py` |
-| タイミング計算 | `sta.py` `tm*.py`、Gowinの `.sdf` との比較は `sdfcmp.py` |
-| 検査 | `rcheck.py`（配線）、`slotrule.py` `sr1.py`（配置の規則）、`gnet.py`（動作の検査の回路を作る） |
-| `.fs` の書き出しと検査 | `mkfs.ps1` がまとめて実行。中身は `own1.sh` `fsmprep.sh` `fsall.sh` と `fs*.py` |
+| GPUの配置 | `place/`。`gmmake.ps1` でコンパイル、`hot.ps1` で1回の冷却、`cyc.ps1` で温度の上げ下げ |
+| スロットの割り当て | `slots/newpl.sh`（1つ分は `pl1n.sh`） |
+| 配線 | `route/`。準備は `newpl2.sh`、配線は `r3m.sh`（種を変えて何本か）、`jr.ps1` が配置をいくつかまとめて配線して比べる |
+| Gowin用の配置ファイル | `gowin/mkcst4.py`（16スレッド）、`gowin/mkcst8.py`（どちらも。16スレッドの配置で同じ行が出ることを毎回確かめる） |
+| Gowinの実行と要約 | `gowin/gwtry2.ps1`（中で `gwrun2.ps1` と `trsum.py`） |
+| 検査 | `route/all1.sh`（配線、タイミング、動作の検査の回路）、`sim/gsall.sh`（動作の検査）、`slots/slotrule.py`（配置の規則） |
+| `.fs` の書き出しと検査 | `bitstream/mkfs.ps1` がまとめて実行。中身は `route/own1.sh` `bitstream/fsmprep.sh` `bitstream/fsall.sh` |
+
+## フォルダ
+
+作業用のデータ（`rt/` 配線、`gw/` Gowinの実行、`w3d/` 配置、`gs/` 動作の検査の回路、`gsta16/` `gsta8/` など）は、プログラムのフォルダではなく、この `gpu/` の直下に置く。シェルは `lib/env.sh`、PowerShellは `lib/env.ps1` を読んで、ここを作業フォルダにする。使い方は、どのファイルも先頭のコメントにある。
+
+**`place/`** GPUの配置
+
+| ファイル | 内容 |
+|---|---|
+| `gmsa.cs` | 配置の本体。焼きなましをOpenCLで行う。実行ファイルは `gstasa.exe` |
+| `gstaeng.cs` | 配置の途中で使う、GPUのタイミング計算 |
+| `gmods.cs` | 同じ形のモジュールの入れ替えなど、まとめて動かす手 |
+| `gmmake.ps1` `hot.ps1` `cyc.ps1` `gturn.ps1` | コンパイル、1回の冷却、温度の上げ下げ、GPUの順番待ち。`gmmake.ps1` が作るのは `gm\gstasa.exe`、`hot.ps1` が使うのは `gm6\gstasa.exe` なので、間で写す |
+
+**`slots/`** タイルの中のスロット
+
+| ファイル | 内容 |
+|---|---|
+| `slotcst.py` | 全セルのスロットを決めて、Gowin用の配置ファイルにする |
+| `slotrule.py` `sr1.py` | スロットの規則の検査、2つの配置での比較 |
+| `mkdb.py` `mvdb.py` `dbcmp.py` `basepos.py` | Gowinの配置表（`.db`）を作る、セルを動かす、比べる、元の表を書き出す |
+| `slots.py` `slotcheck.py` | Gowin自身のスロットの使い方、Gowinがスロットを守ったか |
+| `newpl.sh` `pl1n.sh` | 配置からスロットと `.db` まで |
+
+**`route/`** 配線
+
+| ファイル | 内容 |
+|---|---|
+| `rroute3.cpp` `rtime.h` `rmove.h` | 配線の本体、配線中のタイミング計算、セルを動かす改善。`r3m.sh` がコンパイルする |
+| `rexport2.py` | 配線するネットの一覧を作る |
+| `rtx.py` | 配線プログラムに渡す遅延と、動かせるセルの表を作る |
+| `fixadd.py` `row1.py` | 加算器の入力を `D` に決める、一番上の行を使わせない |
+| `rcheck.py` | 配線の検査。Apiculaのスイッチの一覧だけを使う |
+| `reorder.py` | 配線の結果を、作り直したネットの一覧の順に並べる |
+| `newpl2.sh` `pl2n.sh` `rtx2.sh` `own1.sh` | 配線の準備。`own1.sh` はGowinの配置から |
+| `r3m.sh` `jr.ps1` `v2.sh` | 種を変えて配線、配置をまとめて配線、結果の取り出し |
+| `all1.sh` `vm.sh` | 配線の検査一式、動かした後の設計を計算し直して検査 |
+
+**`timing/`** タイミング計算
+
+| ファイル | 内容 |
+|---|---|
+| `sta.py` | 回路全体のセットアップとホールド |
+| `tm8.py` `tm9.py` | 設計（セル、配置、配線）とGowinのレポートを、`sta.py` が読む形にする |
+| `tmfit.py` `tm4.py` `tm10.py` `sdfcmp.py` | 遅延の表の確かめ。Gowinの経路、レポート、`.sdf` と比べる |
+| `full.sh` `gwown.sh` | 自作の配線、Gowinの配線での計算一式 |
+
+**`gowin/`** Gowinに渡す、Gowinを動かす
+
+| ファイル | 内容 |
+|---|---|
+| `mkcst3.py` `mkcst4.py` `mkcst8.py` | Gowin用の配置ファイル。`gwtry2.ps1` 用、スロットを動かしたもの、設計から直接 |
+| `gwtry2.ps1` `gwrun2.ps1` | Gowinの配置配線。`gwrun2.ps1` は、つながらないレジスタがあると配線の前で止める |
+| `gwcheck.sh` `trsum.py` | 配置の途中の検査、結果の要約 |
+| `export.py` | 回路を平らにして `../anneal.cpp` の形で書き出す |
+
+**`sim/`** 動作の検査
+
+| ファイル | 内容 |
+|---|---|
+| `gsim.cpp` | シミュレータ。元の回路と、配線または `.fs` から組み直した回路を並べて動かす |
+| `gnet.py` | 配線から回路を組み直す（`.fs` からは `bitstream/fsgnet.py`） |
+| `celltest.py` | セルの動きをGowinの `prim_sim.v` と比べる |
+| `sim.sh` `gsall.sh` | 回路を作る、まとめて動かす |
+
+**`bitstream/`** `.fs` を書く、確かめる
+
+| ファイル | 内容 |
+|---|---|
+| `fsrw.py` `fsreg.py` | `.fs` の読み書き、レジスタの設定ビットの規則（どちらも、ほかから読み込む） |
+| `letters.py` | どのピンがLUTの `A` `B` `C` `D` のどれに入るか |
+| `fsprep.py` `fswrite.py` | Gowinの `.fs` から残すものを決める、自作の配線で書き出す |
+| `fsfile.py` | `.fs` そのものの検査 |
+| `fsdump.py` `fscheck.py` | `.fs` から回路を読み取る、元の回路と比べる |
+| `fsvocab.py` `fspark.py` | Gowinの `.fs` に出てくる設定を集め、それ以外を使っていないか調べる |
+| `fsproof.py` | 使ったスイッチが、Gowinの配線で確かめられたものか |
+| `fsgnet.py` | `.fs` だけから動作の検査の回路を作る |
+| `fssafe.py` `fsadd.py` `fsmoved.py` `fsnets.py` | 動かしたセル、加算器の入力、ネットの一覧の検査 |
+| `rt1.py` `fslook.py` `fsalu.py` | Gowinの `.fs` の読み取りの確かめ |
+| `mkfs.ps1` | 配線から `.fs` の検査まで、まとめて |
+| `fsall.sh` `fsmprep.sh` `fssim.sh` `fsvoc.sh` `fsproof.sh` `proof3.sh` | 検査一式、セルを動かした設計の準備、動作の検査、設定とスイッチの一覧作り |
+
+**`lib/`** 共通の部分
+
+| ファイル | 内容 |
+|---|---|
+| `paths.py` `env.sh` `env.ps1` | フォルダの場所と環境変数 |
+| `chip.py` `switches.py` | チップのデータと配線の名前、`.fs` のスイッチの読み取り |
+| `netlist.py` | Gowinの回路（`.vg`）と配置表（`.db`）の読み取り |
+| `design.py` `connections.py` `logic.py` | 配置配線した設計、配線が要る接続、LUTの入力と真理値表 |
+| `delays.py` `setup_model.py` `hold_model.py` `analysis.py` | 配線の遅延、遅い条件と速い条件での遅延、全体の計算 |
+| `circuit.py` | 動作の検査の回路 |
+| `movable.py` | 配線プログラムが動かしてよいセル |
+
+`netlist.py` には回路の数え方が2通りある。ふつうはGowinの配置表と同じ数え方（78,969セル）。`slotcst.py` `slots.py` `slotcheck.py` だけは `../export.py` と同じ数え方（78,825セル）で、入力のデータがこちらの番号で書かれているため。
 
 ## 分かったこと
 
@@ -61,30 +156,21 @@ Gowinでの作り直し: 1つのフォルダに、回路を `net.vg`、配置を
 - Gowin EDA V1.9.12.04 と、その出力（`.fs`、タイミングレポート）
 - [Apicula](https://github.com/YosysHQ/apicula) 0.36 のチップデータ。Ubuntu-24.04 の `~/oss/py` に置いていた
 - 配線のグラフ、遅延の表、GPUの配置の入力など、上の2つから作った中間ファイル
-- 動作の検査のプログラム（`gsim.cpp`、`fsgsim.cpp`）はこのフォルダにあるが、実行ファイルは各自で作る
-## 整理するときの注意
+- `slotcst.py` が最後に呼ぶ `emitf.py`（`~/place16t/work` に置いていた）と、GPUのタイミング計算の入力を作る `gstaexp.py`
 
-作業用に書いたままなので、1行に詰め込んだ所が多い（最長は `gsim.cpp` の1,760文字）。整形や改名で動かなくなる所がある。
+C++の実行ファイルは、`r3m.sh`、`gsall.sh`、`fssim.sh` が、ソースのほうが新しいときに作り直す。
 
-- **`gmsa.cs` は自動生成。** `gmmake.ps1` を実行するたびに `mkgmsa.py` が `gstasa.cs` から作り直すので、直接直しても消える。
-- **`mkgmsa.py` は `gstasa.cs` の文字列を探して置き換える。** 片方だけを整形すると、置き換える場所が見つからなくなる。2つ一緒に直し、できた `gmsa.cs` が同じ動きをするかを確かめる。
-- **Pythonは、ほかのファイルの中身を文字列として読み、切り出して実行している。** 切り出しの目印になっている行や名前を変えると、読む側が動かなくなる。
+## 整理の後の確認
 
-| 読まれるファイル | 読む側 |
+整理の前後で同じ動きをすることは、小さな模擬の回路とチップのデータで確かめた。**本物の作業データとGPUではまだ動かしていない。**Windowsで一度、次を確かめる。
+
+1. `place\gmmake.ps1` でコンパイルできて `built` と出ること。`gm\gstasa.exe` を `gm6\` に写し、前と同じ種で `hot.ps1` を短く動かして、前の記録と比べる。
+2. 整理前に `VERDICT` が出ている配線を1つ選び、Ubuntu-24.04で `bash bitstream/fsall.sh RUN NAME ROUTE sim` を動かして、同じ結果になること。
+
+整形は次の道具で行った。
+
+| 対象 | 道具 |
 |---|---|
-| `sta.py` | `gnet.py` `fsgnet.py` `rtx.py` `sdfcmp.py` |
-| `rt1.py` | `tm8.py` `fsdump.py` `fslook.py` `fsprep.py` `fsproof.py` |
-| `rcheck.py` | `fsprep.py` `fsproof.py` `fswrite.py` |
-| `export.py` | `rexport2.py` `gnet.py` `fsgnet.py` |
-| `tmfit.py` | `tm4.py` `tm10.py` |
-| `tm4.py` | `tm10.py` |
-| `tm10.py` | `sta.py` |
-| `rexport2.py` | `tm8.py` |
-| `gnet.py` | `letters.py` |
-| `rtm.py` | `rtx.py` |
-| `fslook.py` | `fswrite.py` |
-| `fsvocab.py` | `fspark.py` |
-| `celltest.py` | `mkcst3.py` |
-
-- `gsim.cpp` `fsgsim.cpp` `rroute3.cpp` `rtime.h` `rmove.h` は文字列として読まれていないので、整形ツールにそのままかけられる。
-- `fsgsim.cpp` は `gsim.cpp` とほとんど同じ内容。1本にまとめられる。
+| C++ | `clang-format`（`.clang-format`） |
+| Python | `ruff format`（`ruff.toml`） |
+| C# | `csharpier`。中のOpenCLは文字列なので、`csharpier` では整わない |
