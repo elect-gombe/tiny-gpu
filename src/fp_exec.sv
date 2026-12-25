@@ -39,7 +39,8 @@ module fp_exec #(
     input  wire clk,
     input  wire reset,
 
-    input  wire [8:0] gop_p [(T+7)/8-1:0],   // {-, fma_p, fmac_p, op_p, sub_p}
+    input  wire [8:0] gop_p [(T+7)/8-1:0],   // {-, fma_p, fmac_p, op_p (FCVT to an integer: FADD), sub_p}
+    input  wire [T-1:0] gz_p,                // FCVT to an integer, a copy for each lane
     input  wire start_p,
     input  wire [WB-1:0] w_p,
     input  wire [3:0] op_p,
@@ -181,7 +182,7 @@ module fp_exec #(
     // FRCP's table: one block ROM with two ports for every two lanes
     localparam TABR = (RCP != 0) && !RCP1 && (FPIPE >= 2 || TABX);
     wire [6:0] rt_a [NFP-1:0]; wire [9:0] rt_q [NFP-1:0];
-    genvar g; wire gx0 [(T+7)/8-1:0]; wire [3:0] gop [(T+7)/8-1:0]; wire [1:0] gsub [(T+7)/8-1:0];
+    genvar g; wire [3:0] gop [(T+7)/8-1:0]; wire [1:0] gsub [(T+7)/8-1:0];
     generate
         for (g = 0; g < NFP; g = g + 2) begin : rtab
             if (TABR && g + 1 < NFP) begin : two
@@ -195,7 +196,7 @@ module fp_exec #(
         end
         for (g = 0; g < (T + 7) / 8; g = g + 1) begin : grp       // GOP: what eight lanes share
             reg mg /* synthesis syn_preserve = 1 */; always @(posedge clk) mg <= !reset && mf_d[FMD-2];
-            assign gx0[g] = XF2I && gop_p[g][5:0] == {4'hE, 2'd1}; assign gop[g] = (mg || gx0[g]) ? 4'hA : gop_p[g][5:2]; assign gsub[g] = mg ? 2'd0 : gop_p[g][1:0];
+            assign gop[g] = mg ? 4'hA : gop_p[g][5:2]; assign gsub[g] = mg ? 2'd0 : gop_p[g][1:0];
         end
         for (g = 0; g < NFP; g = g + 1) begin : lane
             // pass 0 only comes with start: outside a start the buffered pass (>= 1) is fed
@@ -204,7 +205,7 @@ module fp_exec #(
             wire [31:0] a = st ? rs[g] : buf_rs[bp * NFP + g];
             wire [31:0] b = st ? rt[g] : buf_rt[bp * NFP + g];
             wire [31:0] la, lb;
-            wire l_x0 = GOP ? gx0[g / 8] : f_x0, l_fma = GOP ? gop_p[g / 8][7] : mfma, l_fmac = GOP ? gop_p[g / 8][6] : mfmac;
+            wire l_x0 = GOP ? XF2I && gz_p[g] : f_x0, l_fma = GOP ? gop_p[g / 8][7] : mfma, l_fmac = GOP ? gop_p[g / 8][6] : mfmac;
             wire [3:0] l_op = GOP ? gop[g / 8] : f_op; wire [1:0] l_sub = GOP ? gsub[g / 8] : f_sub;
             if (FMA) begin : fm
                 wire [31:0] pm_out;

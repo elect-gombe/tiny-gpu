@@ -128,7 +128,8 @@ module dmem_mb #(
     // the y table goes out after the kernel (yph), four words a cycle from four banks
     wire [15:0] va_q [0:NB-1], vb_q [0:NB-1];
     reg fset;
-    reg yph, y_used; reg [9:0] yk, yq;
+    reg yph, y_used, y_wq; wire y_us = y_used || y_wq;        // (y_wq: a store to the table a cycle ago; timing)
+    reg [9:0] yk, yq;
     reg [2:0] wk [1:0];                         // row being sent by each port
     // what the ports were asked to write, in order: a record (its first slot) or a burst of the y table
     wire [SLW:0] wh [1:0]; reg [4:0] wh_w [1:0], wh_r [1:0]; reg y_d1;
@@ -258,12 +259,12 @@ module dmem_mb #(
     end
     assign w_nb[0] = w_y1 ? 6'd1 : 6'd4; assign w_nb[1] = 6'd4;
     always @(posedge clk) begin y_bk <= yk[LB-1:0]; y_d1 <= w_y[0]; end
-    assign l_ok = !c_lbusy && !o_lag && !fset && !flush && !l_go; assign l_ybusy = y_used || yph;
+    assign l_ok = !c_lbusy && !o_lag && !fset && !flush && !l_go; assign l_ybusy = y_us || yph;
     always @(posedge clk) begin
         in_d <= in_p[SLW:0];
         if (reset) begin
             rq_p <= '0; in_p <= '0; wq_p <= '0; op <= '0; r_req <= 2'b00; w_req <= 2'b00; fk <= 2'b00; got <= '0; snt <= '0;
-            fl_d <= 1'b0; fin <= '0; rls <= '0; fr_v <= 2'b00; wo <= '0; yph <= 1'b0; y_used <= 1'b0; yk <= '0; yq <= '0; i_run <= 1'b0; nx_tk <= 1'b0; nx_p <= '0; k_p <= '0; o_lag <= 1'b0; o_left <= '0; w_y1 <= 1'b0;
+            fl_d <= 1'b0; fin <= '0; rls <= '0; fr_v <= 2'b00; wo <= '0; yph <= 1'b0; y_used <= 1'b0; y_wq <= 1'b0; yk <= '0; yq <= '0; i_run <= 1'b0; nx_tk <= 1'b0; nx_p <= '0; k_p <= '0; o_lag <= 1'b0; o_left <= '0; w_y1 <= 1'b0;
             for (int s = 0; s < 2; s = s + 1) begin ff_w[s] <= '0; ff_r[s] <= '0; wk[s] <= '0; fs[s] <= SLW'(4 * s); wh_w[s] <= '0; wh_r[s] <= '0; end
         end else begin
             // lists: the next launch's follows as soon as the last one's is asked for
@@ -298,10 +299,10 @@ module dmem_mb #(
             if (o_lag && !l_go && o_left == 12'd0 && wq_p == k_p) begin o_lag <= 1'b0; o_left <= n_ent[12:1]; o_ad <= base2; end
             if (12'(wq_p[12:1]) != op && snt[op[4:0]]) begin snt[op[4:0]] <= 1'b0; op <= op + 12'd1; end
             // the y table, when its kernel is done
-            if (y_wr) y_used <= 1'b1;
+            y_wq <= y_wr; if (y_wq) y_used <= 1'b1;
             // (yph: the last kernel's table is still going out; this one, short, has none, or it would not have been started)
             fl_d <= flush;                       // (a cycle later: a store of the flush's own cycle is in y_used by then; timing)
-            if (fl_d && y_used && !yph) begin yph <= 1'b1; y_n <= n_ent[10:1]; y_b3 <= base3 + 21'h4000; yk <= '0; yq <= '0; end
+            if (fl_d && y_us && !yph) begin yph <= 1'b1; y_n <= n_ent[10:1]; y_b3 <= base3 + 21'h4000; yk <= '0; yq <= '0; end
             if (do_yq) begin w_req[0] <= 1'b1; w_y1 <= 1'b1; w_addr[0] <= y_b3 + {11'd0, yq}; yq <= yq + 10'd8; end
             if (y_take) yk <= yk + 10'd4;
             if (yph && yk >= y_n) begin yph <= 1'b0; y_used <= 1'b0; end
@@ -329,7 +330,7 @@ module dmem_mb #(
     end
 `endif
     always @(posedge clk) fset <= s_w && s_a[4:0] == 5'd25;
-    assign busy = c_busy || fset || s_w || o_lag || l_go || o_left != 12'd0 || wo != 5'd0 || (|w_req) || y_used || yph || flush;
+    assign busy = c_busy || fset || s_w || o_lag || l_go || o_left != 12'd0 || wo != 5'd0 || (|w_req) || y_us || yph || flush;
 
 `ifdef TINYGPU_STATS
     (* keep *) reg n_cwv, n_swv;
