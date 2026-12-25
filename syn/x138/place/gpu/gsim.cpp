@@ -4,6 +4,17 @@
 // register, block output and memory write is compared.
 // with PERIOD: side B runs with real delays (events in ps), clock arrival and all; compared with
 // the delay-free side A; set-up and hold windows watched. CORNER 0 slow, 1 fast
+// FILE.sim comes from gnet.py (side B: our wires, the tables of the netlist) or from fsgnet.py
+// (side B: wires, tables and register kinds as read from the bitstream). Which of the two it is
+// shows in the file itself, see loadLut.
+// gsim.cpp FILE.sim T VECTORS : the cell models alone, against what celltest.py got from Gowin's
+//
+// environment
+//   NETS=n   only n random states: every net and every next value compared
+//   ROOT=1   show the first cells that differ although their inputs agree
+//   MUT=k    a wrong wire put in on purpose
+//   SKEW=k   a late clock put in on purpose
+//   DBG=n    show what arrives late
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -43,11 +54,12 @@ struct Port {
     int w, rd, bs, dom, cs, cf;
 };
 
-// st: first state byte
+// init, init2: a table as side A and as side B has it; p[0] of a register: bit 0 its set/reset
+// value on side A, bit 1 on side B; st: first state byte
 struct Cell {
     char k;
     int p[10];
-    u64 init;
+    u64 init, init2;
     int dom, cs, cf;
     vector<Pin> in;
     vector<Out> out;
@@ -109,6 +121,32 @@ void ck(Out &o) {
 }
 
 int nst = 0;
+int tables = 0;  // tables a LUT has in this file: 1 (the same on both sides) or 2
+
+// "k INIT [INIT_B] net, k pins of 6 numbers, arcs": the count of numbers before the arcs' "A" tells
+// whether there is a second table
+void loadLut(Cell &c) {
+    c.p[0] = gi();
+    vector<long long> v;
+    char t[32];
+    while (fscanf(f, "%31s", t) == 1 && t[0] != 'A')
+        v.push_back(atoll(t));
+    ungetc('A', f);
+    const int n = (int)v.size() - 1 - 6 * c.p[0];
+    if ((n != 1 && n != 2) || (tables && tables != n)) {
+        printf("a LUT with %d tables, others with %d\n", n, tables);
+        exit(1);
+    }
+    tables = n;
+    c.init = v[0];
+    c.init2 = v[n - 1];
+    c.out.resize(1);
+    c.out[0].net = (int)v[n];
+    const long long *p = v.data() + n + 1;
+    for (int k = 0; k < c.p[0]; k++, p += 6)
+        c.in.push_back(Pin{{(int)p[0], (int)p[1]}, {(int)p[2], (int)p[3], (int)p[4], (int)p[5]}});
+    arcs(c.out[0]);
+}
 
 void load(const char *fn) {
     f = fopen(fn, "r");
@@ -124,16 +162,7 @@ void load(const char *fn) {
         c.ns = 0;
         c.init = 0;
         if (c.k == 'L') {
-            c.p[0] = gi();
-            long long v;
-            if (fscanf(f, "%lld", &v) != 1)
-                exit(1);
-            c.init = v;
-            c.out.resize(1);
-            c.out[0].net = gi();
-            for (int k = 0; k < c.p[0]; k++)
-                c.in.push_back(gp());
-            arcs(c.out[0]);
+            loadLut(c);
         } else if (c.k == 'A') {
             c.p[0] = gi();
             c.out.resize(2);
@@ -255,6 +284,10 @@ void load(const char *fn) {
         }
         nst += c.ns;
     }
+    if (tables != 2)
+        for (auto &c : C)
+            if (c.k == 'F')
+                c.p[0] *= 3;
 }
 
 static inline u64 msk(int n) {
@@ -406,6 +439,9 @@ void bramclk(const Cell &c, int q, G in0, const u8 *s, u8 *t, vector<pair<int, u
         }
 }
 
+// which side is being worked out: B has its own tables, read from the bitstream
+int SB = 1;
+
 template <class G>
 void comb(const Cell &c, G in, const u8 *s, u8 *o) {
     switch (c.k) {
@@ -413,7 +449,7 @@ void comb(const Cell &c, G in, const u8 *s, u8 *o) {
         int a = 0;
         for (int k = 0; k < c.p[0]; k++)
             a |= in(k) << k;
-        o[0] = c.init >> a & 1;
+        o[0] = (SB ? c.init2 : c.init) >> a & 1;
         break;
     }
     case 'M':
@@ -535,6 +571,7 @@ void order(Side &S) {
 
 void settle(Side &S) {
     u8 o[160];
+    SB = S.b;
     for (int i : S.ord) {
         Cell &c = C[i];
         if (c.k == 'I' || c.k == 'P' || c.k == 'O')
@@ -571,7 +608,7 @@ void clocks(Side &S, bool gpu) {
         if (c.k != 'B' && !(gpu || c.dom))
             continue;
         if (c.k == 'F') {
-            u8 q = in(2) ? c.p[0] : in(1) ? in(0) : s[0];
+            u8 q = in(2) ? c.p[0] >> S.b & 1 : in(1) ? in(0) : s[0];
             if (q != s[0])
                 chg.push_back({c.st, q});
         } else if (c.k == 'R') {
@@ -632,7 +669,7 @@ struct Ev {
 int celltest(const char *fn) {
     FILE *g = fopen(fn, "r");
     static char l[4000], a[2000], b[2000];
-    int last = -1, ph = 0, bad = 0, n = 0, z = 0;
+    int last = -1, ph = 0, bad = 0, n = 0;
     vector<u8> s, t;
     map<string, array<int, 3>> R;
     vector<pair<int, u8>> wr;
@@ -653,14 +690,14 @@ int celltest(const char *fn) {
             last = i;
             ph = 0;
             if (c.k == 'F')
-                s[0] = c.p[0];
+                s[0] = c.p[0] & 1;
         }
         auto in = [&](int k) {
             return a[k] == '1';
         };
         if (ph) {
             if (c.k == 'F')
-                s[0] = in(2) ? c.p[0] : in(1) ? in(0) : s[0];
+                s[0] = in(2) ? c.p[0] & 1 : in(1) ? in(0) : s[0];
             else if (c.k == 'R') {
                 if (in(8)) {
                     int w = in(4) | in(5) << 1 | in(6) << 2 | in(7) << 3;
@@ -716,56 +753,192 @@ int celltest(const char *fn) {
     return bad;
 }
 
+void readNames(const string &fn) {
+    FILE *g = fopen(fn.c_str(), "r");
+    char l[1000];
+    while (g && fgets(l, 1000, g)) {
+        l[strcspn(l, "\n")] = 0;
+        nm.push_back(l);
+    }
+}
+
+// a fault put in on purpose: one input of side B hangs on another net
+void wrongWire(int seed) {
+    mt19937_64 q(seed + 1);
+    while (1) {
+        Cell &c = C[q() % C.size()];
+        if (c.in.empty())
+            continue;
+        Pin &p = c.in[q() % c.in.size()];
+        if (p.s[1] < 2)
+            continue;
+        int n = 1 + q() % (nn - 1);
+        if (n == p.s[1] >> 1)
+            continue;
+        printf("FAULT wire: %s\n", nm[&c - &C[0]].c_str());
+        p.s[1] = n * 2 + (p.s[1] & 1);
+        break;
+    }
+}
+
+// a fault put in on purpose: the clock of one register comes 2 ns late
+void lateClock(int seed) {
+    mt19937_64 q(seed + 1);
+    while (1) {
+        Cell &c = C[q() % C.size()];
+        if (c.k != 'F')
+            continue;
+        c.cs += 2000;
+        c.cf += 2000;
+        printf("FAULT clock 2 ns late: %s\n", nm[&c - &C[0]].c_str());
+        break;
+    }
+}
+
+// a cell that fsgnet.py added for a table that no cell of the netlist owns
+bool isExtraTable(size_t i) {
+    return i < nm.size() && nm[i].substr(0, 5) == "table";
+}
+
+// the same random contents of all registers and memories on both sides: does every net agree, and
+// does every register get the same next value?
+int randomStates(Side &A, Side &B, const vector<int> &io, int lock, int n) {
+    long dn = 0, dq = 0, dp = 0;
+    map<string, int> wh;
+    vector<char> h1(nn, 0), h0(nn, 0);
+    for (int q = 0; q < n; q++) {
+        mt19937_64 r(q * 104729 + 5);
+        A.v.assign(nn, 0);
+        A.s.assign(nst, 0);
+        if (q % 4 != 3)
+            for (auto &x : A.s)
+                x = r() & 1;
+        else
+            for (size_t i = 0; i < C.size(); i++) {
+                u8 z = r() % 8 ? 0 : 1;
+                for (int k = 0; k < C[i].ns; k++)
+                    A.s[C[i].st + k] = z ^ (r() % 8 == 0);
+            }
+        for (int x : io)
+            A.v[x] = r() & 1;
+        if (lock)
+            A.v[lock] = r() % 8 != 0;
+        B.s = A.s;
+        B.v = A.v;
+        settle(A);
+        settle(B);
+        for (size_t i = 0; i < C.size(); i++) {
+            if (isExtraTable(i))
+                continue;
+            for (auto &o : C[i].out)
+                if (o.net) {
+                    (A.v[o.net] ? h1 : h0)[o.net] = 1;
+                    if (A.v[o.net] != B.v[o.net]) {
+                        dn++;
+                        bool in = false;
+                        for (auto &p : C[i].in)
+                            if ((p.s[0] > 1 && A.v[p.s[0] >> 1] != B.v[p.s[0] >> 1]))
+                                in = true;
+                        if (!in)
+                            wh[nm[i]]++;
+                    }
+                }
+        }
+        // also where the enable is off
+        for (size_t i = 0; i < C.size(); i++) {
+            Cell &c = C[i];
+            if (!c.ns)
+                continue;
+            for (size_t k = 0; k < c.in.size(); k++) {
+                int x = c.in[k].s[0], y = c.in[k].s[1];
+                if ((A.v[x >> 1] ^ (x & 1)) != (B.v[y >> 1] ^ (y & 1))) {
+                    dp++;
+                    if (wh.size() < 400)
+                        wh["input pin " + to_string(k) + " of " + nm[i]]++;
+                }
+            }
+        }
+        clocks(A, true);
+        clocks(B, true);
+        for (int k = 0; k < nst; k++)
+            if (A.s[k] != B.s[k]) {
+                dq++;
+                if (wh.size() < 400)
+                    wh["next value of " + nm[cellof(k)]]++;
+            }
+    }
+    long both = 0, all = 0;
+    for (size_t i = 0; i < C.size(); i++) {
+        if (isExtraTable(i))
+            continue;
+        for (auto &o : C[i].out)
+            if (o.net) {
+                all++;
+                both += h1[o.net] && h0[o.net];
+            }
+    }
+    printf("RANDOM STATES: %d, nets seen at both values %ld of %ld, values that differ: nets "
+           "%ld, pins of registers and memories %ld, next states %ld, first in %zu places\n",
+           n, both, all, dn, dp, dq, wh.size());
+    int z = 0;
+    for (auto &w : wh)
+        if (z++ < 8)
+            printf("   differs %s (%d)\n", w.first.c_str(), w.second);
+    return dn || dq || dp;
+}
+
+// same state on both sides: the first cells whose output differs although every net they use agrees
+void showRoots(Side &A, Side &B) {
+    vector<char> bad(nn, 0);
+    int nb = 0, sh = 0;
+    for (auto &c : C)
+        for (auto &o : c.out)
+            if (o.net && A.v[o.net] != B.v[o.net] && c.k != 'I') {
+                bad[o.net] = 1;
+                nb++;
+            }
+    printf("ROOT: nets that differ with equal state %d\n", nb);
+    map<char, int> kn;
+    for (size_t i = 0; i < C.size(); i++) {
+        Cell &c = C[i];
+        if (i >= nm.size() || isExtraTable(i))
+            continue;
+        bool d = false, in = false;
+        for (auto &o : c.out)
+            if (o.net && bad[o.net])
+                d = true;
+        for (auto &p : c.in)
+            if ((p.s[0] >> 1 && bad[p.s[0] >> 1]) || (p.s[1] >> 1 && bad[p.s[1] >> 1]))
+                in = true;
+        if (!d || in)
+            continue;
+        kn[c.k]++;
+        if (sh++ < 12) {
+            printf("  %s init %llx / %llx A:", nm[i].c_str(), (unsigned long long)c.init,
+                   (unsigned long long)c.init2);
+            for (auto &p : c.in)
+                printf(" %d", p.s[0]);
+            printf(" | B:");
+            for (auto &p : c.in)
+                printf(" %d", p.s[1]);
+            printf("\n");
+        }
+    }
+    for (auto &q : kn)
+        printf("  kind %c: %d\n", q.first, q.second);
+}
+
 int main(int ac, char **av) {
     load(av[1]);
-    if (av[2][0] == 'T') {
-        FILE *g = fopen((string(av[1]) + ".names").c_str(), "r");
-        char l[1000];
-        while (g && fgets(l, 1000, g)) {
-            l[strcspn(l, "\n")] = 0;
-            nm.push_back(l);
-        }
+    readNames(string(av[1]) + ".names");
+    if (av[2][0] == 'T')
         return celltest(av[3]) ? 1 : 0;
-    }
     int seeds = atoi(av[2]), cyc = atoi(av[3]), per = ac > 4 ? atoi(av[4]) : 0,
         cor = ac > 5 ? atoi(av[5]) : 0;
-    {
-        FILE *g = fopen((string(av[1]) + ".names").c_str(), "r");
-        char l[1000];
-        while (g && fgets(l, 1000, g)) {
-            l[strcspn(l, "\n")] = 0;
-            nm.push_back(l);
-        }
-    }
-    if (getenv("MUT")) {
-        mt19937_64 q(atoi(getenv("MUT")) + 1);
-        while (1) {
-            Cell &c = C[q() % C.size()];
-            if (c.in.empty())
-                continue;
-            Pin &p = c.in[q() % c.in.size()];
-            if (p.s[1] < 2)
-                continue;
-            int n = 1 + q() % (nn - 1);
-            if (n == p.s[1] >> 1)
-                continue;
-            printf("FAULT wire: %s\n", nm[&c - &C[0]].c_str());
-            p.s[1] = n * 2 + (p.s[1] & 1);
-            break;
-        }
-    }
-    if (getenv("SKEW")) {
-        mt19937_64 q(atoi(getenv("SKEW")) + 1);
-        while (1) {
-            Cell &c = C[q() % C.size()];
-            if (c.k != 'F')
-                continue;
-            c.cs += 2000;
-            c.cf += 2000;
-            printf("FAULT clock 2 ns late: %s\n", nm[&c - &C[0]].c_str());
-            break;
-        }
-    }
+    if (getenv("MUT"))
+        wrongWire(atoi(getenv("MUT")));
+    if (getenv("SKEW"))
+        lateClock(atoi(getenv("SKEW")));
     Side A{0}, B{1};
     order(A);
     order(B);
@@ -781,6 +954,8 @@ int main(int ac, char **av) {
     for (auto &c : C)
         if (c.k == 'P')
             lock = c.out[0].net;
+    if (getenv("NETS"))
+        return randomStates(A, B, io, lock, atoi(getenv("NETS")));
 
     // structures for the timed run
     struct Tp {
@@ -855,6 +1030,8 @@ int main(int ac, char **av) {
         B.s = A.s;
         B.v = A.v;
         settle(B);
+        if (getenv("ROOT") && !sd)
+            showRoots(A, B);
         vector<u8> pv, ov;
         vector<int> plast, pch, pche;
         vector<unsigned> over;
@@ -922,7 +1099,9 @@ int main(int ac, char **av) {
                 Q[w & (QN - 1)].push_back({0, id, (v ^ (p.s[1] & 1)) | q.cell << 1, 0});
             }
         };
-        auto eval = [&](int i, int t, int pin) {  // pin < 0: the clock did it (then -1 - port)
+        // pin < 0: the clock did it (then -1 - port)
+        auto eval = [&](int i, int t, int pin) {
+            SB = 1;
             Cell &c = C[i];
             auto in = [&](int k) {
                 return pv[pb[i] + k];
@@ -1098,7 +1277,7 @@ int main(int ac, char **av) {
                                     }
                                 }
                                 if (c.k == 'F') {
-                                    u8 q = in(2) ? c.p[0] : in(1) ? in(0) : s[0];
+                                    u8 q = in(2) ? c.p[0] >> 1 & 1 : in(1) ? in(0) : s[0];
                                     chg = q != s[0];
                                     s[0] = q;
                                 } else if (c.k == 'R') {
