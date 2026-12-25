@@ -69,11 +69,9 @@ the 16-bit instructions, the shared memory and its DMA are all there. Each step 
 |---|---|---|
 | one decoder where an instruction arrives, its result kept beside both buffers (`pdec`, `nbd`) | -210 | 0 |
 | the data cache's tags in a block RAM, read with the address being picked (`TAGM`) | -473 | 0 |
-| one way through the LSU: every op by its first register (`STQ`) | about -300 | 0 for pixels, +0.5% for vertices |
-| the instructions' words in a LUT RAM, two places a warp (`iram`) | about -350 | 0 |
+| one way through the LSU: every op by its first register (`STQ`), and the instructions' words in a LUT RAM, two places a warp (`iram`); not measured apart | about -640 | 0 for pixels, +0.5% for vertices |
 | one reciprocal unit for the four lanes, a thread a cycle (`RCP1`) | -251 | +0.8% for pixels |
-| the quad queue one entry deep (`QF`), box ends found by comparing (`BOXEQ`) | about -80 | 0 |
-| the walk of the y table reads it all for every band (`SKIP = 0`), one BSRAM less | about -110 | 0 |
+| the quad queue one entry deep (`QF`), box ends found by comparing (`BOXEQ`), the y table read whole for every band (`SKIP = 0`, a BSRAM less), the host's buffer in a block RAM | about -190 | 0 |
 
 Tried and left out: one register write port for integers and F together (pixels 6.5% slower for almost no cells), a hit queue of 16 instead of 32 (3% slower).
 
