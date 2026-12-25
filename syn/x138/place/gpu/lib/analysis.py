@@ -48,7 +48,8 @@ def order():
     for n, (i, o) in drvr.items():
         b = [pin[i][p] for p, *_ in arcs(i, o) if p[:3] != 'clk' and pin[i][p] in drvr]
         dep[n] = len(b)
-        [rev[m].append(n) for m in b]
+        for m in b:
+            rev[m].append(n)
         if not b:
             q.append(n)
     k = 0
@@ -226,7 +227,8 @@ def show_setup(ends):
                     )
                 )
                 if len(seen) == 1:
-                    [print('    ', z) for z in q[1:]]
+                    for z in q[1:]:
+                        print('    ', z)
                 if len(seen) > 5:
                     break
 
@@ -244,12 +246,10 @@ def write_urgency(ends, path):
             if p[:3] != 'clk':
                 byin[i, p].append((n, x, y))
     sinks = collections.defaultdict(list)
-    [
-        sinks[n].append((i, p))
-        for i, ps in pin.items()
-        for p, n in ps.items()
-        if n in drvr and not isout(p)
-    ]
+    for i, ps in pin.items():
+        for p, n in ps.items():
+            if n in drvr and not isout(p):
+                sinks[n].append((i, p))
     for n in reversed(order()):
         for c, arr in ARR.get(n, {}).items():
             best = 1e9
@@ -436,7 +436,8 @@ def compare_setup(ends):
         'within 20 ps %.2f' % (abs(v) < 0.02).mean(),
         dict(stat),
     )
-    [print('   ', *q) for q in sorted(z, key=lambda e: -abs(e[0]))[:8]]
+    for q in sorted(z, key=lambda e: -abs(e[0]))[:8]:
+        print('   ', *q)
     rep = {re.sub(r'\[(\d+)\]$', r'\1', p['arr'][-1][6]) for p in report if 'Setup' in p['sec']}
     mx = max(p['slack'] for p in report if p['sec'].startswith('3.3.1.1'))
     print(
@@ -554,7 +555,8 @@ def compare_hold(he):
         "hold against the report: endpoints %d, ours minus Gowin's: mean %.4f rms %.4f worst %.4f"
         % (len(v), v.mean(), np.sqrt((v**2).mean()), v[np.argmax(abs(v))])
     )
-    [print('   ', *q) for q in sorted(z, key=lambda e: -abs(e[0]))[:5]]
+    for q in sorted(z, key=lambda e: -abs(e[0]))[:5]:
+        print('   ', *q)
     rep = {k for _, _, k in z}
     top = max(p['slack'] for p in report if 'Hold' in p['sec'])
     w = [
@@ -566,7 +568,7 @@ def compare_hold(he):
         "hold endpoints we put below the report's last (%.3f) that it does not list: %d"
         % (top, len(w))
     )
-    [
+    for e in w[:8]:
         print(
             '   ',
             round(e[0], 4),
@@ -575,8 +577,6 @@ def compare_hold(he):
             drvr[e[5]][1],
             ccf[e[3], e[4]],
         )
-        for e in w[:8]
-    ]
 
 
 def show_clocks(ends):

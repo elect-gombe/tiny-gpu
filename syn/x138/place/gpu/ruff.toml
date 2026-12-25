@@ -1,0 +1,6 @@
+# layout of the Python programs: ruff format
+line-length = 100
+target-version = "py38"  # some of them run in the older Ubuntu of the WSL
+
+[format]
+quote-style = "single"
