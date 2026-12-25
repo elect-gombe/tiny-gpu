@@ -1,0 +1,12 @@
+#version 450
+layout(local_size_x = 1) in;
+struct S { vec3 a; float b; mat2x3 m; };                    // the same struct in both orders: the block's member says which
+layout(std430, binding = 0) readonly buffer I { uint i, j; layout(row_major) S r[3]; S c[3]; };
+layout(std430, binding = 1) buffer O { float o[18]; layout(row_major) mat2x3 q; };
+void main() {
+    uint k = gl_WorkGroupID.x; o[0] = r[k].m[i][j]; o[1] = c[k].m[i][j];
+    vec3 v = r[k].m[i]; o[2] = v.x; o[3] = v.y; o[4] = v.z; v = c[k].m[i]; o[5] = v.x; o[6] = v.y; o[7] = v.z;
+    o[8] = c[k].b; o[9] = c[k].a[j];
+    S t = r[k]; o[10] = t.m[1][2]; t = c[k]; o[11] = t.m[1][0]; o[12] = t.m[0][1];
+    q = c[k].m; q[i] = c[k].a; q[i][j] = 9.0;
+}

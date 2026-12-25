@@ -1,4 +1,5 @@
 """SPIR-V -> C++ for rt.h. One entry point; every function is inlined, blocks become labels, so that clang sees the whole shader and does the optimizing."""
+import re
 import struct
 from collections import namedtuple
 
@@ -37,6 +38,7 @@ GV = dict(Length="length({0})", Distance="length(fsubv({0}, {1}))", Cross="cross
 ATOM = dict(AtomicIAdd="add", AtomicAnd="and", AtomicOr="or", AtomicXor="xor", AtomicSMin="smin", AtomicSMax="smax", AtomicUMin="umin", AtomicUMax="umax", AtomicExchange="swap")
 FMT = {"r32f": (1, "float"), "rg32f": (2, "float"), "rgb32f": (3, "float"), "rgba32f": (4, "float"), "r32ui": (1, "uint"), "rg32ui": (2, "uint"), "rgb32ui": (3, "uint"), "rgba32ui": (4, "uint"),
        "rgba8": ("unpacku<4>", 4), "rgba8s": ("unpacks<4>", 4), "rg16": ("unpacku<2>", 2), "rg16s": ("unpacks<2>", 2), "rgba8ui": (None, 4), "rg16f": ("half", 2)}
+KILL = ("Kill", "TerminateInvocation"); OUTSIDE = "the 138K core does not tell a shader which of a quad's pixels are outside the triangle"
 LAMBDA = "__attribute__((always_inline))"
 
 
@@ -44,8 +46,8 @@ class Cpp:
     """state: what the pipeline knows, all optional: {"entry": name, "spec": {id: number}, "vertex": {location: {"binding", "stride", "offset", "format", "rate"}},
     "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui"}}, "color": "rgba8" | "rgb565"}"""
 
-    def __init__(self, data, state=None):
-        self.st = state or {}; self.mod = spirv.read(data) if isinstance(data, (bytes, bytearray)) else data
+    def __init__(self, data, state=None, target="full"):
+        self.k138 = target == "138k"; self.st = state or {}; self.mod = spirv.read(data) if isinstance(data, (bytes, bytearray)) else data
         self.ty, self.const, self.deco, self.mdeco, self.name, self.vars, self.fn = {}, {}, {}, {}, {}, {}, {}
         self.types, self.out, self.entry, self.mode, self.glsl = [], [], None, {}, set()
         self.info = {"descriptors": {}, "varyings": [], "outputs": [], "shared": 0, "attributes": []}
@@ -69,7 +71,7 @@ class Cpp:
                 self.deco.setdefault(a[0], {})[a[1]] = a[2:]
             elif o == "MemberDecorate":
                 self.mdeco.setdefault((a[0], a[1]), {})[a[2]] = a[3:]
-            elif o == "Capability" and a[0] not in (0, 1, 32, 33, 43, 49, 50, 51, 5379):
+            elif o == "Capability" and a[0] not in (0, 1, 25, 28, 29, 30, 31, 32, 33, 43, 49, 50, 51, 4427, 5379):
                 raise Err(f"capability {spirv.NAME['CAP'].get(a[0], a[0])} is not supported")
             elif o == "MemoryModel" and a[0] != 0:
                 raise Err("only logical addressing")
@@ -163,8 +165,12 @@ class Cpp:
         elif o in ("ConstantComposite", "SpecConstantComposite"):
             self.const[i.id] = ("c", a, i.ty)
         elif o == "SpecConstantOp":
-            n = spirv.BYNUM.get(a[0])
-            if k in ("int", "bool") and all(x in self.const and self.const[x][0] == "n" for x in a[1:]) and (n in BIN or n in UN or n == "Select"):
+            n = spirv.BYNUM.get(a[0]); c = self.const.get(a[1])
+            for x in a[2:] if n == "CompositeExtract" else ():      # (gl_WorkGroupSize.x as an array's size)
+                c = self.const.get(c[1][x]) if c and c[0] == "c" else None
+            if n == "CompositeExtract" and c:
+                self.const[i.id] = c
+            elif k in ("int", "bool") and all(x in self.const and self.const[x][0] == "n" for x in a[1:]) and (n in BIN or n in UN or n == "Select"):
                 self.const[i.id] = ("n", self.fold(n, [self.const[x][1] for x in a[1:]]) & 0xFFFFFFFF, i.ty)
             else:
                 self.const[i.id] = ("e", spirv.Ins(n, i.ty, i.id, a[1:]), i.ty)      # clang folds it
@@ -280,12 +286,17 @@ class Cpp:
         b = ", ".join(self.load(x) for x in e)
         return f"{self.ct(p.ty)}{{{b}}}" if self.ty[p.ty][0] == "struct" else f"{self.ct(p.ty)}{{{{{b}}}}}"
 
+    def writes(self):
+        if self.k138 and self.model == "Fragment":
+            raise Err("a fragment shader that writes to a buffer or an image: " + OUTSIDE)
+
     def store(self, p, x):
         """-> statements"""
         if isinstance(p, Ref):
             return [f"{p.x} = {x};"]
         if p.s not in (1, 3):
             raise Err("a store into memory that is only read")
+        self.writes()
         e = self.elems(p)
         if e is None:
             return [f"space<{p.s}>::st<{'uint' if self.ty[p.ty][0] == 'bool' else self.ct(p.ty)}>({p.a}, {x});"]
@@ -358,18 +369,19 @@ class Cpp:
         for x, s, loc, comp, e, bi, j in self.leaves(f"g.g{id}", t, d):
             f = self.ty[s][0] == "float"
             if bi is not None:
+                if self.k138 and fr and bi == B["HelperInvocation"]:
+                    raise Err(OUTSIDE)
                 q = {("GLCompute", "NumWorkgroups"): f"__tg_c({NWG + 4 * j}u)", ("GLCompute", "WorkgroupId"): f"__tg_sr({j})", ("GLCompute", "LocalInvocationIndex"): "__tg_sr(SR_LIDX)", ("GLCompute", "WorkgroupSize"): f"{self.local[j % 3]}u",
                      ("GLCompute", "LocalInvocationId"): self.lid(j), ("GLCompute", "GlobalInvocationId"): f"__tg_sr({j}) * {self.local[j % 3]}u + {self.lid(j)}", ("Vertex", "VertexIndex"): "__tg_sr(SR_VERTEX)",
-                     ("Vertex", "InstanceIndex"): "__tg_sr(SR_INSTANCE)", ("Vertex", "BaseVertex"): f"__tg_c({BASEV}u)", ("Vertex", "BaseInstance"): f"__tg_c({BASEI}u)", ("Fragment", "FrontFacing"): "__tg_sr(SR_FRONT) != 0u",
-                     ("Fragment", "HelperInvocation"): "__tg_sr(SR_HELPER) != 0u", ("Fragment", "PointCoord"): f"__tg_srf(SR_PCX + {j})",
+                     ("Vertex", "InstanceIndex"): "__tg_sr(SR_INSTANCE)", ("Vertex", "BaseVertex"): f"__tg_c({BASEV}u)", ("Vertex", "BaseInstance"): f"__tg_c({BASEI}u)", ("Fragment", "FrontFacing"): "__tg_sr(SR_FRONT) != 0u" if not self.k138 else f"__tg_t({self.plane('flat', bi, 0)}) != 0u",
+                     ("Fragment", "HelperInvocation"): "__tg_sr(SR_HELPER) != 0u", ("Fragment", "PointCoord"): f"__tg_srf(SR_PCX + {j})" if not self.k138 else f"plane({self.plane('linear', bi, j)})",
                      ("Fragment", "FragCoord"): ("(float)__tg_sr(SR_PX) + .5f", "(float)__tg_sr(SR_PY) + .5f", "plane(0)", "plane(3)")[j % 4]}.get((self.model, spirv.NAME["BUILTIN"].get(bi, bi)))
                 if q is None:
                     raise Err(f"built-in input {spirv.NAME['BUILTIN'].get(bi, bi)}")
                 init.append(f"{x} = {q};")
             elif fr:                                        # tri: 0 .. 2 depth, 3 .. 5 1 / w, then three numbers an input (one if it is flat)
                 flat = D["Flat"] in e or not f; lin = D["NoPerspective"] in e
-                at = 6 + sum(1 if v["kind"] == "flat" else 3 for v in self.info["varyings"])
-                self.info["varyings"].append({"location": loc, "component": comp, "kind": "flat" if flat else "linear" if lin else "perspective", "tri": at})
+                at = self.plane("flat" if flat else "linear" if lin else "perspective", None, comp, loc)
                 init.append(f"{x} = " + (f"__tg_t{'f' if f else ''}({at})" if flat else f"plane({at})" + ("" if lin else " * w")) + ";")
             elif self.model == "Vertex":
                 a = self.st.get("vertex", {}).get(loc, {"binding": 0, "stride": 0, "offset": 16 * loc, "format": "rgba32f" if f else "rgba32ui"}); n, y = FMT[a["format"]]; k = f"a{loc}"
@@ -389,6 +401,13 @@ class Cpp:
                 init.append(f"{x} = {q};")
             else:
                 raise Err("an input with a location in a compute shader")
+
+    def plane(self, kind, builtin, comp, loc=None):
+        """a place for a scalar input in the triangle's constants"""
+        v = self.info["varyings"]; at = next((x["tri"] for x in v if builtin is not None and (x.get("builtin"), x["component"]) == (spirv.NAME["BUILTIN"][builtin], comp)), None)
+        if at is None:
+            at = 6 + sum(1 if x["kind"] == "flat" else 3 for x in v); v.append({"location": loc, "component": comp, "kind": kind, "tri": at, **({} if builtin is None else {"builtin": spirv.NAME["BUILTIN"][builtin]})})
+        return at
 
     def maxloc(self):
         return max((d[D["Location"]][0] for k, d in self.deco.items() if D["Location"] in d and k in self.vars and self.vars[k].a[0] == SC["Input"]), default=0)
@@ -429,14 +448,27 @@ class Cpp:
             self.info["outputs"] = o; self.info["record"] = 4 * len(o)
         elif self.model == "Fragment":
             c = self.info.pop("color", {}); x = [c.get(j, "1.f" if j == 3 else "0.f") for j in range(4)]; z = self.info.pop("depth", None)
-            self.info["late_z"] = z is not None
-            q = "0u" if not c else f"unorm({x[0]}, 31.f) << 11 | unorm({x[1]}, 63.f) << 5 | unorm({x[2]}, 31.f)" if self.st.get("color") == "rgb565" else " | ".join(f"unorm({x[j]}, 255.f) << {8 * j}" for j in range(4))
-            r.append(f"__tg_emit({q}, {z or 'plane(0)'});")
+            self.info["late_z"] = z is not None; self.info["tri"] = 6 + sum(1 if v["kind"] == "flat" else 3 for v in self.info["varyings"]); form = self.st.get("color", "rgb565" if self.k138 else "rgba8")
+            if self.k138 and form != "rgb565":
+                raise Err(f"a colour of {form}: the 138K core's EMIT takes 16 bits (rgb565)")
+            q = "0u" if not c else f"unorm({x[0]}, 31.f) << 11 | unorm({x[1]}, 63.f) << 5 | unorm({x[2]}, 31.f)" if form == "rgb565" else " | ".join(f"unorm({x[j]}, 255.f) << {8 * j}" for j in range(4))
+            z = z or "plane(0)"; r.append(f"__tg_emit({q}, {z});" if not self.k138 else f"uint z16 = depth16({z}); __tg_emit16({q}, {'g.dead ? 0xffffu : ' if self.marks else ''}z16);")      # (138K: the far end of the depth is never drawn: new < old)
         return r
 
     # ---- functions
     def text(self):
-        mem, init, fini = self.globals(); o = ['#include "rt.h"', *self.types, "struct G { " + " ".join(f"{a}& {b};" for a, b in mem) + " };"]      # (variables of their own, so that an index into one leaves the others in registers)
+        mem, init, fini = self.globals(); calls = {f: {i.a[0] for i in l if i.op == "FunctionCall"} for f, l in self.fn.items()}
+        def with_(ops):                                     # the functions that do one of these, or call one that does
+            r = {f for f, l in self.fn.items() if any(i.op in ops for i in l)}
+            while True:
+                n = {f for f in calls if calls[f] & r} - r
+                if not n:
+                    return r
+                r |= n
+        self.kills = with_(KILL); self.marks = with_(KILL + ("DemoteToHelperInvocation",)); self.derivs = with_(tuple(k + s for k in ("DPdx", "DPdy", "Fwidth") for s in ("", "Fine", "Coarse")) + ("ImageQueryLod",))
+        if self.marks:
+            mem.append(("bool", "dead")); init.append("g.dead = false;")
+        o = (["#define K138 1"] if self.k138 else []) + ['#include "rt.h"', *self.types, "struct G { " + " ".join(f"{a}& {b};" for a, b in mem) + " };"]      # (variables of their own, so that an index into one leaves the others in registers)
         self.vt = {}; order, seen = [], set()
         def visit(f):
             if f in seen:
@@ -447,8 +479,10 @@ class Cpp:
                     visit(i.a[0])
             order.append(f)
         visit(self.entry[1])
+        self.made = {}; self.copies = []
         for f in order:
-            o += self.function(f)
+            if not any(self.is_image(t) for t in self.ty[self.ty_of_fn(f)][2]):
+                x = self.function(f); o += self.copies + x; self.copies = []
         o.append('extern "C" void sh_main() {'); o.append("    " + " ".join(f"{a} {b};" for a, b in mem) + f" G g{{{', '.join(b for _, b in mem)}}};")
         if self.model == "Fragment":
             o.append("    float dx = __tg_srf(SR_DX), dy = __tg_srf(SR_DY); auto plane = [=](int k) " + LAMBDA + " { return __tg_tf(k + 1) * dx + (__tg_tf(k + 2) * dy + __tg_tf(k)); };")
@@ -457,22 +491,33 @@ class Cpp:
         o += ["    " + x for x in init] + [f"    f{self.entry[1]}(g);"] + ["    " + x for x in self.finish()] + ["}"]
         return "\n".join(o) + "\n"
 
-    def function(self, f):
-        L = self.fn[f]; head = L[0]; par = []; blocks = []; self.phi = {}; decl = {}
+    def is_image(self, t):
+        k = self.ty[t]; return k[0] in ("image", "sampler", "sampledimage") or k[0] == "pointer" and k[1] == SC["UniformConstant"]
+
+    def with_images(self, f, img):
+        """a function with images as arguments: a copy of it for these images -> its name"""
+        if any(re.search(r"\b[av]\d", p.d) for p in img):
+            raise Err("an image chosen at run time as a function's argument")
+        if (f, img) not in self.made:
+            save = {k: self.__dict__[k] for k in ("phi", "out", "mems", "k", "now", "on", "loop", "block")}; n = self.made[f, img] = f"{f}_{len(self.made)}"; x = self.function(f, img, n); self.copies += x; self.__dict__.update(save)
+        return self.made[f, img]
+
+    def function(self, f, img=(), name=None):
+        img = list(img); L = self.fn[f]; head = L[0]; par = []; blocks = []; self.phi = {}; decl = {}
         for i in L[1:]:
             if i.op == "FunctionParameter":
                 t = self.ty[i.ty]
                 if t[0] == "pointer" and t[1] in (SC["Function"], SC["Private"]):
                     self.p[i.id] = Ref(f"v{i.id}", t[2]); par.append(f"{self.ct(t[2])}& v{i.id}")
-                elif t[0] == "pointer" and t[1] == SC["UniformConstant"] or t[0] in ("image", "sampler", "sampledimage"):
-                    raise Err("an image as a function's argument: build the shader with inlining (spirv-opt --inline-entry-points-exhaustive)")
+                elif self.is_image(i.ty):
+                    self.p[i.id] = img.pop(0)
                 elif t[0] == "pointer":
                     raise Err("a pointer into a buffer as a function's argument")
                 else:
                     self.vt[i.id] = i.ty; par.append(f"{self.ct(i.ty)} v{i.id}")
             elif i.op == "Label":
                 blocks.append((i.id, []))
-            elif i.op != "FunctionEnd":
+            elif i.op != "FunctionEnd" and (blocks or i.op not in ("Line", "NoLine")):
                 blocks[-1][1].append(i)
         for b, l in blocks:
             for i in l:
@@ -484,17 +529,50 @@ class Cpp:
                     decl[self.ct(i.ty)].append(f"p{i.id}")
                     for v, p in zip(i.a[::2], i.a[1::2]):
                         self.phi.setdefault(p, []).append((i.id, v))
-        self.out = []; self.mems = decl; self.k = 0; labels = {a for _, l in blocks for i in l if i.op in ("Branch", "BranchConditional", "Switch") for a in (i.a[:1] if i.op == "Branch" else i.a[1:3] if i.op == "BranchConditional" else [i.a[1]] + i.a[3::2])}
+        self.out = []; self.mems = decl; self.k = 0; self.now = f; self.flow(f, blocks); labels = {a for _, l in blocks for i in l if i.op in ("Branch", "BranchConditional", "Switch") for a in (i.a[:1] if i.op == "Branch" else i.a[1:3] if i.op == "BranchConditional" else [i.a[1]] + i.a[3::2])}
         for b, l in blocks:
-            if b in labels:
+            if b in labels | {*self.on.values()}:
                 self.out.append(f"L{b}:;")
+            self.block = b
             for i in l:
                 if i.op in ("Branch", "BranchConditional", "Switch"):
                     self.out += [f"p{d} = {self.v(v)};" for d, v in self.phi.get(b, ())]
                 self.ins(i)
-        d = [f"    {t} {', '.join(n)};" for t, n in decl.items() if n]
+        z = "{}" if f in self.kills else ""                 # (a thread that goes on after discard comes where a value was never made: 0, not undefined, or clang takes it that no thread gets there)
+        d = [f"    {t} {', '.join(x + z for x in n)};" for t, n in decl.items() if n]
         nm = self.name.get(f, "")
-        return [f"INL {self.ct(head.ty)} f{f}({', '.join(['G& g'] + par)}) {{" + (f"  // {nm}" if nm else ""), *d, *("    " + x for x in self.out), "}"]
+        return [f"INL {self.ct(head.ty)} f{name or f}({', '.join(['G& g'] + par)}) {{" + (f"  // {nm}" if nm else ""), *d, *("    " + x for x in self.out), "}"]
+
+    def flow(self, f, blocks):
+        """self.on: for a block that ends in OpKill, or calls a function that may: where a discarded thread goes on, since its quad may need its values: after the outermost loop
+        around it (which it might never leave), else after the innermost if or switch. None: there is nothing around it. Not in it: it goes to the shader's end, as nothing after it looks at the neighbours"""
+        self.on = {}; self.loop = set(); at = dict(blocks)
+        if f not in self.kills:
+            return
+        term = lambda b: at[b][-1]; succ = lambda b: [t for t in (term(b).a[:1] if term(b).op == "Branch" else term(b).a[1:3] if term(b).op == "BranchConditional" else [term(b).a[1]] + term(b).a[3::2] if term(b).op == "Switch" else [])]
+        def reach(b, no=None):
+            r, todo = set(), [b] if b != no else []
+            while todo:
+                x = todo.pop()
+                if x not in r:
+                    r.add(x); todo += [t for t in succ(x) if t != no]
+            return r
+        first = blocks[0][0]; live = reach(first); inside = lambda h, b: b not in reach(first, h)      # (does every way to b go through h?)
+        S = [(b, i.a[0], i.op == "LoopMerge") for b, l in blocks if b in live for i in l if i.op in ("SelectionMerge", "LoopMerge")]
+        for b, l in blocks:
+            if b not in live or not (term(b).op in KILL or any(i.op == "FunctionCall" and i.a[0] in self.kills for i in l)):
+                continue
+            around = [(h, m, loop) for h, m, loop in S if inside(h, b) and not (m in live and inside(m, b))]; around.sort(key=lambda x: sum(inside(y[0], x[0]) for y in around))      # (outermost first)
+            loops = [m for _, m, loop in around if loop]; way = loops[:1] or [m for _, m, _ in around[::-1]]; t = next((m for m in way if term(m).op != "Unreachable"), None)      # (a loop that is only left by return has nothing after it: return)
+            if self.derivs and (f != self.entry[1] or any(i.op.startswith(("DPd", "Fwidth", "ImageQueryLod")) or i.op == "FunctionCall" and i.a[0] in self.derivs for x in (reach(t) if t is not None else set()) | (reach(b) if term(b).op not in KILL else set()) for i in at[x])):
+                self.on[b] = t
+                if loops:
+                    self.loop.add(b)
+
+    def die(self, call=False):
+        """what a thread does after OpKill, or after a call of a function that may have one"""
+        t = self.on.get(self.block); end = self.block not in self.on; go = f"goto L{t};" if t is not None else "return;" if self.ty[self.fn[self.now][0].ty][0] == "void" else "return {};"
+        return go if not call else f"if (g.dead) {go}" if end or self.block in self.loop else ""
 
     def ptr(self, id):
         if id not in self.p:
@@ -552,9 +630,9 @@ class Cpp:
         elif o == "Switch":
             P(f"switch ({self.v(a[0])}) {{ " + " ".join(f"case {n}u: goto L{l};" for n, l in zip(a[2::2], a[3::2])) + f" default: goto L{a[1]}; }}")
         elif o in ("Kill", "TerminateInvocation"):
-            P("__tg_kill(); __builtin_unreachable();")
+            P(("" if self.k138 else "__tg_kill(); ") + "g.dead = true; " + self.die())
         elif o == "DemoteToHelperInvocation":
-            P("__tg_kill();")
+            P(("" if self.k138 else "__tg_kill(); ") + "g.dead = true;")
         elif o == "Unreachable":
             P("__builtin_unreachable();")
         elif o == "Return":
@@ -566,7 +644,7 @@ class Cpp:
         elif o == "MemoryBarrier":
             P('__asm__ volatile("" ::: "memory");')
         elif o == "ImageWrite":
-            p = self.p[a[0]]; f = self.ty[self.ty[p.ty][1]][0]; fm = self.ty[p.ty][7]
+            self.writes(); p = self.p[a[0]]; f = self.ty[self.ty[p.ty][1]][0]; fm = self.ty[p.ty][7]
             v = {4: f"packu({self.v(a[2])})", 3: f"cast<uint>(get({self.v(a[2])}, 0))", 24: f"get({self.v(a[2])}, 0)", 33: f"get({self.v(a[2])}, 0)"}.get(fm)
             if v is None:
                 raise Err(f"a storage image of format {spirv.NAME['FORMAT'].get(fm, fm)}")
@@ -574,17 +652,21 @@ class Cpp:
         elif o == "AtomicStore":
             p = self.mem(a[0]); P(f"a_swap<{p.s}>({p.a}, {self.v(a[3])});")
         elif o == "FunctionCall":
-            x = []
+            x = []; img = []
             for y, t in zip(a[1:], self.ty[self.ty_of_fn(a[0])][2]):
-                if self.ty[t][0] == "pointer":
+                if self.is_image(t):
+                    img.append(self.p[y])
+                elif self.ty[t][0] == "pointer":
                     p = self.ptr(y)
                     if not isinstance(p, Ref):
                         raise Err("a pointer into a buffer as a function's argument")
                     x.append(p.x)
                 else:
                     x.append(self.v(y))
-            c = f"f{a[0]}({', '.join(['g'] + x)});"
+            c = f"f{self.with_images(a[0], tuple(img)) if img else a[0]}({', '.join(['g'] + x)});"
             P(c if self.ty[i.ty][0] == "void" else f"v{i.id} = {c}")
+            if a[0] in self.kills:
+                P(self.die(True))
         else:
             P(f"v{i.id} = {self.value(i)};")
 
@@ -598,6 +680,7 @@ class Cpp:
         p = self.ptr(id)
         if not isinstance(p, Mem) or p.s not in (1, 3):
             raise Err("an atomic operation outside a storage buffer or shared memory")
+        self.writes()
         return p
 
     def pixel(self, p, c):
@@ -669,6 +752,8 @@ class Cpp:
             f, k = ("bfi", 2) if o[8] == "I" else ("bfs", 1) if o[8] == "S" else ("bfu", 1)
             return self.mapped(i, f"{f}({'a, b' if k == 2 else 'a'}, {v(a[-2])}, {v(a[-1])})", a[:k])
         if o == "IsHelperInvocationEXT":
+            if self.k138:
+                raise Err(OUTSIDE)
             return "__tg_sr(SR_HELPER) != 0u"
         if o in ATOM:
             p = self.mem(a[0]); return f"a_{ATOM[o]}<{p.s}>({p.a}, {v(a[3])})"
@@ -719,14 +804,14 @@ class Cpp:
         F = s.get("format", "r32ui" if integer else "rgba8").upper(); W = s.get("wrap", "repeat").upper(); linear = s.get("filter", "linear") == "linear" and not integer
         if integer != (F == "R32UI"):
             raise Err(f"image {p.n[:2]}: format {F.lower()} for {'an integer' if integer else 'a float'} sampler")
-        n = {"Fetch": 2, "Read": 2, "Gather": 3}.get(o[5:], 3 if "Dref" in o else 2); m = a[n] if len(a) > n else 0; q = list(a[n + 1:]); ox = oy = "0"
+        n = {"Fetch": 2, "Read": 2, "Gather": 3, "DrefGather": 3, "QueryLod": 2}.get(o[5:], 3 if "Dref" in o else 2); m = a[n] if len(a) > n else 0; q = list(a[n + 1:]); ox = oy = "0"; each = None
         for bit, k in ((1, 1), (2, 1), (4, 2), (8, 1), (16, 1), (32, 1), (64, 1)):      # (one level: the level of detail does not matter)
             if m & bit:
-                x = q[:k]; q = q[k:]
+                x = q[:k]; q = q[k:]; each = v(x[0]) if bit == 32 else each
                 if bit in (8, 16):
                     ox, oy = f"(int){v(x[0])}.v[0]", f"(int){v(x[0])}.v[1]"
-                elif bit in (32, 64):
-                    raise Err("textureGatherOffsets, sample operands")
+                elif bit == 64:
+                    raise Err("sample operands")
         c = v(a[1])
         if o == "ImageRead":
             x = f"space<1>::ld<uint>({self.pixel(p, a[1])})"; f = t[7]
@@ -739,10 +824,15 @@ class Cpp:
         if (ox, oy) != ("0", "0") and W == "MIRROR":
             raise Err("an offset with mirrored repeat")
         xy = f"vec<float, 2>{{{{({c}).v[0], ({c}).v[1]}}}}"
-        if o == "ImageGather":
-            k = self.num(a[2]); return f"[&]() {LAMBDA} {{ bil q = four<{W}>({p.d}, {xy}, {ox}, {oy}); return {self.ct(i.ty)}{{{{" + ", ".join(f"texel<{F}>::of(q.t[{j}]).v[{k}]" for j in (2, 3, 1, 0)) + "}}; }()"
-        if "Proj" in o:
-            xy = f"[&]() {LAMBDA} {{ float r = rcp(({c}).v[{self.ty[self.tyof(a[1])][2] - 1}]); return vec<float, 2>{{{{({c}).v[0] * r, ({c}).v[1] * r}}}}; }}()"
+        if o == "ImageQueryLod":
+            return f"{self.ct(i.ty)}{{{{0.f, level({p.d}, {xy})}}}}"
+        if o in ("ImageGather", "ImageDrefGather"):
+            t = [f"q.t[{j}]" for j in (2, 3, 1, 0)] if each is None else [f"four<{W}>({p.d}, {xy}, (int)({each}).v[{j}].v[0], (int)({each}).v[{j}].v[1]).t[0]" for j in range(4)]
+            t = [f"texel<{F}>::of({x}).v[{self.num(a[2])}]" if o == "ImageGather" else f"({v(a[2])} <= texel<{F}>::of({x}).v[0] ? 1.f : 0.f)" for x in t]
+            return f"[&]() {LAMBDA} {{ " + (f"bil q = four<{W}>({p.d}, {xy}, {ox}, {oy}); " if each is None else "") + f"return {self.ct(i.ty)}{{{{" + ", ".join(t) + "}}; }()"
+        q = f"rcp(({c}).v[{self.ty[self.tyof(a[1])][2] - 1}])" if "Proj" in o else None
+        if q:
+            xy = f"[&]() {LAMBDA} {{ float r = {q}; return vec<float, 2>{{{{({c}).v[0] * r, ({c}).v[1] * r}}}}; }}()"
         if "Dref" in o:
-            return f"shadow<{F}, {W}, {int(linear)}>({p.d}, {xy}, {v(a[2])}, {ox}, {oy})"
+            return f"shadow<{F}, {W}, {int(linear)}>({p.d}, {xy}, {v(a[2])}{' * ' + q if q else ''}, {ox}, {oy})"
         return f"{'linear' if linear else 'nearest'}<{F}, {W}>({p.d}, {xy}, {ox}, {oy})"

@@ -25,6 +25,48 @@ BINOP = "add|sub|mul|shl|lshr|ashr|and|or|xor|udiv|sdiv|urem|srem|fadd|fsub|fmul
 CAST = "zext|sext|trunc|sitofp|uitofp|fptosi|fptoui|bitcast|freeze|ptrtoint|inttoptr|addrspacecast"
 
 
+def halves(i):
+    """an instruction on 64-bit integers as some on 32 bits (clang copies a vec2 as one, and puts two words together); the value x is in x.lo and x.hi"""
+    out = []; n = i.name; t = iter(range(99)); lo, hi = (lambda a: ("i", a[1] & 0xFFFFFFFF) if isinstance(a, tuple) else a + ".lo"), (lambda a: ("i", a[1] >> 32) if isinstance(a, tuple) else a + ".hi")
+    def p(op, a, name=None, x=None, ty="i32", ta=None):
+        name = name or f"{n}.{next(t)}"; out.append(Ins(op, ty, a, ta or [ty] * len(a), x, name)); return name
+    def both(a, b):
+        p("freeze", [a], n + ".lo"); p("freeze", [b], n + ".hi")
+    a = i.a; wide = i.ty == "i64"; c = a[1][1] if len(a) > 1 and isinstance(a[1], tuple) and a[1][0] == "i" else None
+    if i.op in ("load", "store"):
+        q = i.ta[-1]; n = n or f"st.{id(i)}"; up = p("gep", [a[-1], ("i", 4)], None, "i8", q, [q, "i32"])
+        if i.op == "load":
+            p("load", [a[0]], n + ".lo", ta=[q]); p("load", [up], n + ".hi", ta=[q])
+        else:
+            out += [Ins("store", "void", [f(a[0]), z], ["i32", q]) for f, z in ((lo, a[1]), (hi, up))]
+    elif i.op == "zext":
+        both(p("zext", a, ta=i.ta), ("i", 0))
+    elif i.op == "sext":
+        x = p("sext" if i.ta[0] != "i32" else "freeze", a, ta=i.ta); both(x, p("ashr", [x, ("i", 31)]))
+    elif i.op == "trunc":
+        p("trunc" if i.ty != "i32" else "freeze", [lo(a[0])], n, ty=i.ty, ta=["i32"])
+    elif i.op in ("phi", "select", "freeze") and wide:
+        k = i.op == "select"
+        for f, s in ((lo, ".lo"), (hi, ".hi")):
+            p(i.op, a[:k] + [f(x) for x in a[k:]], n + s, i.x, ta=i.ta[:k] + ["i32"] * (len(a) - k))
+    elif i.op in ("and", "or", "xor"):
+        for f, s in ((lo, ".lo"), (hi, ".hi")):
+            p(i.op, [f(x) for x in a], n + s)
+    elif i.op in ("shl", "lshr") and c is not None and c >= 32:
+        x = p(i.op, [(lo if i.op == "shl" else hi)(a[0]), ("i", c - 32)]) if c > 32 else (lo if i.op == "shl" else hi)(a[0]); both(*((("i", 0), x) if i.op == "shl" else (x, ("i", 0))))
+    elif i.op in ("shl", "lshr") and c:
+        s = i.op == "shl"; x, y = (lo(a[0]), hi(a[0])) if s else (hi(a[0]), lo(a[0])); z = p(i.op, [x, ("i", c)]); w = p("or", [p(i.op, [y, ("i", c)]), p("lshr" if s else "shl", [x, ("i", 32 - c)])]); both(*((z, w) if s else (w, z)))
+    elif i.op == "add":
+        x = p("add", [lo(a[0]), lo(a[1])]); both(x, p("add", [p("add", [hi(a[0]), hi(a[1])]), p("zext", [p("icmp", [x, lo(a[0])], None, "ult", "i1", ["i32"] * 2)], ta=["i1"])]))
+    elif i.op == "mul":
+        x, y = lo(a[0]), lo(a[1]); h = p("call", [x, y], None, "__tg_mulhu"); both(p("mul", [x, y]), p("add", [h, p("add", [p("mul", [x, hi(a[1])]), p("mul", [hi(a[0]), y])])]))
+    elif i.op == "icmp" and i.x in ("eq", "ne"):
+        x = p("or", [p("xor", [f(a[0]), f(a[1])]) for f in (lo, hi)]); p("icmp", [x, ("i", 0)], n, i.x, "i1", ["i32"] * 2)
+    else:
+        raise Err(f"64-bit integers ({i.op})")
+    return out
+
+
 class Reader:
     def __init__(self, text):
         clean = lambda m: m[1] + re.sub(r"[^\w.$-]", "_", m[2])
@@ -92,7 +134,7 @@ class Reader:
         if t == "float":
             return ("f", fbits(s))
         if re.fullmatch(r"-?\d+", s):
-            return ("i", int(s) & 0xFFFFFFFF)
+            return ("i", int(s) & (0xFFFFFFFFFFFFFFFF if t == "i64" else 0xFFFFFFFF))
         m = re.match(r"getelementptr " + FL + r"\((.*)\)$", s)
         if m:
             p = split(m[1]); e, _ = self.type(p[0], 0); b = self.typed(p[1])[1]; ix = [self.typed(x)[1] for x in p[2:]]
@@ -136,7 +178,7 @@ class Reader:
         have = {b for b, _ in blocks}; miss = {b for _, l in blocks for i in l if i.op == "phi" for b in i.x} - have
         if miss:
             blocks[0] = (miss.pop(), blocks[0][1])
-        return blocks
+        return [(b, [k for i in l for k in (halves(i) if "i64" in (i.ty, *i.ta) and i.op != "call" else [i])]) for b, l in blocks]
 
     def ins(self, l):
         n = None; m = re.match(r"%([\w.$-]+) = (.*)", l)

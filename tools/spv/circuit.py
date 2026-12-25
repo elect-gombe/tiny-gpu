@@ -110,7 +110,7 @@ def main():
     seeds = int(sys.argv[1]) if len(sys.argv) > 1 else 1; count = int(os.environ.get("PROGRAMS", 60))
     if not os.environ.get("KEEP"):
         build()
-    jobs = [(k, s) for k in range(len(test_ops.OPS)) for s in range(seeds)] + [(k, s) for k in ("collatz", "blur", "layout", "triangle", "skin") for s in range(seeds)] + [("randoms", s) for s in range(count)]
+    jobs = [(k, s) for k in range(len(test_ops.OPS)) for s in range(seeds)] + [(k, s) for k in ("collatz", "blur", "layout", "triangle", "skin", "images", "scan") for s in range(seeds)] + [("randoms", s) for s in range(count)]
     with ProcessPoolExecutor(int(os.environ.get("JOBS", 3))) as p:
         r = [x for l in p.map(one, jobs, chunksize=4) for x in l]
     out = sorted({(a, w) for a, w, n in r if n == 0}); bad = [(a, w) for a, w, n in r if n and w]; ran = {a for a, _, n in r if n}; names = {o[0] for o in test_ops.OPS}

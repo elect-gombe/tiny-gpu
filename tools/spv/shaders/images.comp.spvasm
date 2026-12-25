@@ -1,0 +1,190 @@
+; glslang's, from glsl/images.comp
+               OpCapability Shader
+               OpCapability ImageQuery
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gl_GlobalInvocationID
+               OpExecutionMode %main LocalSize 4 2 1
+               OpSource GLSL 450
+               OpName %main "main"
+               OpName %p "p"
+               OpName %gl_GlobalInvocationID "gl_GlobalInvocationID"
+               OpName %n "n"
+               OpName %height "height"
+               OpName %l "l"
+               OpName %r "r"
+               OpName %d "d"
+               OpName %c "c"
+               OpName %src "src"
+               OpName %normals "normals"
+               OpName %h "h"
+               OpName %u "u"
+               OpName %bits "bits"
+               OpDecorate %gl_GlobalInvocationID BuiltIn GlobalInvocationId
+               OpDecorate %height Binding 0
+               OpDecorate %height DescriptorSet 0
+               OpDecorate %src Binding 3
+               OpDecorate %src DescriptorSet 0
+               OpDecorate %normals NonReadable
+               OpDecorate %normals Binding 1
+               OpDecorate %normals DescriptorSet 0
+               OpDecorate %bits Binding 2
+               OpDecorate %bits DescriptorSet 0
+               OpDecorate %gl_WorkGroupSize BuiltIn WorkgroupSize
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+%_ptr_Function_v2int = OpTypePointer Function %v2int
+       %uint = OpTypeInt 32 0
+     %v3uint = OpTypeVector %uint 3
+%_ptr_Input_v3uint = OpTypePointer Input %v3uint
+%gl_GlobalInvocationID = OpVariable %_ptr_Input_v3uint Input
+     %v2uint = OpTypeVector %uint 2
+      %float = OpTypeFloat 32
+         %20 = OpTypeImage %float 2D 0 0 0 2 R32f
+%_ptr_UniformConstant_20 = OpTypePointer UniformConstant %20
+     %height = OpVariable %_ptr_UniformConstant_20 UniformConstant
+       %bool = OpTypeBool
+     %v2bool = OpTypeVector %bool 2
+%_ptr_Function_float = OpTypePointer Function %float
+     %uint_0 = OpConstant %uint 0
+%_ptr_Function_int = OpTypePointer Function %int
+      %int_1 = OpConstant %int 1
+      %int_0 = OpConstant %int 0
+     %uint_1 = OpConstant %uint 1
+    %v4float = OpTypeVector %float 4
+    %v3float = OpTypeVector %float 3
+%_ptr_Function_v3float = OpTypePointer Function %v3float
+  %float_0_5 = OpConstant %float 0.5
+ %float_0_25 = OpConstant %float 0.25
+%_ptr_Function_v4float = OpTypePointer Function %v4float
+         %78 = OpTypeImage %float 2D 0 0 0 1 Unknown
+         %79 = OpTypeSampledImage %78
+%_ptr_UniformConstant_79 = OpTypePointer UniformConstant %79
+        %src = OpVariable %_ptr_UniformConstant_79 UniformConstant
+    %v2float = OpTypeVector %float 2
+    %float_0 = OpConstant %float 0
+         %93 = OpTypeImage %float 2D 0 0 0 2 Rgba8
+%_ptr_UniformConstant_93 = OpTypePointer UniformConstant %93
+    %normals = OpVariable %_ptr_UniformConstant_93 UniformConstant
+     %uint_3 = OpConstant %uint 3
+%_ptr_Function_uint = OpTypePointer Function %uint
+%_ptr_Function_v2float = OpTypePointer Function %v2float
+        %119 = OpTypeImage %uint 2D 0 0 0 2 R32ui
+%_ptr_UniformConstant_119 = OpTypePointer UniformConstant %119
+       %bits = OpVariable %_ptr_UniformConstant_119 UniformConstant
+     %v4uint = OpTypeVector %uint 4
+     %uint_4 = OpConstant %uint 4
+     %uint_2 = OpConstant %uint 2
+%gl_WorkGroupSize = OpConstantComposite %v3uint %uint_4 %uint_2 %uint_1
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+          %p = OpVariable %_ptr_Function_v2int Function
+          %n = OpVariable %_ptr_Function_v2int Function
+          %l = OpVariable %_ptr_Function_float Function
+          %r = OpVariable %_ptr_Function_float Function
+          %d = OpVariable %_ptr_Function_v3float Function
+          %c = OpVariable %_ptr_Function_v4float Function
+          %h = OpVariable %_ptr_Function_uint Function
+          %u = OpVariable %_ptr_Function_v2float Function
+         %15 = OpLoad %v3uint %gl_GlobalInvocationID
+         %16 = OpVectorShuffle %v2uint %15 %15 0 1
+         %17 = OpBitcast %v2int %16
+               OpStore %p %17
+         %23 = OpLoad %20 %height
+         %24 = OpImageQuerySize %v2int %23
+               OpStore %n %24
+         %25 = OpLoad %v2int %p
+         %26 = OpLoad %v2int %n
+         %29 = OpSGreaterThanEqual %v2bool %25 %26
+         %30 = OpAny %bool %29
+               OpSelectionMerge %32 None
+               OpBranchConditional %30 %31 %32
+         %31 = OpLabel
+               OpReturn
+         %32 = OpLabel
+         %36 = OpLoad %20 %height
+         %39 = OpAccessChain %_ptr_Function_int %p %uint_0
+         %40 = OpLoad %int %39
+         %42 = OpISub %int %40 %int_1
+         %44 = OpExtInst %int %1 SMax %42 %int_0
+         %46 = OpAccessChain %_ptr_Function_int %p %uint_1
+         %47 = OpLoad %int %46
+         %48 = OpCompositeConstruct %v2int %44 %47
+         %50 = OpImageRead %v4float %36 %48
+         %51 = OpCompositeExtract %float %50 0
+               OpStore %l %51
+         %53 = OpLoad %20 %height
+         %54 = OpAccessChain %_ptr_Function_int %p %uint_0
+         %55 = OpLoad %int %54
+         %56 = OpIAdd %int %55 %int_1
+         %57 = OpAccessChain %_ptr_Function_int %n %uint_0
+         %58 = OpLoad %int %57
+         %59 = OpISub %int %58 %int_1
+         %60 = OpExtInst %int %1 SMin %56 %59
+         %61 = OpAccessChain %_ptr_Function_int %p %uint_1
+         %62 = OpLoad %int %61
+         %63 = OpCompositeConstruct %v2int %60 %62
+         %64 = OpImageRead %v4float %53 %63
+         %65 = OpCompositeExtract %float %64 0
+               OpStore %r %65
+         %69 = OpLoad %float %l
+         %70 = OpLoad %float %r
+         %71 = OpFSub %float %69 %70
+         %74 = OpCompositeConstruct %v3float %71 %float_0_5 %float_0_25
+         %75 = OpExtInst %v3float %1 Normalize %74
+               OpStore %d %75
+         %82 = OpLoad %79 %src
+         %83 = OpLoad %v2int %p
+         %85 = OpConvertSToF %v2float %83
+         %86 = OpCompositeConstruct %v2float %float_0_5 %float_0_5
+         %87 = OpFAdd %v2float %85 %86
+         %88 = OpLoad %v2int %n
+         %89 = OpConvertSToF %v2float %88
+         %90 = OpFDiv %v2float %87 %89
+         %92 = OpImageSampleExplicitLod %v4float %82 %90 Lod %float_0
+               OpStore %c %92
+         %96 = OpLoad %93 %normals
+         %97 = OpLoad %v2int %p
+         %98 = OpLoad %v3float %d
+         %99 = OpVectorTimesScalar %v3float %98 %float_0_5
+        %100 = OpCompositeConstruct %v3float %float_0_5 %float_0_5 %float_0_5
+        %101 = OpFAdd %v3float %99 %100
+        %103 = OpAccessChain %_ptr_Function_float %c %uint_3
+        %104 = OpLoad %float %103
+        %105 = OpCompositeExtract %float %101 0
+        %106 = OpCompositeExtract %float %101 1
+        %107 = OpCompositeExtract %float %101 2
+        %108 = OpCompositeConstruct %v4float %105 %106 %107 %104
+               OpImageWrite %96 %97 %108
+        %111 = OpLoad %float %l
+        %112 = OpLoad %float %r
+        %113 = OpCompositeConstruct %v2float %111 %112
+        %114 = OpExtInst %uint %1 PackHalf2x16 %113
+               OpStore %h %114
+        %117 = OpLoad %uint %h
+        %118 = OpExtInst %v2float %1 UnpackHalf2x16 %117
+               OpStore %u %118
+        %122 = OpLoad %119 %bits
+        %123 = OpLoad %v2int %p
+        %124 = OpLoad %uint %h
+        %125 = OpLoad %v4float %c
+        %126 = OpExtInst %uint %1 PackUnorm4x8 %125
+        %127 = OpBitwiseXor %uint %124 %126
+        %128 = OpLoad %119 %bits
+        %129 = OpLoad %v2int %p
+        %131 = OpImageRead %v4uint %128 %129
+        %132 = OpCompositeExtract %uint %131 0
+        %133 = OpBitwiseXor %uint %127 %132
+        %134 = OpAccessChain %_ptr_Function_float %u %uint_0
+        %135 = OpLoad %float %134
+        %136 = OpAccessChain %_ptr_Function_float %u %uint_1
+        %137 = OpLoad %float %136
+        %138 = OpFOrdGreaterThan %bool %135 %137
+        %139 = OpSelect %uint %138 %uint_1 %uint_0
+        %140 = OpBitwiseXor %uint %133 %139
+        %141 = OpCompositeConstruct %v4uint %140 %140 %140 %140
+               OpImageWrite %122 %123 %141
+               OpReturn
+               OpFunctionEnd

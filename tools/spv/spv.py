@@ -38,7 +38,7 @@ def to_ir(cpp):
 
 def compile(data, state=None, nreg=(32, 32), target="full", threads=16):
     """threads: of a warp, for the 138K core"""
-    c = tocpp.Cpp(data, state); cpp = c.text(); ir = to_ir(cpp); info = {**c.info, "stage": c.model, "local": c.local, "threads": threads}
+    c = tocpp.Cpp(data, state, target); cpp = c.text(); ir = to_ir(cpp); info = {**c.info, "stage": c.model, "local": c.local, "threads": threads}
     try:
         t, words = core32.compile_ir(ir, "sh_main", nreg, info, target)
     except Err as e:
@@ -66,7 +66,7 @@ def main():
         if a.entry:
             s["entry"] = a.entry
         if a.cpp:
-            print(tocpp.Cpp(load(a.file), s).text(), end=""); return
+            print(tocpp.Cpp(load(a.file), s, "138k" if a.words else a.target).text(), end=""); return
         r = compile(load(a.file), s, (a.regs, a.regs), "138k" if a.words else a.target)
     except Err as e:
         sys.exit(f"spv: {e}")

@@ -1,0 +1,215 @@
+; glslang's, from glsl/quads.frag
+               OpCapability Shader
+               OpCapability DerivativeControl
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %p %a %mode %color %gl_FragDepth
+               OpExecutionMode %main OriginUpperLeft
+               OpExecutionMode %main DepthReplacing
+               OpSource GLSL 450
+               OpName %main "main"
+               OpName %edge_f1_f1_ "edge(f1;f1;"
+               OpName %v "v"
+               OpName %least "least"
+               OpName %q "q"
+               OpName %p "p"
+               OpName %e "e"
+               OpName %a "a"
+               OpName %param "param"
+               OpName %param_0 "param"
+               OpName %n "n"
+               OpName %i "i"
+               OpName %late "late"
+               OpName %dq "dq"
+               OpName %dl "dl"
+               OpName %mode "mode"
+               OpName %color "color"
+               OpName %gl_FragDepth "gl_FragDepth"
+               OpDecorate %p NoPerspective
+               OpDecorate %p Location 0
+               OpDecorate %a Location 2
+               OpDecorate %mode Flat
+               OpDecorate %mode Location 1
+               OpDecorate %color Location 0
+               OpDecorate %gl_FragDepth BuiltIn FragDepth
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+      %float = OpTypeFloat 32
+%_ptr_Function_float = OpTypePointer Function %float
+          %8 = OpTypeFunction %float %_ptr_Function_float %_ptr_Function_float
+       %bool = OpTypeBool
+    %float_2 = OpConstant %float 2
+    %v2float = OpTypeVector %float 2
+%_ptr_Input_v2float = OpTypePointer Input %v2float
+          %p = OpVariable %_ptr_Input_v2float Input
+       %uint = OpTypeInt 32 0
+     %uint_0 = OpConstant %uint 0
+%_ptr_Input_float = OpTypePointer Input %float
+     %uint_1 = OpConstant %uint 1
+ %float_0_25 = OpConstant %float 0.25
+          %a = OpVariable %_ptr_Input_float Input
+%float_0_100000001 = OpConstant %float 0.100000001
+    %float_0 = OpConstant %float 0
+        %int = OpTypeInt 32 1
+%_ptr_Function_int = OpTypePointer Function %int
+      %int_0 = OpConstant %int 0
+      %int_4 = OpConstant %int 4
+      %int_1 = OpConstant %int 1
+%float_3_29999995 = OpConstant %float 3.29999995
+%_ptr_Function_v2float = OpTypePointer Function %v2float
+%_ptr_Input_int = OpTypePointer Input %int
+       %mode = OpVariable %_ptr_Input_int Input
+      %int_2 = OpConstant %int 2
+%float_0_899999976 = OpConstant %float 0.899999976
+    %v4float = OpTypeVector %float 4
+%_ptr_Output_v4float = OpTypePointer Output %v4float
+      %color = OpVariable %_ptr_Output_v4float Output
+  %float_0_5 = OpConstant %float 0.5
+%_ptr_Output_float = OpTypePointer Output %float
+%gl_FragDepth = OpVariable %_ptr_Output_float Output
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+          %q = OpVariable %_ptr_Function_float Function
+          %e = OpVariable %_ptr_Function_float Function
+      %param = OpVariable %_ptr_Function_float Function
+    %param_0 = OpVariable %_ptr_Function_float Function
+          %n = OpVariable %_ptr_Function_float Function
+          %i = OpVariable %_ptr_Function_int Function
+       %late = OpVariable %_ptr_Function_float Function
+         %dq = OpVariable %_ptr_Function_v2float Function
+         %dl = OpVariable %_ptr_Function_v2float Function
+         %32 = OpAccessChain %_ptr_Input_float %p %uint_0
+         %33 = OpLoad %float %32
+         %35 = OpAccessChain %_ptr_Input_float %p %uint_1
+         %36 = OpLoad %float %35
+         %37 = OpFMul %float %33 %36
+         %39 = OpAccessChain %_ptr_Input_float %p %uint_0
+         %40 = OpLoad %float %39
+         %41 = OpFMul %float %float_0_25 %40
+         %42 = OpFAdd %float %37 %41
+               OpStore %q %42
+         %47 = OpLoad %float %a
+               OpStore %param %47
+               OpStore %param_0 %float_0_100000001
+         %49 = OpFunctionCall %float %edge_f1_f1_ %param %param_0
+               OpStore %e %49
+               OpStore %n %float_0
+               OpStore %i %int_0
+               OpBranch %56
+         %56 = OpLabel
+               OpLoopMerge %58 %59 None
+               OpBranch %60
+         %60 = OpLabel
+         %61 = OpLoad %int %i
+         %63 = OpSLessThan %bool %61 %int_4
+               OpBranchConditional %63 %57 %58
+         %57 = OpLabel
+         %64 = OpLoad %float %a
+         %65 = OpLoad %int %i
+         %67 = OpIAdd %int %65 %int_1
+         %68 = OpConvertSToF %float %67
+         %69 = OpFMul %float %64 %68
+         %71 = OpFOrdGreaterThan %bool %69 %float_3_29999995
+               OpSelectionMerge %73 None
+               OpBranchConditional %71 %72 %73
+         %72 = OpLabel
+               OpKill
+         %73 = OpLabel
+         %75 = OpLoad %float %a
+         %76 = OpLoad %float %n
+         %77 = OpFAdd %float %76 %75
+               OpStore %n %77
+               OpBranch %59
+         %59 = OpLabel
+         %78 = OpLoad %int %i
+         %79 = OpIAdd %int %78 %int_1
+               OpStore %i %79
+               OpBranch %56
+         %58 = OpLabel
+         %81 = OpLoad %float %e
+         %82 = OpAccessChain %_ptr_Input_float %p %uint_0
+         %83 = OpLoad %float %82
+         %84 = OpFMul %float %81 %83
+         %85 = OpAccessChain %_ptr_Input_float %p %uint_1
+         %86 = OpLoad %float %85
+         %87 = OpFAdd %float %84 %86
+               OpStore %late %87
+         %90 = OpLoad %float %q
+         %91 = OpDPdx %float %90
+         %92 = OpAccessChain %_ptr_Function_float %dq %uint_0
+               OpStore %92 %91
+         %94 = OpLoad %float %late
+         %95 = OpDPdxFine %float %94
+         %96 = OpAccessChain %_ptr_Function_float %dl %uint_0
+               OpStore %96 %95
+         %97 = OpLoad %float %q
+         %98 = OpDPdy %float %97
+         %99 = OpAccessChain %_ptr_Function_float %dq %uint_1
+               OpStore %99 %98
+        %100 = OpLoad %float %late
+        %101 = OpDPdy %float %100
+        %102 = OpAccessChain %_ptr_Function_float %dl %uint_1
+               OpStore %102 %101
+        %105 = OpLoad %int %mode
+        %106 = OpIEqual %bool %105 %int_1
+               OpSelectionMerge %108 None
+               OpBranchConditional %106 %107 %108
+        %107 = OpLabel
+        %109 = OpLoad %v2float %dq
+        %110 = OpVectorShuffle %v2float %109 %109 1 0
+               OpStore %dq %110
+               OpBranch %108
+        %108 = OpLabel
+        %111 = OpLoad %int %mode
+        %113 = OpIEqual %bool %111 %int_2
+               OpSelectionMerge %115 None
+               OpBranchConditional %113 %114 %115
+        %114 = OpLabel
+        %116 = OpAccessChain %_ptr_Input_float %p %uint_0
+        %117 = OpLoad %float %116
+        %119 = OpFOrdGreaterThan %bool %117 %float_0_899999976
+               OpSelectionMerge %121 None
+               OpBranchConditional %119 %120 %121
+        %120 = OpLabel
+               OpKill
+        %121 = OpLabel
+        %123 = OpLoad %v2float %dl
+        %124 = OpFNegate %v2float %123
+               OpStore %dl %124
+               OpBranch %115
+        %115 = OpLabel
+        %128 = OpAccessChain %_ptr_Function_float %dq %uint_0
+        %129 = OpLoad %float %128
+        %131 = OpFAdd %float %129 %float_0_5
+        %132 = OpLoad %v2float %dl
+        %133 = OpCompositeConstruct %v2float %float_0_5 %float_0_5
+        %134 = OpFAdd %v2float %132 %133
+        %135 = OpLoad %float %n
+        %136 = OpFMul %float %135 %float_0_25
+        %137 = OpCompositeExtract %float %134 0
+        %138 = OpCompositeExtract %float %134 1
+        %139 = OpCompositeConstruct %v4float %131 %137 %138 %136
+               OpStore %color %139
+        %142 = OpLoad %float %late
+        %143 = OpLoad %float %q
+        %144 = OpFAdd %float %142 %143
+        %145 = OpFwidth %float %144
+               OpStore %gl_FragDepth %145
+               OpReturn
+               OpFunctionEnd
+%edge_f1_f1_ = OpFunction %float None %8
+          %v = OpFunctionParameter %_ptr_Function_float
+      %least = OpFunctionParameter %_ptr_Function_float
+         %12 = OpLabel
+         %13 = OpLoad %float %v
+         %14 = OpLoad %float %least
+         %16 = OpFOrdLessThan %bool %13 %14
+               OpSelectionMerge %18 None
+               OpBranchConditional %16 %17 %18
+         %17 = OpLabel
+               OpKill
+         %18 = OpLabel
+         %20 = OpLoad %float %v
+         %22 = OpFMul %float %20 %float_2
+               OpReturnValue %22
+               OpFunctionEnd

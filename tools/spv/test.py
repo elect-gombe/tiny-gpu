@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the Vulkan shader path without a circuit: SPIR-V, compiled and run by sim32.py, against Python. python3 tools/spv/test.py [N inputs an operation, default 200]   (JOBS=4 PROGRAMS=150: random ones)
-> test_ops.py: every operation; here: the shaders of shaders/ as a whole, random programs with branches and loops that each thread takes on its own way, what has to be refused."""
+> test_ops.py: every operation; here: the shaders of shaders/ as a whole (test_glsl.py: more of them, through glslang), random programs with branches and loops that each thread takes on its own way, what has to be refused."""
 import math
 import os
 import random
@@ -13,6 +13,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import core32
 import k138
 import sim32
 import spirv
@@ -21,7 +22,7 @@ import test_ops
 from test_ops import b_of, f_of
 
 U, FL = np.uint32, np.float32
-path = lambda n: os.path.join(HERE, "shaders", n + ".spvasm")
+LOAD = lambda n: spv.load(os.path.join(HERE, "shaders", n + ".spvasm"))      # (test_glsl.py: what glslang makes)
 fbits = lambda a: np.asarray(a, FL).ravel().view(U)
 close = lambda got, want, tol: abs(got - want) <= tol * max(1, abs(want))
 
@@ -62,7 +63,7 @@ def dispatch(sh, mem, c, groups, warp, **kw):
 
 # ---- the shaders
 def collatz(rnd, warp, nreg, fp18):
-    sh = compile(spv.load(path("collatz.comp")), nreg=nreg); v = [rnd.randint(0, 500) for _ in range(64)]; mem = np.array(v, U); most = 60
+    sh = compile(LOAD("collatz.comp"), nreg=nreg); v = [rnd.randint(0, 500) for _ in range(64)]; mem = np.array(v, U); most = 60
     dispatch(sh, mem, const(sh, {(0, 0): (0, 256)}, [most]), (4, 1, 1), warp)
     def f(n):
         i = 0
@@ -75,7 +76,7 @@ def collatz(rnd, warp, nreg, fp18):
 
 
 def groups(rnd, warp, nreg, fp18):
-    sh = compile(spv.load(path("groups.comp")), {"spec": {3: 3}}, nreg=nreg); G = (3, 2, 1); n = 8 * 3 * 4; v = [rnd.randint(0, 9999) for _ in range(n)]
+    sh = compile(LOAD("groups.comp"), {"spec": {3: 3}}, nreg=nreg); G = (3, 2, 1); n = 8 * 3 * 4; v = [rnd.randint(0, 9999) for _ in range(n)]
     mem = np.zeros(6 + 2 * n, U); mem[6: 6 + n] = v; c = const(sh, {(0, 0): (0, 4 * len(mem))}, b128=G[0], b132=G[1], b136=G[2]); dispatch(sh, mem, c, G, warp)
     want = np.zeros(6 + 2 * n, np.int64); want[6: 6 + n] = v
     for gy in range(2):
@@ -90,7 +91,7 @@ def groups(rnd, warp, nreg, fp18):
 
 
 def blur(rnd, warp, nreg, fp18):
-    sh = compile(spv.load(path("blur.comp")), nreg=nreg); w, h = 12, 8; src = np.array([rnd.getrandbits(32) for _ in range(w * h)], U); W = [.0625, .25, .375, .25, .0625]; n = w * h
+    sh = compile(LOAD("blur.comp"), nreg=nreg); w, h = 12, 8; src = np.array([rnd.getrandbits(32) for _ in range(w * h)], U); W = [.0625, .25, .375, .25, .0625]; n = w * h
     mem = np.concatenate([src, np.zeros(n + 8, U)]); mem[2 * n: 2 * n + 5] = sh.data; c = const(sh, {(0, 0): (0, 4 * n, w, h), (0, 1): (4 * n, 4 * n, w, h)}, b148=8 * n); dispatch(sh, mem, c, (3, 2, 1), warp, fp18=fp18); bad = []
     for k in range(n):
         x, y = k % w, k // w
@@ -103,7 +104,7 @@ def blur(rnd, warp, nreg, fp18):
 
 def layout(rnd, warp, nreg, fp18):
     """every column i and row j of matrices in both orders"""
-    sh = compile(spv.load(path("layout.comp")), nreg=nreg); bad = []
+    sh = compile(LOAD("layout.comp"), nreg=nreg); bad = []
     for i in range(2):
         for j in range(3):
             k = rnd.randrange(3); w = [float(x) for x in rnd.sample(range(10, 999), 64)]; mem = np.zeros(128, U); mem[:2] = i, j; mem[4: 64] = fbits(w[:60]); dispatch(sh, mem, const(sh, {(0, 0): (0, 256), (0, 1): (256, 96)}), (1, 1, 1), warp) if k == 0 else \
@@ -115,7 +116,7 @@ def layout(rnd, warp, nreg, fp18):
 
 
 def triangle(rnd, warp, nreg, fp18):
-    sh = compile(spv.load(path("triangle.vert")), nreg=nreg); r = sh.info["record"]; mem = np.zeros(3 * r // 4 + 8, U); mem[3 * r // 4: 3 * r // 4 + len(sh.data)] = sh.data; c = const(sh, b148=3 * r)
+    sh = compile(LOAD("triangle.vert"), nreg=nreg); r = sh.info["record"]; mem = np.zeros(3 * r // 4 + 8, U); mem[3 * r // 4: 3 * r // 4 + len(sh.data)] = sh.data; c = const(sh, b148=3 * r)
     m = sim32.Machine(sh.text, mem, c, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None); m.run(3, dict(vertex=np.arange(3), instance=0, vout=np.arange(3) * r), warp=warp); bad = []
     for v, p in enumerate(((0, -.5), (.5, .5), (-.5, .5))):
         want = {("Position", j): x for j, x in enumerate((*p, 0, 1))} | {(None, j): float(j == v) for j in range(3)}
@@ -130,7 +131,7 @@ def skin(rnd, warp, nreg, fp18):
     f = lambda a=-2, b=2: rnd.uniform(a, b); n = 24; stride = 44; r32 = lambda x: np.asarray(x, FL)
     st = {"vertex": {0: dict(binding=0, stride=stride, offset=0, format="rgb32f"), 1: dict(binding=0, stride=stride, offset=12, format="rgb32f"), 2: dict(binding=0, stride=stride, offset=24, format="rg16"), 3: dict(binding=0, stride=stride, offset=28, format="rgba8ui"),
                      4: dict(binding=1, stride=16, offset=0, format="rgba32f")}}
-    sh = compile(spv.load(path("skin.vert")), st, nreg=nreg); B = r32([[[f() for _ in range(4)] for _ in range(4)] for _ in range(8)]); VP, WO = (r32([[f() for _ in range(4)] for _ in range(4)]) for _ in range(2)); L = r32([f() for _ in range(3)]); K = f(.5, 1)
+    sh = compile(LOAD("skin.vert"), st, nreg=nreg); B = r32([[[f() for _ in range(4)] for _ in range(4)] for _ in range(8)]); VP, WO = (r32([[f() for _ in range(4)] for _ in range(4)]) for _ in range(2)); L = r32([f() for _ in range(3)]); K = f(.5, 1)
     mem = np.zeros(4096, U); mem[: 36] = np.concatenate([fbits(VP.T), fbits(WO), fbits([*L, K])]); mem[64: 64 + 128] = fbits(np.transpose(B, (0, 2, 1))); V = []
     for v in range(n):
         p, nn = [f() for _ in range(3)], [f() for _ in range(3)]; uv = [rnd.getrandbits(16) for _ in range(2)]; bo = [rnd.randrange(8) for _ in range(4)]; w = [f(0, 1) if rnd.random() < .6 else 0. for _ in range(4)]; w[0] = w[0] or .5
@@ -151,10 +152,12 @@ def skin(rnd, warp, nreg, fp18):
 
 def toon(rnd, warp, nreg, fp18):
     """quads at places all over a triangle; the reference samples and filters by itself"""
-    st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": rnd.choice(("rgba8", "rgb565"))}; sh = compile(spv.load(path("toon.frag")), st, nreg=nreg)
+    st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": rnd.choice(("rgba8", "rgb565")) if nreg else "rgb565"}; sh = compile(LOAD("toon.frag"), st, nreg=nreg)
     w, h, sw = 16, 8, 32; tex = [rnd.getrandbits(24) | rnd.choice((255, 255, 255, 40)) << 24 for _ in range(w * h)]; dep = [rnd.uniform(0, 1) for _ in range(sw * sw)]; D = sh.info["descriptors"]
     fetch = lambda x, y, d: tex[y * w + x] if d == D[1, 0] else b_of(dep[y * sw + x])
-    tint = [[rnd.uniform(0, 1) for _ in range(4)] for _ in range(2)]; limit = .4; push = [*fbits(tint), b_of(limit)]; c = const(sh, {(1, 0): (0, 0, w, h), (1, 1): (0, 0, sw, sw)}, push); bad = []; seen = dict(kill=0, pink=0, dark=0, lit=0)
+    far = nreg is None and rnd.random() < .5; at = 0x800000 if far else 0; images = np.array(tex + [b_of(x) for x in dep], U); A = {(1, 0): (at + 256, 4 * w * h, w, h), (1, 1): (at + 256 + 4 * w * h, 4 * sw * sw, sw, sw)}      # (far: the coming form of addresses)
+    memory = np.concatenate([np.full(64, 0xDEADBEEF, U), images]); mem, far = (memory, None) if not far else (np.full(len(memory), 0xDEADBEEF, U), memory)
+    tint = [[rnd.uniform(0, 1) for _ in range(4)] for _ in range(2)]; limit = .4; push = [*fbits(tint), b_of(limit)]; c = const(sh, A, push); bad = []; seen = dict(kill=0, pink=0, dark=0, lit=0)
     for tri in range(6):
         f = rnd.uniform; steep = tri == 5; iw = [f(.5, 1), f(-1e-3, 1e-3), f(-1e-3, 1e-3)]; pl = {}; T = np.zeros(256, U); T[:6] = fbits([f(.2, .8), 1e-3, -1e-3, *iw]); ident = rnd.randrange(4)
         for v in sh.info["varyings"]:
@@ -163,13 +166,17 @@ def toon(rnd, warp, nreg, fp18):
                 T[v["tri"]] = ident; continue
             s = .3 if steep and k[0] == 0 else 6e-3; pl[k] = [f(-1, 1) if k[0] == 0 else f(.1, .8) if k[0] == 1 else f(.1, .7), f(-s, s) if not steep or k[0] else s, f(-s, s)]; T[v["tri"]: v["tri"] + 3] = fbits(pl[k])
         n = 64; qx = np.array([2 * (k // 4 % 8) + k % 2 for k in range(n)]); qy = np.array([2 * (k // 32) + k // 2 % 2 for k in range(n)]); dx, dy = qx * 3. + .5 * 0, qy * 3.
-        m = sim32.Machine(sh.text, np.zeros(1, U), c, T, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, texel=fetch, fp18=fp18); got = m.run(n, dict(dx=dx, dy=dy, px=qx, py=qy), warp=max(warp, 4))
+        cover = np.array([rnd.random() < .8 for _ in range(n)]); m = sim32.Machine(sh.text, mem, c, T, far=far, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, texel=fetch, fp18=fp18); got = m.run(n, dict(dx=dx, dy=dy, px=qx, py=qy, cover=cover), warp=max(warp, 4))
         def at(k, j):
             p = pl[k]; return (p[0] + p[1] * dx[j] + p[2] * dy[j]) / (iw[0] + iw[1] * dx[j] + iw[2] * dy[j])
         def lin(u, v, W, H, wrap, g):
             x, y = u * W - .5, v * H - .5; x0, y0 = math.floor(x), math.floor(y); a, b = x - x0, y - y0; e = (lambda i, n: i % n) if wrap else (lambda i, n: min(max(i, 0), n - 1)); t = [g(e(x0 + i, W), e(y0 + j, H)) for j in (0, 1) for i in (0, 1)]
             return (t[0] * (1 - a) + t[1] * a) * (1 - b) + (t[2] * (1 - a) + t[3] * a) * b
         for j in range(n):
+            if not cover[j]:                                # (it has run for its neighbours only)
+                if got[j] is not None:
+                    bad.append((tri, j, "drawn outside the triangle"))
+                continue
             u, v = at((0, 0), j), at((0, 1), j); q = j & ~3; col = [lin(u, v, w, h, True, lambda x, y: (tex[y * w + x] >> 8 * i & 255) / 255) for i in range(4)]
             if abs(col[3] - .5) < 1e-3:
                 continue
@@ -307,7 +314,37 @@ def randoms(rnd, warp, nreg, fp18):
     return sh, bad
 
 
-SHADERS = [collatz, groups, blur, layout, triangle, skin, toon]
+def glsl(name, *a):
+    import test_glsl; test_glsl.test.WARP[0] = a[1]; return getattr(test_glsl, name.split(".")[0])(a[0], LOAD(name), *a[1:])
+
+
+def quads(*a):
+    return glsl("quads.frag", *a)
+
+
+def images(*a):
+    return glsl("images.comp", *a)
+
+
+def scan(*a):
+    return glsl("scan.comp", *a)
+
+
+def wide():
+    """the 64-bit integers that clang makes of two words (llir.halves)"""
+    r = random.Random(1); bad = []; M = 2 ** 64 - 1; ops = [(f"%r = {o} i64 %a, %b", f) for o, f in (("add", lambda a, b: a + b), ("mul", lambda a, b: a * b), ("and", lambda a, b: a & b), ("or", lambda a, b: a | b), ("xor", lambda a, b: a ^ b))]
+    ops += [(f"%r = {o} i64 %a, {k}", lambda a, b, k=k, o=o: a << k if o == "shl" else a >> k) for o in ("shl", "lshr") for k in (1, 7, 31, 32, 33, 63)] + [("%r = mul i64 %a, 4294967297", lambda a, b: a * 4294967297), ("%c = icmp eq i64 %a, %b\n%r = zext i1 %c to i64", lambda a, b: a == b)]
+    ops += [("%c = icmp ne i64 %a, %b\n%r = select i1 %c, i64 %a, i64 77309411346", lambda a, b: a if a != b else 77309411346), ("%c = trunc i64 %a to i32\n%r = sext i32 %c to i64", lambda a, b: test_ops.s32(a & 0xFFFFFFFF)), ("%c = trunc i64 %a to i8\n%r = zext i8 %c to i64", lambda a, b: a & 255)]
+    at = lambda n, k: f"%q{n} = getelementptr inbounds i8, ptr addrspace(1) %q, i32 {k}\n"
+    for t, f in ops:
+        s, _ = core32.compile_ir(f"define void @sh_main() {{\n%p = call i32 @__tg_c(i32 0)\n%q = inttoptr i32 %p to ptr addrspace(1)\n{at(2, 8)}{at(3, 16)}%a = load i64, ptr addrspace(1) %q, align 4\n%b = load i64, ptr addrspace(1) %q2, align 4\n{t}\nstore i64 %r, ptr addrspace(1) %q3, align 4\nret void\n}}\n")
+        for _ in range(30):
+            a = r.getrandbits(r.choice((8, 32, 64))); b = a if r.random() < .3 else r.getrandbits(r.choice((8, 33, 64))); mem = np.zeros(8, U); mem[:4] = a & 0xFFFFFFFF, a >> 32, b & 0xFFFFFFFF, b >> 32; sim32.Machine(s, mem, [0]).run(1, {}); g = int(mem[4]) | int(mem[5]) << 32
+            bad += [] if g == int(f(a, b)) & M else [(t, hex(a), hex(b), hex(g))]
+    return bad
+
+
+SHADERS = [collatz, groups, blur, layout, triangle, skin, toon, quads, images, scan]
 
 
 def whole(job):
@@ -337,7 +374,7 @@ def main():
         bad += len(b)
         for x in b[:2]:
             print(f"BAD {name}: {x}"[:900])
-    J = [(f, s, w, r, x) for f in SHADERS for s in (1, 2) for w, r, x in ((4, (32, 32), False), (32, (32, 32), False), (4, (32, 32), True), (8, (16, 16), False), (4, (64, 64), False), (4, None, False), (16, None, True)) if not (x and f in (collatz, groups, layout, triangle))]
+    J = [(f, s, w, r, x) for f in SHADERS for s in ((1, 2, 3, 4, 5, 6) if f in (toon, quads) else (1, 2)) for w, r, x in ((4, (32, 32), False), (32, (32, 32), False), (4, (32, 32), True), (8, (16, 16), False), (4, (64, 64), False), (4, None, False), (16, None, True)) if not (x and f in (collatz, groups, layout, triangle))]
     J += [(randoms, 1000 + k, (4, 8, 32, 16)[k % 4], ((32, 32), (8, 8), (6, 6), None)[k % 4], False) for k in range(int(os.environ.get("PROGRAMS", "150")))]
     with ProcessPoolExecutor(int(os.environ.get("JOBS", "4"))) as pool:
         a = pool.map(test_ops.check, [(k, n, k, x) for x in ("full", "138k") for k in range(len(test_ops.OPS))], chunksize=4); b = pool.map(whole, J, chunksize=2)
@@ -351,7 +388,7 @@ def main():
                 info.setdefault(name + " 138k", i)
             for k in ("spills", "depth"):
                 info[k] = max(info.get(k, 0), i.get(k, 0))
-    say("refused", refused())
+    say("refused", refused()); say("64-bit integers", wide())
     if "-v" in sys.argv or bad == 0:
         for f in SHADERS:
             i = info.get(f.__name__)

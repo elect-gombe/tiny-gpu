@@ -1,0 +1,6 @@
+#version 450
+layout(local_size_x = 16) in;
+layout(std430, binding = 0) buffer B { uint v[]; };
+layout(push_constant) uniform P { uint most; };
+uint steps(uint n) { uint i = 0; while (n > 1) { if (i >= most) return ~0u; n = (n % 2 == 0) ? n / 2 : 3 * n + 1; i++; } return i; }
+void main() { uint k = gl_GlobalInvocationID.x; v[k] = steps(v[k]); }

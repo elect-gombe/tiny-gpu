@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 4, local_size_y = 2) in;
+layout(r32f, binding = 0) uniform image2D height;
+layout(rgba8, binding = 1) uniform writeonly image2D normals;
+layout(r32ui, binding = 2) uniform uimage2D bits;
+layout(binding = 3) uniform sampler2D src;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = imageSize(height); if (any(greaterThanEqual(p, n))) return;
+    float l = imageLoad(height, ivec2(max(p.x - 1, 0), p.y)).x, r = imageLoad(height, ivec2(min(p.x + 1, n.x - 1), p.y)).x;
+    vec3 d = normalize(vec3(l - r, 0.5, 0.25)); vec4 c = textureLod(src, (vec2(p) + 0.5) / vec2(n), 0.0);
+    imageStore(normals, p, vec4(d * 0.5 + 0.5, c.a)); uint h = packHalf2x16(vec2(l, r)); vec2 u = unpackHalf2x16(h);
+    imageStore(bits, p, uvec4(h ^ packUnorm4x8(c) ^ imageLoad(bits, p).x ^ uint(u.x > u.y)));
+}

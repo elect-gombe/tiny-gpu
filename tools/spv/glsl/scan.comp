@@ -1,0 +1,22 @@
+#version 450
+// Running sums within a work group of one warp: shared memory and barriers, no atomics
+layout(local_size_x_id = 0) in;
+layout(local_size_x = 16) in;
+layout(std430, binding = 0) buffer B { uint v[]; };
+layout(push_constant) uniform P { uint seed; int kind; };
+shared uint s[gl_WorkGroupSize.x];
+const uint mask[4] = uint[](0xFFu, 0xFFFFu, 0xF0F0F0F0u, ~0u);
+uint make(uint x) {
+    switch (kind) {
+    case 0: return x & mask[x >> 30];
+    case 1: return uint(findMSB(x)) + (bitfieldExtract(x, 4, 7) << 8);
+    case 2: x = bitfieldReverse(x); break;
+    default: x = bitCount(x);
+    }
+    return x ^ seed;
+}
+void main() {
+    uint l = gl_LocalInvocationID.x, n = gl_WorkGroupSize.x; s[l] = make(v[gl_GlobalInvocationID.x]); memoryBarrierShared(); barrier();
+    uint step = 1; do { uint add = l >= step ? s[l - step] : 0; barrier(); s[l] += add; barrier(); step <<= 1; } while (step < n);
+    v[gl_GlobalInvocationID.x] = s[l];
+}

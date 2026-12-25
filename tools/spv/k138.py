@@ -32,18 +32,36 @@ class Launch:
                 uses.update(x[1] for x in m.s if not isinstance(x, V) and x[0] == "c")
                 if m.op.startswith("LDC"):
                     more.add(("const",))
+                if m.op == "TEXEL":
+                    uses.update((("half", m.q), ("pitch", m.q)))
                 if m.op == "SR" and m.q in ("wgx", "wgy", "wgz", "vertex", "instance", "vout"):
                     more.add(("sr", m.q)); more |= {("srhalf", "vout")} if m.q == "vout" else set()
                 if isinstance(m.q, tuple) and m.q[1] == "s":
                     more.add(("shared",))
         if len(uses) + len(more) > 16:
             more.add(("const",))
-        self.fixed = {b for b, _ in uses.most_common(16 - len(more))}; self.room = 16 - len(more) - len(self.fixed); self.threads = info.get("threads", 16)
+        self.fixed = {b for b, _ in uses.most_common(16 - len(more))}; self.room = 16 - len(more) - len(self.fixed); self.threads = info.get("threads", 16); self.tri = info.get("tri", 0)
+        # where a thread's value for its quad is kept until its neighbour has read it (after the arrays, before what Alloc spills)
+        self.quad = sel.frame; most = 0
+        for _, l in sel.code:
+            last = {m.s[0]: k for k, m in enumerate(l) if m.op == "QUAD"}; now = set()
+            for k, m in enumerate(l):
+                if m.op == "QUAD":
+                    now.add(m.s[0]); most = max(most, len(now)); now -= {x for x in now if last[x] <= k}
+        sel.frame += 4 * most
 
     def slot(self, *k):
         if k not in self.slots:
             self.slots.append(k); assert len(self.slots) <= 16
         return ("i", 16 + self.slots.index(k))
+
+    def given(self, k):
+        """can the driver give this one too?"""
+        if k not in self.slots and k not in self.fixed:
+            if self.room <= 0:
+                return False
+            self.fixed.add(k); self.room -= 1
+        return True
 
     def pin(self, k, n):
         """the register n, filled before the program starts"""
@@ -78,9 +96,14 @@ class Launch:
         n = math.prod(self.info.get("local") or (1,)); g = self.group()
         return self.at_entry("lidx", lambda p: p("AND", [self.tid(), ("i", n - 1)]) if n & n - 1 == 0 else p("SUB", [self.tid(), p("MUL", [g, ("i", n)])]))
 
-    def private(self):
-        """(R30: threads of a warp, above them the number of the warp's place times that: what runs at the same time has places of its own)"""
-        return self.at_entry("private", lambda p: p("ADD", [p("MUL", [p("ADD", [p("SHR", [self.pin("R", 30), ("i", 16)]), self.pin("R", 31)]), ("stride", 0)]), p("LDK", [self.slot("private")])]))
+    def private(self, other=0):
+        """(R30: threads of a warp, above them the number of the warp's place times that: what runs at the same time has places of its own). other: 1, 2: of the quad's other thread in x, y"""
+        own = self.at_entry("own", lambda p: p("ADD", [p("SHR", [self.pin("R", 30), ("i", 16)]), self.pin("R", 31)])); base = self.at_entry("base", lambda p: p("LDK", [self.slot("private")]))
+        return self.at_entry(f"private{other}", lambda p: p("ADD", [p("MUL", [p("XOR", [own, ("i", other)]) if other else own, ("stride", 0)]), base]))
+
+    def side(self, k):
+        """the sign bit where a thread is the right (0) or the lower (1) one of its pair: threads 0 1 above 2 3"""
+        return self.at_entry(f"side{k}", lambda p: p("SHL", [self.pin("R", 31), ("i", 31)]) if k == 0 else p("SHL", [p("SHR", [self.pin("R", 31), ("i", 1)]), ("i", 31)]))
 
     def shared(self):
         g = self.group(); return self.at_entry("shared", lambda p: p("ADD", [p("MUL", [g, ("i", (self.info["shared"] + 3 & ~3) // 2)]), p("LDK", [self.slot("shared")])]))
@@ -184,18 +207,32 @@ def legal(sel, M, V, info):
         if not no:
             break
         truth -= no
+    lone = lambda x: defs[x][0].s[0] if isinstance(x, V) and len(defs.get(x, ())) == 1 and defs[x][0].op == "MOV" and not isinstance(defs[x][0].s[0], V) and defs[x][0].s[0][0] == "i" else None
+    for _, l in sel.code:                                   # a number that got a register because the other operand is none either: here that one needs the register
+        for m in l:
+            if len(m.s) == 2 and m.op in ("ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "SAR", "MUL", "MULHU") or m.op[:4] == "CMP." and len(m.s) == 2:
+                a, b = m.s
+                if lone(b) and (isinstance(a, V) or a[0] in "ct"):
+                    m.s = [a, lone(b)]
+                elif lone(a) and m.op in SWAP and (isinstance(b, V) or b[0] in "ct"):
+                    m.s = [b, lone(a)]
+    use = collections.Counter(x for _, l in sel.code for m in l for x in m.reads())
     size = {id(m): rng(m.s[0]) for _, l in sel.code for m in l if m.op in ("ITOF", "UTOF", "FTOI", "FTOU", "FLOOR")}
     same = {}                                               # a register that holds what another one has already
     for _, l in sel.code:
-        out = []; near = {}; half = {}; whole = {}
+        out = []; near = {}; half = {}; whole = {}; part = {}; free = list(range(sel.frame - 4, L.quad - 4, -4)); place = {}; last = {m.s[0]: k for k, m in enumerate(l) if m.op == "QUAD"}
         def new(k="R"):
             return sel.new(k)
         def put(op, d, s, q=None, tied=False):
             half.pop(d, None)
+            for k in [k for k in part if d in k]:
+                del part[k]
             if op in ("MOV", "MOV.F") and not isinstance(s[0], V) and s[0][0] in "ct":
                 k = s[0]
-                if k[0] == "t" and k[1] < 16:
+                if k[0] == "t" and (k[1] < 15 or L.tri <= 16):
                     op, s = "LDK", [("i", k[1])]
+                elif k[0] == "t":                           # (a triangle has 16 numbers: the last is the address of the rest, in 16-bit words)
+                    near["rest"] = near.get("rest") or put("LDK", new(), [("i", 15)]); op, s, q = "LD.F" if d.k == "F" else "LD", [near["rest"]], (2 * (k[1] - 15), "g")
                 elif k[0] == "c" and k[1] in L.fixed:
                     op, s = "LDK", [L.slot("c", k[1])]
                 elif k[0] == "c":
@@ -248,9 +285,9 @@ def legal(sel, M, V, info):
                 if x[0] == "i":
                     return ("i", u32(s32(x[1]) >> 1))
                 k = ("half", x[1])
-                if x[0] == "c" and aligned(x[1]) and (k in near or k in L.slots or L.room > 0):
+                if x[0] == "c" and aligned(x[1]) and (k in near or L.given(k)):
                     if k not in near:
-                        L.room -= k not in L.slots; near[k] = put("LDK", new(), [L.slot(*k)])
+                        near[k] = put("LDK", new(), [L.slot(*k)])
                     return near[k]
                 x = reg(x)
             if x in half:
@@ -271,6 +308,27 @@ def legal(sel, M, V, info):
             if r is None:
                 r = put("SHR", new(), [x, ("i", 1)])
             half[x] = r; return r
+        def times2(x):
+            """a texel's x or y: (register, number) of a sum"""
+            m = look(x) if isinstance(x, V) else None
+            if num(x):
+                return None, s32(x[1])
+            return (same.get(m.s[0], m.s[0]), s32(m.s[1][1])) if m and m.op == "ADD" and isinstance(m.s[0], V) and num(m.s[1]) else (reg(x), 0)
+        def texel(d, x, y, k):
+            """a texel's address, in 16-bit words: (y * width + x) * 2 + the image's; rows and columns are made once for the block"""
+            y = y if num(y) else reg(y); p = near.get(("pitch", k))
+            if p is None:
+                if L.given(("pitch", k)):
+                    p = put("LDK", new(), [L.slot("pitch", k)])
+                else:
+                    p = put("SHL", new(), [put("AND", new(), [reg(("c", k + 8, "R")), ("i", 65535)]), ("i", 1)])
+                near[("pitch", k)] = p
+            if (y, k) not in part:
+                part[y, k] = put("ADD", new(), [two("MUL", new(), y, p), halved(("c", k, "R"))])
+            x, n = times2(x); r = part[y, k]
+            if x is not None and ("x", x) not in part:
+                part["x", x] = put("SHL", new(), [x, ("i", 1)])
+            return put("LD", d, [r if x is None else put("ADD", new(), [r, part["x", x]])], (2 * n, "g"))
         def cond(c):
             """only bit 0 counts"""
             c = reg(c)
@@ -297,8 +355,21 @@ def legal(sel, M, V, info):
             if not signed or r and r[0] >= 0:
                 return ftou(d, x)
             v = ftou(new(), x); put("MOV", d, [v]); return put("CMOV", d, [put("SHR", new(), [x, ("i", 31)]), put("SUB", new(), [reg(("i", 0)), v])], tied=True)
-        for m in l:
-            m.s = [same.get(x, x) if isinstance(x, V) else x for x in m.s]; op, d, s = m.op, m.d, m.s
+        for at, m in enumerate(l):
+            was = m.s; m.s = [same.get(x, x) if isinstance(x, V) else x for x in m.s]; op, d, s = m.op, m.d, m.s
+            if op == "TEXEL":
+                texel(d, s[0], s[1], m.q); continue
+            if op == "QUAD":                                # the thread's own value into its own memory, then the neighbour's from there: a warp's loads and stores keep their order
+                if was[0] not in place:
+                    place[was[0]] = free.pop(); put("ST.F", None, [L.private(), reg(s[0])], (place[was[0]] // 2, "p"))
+                put("LD.F", d, [L.private({"x": 1, "y": 2}[m.q])], (place[was[0]] // 2, "p"))
+                if last[was[0]] == at:
+                    free.append(place[was[0]])
+                continue
+            if op == "SR" and m.q in ("qsx", "qsy"):
+                put("MOV", d, [L.side(m.q == "qsy")]); continue
+            if op == "BARRIER" and L.threads % math.prod(info.get("local") or (1,)) == 0:
+                continue                                    # (a work group is in one warp, whose threads have met here)
             if op in ("MOV", "MOV.F") and not isinstance(s[0], V) and s[0][0] in "ct" and len(defs[d]) == 1 and s[0][-1] == d.k:
                 if s[0] in near:
                     same[d] = near[s[0]]
@@ -328,7 +399,10 @@ def legal(sel, M, V, info):
                     put("SUB", d, [put("SUB", new(), [put("SHR", new(), [t, ("i", 6)]), ("i", (0x48400000 >> 6))]), c]); whole[d] = f, c; continue
                 i = ftoi(new(), x, None, True); f = itof(new("F"), i, None, True); put("SUB", d, [i, put("CMPF.lt", new(), [x, f])]); continue
             if op.startswith("LDC"):
-                x, n = address(reg(s[0]), m.q[0]) if s else (None, m.q[0] // 2); b = put("LDK", new(), [L.slot("const")]); put(op.replace("LDC", "LD"), d, [b if x is None else put("ADD", new(), [b, x])], (n, "g")); continue
+                x, n = address(reg(s[0]), m.q[0]) if s else (None, m.q[0] // 2); b = near["const"] = near.get("const") or put("LDK", new(), [L.slot("const")])
+                if x is not None:
+                    b = part["const", x] = part.get(("const", x)) or put("ADD", new(), [b, x])
+                put(op.replace("LDC", "LD"), d, [b], (n, "g")); continue
             if op in ("CMPF.eq", "CMPF.ne") and s[0] is s[1]:  # is it a number? (the core's comparisons do not know NaN)
                 a = put("AND", new(), [s[0], ("i", 0x7FFFFFFF)]); lo = put("CMP.ltu", d if op == "CMPF.eq" else new(), [a, ("i", 0x7F800001)])
                 if op == "CMPF.ne":
@@ -351,12 +425,18 @@ def legal(sel, M, V, info):
                 flip(d, two("CMPF." + {"ne": "eq", "nlt": "lt", "nle": "le"}[op[5:]], new(), *s))
             elif op in ("MIN", "MAX", "MINU", "MAXU"):
                 a, b = s if isinstance(s[0], V) else s[::-1]; u = "u" if op[-1] == "U" else ""
-                if op[:3] == "MIN":
+                if isinstance(b, V) and use[a] > 1 and use[b] == 1:
+                    a, b = b, a
+                if isinstance(b, V) and use[a] == 1:        # (what nobody needs any more is changed where it is: no MOV)
+                    cmov(d, two("CMP.lt" + u, new(), b, a) if op[:3] == "MIN" else two("CMP.lt" + u, new(), a, b), b, a)
+                elif op[:3] == "MIN":
                     cmov(d, two("CMP.lt" + u, new(), a, b), a, b)
                 else:                                       # a < b: b, else a
                     cmov(d, two("CMP.lt" + u, new(), a, b), b, a)
             elif op in ("FMIN", "FMAX"):                    # (the number if a is no number)
                 a, b = s if isinstance(s[0], V) else s[::-1]
+                if num(b):                                  # (changed where it is, too)
+                    cmov(d, two("CMPF.lt", new(), reg(b), a) if op == "FMIN" else two("CMPF.lt", new(), a, b), b, a); continue
                 c = two("CMPF.lt", new(), a, b) if op == "FMIN" else two("CMPF.lt", new(), reg(b), a); cmov(d, c, a, b)
             elif op == "SAR":                               # x + 2^31 is not negative: shifted, less the shifted 2^31
                 x, n = s; y = put("XOR", new(), [reg(x), ("i", S31)])
@@ -421,6 +501,8 @@ def encode(line, at=None, pc=None):
         return FP[op] | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
     if op == "EXIT":
         return 0xF0000000
+    if op in ("EMIT", "EMITR"):
+        return _reg(a[0])[0] << 18 | _reg(a[1])[0] << 13 | (op == "EMITR") << 12 | 2 << 8
     if op == "JOIN":
         return 6 << 28 | 1 << 12 | OP[op] << 7
     if op == "BR":
@@ -457,6 +539,8 @@ def decode(w, name=None):
         return f"BR {name[(w >> 12 & 3) << 8 | w & 255]}"
     if w == 0xF0000000:
         return "EXIT"
+    if w & ~0x7FF000 == 0x200 and w >> 12 << 12 == w & 0x7FF000:
+        return f"EMIT{'R' if w >> 12 & 1 else ''} R{w >> 18 & 31}, R{w >> 13 & 31}"
     for op, k in FP.items():
         if w & 0xF0001FFF == k and w >> 32 == 0:
             return f"{op} " + ", ".join(f"{q}{w >> x & 31}" for q, x in zip({"FCVTU": "FR", "FCVTS": "FR", "FCVTI": "RF"}.get(op, "FFF"), (23, 18) if k >> 28 == 14 else (23, 18, 13)))
@@ -487,7 +571,9 @@ def words(text):
             at[l[:-1]] = pc
         else:
             pc += 1
-    assert pc <= 1024, "more than 1024 instructions"; pc = 0
+    if pc > 1024:
+        raise Err(f"{pc} instructions: the 138K core's programs have at most 1024")
+    pc = 0
     for l in lines:
         if l.endswith(":"):
             out.append((l, None))

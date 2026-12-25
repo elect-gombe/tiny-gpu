@@ -17,8 +17,8 @@ SpecConstantOp 52 tr OP *|Function 54 tr CONTROL i|FunctionParameter 55 tr|Funct
 CopyMemory 63 i i ACCESS n*|AccessChain 65 tr i i*|InBoundsAccessChain 66 tr i i*|ArrayLength 68 tr i n|Decorate 71 i DECO *|MemberDecorate 72 i n DECO *|DecorationGroup 73 r|GroupDecorate 74 i i*
 VectorExtractDynamic 77 tr i i|VectorInsertDynamic 78 tr i i i|VectorShuffle 79 tr i i n*|CompositeConstruct 80 tr i*|CompositeExtract 81 tr i n*|CompositeInsert 82 tr i i n*|CopyObject 83 tr i|Transpose 84 tr i
 SampledImage 86 tr i i|ImageSampleImplicitLod 87 tr i i IMAGE i*|ImageSampleExplicitLod 88 tr i i IMAGE i*|ImageSampleDrefImplicitLod 89 tr i i i IMAGE i*|ImageSampleDrefExplicitLod 90 tr i i i IMAGE i*
-ImageSampleProjImplicitLod 91 tr i i IMAGE i*|ImageFetch 95 tr i i IMAGE i*|ImageGather 96 tr i i i IMAGE i*|ImageRead 98 tr i i IMAGE i*|ImageWrite 99 i i i IMAGE i*|Image 100 tr i|ImageQuerySizeLod 103 tr i i|ImageQuerySize 104 tr i
-ImageQueryLevels 106 tr i|ConvertFToU 109 tr i|ConvertFToS 110 tr i|ConvertSToF 111 tr i|ConvertUToF 112 tr i|UConvert 113 tr i|SConvert 114 tr i|FConvert 115 tr i|QuantizeToF16 116 tr i|Bitcast 124 tr i
+ImageSampleProjImplicitLod 91 tr i i IMAGE i*|ImageSampleProjExplicitLod 92 tr i i IMAGE i*|ImageSampleProjDrefImplicitLod 93 tr i i i IMAGE i*|ImageSampleProjDrefExplicitLod 94 tr i i i IMAGE i*|ImageFetch 95 tr i i IMAGE i*|ImageGather 96 tr i i i IMAGE i*|ImageDrefGather 97 tr i i i IMAGE i*|ImageRead 98 tr i i IMAGE i*|ImageWrite 99 i i i IMAGE i*|Image 100 tr i|ImageQuerySizeLod 103 tr i i|ImageQuerySize 104 tr i
+ImageQueryLod 105 tr i i|ImageQueryLevels 106 tr i|ConvertFToU 109 tr i|ConvertFToS 110 tr i|ConvertSToF 111 tr i|ConvertUToF 112 tr i|UConvert 113 tr i|SConvert 114 tr i|FConvert 115 tr i|QuantizeToF16 116 tr i|Bitcast 124 tr i
 SNegate 126 tr i|FNegate 127 tr i|IAdd 128 tr i i|FAdd 129 tr i i|ISub 130 tr i i|FSub 131 tr i i|IMul 132 tr i i|FMul 133 tr i i|UDiv 134 tr i i|SDiv 135 tr i i|FDiv 136 tr i i|UMod 137 tr i i|SRem 138 tr i i
 SMod 139 tr i i|FRem 140 tr i i|FMod 141 tr i i|VectorTimesScalar 142 tr i i|MatrixTimesScalar 143 tr i i|VectorTimesMatrix 144 tr i i|MatrixTimesVector 145 tr i i|MatrixTimesMatrix 146 tr i i|OuterProduct 147 tr i i
 Dot 148 tr i i|IAddCarry 149 tr i i|ISubBorrow 150 tr i i|UMulExtended 151 tr i i|SMulExtended 152 tr i i|Any 154 tr i|All 155 tr i|IsNan 156 tr i|IsInf 157 tr i|LogicalEqual 164 tr i i|LogicalNotEqual 165 tr i i
@@ -38,7 +38,7 @@ BYNUM = {v[0]: k for k, v in OPS.items()}
 
 names = lambda s: {k: int(v, 0) for k, v in (x.split("=") for x in s.split())}
 ENUM = {
-    "CAP": names("Matrix=0 Shader=1 Float16=9 Float64=10 Int64=11 Int16=22 StorageImageExtendedFormats=49 ImageQuery=50 DerivativeControl=51 Sampled1D=43 DemoteToHelperInvocation=5379 ClipDistance=32 CullDistance=33"),
+    "CAP": names("ImageGatherExtended=25 UniformBufferArrayDynamicIndexing=28 SampledImageArrayDynamicIndexing=29 StorageBufferArrayDynamicIndexing=30 StorageImageArrayDynamicIndexing=31 DrawParameters=4427 Matrix=0 Shader=1 Float16=9 Float64=10 Int64=11 Int16=22 StorageImageExtendedFormats=49 ImageQuery=50 DerivativeControl=51 Sampled1D=43 DemoteToHelperInvocation=5379 ClipDistance=32 CullDistance=33"),
     "ADDR": names("Logical=0"), "MODEL": names("Simple=0 GLSL450=1 Vulkan=3"), "EXEC": names("Vertex=0 TessellationControl=1 TessellationEvaluation=2 Geometry=3 Fragment=4 GLCompute=5 Kernel=6"),
     "MODE": names("PixelCenterInteger=6 OriginUpperLeft=7 OriginLowerLeft=8 EarlyFragmentTests=9 DepthReplacing=12 DepthGreater=14 DepthLess=15 DepthUnchanged=16 LocalSize=17 LocalSizeId=38"),
     "DIM": names("1D=0 2D=1 3D=2 Cube=3 Rect=4 Buffer=5 SubpassData=6"), "FORMAT": names("Unknown=0 Rgba32f=1 Rgba16f=2 R32f=3 Rgba8=4 Rgba8Snorm=5 R32i=24 Rgba32ui=30 R32ui=33"),

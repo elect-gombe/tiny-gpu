@@ -20,18 +20,19 @@ PURE int __tg_mulhs(int a, int b);
 PURE int __tg_floors(float a);                                  // the same for a number below 2^16 (138K: 6 instructions, not 20)
 PURE int __tg_floor(float a);                                   // to an integer, down
 PURE uint __tg_texel(int x, int y, uint d);                     // texel of the image whose descriptor is at byte d of the constant memory: 32 bits
-__attribute__((const, nothrow, convergent)) float __tg_quad(float a, int k);   // the value in another thread of the quad: 0 left, 1 right, 2 upper, 3 lower
+__attribute__((const, nothrow, convergent)) float __tg_quad(float a, int k);   // the value in another thread of the quad: 0 left, 1 right, 2 upper, 3 lower, 4 the other one in x, 5 in y
 __attribute__((convergent, nothrow)) void __tg_barrier();
 __attribute__((nothrow)) void __tg_kill();                      // from here on this thread writes nothing
-__attribute__((nothrow)) void __tg_emit(uint c, float z);
+__attribute__((nothrow, noduplicate)) void __tg_emit(uint c, float z);         // (one place in the program, where all threads have met)
+__attribute__((nothrow, noduplicate)) void __tg_emit16(uint c, uint z);        // the 138K core's: the low 16 bits of both
 }
-enum { SR_WGX, SR_WGY, SR_WGZ, SR_LIDX, SR_VERTEX, SR_INSTANCE, SR_VOUT, SR_PX, SR_PY, SR_FRONT, SR_HELPER, SR_DX, SR_DY, SR_PCX, SR_PCY };
+enum { SR_WGX, SR_WGY, SR_WGZ, SR_LIDX, SR_VERTEX, SR_INSTANCE, SR_VOUT, SR_PX, SR_PY, SR_FRONT, SR_HELPER, SR_DX, SR_DY, SR_PCX, SR_PCY, SR_QSX, SR_QSY };
 
 template <class T, class U> INL T cast(U x) { return __builtin_bit_cast(T, x); }
+#define FOR(i, n) _Pragma("unroll") for (int i = 0; i < (n); i++)
 template <class T, int N> struct vec { T v[N]; };
 template <int R, int C> struct mat { vec<float, R> v[C]; };
 template <class T, int N> struct arr { T v[N]; };
-#define FOR(i, n) _Pragma("unroll") for (int i = 0; i < (n); i++)
 
 template <class T> struct el { typedef T t; static const int n = 1; };
 template <class T, int N> struct el<vec<T, N>> { typedef T t; static const int n = N; };
@@ -227,9 +228,19 @@ template <int N> INL mat<N, N> inverse(const mat<N, N>& m) {
 }
 
 // ---- derivatives: differences in the quad
+#ifdef K138                                                     // (its quads go through memory: one value is this thread's own, so only the other one is read. QSX, QSY: the sign bit in the right, lower threads)
+INL float ddx(float a) { return cast<float>(cast<uint>(__tg_quad(a, 4) - a) ^ __tg_sr(SR_QSX)); }
+INL float ddy(float a) { return cast<float>(cast<uint>(__tg_quad(a, 5) - a) ^ __tg_sr(SR_QSY)); }
+INL float fwidth(float a) { return fabs(__tg_quad(a, 4) - a) + fabs(__tg_quad(a, 5) - a); }
+INL uint depth16(float z) { return cast<uint>(fmin(fmax(z * 65535.f, 0.f), 65535.f) + 196608.f) >> 6; }      // 0 .. 1 -> the nearest of 0 .. 65535 in the low 16 bits (a number of 18 bits has none left for a fraction there)
+#else
 INL float ddx(float a) { return __tg_quad(a, 1) - __tg_quad(a, 0); }
 INL float ddy(float a) { return __tg_quad(a, 3) - __tg_quad(a, 2); }
 INL float fwidth(float a) { return fabs(ddx(a)) + fabs(ddy(a)); }
+#endif
+
+// a texel; an image chosen at run time (an array of images): its address by hand, rows one after the other
+INL uint tg_texel(int x, int y, uint d) { return __builtin_constant_p(d) ? __tg_texel(x, y, d) : __tg_u(__tg_c(d) + (uint)(y * (int)(__tg_c(d + 8) & 0xffff) + x) * 4u); }
 
 // ---- images: one level, 2D. d: the descriptor's place in the constant memory: address, bytes, width | height << 16
 struct isize { int w, h; };
@@ -244,15 +255,20 @@ template <int W> INL float wrapf(float u) { return W == REPEAT ? u - (float)iflo
 INL int imin(int a, int b) { return a < b ? a : b; }
 INL int imax(int a, int b) { return a > b ? a : b; }
 template <int W> INL int edge(int i, int n) { return W == REPEAT ? (i < 0 ? i + n : i >= n ? i - n : i) : imin(imax(i, 0), n - 1); }     // i is at most one out
+// the same without an offset: the first of two is at most one below 0 (a coordinate in 0 .. 1, less half a texel), the second at most n, a nearest one too
+#define NOOFF(o) (__builtin_constant_p(o) && (o) == 0)
+template <int W> INL int edge0(int i, int n) { return i < 0 ? (W == REPEAT ? i + n : 0) : i; }
+template <int W> INL int edge1(int i, int n) { return i >= n ? (W == REPEAT ? 0 : n - 1) : i; }
 template <int F, int W> INL auto nearest(uint d, const vec<float, 2>& c, int ox, int oy) {
     isize s = size_of(d); int x = ifloors(wrapf<W>(c.v[0]) * (float)s.w) + ox, y = ifloors(wrapf<W>(c.v[1]) * (float)s.h) + oy;
-    return texel<F>::of(__tg_texel(edge<W>(x, s.w), edge<W>(y, s.h), d));
+    return texel<F>::of(tg_texel(NOOFF(ox) ? edge1<W>(x, s.w) : edge<W>(x, s.w), NOOFF(oy) ? edge1<W>(y, s.h) : edge<W>(y, s.h), d));
 }
 struct bil { uint t[4]; float a, b; };
 template <int W> INL bil four(uint d, const vec<float, 2>& c, int ox, int oy) {
     isize s = size_of(d); float u = wrapf<W>(c.v[0]) * (float)s.w - .5f, v = wrapf<W>(c.v[1]) * (float)s.h - .5f; int x = ifloors(u), y = ifloors(v);
-    int x0 = edge<W>(x + ox, s.w), x1 = edge<W>(x + 1 + ox, s.w), y0 = edge<W>(y + oy, s.h), y1 = edge<W>(y + 1 + oy, s.h);
-    return {{__tg_texel(x0, y0, d), __tg_texel(x1, y0, d), __tg_texel(x0, y1, d), __tg_texel(x1, y1, d)}, u - (float)x, v - (float)y};
+    int x0 = NOOFF(ox) ? edge0<W>(x, s.w) : edge<W>(x + ox, s.w), x1 = NOOFF(ox) ? edge1<W>(x + 1, s.w) : edge<W>(x + 1 + ox, s.w);
+    int y0 = NOOFF(oy) ? edge0<W>(y, s.h) : edge<W>(y + oy, s.h), y1 = NOOFF(oy) ? edge1<W>(y + 1, s.h) : edge<W>(y + 1 + oy, s.h);
+    return {{tg_texel(x0, y0, d), tg_texel(x1, y0, d), tg_texel(x0, y1, d), tg_texel(x1, y1, d)}, u - (float)x, v - (float)y};
 }
 template <int F, int W> INL vec<float, 4> linear(uint d, const vec<float, 2>& c, int ox, int oy) {
     bil q = four<W>(d, c, ox, oy); vec<float, 4> r;
@@ -270,4 +286,7 @@ template <int F, int W, int L> INL float shadow(uint d, const vec<float, 2>& c, 
     bil q = four<W>(d, c, ox, oy); float t[4]; FOR(k, 4) t[k] = ref <= texel<F>::of(q.t[k]).v[0] ? 1.f : 0.f;
     return mix(mix(t[0], t[1], q.a), mix(t[2], t[3], q.a), q.b);
 }
-template <int F> INL auto fetch(uint d, int x, int y) { return texel<F>::of(__tg_texel(x, y, d)); }
+INL float level(uint d, const vec<float, 2>& c) {                // textureQueryLod's second number: log2 of how many texels it is to the neighbours
+    isize s = size_of(d); float w = (float)s.w, h = (float)s.h, a = ddx(c.v[0]) * w, b = ddx(c.v[1]) * h, e = ddy(c.v[0]) * w, f = ddy(c.v[1]) * h; return .5f * log2(fmax(a * a + b * b, e * e + f * f));
+}
+template <int F> INL auto fetch(uint d, int x, int y) { return texel<F>::of(tg_texel(x, y, d)); }

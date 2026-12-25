@@ -4,7 +4,7 @@ import struct
 from llir import Reader
 from spirv import Err
 
-SR = "wgx wgy wgz lidx vertex instance vout px py front helper dx dy pcx pcy".split()
+SR = "wgx wgy wgz lidx vertex instance vout px py front helper dx dy pcx pcy qsx qsy".split()
 DATA = 148                                                  # the constant memory's byte with the address of the program's constant arrays (tocpp.DATA)
 I, F = "R", "F"
 INV = {"eq": "ne", "ne": "eq", "lt": "nlt", "le": "nle", "ltu": "nltu", "leu": "nleu"}
@@ -366,7 +366,7 @@ class Select:
         if f in ("__tg_sr", "__tg_srf"):
             self.out.append(M("SR.F" if f[-1] == "f" else "SR", d, [], SR[a[0][1]]))
         elif f in ("__tg_c", "__tg_cf"):
-            p, o = self.address(i.a[0], None); self.out.append(M("LDC.F" if f[-1] == "f" else "LDC", d, [self.reg(p)], (o, "c")))
+            p, o = self.split(i.a[0]); self.out.append(M("LDC.F" if f[-1] == "f" else "LDC", d, [self.reg(p)], (o, "c")))
         elif f in ("__tg_u", "__tg_uf"):
             p, o = self.split(i.a[0]); self.out.append(M("LD.F" if f[-1] == "f" else "LD", d, [] if p is None else [self.reg(p)], (o, "g")))
         elif f in ("__tg_mulhu", "__tg_mulhs"):
@@ -380,10 +380,10 @@ class Select:
                 raise Err("an image chosen at run time")
             self.out.append(M("TEXEL", d, [self.reg(a[0]), self.reg(a[1])], a[2][1]))
         elif f == "__tg_quad":
-            self.out.append(M("QUAD", d, [self.reg(a[0])], ("left", "right", "upper", "lower")[a[1][1]]))
+            self.out.append(M("QUAD", d, [self.reg(a[0])], ("left", "right", "upper", "lower", "x", "y")[a[1][1]]))
         elif f in ("__tg_barrier", "__tg_kill"):
             self.out.append(M("BARRIER" if f[5] == "b" else "KILL"))
-        elif f == "__tg_emit":
+        elif f in ("__tg_emit", "__tg_emit16"):
             self.out.append(M("EMIT", None, [self.reg(a[0]), self.reg(a[1])]))
         elif b[0] == "llvm" and b[1] in ("smin", "smax", "umin", "umax") and n == 32:
             e({"smin": "MIN", "smax": "MAX", "umin": "MINU", "umax": "MAXU"}[b[1]], a, d=d)
@@ -744,6 +744,8 @@ class Alloc:
                 t.append(f"{lab(b)}:")
             if b in joins:
                 body.insert(0, "JOIN")
+            if self.launch and body[-1:] == ["EXIT"] and body[-2:-1] and body[-2].startswith("EMIT "):
+                body[-2:] = ["EMITR" + body[-2][4:]]        # (the 138K core has one word for both)
             t += ["    " + x for x in body]
             for x in body:
                 y = x.split()[0].split(".")[0]; n[y] = n.get(y, 0) + 1
@@ -761,5 +763,5 @@ def compile_ir(text, fn="sh_main", nreg=(32, 32), info=None, target="full"):
     if info is not None:
         info.update(instructions=sum(a.count.values()), registers=(a.used[I], a.used[F]), frame=a.frame, spills=a.spills, data=s.words, blocks=len(a.code))
     if launch:
-        info["slots"] = launch.slots
+        info["slots"] = launch.slots; info["missing"] = sorted({l.split()[0] for l, w in k138.words(t) if w is None and not l.endswith(":")})
     return t, s.words

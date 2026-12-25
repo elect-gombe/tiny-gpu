@@ -88,21 +88,28 @@ def parse(text):
 
 class Machine:
     """mem: global memory (words, by byte address); const: the constant memory's words; tri: words; sr(name) -> a number or an array for each thread of all warps"""
-    def __init__(self, text, mem, const=(), tri=(), shared=0, frame=0, fp18=False, texel=None, limit=2_000_000, nreg=(64, 64), k138=None):
-        """k138: a Shader.info: the 138K core's rules: addresses of global memory in 16-bit words (18 bits), CMOV and branches look at bit 0, comparisons of F registers by order(); with fp18 its FPU, bit by bit; addresses from REGION on: what the driver sets up (launch)"""
-        self.k138 = k138
+    def __init__(self, text, mem, const=(), tri=(), shared=0, frame=0, fp18=False, texel=None, limit=2_000_000, nreg=(64, 64), k138=None, far=None):
+        """k138: a Shader.info: the 138K core's rules: addresses of global memory in 16-bit words (18 bits), CMOV and branches look at bit 0, comparisons of F registers by order(); with fp18 its FPU, bit by bit; addresses from REGION on: what the driver sets up (launch).
+        far: the whole memory (words): the core's coming form of addresses, 23 bits, the top one: the place in it, without a region; None: 18 bits, as now"""
+        self.k138 = k138; self.far = far; self.bits = U(0x3FFFF if far is None else 0x7FFFFF)
         self.code = parse(text) if isinstance(text, str) else text; self.mem = mem; self.const = np.zeros(1024, U); self.const[: len(const)] = np.asarray(const, U); self.tri = np.zeros(256, U); self.tri[: len(tri)] = np.asarray(tri, U)
-        self.shared, self.frame, self.fp18, self.texel, self.limit, self.nreg = np.zeros(max(shared // 4, 1), U), frame, fp18, texel, limit, nreg; self.steps = 0; self.ran = 0; self.depth = 0
+        self.shared, self.frame, self.fp18, self.texel, self.limit, self.nreg = np.zeros(max(shared // 4, 1), U), frame, fp18, texel or self.image, limit, nreg; self.steps = 0; self.ran = 0; self.depth = 0
+
+    def image(self, x, y, d):
+        """a texel as TEXEL reads it: rows one after the other in global memory"""
+        a, _, s = (int(v) for v in self.const[d // 4: d // 4 + 3]); return int(self.mem[a // 4 + y * (s & 0xFFFF) + x])
 
     def launch(self, n, sr):
         """region 1 of the memory (128 KB): the constant memory's copy, the shared memory of each work group, each thread's own; then c[16] .. c[31]"""
-        k = self.k138; self.uni = np.zeros(16, U); groups = n // math.prod(k.get("local") or (1,)) + 1; at = {"const": 0, "shared": 1024}; at["private"] = 1024 + groups * (k["shared"] + 3 & ~3) // 4; self.own = at["private"]; end = at["private"] + n * self.frame // 4; assert end <= 32768, "region 1 is too small"
-        self.r1 = np.random.default_rng(n).integers(0, 2 ** 32, 32768, U); self.r1[:1024] = self.const; self.r1[1024: at["private"]] = 0
+        k = self.k138; self.uni = np.zeros(16, U); groups = n // math.prod(k.get("local") or (1,)) + 1; at = {"const": 0, "rest": 1024}; at["shared"] = 1024 + max(k.get("tri", 0) - 15, 0); at["private"] = at["shared"] + groups * (k["shared"] + 3 & ~3) // 4; self.own = at["private"]; end = at["private"] + n * self.frame // 4; assert end <= 32768, "region 1 is too small"
+        self.r1 = np.random.default_rng(n).integers(0, 2 ** 32, 32768, U); self.r1[:1024] = self.const; self.r1[at["shared"]: at["private"]] = 0; self.lk = self.tri.copy()
+        if k.get("tri", 0) > 16:                              # (a triangle has 16 numbers: the last is the address of the rest)
+            self.r1[1024: at["shared"]] = self.tri[15: k["tri"]]; self.lk[15] = 0x10000 + 2 * at["rest"]
         for j, (w, *a) in enumerate(k["slots"]):
-            self.uni[j] = self.const[a[0] // 4] >> int(w == "half") if w in ("c", "half") else int(np.broadcast_to(np.asarray(sr[a[0]]), (n,))[0]) >> int(w == "srhalf") if w in ("sr", "srhalf") else 0x10000 + 2 * at[w]
+            self.uni[j] = self.const[a[0] // 4] >> int(w == "half") if w in ("c", "half") else (self.const[a[0] // 4 + 2] & U(0xFFFF)) * U(2) if w == "pitch" else int(np.broadcast_to(np.asarray(sr[a[0]]), (n,))[0]) >> int(w == "srhalf") if w in ("sr", "srhalf") else 0x10000 + 2 * at[w]
 
     def run(self, n, sr, warp=4):
-        """n threads that share the shared memory and meet at barriers, `warp` together -> what they emitted: [(colour, depth, alive)]"""
+        """n threads that share the shared memory and meet at barriers, `warp` together -> what is drawn: [(colour, depth) or None]. sr["cover"]: which pixels are in the triangle (the others run for their quad)"""
         self.emitted = [None] * n; self.shared[:] = 0
         if self.k138:
             self.launch(n, sr)
@@ -112,12 +119,13 @@ class Machine:
             for k, x, q in (("R", 2, "px"), ("R", 3, "py"), ("F", 0, "dx"), ("F", 1, "dy")):
                 if q in w.sr:
                     getattr(w, k)[x] = cut(w.sr[q].astype(FL)) if k == "F" else w.sr[q].astype(np.int64).astype(U)
+        slices = np.random.default_rng(n)
         while any(w.stack for w in W):
             for w in W:
                 w.wait = False
-            while any(w.stack and not w.wait for w in W):   # (a slice each, so that atomic operations of several warps mix)
+            while any(w.stack and not w.wait for w in W):   # (a slice each, of any length, so that what several warps do mixes)
                 for w in W:
-                    for _ in range(7):
+                    for _ in range(slices.integers(1, 30)):
                         if w.stack and not w.wait:
                             w.step()
         return self.emitted
@@ -127,7 +135,7 @@ class Warp:
     def __init__(self, m, lo, hi, sr):
         self.m, self.lo, self.n, self.sr = m, lo, hi - lo, sr; n = self.n; r = np.random.default_rng(lo)
         self.R = r.integers(0, 2 ** 32, (m.nreg[0], n), U); self.F = np.full((m.nreg[1], n), np.nan, FL)      # (nothing is 0 at the start)
-        self.priv = r.integers(0, 2 ** 32, (m.frame // 4 + 1, n), U); self.stack = [[0, None, np.ones(n, bool)]]; self.helper = np.zeros(n, bool); self.wait = False; self.cj = None; self.cw = False; self.lv = []
+        self.priv = r.integers(0, 2 ** 32, (m.frame // 4 + 1, n), U); self.stack = [[0, None, np.ones(n, bool)]]; self.cover = np.asarray(sr.get("cover", np.ones(n, bool)), bool); self.helper = ~self.cover; self.wait = self.drawn = False; self.cj = None; self.cw = False; self.lv = []
 
     def branch(self, h, a, top, pc):
         """BNZ, BZ and JOIN of the 138K core as its circuit does them: am (top[2]) runs up to cj, cw: others wait to do so; a level: [cw, am, cj before, who waits, where]"""
@@ -186,16 +194,23 @@ class Warp:
             self.wait = True; return
         if h == "KILL":
             self.helper |= on; return
+        if h == "EMITR" or h == "EMIT" and m.k138:          # (the circuit does not look at which threads wait; the depth test is new < old, and 0xFFFF where nothing has been drawn)
+            assert on.all() and self.cj is None and not self.drawn, "EMIT while threads wait, or twice"; self.drawn = True; c, z = (self.R[x[1]] & U(0xFFFF) for x in a)
+            for k in range(self.n):
+                m.emitted[self.lo + k] = (int(c[k]), int(z[k]) / 65535) if self.cover[k] and z[k] < 0xFFFF else None
+            if h == "EMITR":
+                self.stack = []
+            return
         if h == "EMIT":
             c, z = self.get(a[0]), self.get(a[1])
             for k in np.nonzero(on)[0]:
-                m.emitted[self.lo + k] = (int(c[k]), float(z[k]), not self.helper[k])
+                m.emitted[self.lo + k] = None if self.helper[k] else (int(c[k]), float(z[k]))
             return
         if h in ("ST", "ATOM", "CAS"):
             return self.memory(op, h, a, on)
         d = a[0]
         if op == "LDK":
-            k = a[1][1]; r = np.full(self.n, m.tri[k] if k < 16 else m.uni[k - 16], U)
+            k = a[1][1]; r = np.full(self.n, m.lk[k] if k < 16 else m.uni[k - 16], U)
         elif op in ("FCVTU", "FCVTS"):
             x = self.R[a[1][1]] & U(0xFFFF); r = (x if op == "FCVTU" else I32(x << U(16)) >> 16).astype(FL)
         elif op == "FCVTI":
@@ -267,9 +282,11 @@ class Warp:
         return (x & U(1) if self.m.k138 else x) != 0
 
     def addr(self, x, space=""):
-        q = (self.R[x[1]] if x[1] is not None else np.zeros(self.n, U)) + U(x[2] & 0xFFFFFFFF); return (q & U(0x3FFFF)) << U(1) if self.m.k138 else q
+        q = (self.R[x[1]] if x[1] is not None else np.zeros(self.n, U)) + U(x[2] & 0xFFFFFFFF); return (q & self.m.bits) << U(1) if self.m.k138 else q
 
     def space(self, s, w, k):
+        if w >= 1 << 21 and self.m.k138:                    # (bit 22 of the address)
+            return self.m.far, w - (1 << 21)
         return (self.m.r1, w - 32768) if self.m.k138 and w >= 32768 else (self.m.mem, w) if s == "g" or self.m.k138 else (self.m.shared, w) if s == "s" else (self.priv[:, k], w)
 
     def memory(self, op, h, a, on):

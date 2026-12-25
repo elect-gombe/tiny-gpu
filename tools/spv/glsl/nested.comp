@@ -1,0 +1,23 @@
+#version 450
+#extension GL_EXT_scalar_block_layout : disable
+layout(local_size_x = 2, local_size_y = 2, local_size_z = 2) in;
+layout(constant_id = 1) const int DEPTH = 4;
+layout(constant_id = 2) const bool FLIP = false;
+layout(constant_id = 3) const float SCALE = 1.5;
+struct Node { vec2 lo, hi; int left; uint tag; };
+layout(std430, set = 1, binding = 0) readonly buffer Tree { Node node[]; };
+layout(std430, set = 1, binding = 1) buffer Out { vec4 r[]; } o;
+layout(std140, set = 0, binding = 2) uniform Q { vec4 point[8]; bvec2 on; };
+bool within(vec2 p, Node n) { return all(greaterThanEqual(p, n.lo)) && all(lessThan(p, n.hi)); }
+void count(inout ivec3 c, out float area, Node n) { c += ivec3(1, n.left < 0 ? 1 : 0, int(n.tag % 5u) - 2); vec2 s = n.hi - n.lo; area = s.x * s.y; }
+void main() {
+    uint k = gl_LocalInvocationIndex + 8 * gl_WorkGroupID.x; vec2 p = point[gl_LocalInvocationIndex].xy * SCALE + vec2(gl_WorkGroupID.x) * 0.125; if (FLIP) p = p.yx;
+    int stack[8]; int top = 0; stack[top++] = 0; ivec3 c = ivec3(0); float sum = 0.0, a; mat2 m = mat2(1.0);
+    while (top > 0) {                                       // which boxes hold the point? (a stack of its own for each thread)
+        Node n = node[stack[--top]]; if (!within(p, n)) continue;
+        count(c, a, n); sum += a; m = m * mat2(1.0, 0.0, a, 1.0); if (n.left < 0) continue;
+        if (top + 2 > DEPTH) break;
+        stack[top++] = n.left; stack[top++] = n.left + 1;
+    }
+    o.r[k] = mix(vec4(sum, vec3(c)), vec4(m[1].x, -vec3(c)), bvec4(on.x, false, on.y, not(on).x));
+}
