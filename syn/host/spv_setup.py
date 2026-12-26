@@ -4,7 +4,8 @@ vertex records into the rasterizer's record of 64 words with 28 numbers a triang
 Buffers: 0 vertex records, 1 four indices a pair (v0 v1 v2 + v0 v2 v3; one triangle: v3 = v0), 2 records, 3 y table (two words a pair; the second is not written),
 4 the pixel shader's constant memory (a derived number of a triangle is the word at an address made of its flat inputs).
 A pair without a pixel's centre in its box gets no record, only a line of the table that says so.
-Push constants: 0 first class of depth (int), 4 its scale: class = (depth - first) << scale >> 12 (run_setup.py, depth_class)."""
+Push constants: 8, 12 (vertex records without a depth, spv.link's "depth"): b, a of depth = b / w + a (floats, in the units in which the pixel shader wants it: times and plus as info["scaled"] has it for plane 0);
+0 first class of depth (int), 4 its scale: class = (depth - first) << scale >> 12 (run_setup.py, depth_class)."""
 import functools
 import struct
 
@@ -97,7 +98,8 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
     for p, q in ((1, 2), (2, 3)):
         area = b.sub(b.mul(X[p], Y[q]), b.mul(Y[p], X[q])); sign.append(area); r = b.op("float", "OpFDiv", b.f(1), b.tofloat(area)); tri.append((p, q, *(b.mul(x, r) for x in (fy[q], fy[p], fx[p], fx[q]))))
     word = lambda t, n: 20 + 16 * t + n if n > 11 else n if t == 0 else 29 if n == 11 else 17 + n
-    num = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]; scale = {k: (num(m), s if isinstance(s, tuple) else num(s), bool(w)) for k, m, s, *w in scaled}
+    num = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]; did = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["scaled"] for o in outputs if "scaled" in o}      # (done once a vertex)
+    did_ = {0 if k == ("Screen", 1) else next(v["tri"] for v in varyings if (v["location"], v["component"]) == k) for k in did}; made = ("Position", 2) not in at and ("Screen", 1) not in at; did.update({("Screen", 1): next(((m, s) for k, m, s, *w in scaled if k == 0), (0x3F800000, 0))} if made else {}); did_ |= {0} if made else set(); scale = {k: (num(m), s if isinstance(s, tuple) else num(s), bool(w)) for k, m, s, *w in scaled if k not in did_}
     def summand(e):
         """a number that the pixel shader's constant memory has, times others: ("expr", "FMUL", ("c", byte), ("f", 32 bits))"""
         return b.mul(summand(e[2]), summand(e[3])) if e[:2] == ("expr", "FMUL") else b.loadf(4, b.u(e[1] // 4)) if e[0] == "c" else b.f(num(e[1])) if e[0] == "f" else {}[e]
@@ -109,7 +111,8 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
         d = [None] + [b.sub(a[i], a[0]) for i in (1, 2, 3)]; first = by(a[0]) if not s else b.add(by(a[0]), s)
         for t, (p, q, yq, yp, xp, xq) in enumerate(tri):
             put(word(t, n), first); put(word(t, n + 1), by(b.sub(b.mul(d[p], yq), b.mul(d[q], yp)))); put(word(t, n + 2), by(b.sub(b.mul(d[q], xp), b.mul(d[p], xq))))
-    z = [flo(i, ("Screen", 1)) if early else b.mul(flo(i, ("Position", 2)), rw[i]) for i in range(4)]; plane(0, z); plane(3, rw); flat = {}
+    zb, za = (b.op("float", "OpLoad", b.op("ppf", "OpAccessChain", "%push", b.i(j))) for j in (2, 3)) if made else (None, None)
+    z = [b.add(b.mul(rw[i], zb), za) if made else flo(i, ("Screen", 1)) if early else b.mul(flo(i, ("Position", 2)), rw[i]) for i in range(4)]; plane(0, z); plane(3, rw); flat = {}
     for v in varyings:
         key = v["location"], v["component"]
         if v["kind"] == "flat":
@@ -124,7 +127,8 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
         return flat[e[1]] if e[0] == "t" else b.u(e[1]) if e[0] == "i" else {}[e[0]]      # (a number of the constant memory: not here yet)
     for n, e in derived:
         x = b.load(4, b.shr(tree(e), 2)); put(word(0, n), x); put(word(1, n), x)
-    lo, _ = b.near(b.mul(b.ext("float", "FMin", b.ext("float", "FMin", z[0], z[1]), b.ext("float", "FMin", z[2], z[3])), 65535))
+    zm, zs = map(num, did.get(("Screen", 1), (0x3F800000, 0))); assert zm > 0; zl = b.ext("float", "FMin", b.ext("float", "FMin", z[0], z[1]), b.ext("float", "FMin", z[2], z[3]))
+    zl = zl if zm == 65535 else b.mul(zl, 65535 / zm); lo, _ = b.near(b.add(zl, -zs * 65535 / zm) if zs else zl)
     neg = lambda s, bit: b.and_(b.shr(b.cast("uint", s), 31 - bit), 1 << bit)
     w12 = b.or_(b.or_(b.and_(b.cast("uint", b.sub(lo, 32770)), 0xFFFF), neg(sign[0], 31)), neg(sign[1], 30))
     slots or put(12, w12)
@@ -147,6 +151,8 @@ OpDecorate %Bf Block
 {bufs}
 OpMemberDecorate %P 0 Offset 0
 OpMemberDecorate %P 1 Offset 4
+OpMemberDecorate %P 2 Offset 8
+OpMemberDecorate %P 3 Offset 12
 OpDecorate %P Block
 %void = OpTypeVoid
 %fn = OpTypeFunction %void
@@ -163,7 +169,8 @@ OpDecorate %P Block
 %pBf = OpTypePointer StorageBuffer %Bf
 %pf = OpTypePointer StorageBuffer %float
 {vars_}
-%P = OpTypeStruct %int %int
+%P = OpTypeStruct %int %int %float %float
+%ppf = OpTypePointer PushConstant %float
 %pP = OpTypePointer PushConstant %P
 %pp = OpTypePointer PushConstant %int
 %push = OpVariable %pP PushConstant

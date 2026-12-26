@@ -62,6 +62,17 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
     return Shader(t, info, words, cpp, ir)
 
 
+def link(fs, size, depth=False):
+    """what a vertex shader's state gets from its pixel shader (Shader): the outputs that are read, and for "screen" what is divided by w, scaled and moved where the pixel shader
+    wants that (numbers known here only; the rest is left to the program that makes the triangles' numbers: outputs of the vertex shader's info with "scaled" are done).
+    depth: z / w = a + b / w for all vertices, as every plain perspective projection has it, and the driver knows a and b: no output for it"""
+    v = fs.info["varyings"]; at = {x["tri"]: (x["location"], x["component"]) for x in v if x["kind"] == "perspective"}; done = {}
+    for k, m, s, *w in fs.info.get("scaled", ()):
+        if not isinstance(s, tuple) and (k == 0 and not any(w) or k in at and any(w)):
+            done["z" if k == 0 else at[k]] = (m, s)
+    return {"reads": [(x["location"], x["component"]) for x in v], "screen": {"size": tuple(size), "perspective": list(at.values()), "scaled": {k: x for k, x in done.items() if k != "z" or not depth}, "depth": depth}}
+
+
 def load(path):
     b = open(path, "rb").read()
     return b if b[:4] in (b"\x03\x02\x23\x07", b"\x07\x23\x02\x03") else spirv.assemble(b.decode())

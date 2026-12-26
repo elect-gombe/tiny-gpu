@@ -900,7 +900,8 @@ def read_pose(env, M, S, V):
                 d = max([d] + [abs(V.val18(V.fmul(p[i], pw)) - V.val18(V.fmul(r[i], rw))) / 16 for i in (0, 1)])
         print(f"MIX {len(mix)} pairs from {k} bones on the GPU; a vertex moves by at most {d:.3f} pixels against blending at full precision")
         ms[k:] = gm
-    global mmd_mix, mmd_eff
+    global mmd_mix, mmd_eff, V18
+    V18 = V.val18
     mmd_mix = mix
     mmd_eff = dict(cam=M, skin=[mat(L[2 + b]) for b in used[: len(used) - len(mix)]])
     return [tuple(float(a) for a in x[1:4]) for x in v], ms, [used.index(int(x[0])) for x in v]

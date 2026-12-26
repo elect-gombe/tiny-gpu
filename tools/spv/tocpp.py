@@ -430,17 +430,26 @@ class Cpp:
         r = []
         if self.model == "Vertex":
             o = sorted(self.info["outputs"], key=lambda o: o["key"]); s = self.st.get("screen")
+            if "reads" in self.st:                          # (the locations and components the pixel shader reads: the others are not written)
+                k = {tuple(x) for x in self.st["reads"]}; o = [q for q in o if q["builtin"] is not None and q["builtin"] != "PointSize" or (q["location"], q["component"]) in k]
             if s and "TG_138K" not in self.st:
                 raise Err("screen: 138K only")
             if s:                                           # what the triangles' program would do for every corner, once a vertex: the place on the screen, 1 / w, what is divided by w
-                p = {q["component"]: q["x"] for q in o if q["builtin"] == "Position"}; div = {tuple(k) for k in s["perspective"]}; w, h = s["size"]; one = {"float": True, "location": None}
+                p = {q["component"]: q["x"] for q in o if q["builtin"] == "Position"}; div = {tuple(k) for k in s["perspective"]}; more = dict(s.get("scaled", ())); w, h = s["size"]; one = {"float": True, "location": None}
                 r.append(f"float rw = rcp({p[3]}); uint sx = __tg_sat({p[0]} * rw, {8 * w}.f, {8 * w}.5f), sy = __tg_sat({p[1]} * rw, {8 * h}.f, {8 * h}.5f);")
-                o = [{**one, "x": "(sx | sy << 16)", "float": False, "component": 0, "builtin": "Screen"}, {**one, "x": f"{p[2]} * rw", "component": 1, "builtin": "Screen"}, {**one, "x": "rw", "component": 2, "builtin": "Screen"},
-                     *({**q, "x": f"{q['x']} * rw", "divided": True} if (q["location"], q["component"]) in div and q["float"] else q for q in o if q["builtin"] is None)]
+                def by(x, k, r):                            # (what the pixel shader wants x / w or the depth times and plus, too: once a vertex, not for every corner)
+                    m, t = (struct.unpack("<f", struct.pack("<I", b & 0xFFFFFFFF))[0] for b in more[k]) if k in more else (1, 0); n = lambda v: f"({v!r}f)"; e = x if m == 1 else f"({x}) * {n(m)}"
+                    return {"x": f"({e if not t else e + ' + ' + n(t)}) * rw" if r else f"({x}) * rw" if k not in more else f"({x}) * rw * {n(m)} + {n(t)}", **({"scaled": more[k]} if k in more else {})}
+                o = [{**one, "x": "(sx | sy << 16)", "float": False, "component": 0, "builtin": "Screen"}, *([{**one, **by(p[2], "z", False), "component": 1, "builtin": "Screen"}] if not s.get("depth") else []), {**one, "x": "rw", "component": 2, "builtin": "Screen"},
+                     *({**q, **by(q["x"], (q["location"], q["component"]), True), "divided": True} if (q["location"], q["component"]) in div and q["float"] else q for q in o if q["builtin"] is None)]
             for n, q in enumerate(o):
                 q["word"] = n; x = q.pop("x"); f = q.pop("float"); q.pop("key", None)
                 r.append(f"space<1>::st<{'float' if f else 'uint'}>((space<1>::p)__tg_sr(SR_VOUT) + {4 * n}, {x});")
-            self.info["outputs"] = o; self.info["record"] = 4 * len(o)
+            self.info["outputs"] = o; self.info["record"] = 4 * len(o); k = self.st.get("record")
+            if k:                                           # (records further apart; a word that is written last: the memory it is made in sees by it that the record is finished)
+                j, x = k.get("done", (len(o), 0)); r.append(f"space<1>::st<uint>((space<1>::p)__tg_sr(SR_VOUT) + {4 * j}, {x}u);" if "done" in k else ""); self.info["record"] = k["stride"]
+                if len(o) > j or k["stride"] < 4 * (j + 1) or k["stride"] % 4:
+                    raise Err(f"a vertex's record of {len(o)} words in {k}")
         elif self.model == "Fragment":
             c = self.info.pop("color", {}); x = [c.get(j, "1.f" if j == 3 else "0.f") for j in range(4)]; z = self.info.pop("depth", None)
             self.info["late_z"] = z is not None

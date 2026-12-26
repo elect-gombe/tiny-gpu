@@ -70,6 +70,22 @@ Between two launches nothing ran for about 17,600 cycles: the host sent six regi
 | pixels | 1.06M | 0.88M | 0.88M | 0.88M |
 | all | 3.03M | 2.87M | 2.51M | 2.34M: 37 ms, 27 frames a second at 63 MHz |
 
+### Matrices first
+
+`palette.comp` blends the bones and multiplies the matrices once for each bone or pair of bones that the model uses, `skinned.vert` only applies them (compiler and shaders: vulkan-shader 812e448; the default of `run_spvf.py`, `VS=skin` is the shader before). The vertices come into the shared memory and their records leave it by its DMA,
+like the triangles' records. Circuit: `dmem_sd.sv` also takes a 32-bit store at halfword 24 for the end of a record of one slot. `POSE=file` draws a frame of a motion.
+
+`cel3d.frag`, the frame undivided, 0 mismatches (matrices, vertex records, triangles' records, y table, pixels; from the sources):
+
+| | `skin.vert`, resting pose | resting pose | a dance frame: 125 bones, 369 matrices |
+|---|---|---|---|
+| matrices and vertices | 0.87M | 0.21M | 0.41M |
+| triangles' numbers | 0.58M | 0.57M | 0.60M |
+| pixels | 0.88M | 0.88M | 0.98M |
+| all | 2.34M: 37 ms | 1.69M: 27 ms, 37 frames a second at 63 MHz | 2.02M: 32 ms, 31 frames a second |
+
+Not in these numbers: sending a frame's bones to the board, and the shadow map, which the host makes.
+
 ### What is busy
 
 `XPX="-DBW -P tb.SIMT=600000000"` prints it (`KERNEL BW`, `KERNEL US`, tb_host.v). Per cent of the cycles; the SDRAM on a quarter of the frame, without scan-out (about 4% more), the rest on an eighth:

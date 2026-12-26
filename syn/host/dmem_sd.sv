@@ -341,8 +341,8 @@ module dmem_sd #(
     reg [4:0] dk;
     reg two;                            // the write-out has two records
     reg [6:0] in_w; reg in_inc;         // slot being filled; in_p counts it a cycle after its last word was given to port b
-    wire end_a = (A[4:0] == 5'd25) || (rec4 && op_ww && A[4:0] == 5'd24 && !A[5] && A[6] == A[7]);
-    wire end_a2 = (A2[4:0] == 5'd25) || (rec4 && op_ww2 && A2[4:0] == 5'd24 && !A2[5] && A2[6] == A2[7]);
+    wire end_a = (A[4:0] == 5'd25) || (op_ww && A[4:0] == 5'd24 && (!rec4 || (!A[5] && A[6] == A[7])));
+    wire end_a2 = (A2[4:0] == 5'd25) || (op_ww2 && A2[4:0] == 5'd24 && (!rec4 || (!A2[5] && A2[6] == A2[7])));
     wire [1:0] mk_set = {1'b0, sa_we && end_a} + {1'b0, sa_we2 && sm_sel && end_a2};
     reg skip4;                          // rec4: the record is released, nothing to write out
     wire [12:0] out_x = {out_p[12:2], out_p[1] ^ (rec4 && out_p[2]), out_p[0]};       // the slot's place in the memory (rec4: the halves)

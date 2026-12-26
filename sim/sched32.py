@@ -102,7 +102,8 @@ def block(ws, inn, out, P):
     ms = [(i, m, rd[i][0][1] if rd[i] and rd[i][0][0] == 18 else None) for i, w in enumerate(ws) for m in [mem(w)] if m]
     for j, (i, m, b) in enumerate(ms):
         for i0, m0, b0 in ms[:j]:
-            if (m[0] or m0[0]) and m[1] == m0[1] and not (b == b0 and m[3] != m0[3]):
+            # (the last store of a program stays the last: the shared memory takes it for the end of a record)
+            if (m[0] or m0[0]) and m[1] == m0[1] and (not (b == b0 and m[3] != m0[3]) or m[0] and i == ms[-1][0] and ends(ws[-1]) and i == n - 2):
                 dep(i0, i, 1)
     path = [0] * n
     for i in reversed(range(n)):

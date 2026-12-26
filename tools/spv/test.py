@@ -156,6 +156,54 @@ def skin(rnd, warp, nreg, fp18):
     return sh, bad
 
 
+
+def skinned(rnd, warp, nreg, fp18):
+    """palette.comp, then skinned.vert with what it left"""
+    SC = {(0, 0): (65536., 0.), (1, 0): (100., -.5), "z": (65535., -32768.)}; f = lambda a=-2, b=2: rnd.uniform(a, b); n, nb, np_ = 24, 6, 8; stride = 36; r32 = lambda x: np.asarray(x, FL)
+    st = {"vertex": {0: dict(binding=0, stride=stride, offset=0, format="rgb32f"), 1: dict(binding=0, stride=stride, offset=12, format="rgb32f"), 2: dict(binding=0, stride=stride, offset=24, format="rg32f"), 3: dict(binding=0, stride=stride, offset=32, format="r32ui")}}
+    if nreg is None and rnd.random() < .5:                  # (the pixel shader does not read location 2)
+        st["screen"] = {"size": (320, 240), "perspective": DIV}; st["reads"] = [*DIV, (3, 0), (3, 1), (3, 2)]
+        if rnd.random() < .7:                               # (and it wants some of them times a number, plus one)
+            st["screen"]["scaled"] = {k: tuple(int(x) for x in fbits(SC[k])) for k in SC}
+        if rnd.random() < .5:                               # (the setup makes z / w of 1 / w)
+            st["screen"]["depth"] = True; st["screen"].get("scaled", {}).pop("z", None)
+        if rnd.random() < .5:                               # (records of 64 bytes, a word written last)
+            st["record"] = {"stride": 64, "done": (12, 1 << 16)}
+    A = r32([[f() for _ in range(4)] for _ in range(4)]); P = r32([[f() for _ in range(4)] for _ in range(3)]); L = r32([f() for _ in range(3)]); K = f(.5, 1); B = r32([[[f() for _ in range(4)] for _ in range(3)] for _ in range(nb)])
+    use = [(rnd.randrange(nb), rnd.randrange(nb), *((1., 0.) if rnd.random() < .5 else (.3, .7))) for _ in range(np_)]
+    mem = np.zeros(4096, U); mem[: 32] = np.concatenate([fbits(A.T), fbits(P), fbits([*L, K])]); mem[64: 64 + 12 * nb] = fbits(B)
+    for j, (a, b, x, y) in enumerate(use):
+        mem[256 + 4 * j: 260 + 4 * j] = a, b, *fbits([x, y])
+    c = compile(spv.load(path("palette.comp")), nreg=nreg); m = dispatch(c, mem, const(c, {(0, 0): (0, 128), (0, 1): (256, 48 * nb), (0, 2): (1024, 16 * np_), (0, 3): (2048, 128 * np_)}), (np_, 1, 1), warp, fp18=fp18); bad = []; tol = 3e-3 if fp18 else 3e-5
+    M = [np.vstack([B[a].astype(float) * x + B[b].astype(float) * y, [0, 0, 0, 1]]) for a, b, x, y in use]; A4, P4 = A.astype(float), P.astype(float)
+    for j, q in enumerate(M):
+        g = m.mem[512 + 32 * j: 543 + 32 * j].copy().view(FL); w = np.concatenate([(A4 @ q).T.ravel(), (P4 @ q).ravel(), L @ q[:3, :3] * K / (np.linalg.norm(q[:3, :3]) / 3 ** .5)]); bad += [(j, "matrix", k, float(x), float(y)) for k, (x, y) in enumerate(zip(g, w)) if not close(float(x), y, tol * 20)]
+    V = []; mem = m.mem
+    for v in range(n):
+        p, nn, uv, b = [f() for _ in range(3)], [f() for _ in range(3)], [f(), f()], rnd.randrange(np_); a = 1024 + v * stride // 4; mem[a: a + 9] = [*fbits(p + nn + uv), b]; V.append((p, nn, uv, M[b]))
+    sh = compile(spv.load(path("skinned.vert")), st, nreg=nreg); r = sh.info["record"]; out = 8192; m = sim32.Machine(sh.text, mem, const(sh, {(0, 0): (2048, 128 * np_)}, b160=4096), frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, fp18=fp18); m.run(n, dict(vertex=np.arange(n), instance=7, vout=out + np.arange(n) * r), warp=warp)
+    if "record" in st:
+        bad += [("the record's end", v) for v in range(n) if m.mem[(out + v * r) // 4 + 12] != 1 << 16]; ls = [l.split() for l in sh.text.split("\n") if l.strip()]
+        if [l[3] for l in ls if l[0][:2] == "ST"][-1:] not in (["#48],"], ["#24],"]):
+            bad.append(("the last store is another", sh.text[-300:]))
+    if "reads" in st and (r != (64 if "record" in st else 36 - 4 * st["screen"].get("depth", False)) or any(o["location"] == 2 or (o["builtin"], o["component"]) == ("Screen", 1) and "depth" in st["screen"] for o in sh.info["outputs"])):
+        bad.append(("an output nobody reads", r))
+    for v, (p, nn, uv, q) in enumerate(V):
+        h = np.array(p + [1]); c4 = A4 @ q @ h; pc = P4 @ q @ h; l = max(float(q[:3, :3] @ nn @ L) * K / (np.linalg.norm(q[:3, :3]) / 3 ** .5), 0)
+        want = {("Position", j): c4[j] for j in range(4)} | {(0, j): uv[j] for j in range(2)} | {(1, 0): l, (2, 0): 7} | {(3, j): pc[j] for j in range(3)}; one = tol
+        big = {}                                            # (how large the numbers were before the summand)
+        if "screen" in st:
+            w_ = c4[3]; one = tol * 40 * (1 + max(map(abs, c4)) / abs(w_)); want = {("Screen", 1): c4[2] / w_, ("Screen", 2): 1 / w_} | {k: x / w_ if k in DIV else x for k, x in want.items() if k[0] in (0, 1, 3)}
+            for k, (a, b) in ((k, SC[k]) for k in st["screen"].get("scaled", ())):
+                q_ = ("Screen", 1) if k == "z" else k; big[q_] = abs(want[q_] * a); want[q_] = want[q_] * a + b * (1 if k == "z" else 1 / w_); one = tol * 40 * (1 + max(map(abs, c4)) / abs(w_)) * 2
+        for o in sh.info["outputs"]:
+            k = (o["builtin"], o["component"] if o["builtin"] == "Screen" else o["word"]) if o["builtin"] else (o["location"], o["component"])
+            if k in want:
+                b = int(m.mem[(out + v * r) // 4 + o["word"]]); g = b if k == (2, 0) else f_of(b)
+                if not (close(g, want[k], tol * 20) if "screen" not in st else abs(g - want[k]) <= one * (1 + max(abs(want[k]), big.get(k, 0)))):
+                    bad.append((v, k, g, want[k]))
+    return sh, bad
+
 def texl(rnd, warp, nreg, fp18):
     """the toon shader, its colour texture in the raster unit's (TEX.L: 5-6-5, so nothing is discarded)"""
     return toon(rnd, warp, nreg, fp18, unit=nreg is None)
@@ -370,7 +418,7 @@ def randoms(rnd, warp, nreg, fp18):
     return sh, bad
 
 
-SHADERS = [collatz, groups, blur, layout, triangle, skin, toon, texl, cel]
+SHADERS = [collatz, groups, blur, layout, triangle, skin, skinned, toon, texl, cel]
 
 
 def whole(job):

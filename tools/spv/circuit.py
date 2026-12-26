@@ -98,7 +98,7 @@ def one(job):
         def run(m, n, sr, warp=4):
             sh = made[-1]; sh.info.setdefault("words", 0); ws = words(sh.text)
             REAL(m, n, sr, warp) if n % T else None
-            if n % T and k in ("triangle", "skin"):         # (more vertices, so that the warps are full: what they read is the same for both)
+            if n % T and k in ("triangle", "skin", "skinned"):         # (more vertices, so that the warps are full: what they read is the same for both)
                 n = -(-n // T) * T; sr = {a: b[0] + np.arange(n) * (b[1] - b[0]) if np.ndim(b) else b for a, b in sr.items()}; mem = np.zeros(262144, U); mem[: len(m.mem)] = m.mem; res.append((k, both(sh, ws, mem, m.const, n, sr), len(ws))); return m.emitted
             if k == "toon":
                 mem = np.zeros(262144, U); mem[: len(m.mem)] = m.mem; mem[131072: 131072 + len(m.mem)] = m.mem; const = m.const.copy()
@@ -129,7 +129,7 @@ def main():
     seeds = int(sys.argv[1]) if len(sys.argv) > 1 else 1; count = int(os.environ.get("PROGRAMS", 60))
     if not os.environ.get("KEEP"):
         build()
-    jobs = [(k, s) for k in range(len(test_ops.OPS)) for s in range(seeds)] + [(k, s) for k in ("collatz", "blur", "layout", "triangle", "skin", "toon") for s in range(seeds)] + [("randoms", s) for s in range(count)]
+    jobs = [(k, s) for k in range(len(test_ops.OPS)) for s in range(seeds)] + [(k, s) for k in ("collatz", "blur", "layout", "triangle", "skin", "skinned", "toon") for s in range(seeds)] + [("randoms", s) for s in range(count)]
     with ProcessPoolExecutor(int(os.environ.get("JOBS", 3))) as p:
         r = [x for l in p.map(one, jobs, chunksize=4) for x in l]
     out = sorted({(a, w) for a, w, n in r if n == 0}); bad = [(a, w) for a, w, n in r if n and w]; ran = {a for a, _, n in r if n}; names = {o[0] for o in test_ops.OPS}
