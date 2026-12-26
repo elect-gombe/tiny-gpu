@@ -376,7 +376,11 @@ module tb;
                     frame_begin(8'h07, 24'd6); word(d); frame_end;
                     frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
                 end
-                else if (tok == "c") begin r = $fscanf(f, "%d", a); $display("MARK cycle=%0d tag=%0d", cycles, a); end
+                else if (tok == "c") begin r = $fscanf(f, "%d", a);
+`ifdef BW
+                    bwp = a == 200 ? 1 : a == 201 ? 2 : a == 100 ? 3 : 0;
+`endif
+                     $display("MARK cycle=%0d tag=%0d", cycles, a); end
                 else begin
                     r = $sscanf(tok, "%h", a); r = $fscanf(f, "%h", d);
                     if (a == 32'h16) begin tbuf[tn] = d; tn = tn + 1; if (tn == 8) begin tex_flush; nmem = nmem + 1; end end
@@ -530,5 +534,25 @@ module tb;
     final for (mx = 0; mx < 9; mx = mx + 1) begin
         $write("KERNEL MON %0d", mx); for (my = 0; my < 70; my = my + 1) $write(" %0d", mc[mx][my]); $write("\n");
     end
+`endif
+`ifdef BW
+    // XPX=-DBW (run_spvf.py): the SDRAM port in the phases between the marks 200 (vertices), 201 (setup), 100 (drawing), else 0: a line for each:
+    // (US: cycles, instructions issued: FP, LDR / STR (I32's LD / ST are among the others), others; cycles of the data memory at work; warp-cycles by state, core_pipe_wide.sv tc_st 0 .. 11)
+    // cycles, cycles with a request of anyone, then for each client of sd_arb (scan-out, raster unit, host, data cache, instructions, slot DMA): words read, words written, cycles it has the port
+    integer bwp = 0; integer bc[0:3][0:19]; integer bx, by; integer us[0:3][0:20]; reg [3:0] uo;
+    initial for (bx = 0; bx < 4; bx = bx + 1) begin for (by = 0; by < 20; by = by + 1) bc[bx][by] = 0; for (by = 0; by < 21; by = by + 1) us[bx][by] = 0; end
+    always @(posedge clk) begin
+        us[bwp][0] = us[bwp][0] + 1;
+        if (sys.\gpu_instance.cores[0].wide.core_instance.tc_iss ) begin
+            uo = sys.\gpu_instance.cores[0].wide.core_instance.tc_op ; us[bwp][uo >= 10 && uo <= 14 ? 1 : uo == 7 || uo == 8 ? 2 : 3] = us[bwp][uo >= 10 && uo <= 14 ? 1 : uo == 7 || uo == 8 ? 2 : 3] + 1;
+        end
+        us[bwp][4] = us[bwp][4] + (sys.\dmem.tr_st != 0);
+        for (by = 0; by < 4; by = by + 1) begin bx = 5 + (sys.\gpu_instance.cores[0].wide.core_instance.tc_st >> (4 * by) & 15); us[bwp][bx] = us[bwp][bx] + 1; end
+        bc[bwp][0] = bc[bwp][0] + 1; bc[bwp][1] = bc[bwp][1] + sys.\arb.busy ;
+        if (sys.\arb.busy ) for (bx = 0; bx < 6; bx = bx + 1) if (sys.\arb.oh [bx]) begin
+            bc[bwp][2 + 3 * bx] = bc[bwp][2 + 3 * bx] + sys.m_rd_valid ; bc[bwp][3 + 3 * bx] = bc[bwp][3 + 3 * bx] + sys.m_wr_next ; bc[bwp][4 + 3 * bx] = bc[bwp][4 + 3 * bx] + 1;
+        end
+    end
+    final for (bx = 0; bx < 4; bx = bx + 1) begin $write("KERNEL BW %0d", bx); for (by = 0; by < 20; by = by + 1) $write(" %0d", bc[bx][by]); $write("\nKERNEL US %0d", bx); for (by = 0; by < 17; by = by + 1) $write(" %0d", us[bx][by]); $write("\n"); end
 `endif
 endmodule

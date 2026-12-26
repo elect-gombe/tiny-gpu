@@ -71,7 +71,7 @@ module band_host_system #(
     wire hm_go, hm_we; wire [20:0] hm_addr;
     wire ctl_reset, ctl_start, dcr_we, g_done; wire [7:0] dcr_d; wire [20:0] dbase, dbase1, dbase2, dbase3;
     reg hm_busy;
-    wire [12:0] n_ent;
+    wire [12:0] n_ent; wire rec4;
     wire l_req, l_ack, l_we, l_end, l_busy; wire [17:0] l_addr; wire [31:0] m_rdata;
     // the cache is dropped when a kernel starts and written back when it is done: the host sees
     // done (status bit 5) only after that
@@ -82,7 +82,7 @@ module band_host_system #(
         .status({2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
-        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
+        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .rec4(rec4), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .k_done(h_done), .l_busy(l_busy));
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
@@ -121,7 +121,7 @@ module band_host_system #(
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
     wire vm_we, vm_we2; wire [11:0] vm_a, vm_a2; wire [15:0] vm_d, vm_q, vm_d2, vm_q2;
     dmem_sd #(.IX(I32 != 0 ? 8 : 6), .TAGM(I32 != 0), .AB(DAB), .PAR(PAR), .CH(DCH), .VM(VM), .PAIRS(PAIRS), .LIT(LIT)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
-        .flush(g_done && !done_d), .busy(dm_busy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
+        .flush(g_done && !done_d), .busy(dm_busy), .n_ent(n_ent), .rec4(rec4 && I32 != 0), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
         .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
@@ -207,7 +207,7 @@ module band_host_system #(
         .data_mem_read_ready(d_rready), .data_mem_read_data(d_rdata), .data_mem_read_data_hi(d_rdata_hi),
         .data_mem_write_valid(d_wvalid), .data_mem_write_address(d_waddr),
         .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wready),
-        .data_mem_write_wide(d_wwide), .data_mem_write_data_hi(d_wdata_hi), .sm_out(sm_out),
+        .data_mem_write_wide(d_wwide), .data_mem_write_data_hi(d_wdata_hi), .sm_out(sm_out), .sm_rec4(rec4 && I32 != 0),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
         .fb_clk(clk), .fb_raddr('0), .fb_rdata(), .reg_ready(reg_ready),

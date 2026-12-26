@@ -6,7 +6,7 @@ import os, subprocess, sys
 import run_spv as R
 from run_spv import S, RR, U, F, T, sim32, spv, k138, bits, np
 import spirv, spv_setup
-HERE = R.HERE; TMAX = 252; FAR = 0x140000; far = lambda w: 4 * (0x200000 + w)
+HERE = R.HERE; SLOTS = os.environ.get("SLOTS", "1") == "1"; TMAX = 252; FAR = 0x140000; far = lambda w: 4 * (0x200000 + w)
 STRIDE = 44; VST = {"vertex": {0: dict(binding=0, stride=STRIDE, offset=0, format="rgb32f"), 1: dict(binding=0, stride=STRIDE, offset=12, format="rgb32f"), 2: dict(binding=0, stride=STRIDE, offset=24, format="rg32f"), 3: dict(binding=0, stride=STRIDE, offset=32, format="rgba8ui"), 4: dict(binding=1, stride=16, offset=0, format="rgba32f")}}
 
 
@@ -18,7 +18,7 @@ def words(sh):
 def main():
     env = dict(os.environ, SCENE="mmd"); out = os.path.abspath(env.get("OUT", os.path.join(S.ROOT, "syn", "build", "spvf"))); os.makedirs(out, exist_ok=True); S.W, S.H = 320, 240; RR.W, RR.H = 320, 240; RR.EW = 28
     fs, fw = R.program("toon.frag.spvasm", {"images": {(1, 0): dict(filter="linear", wrap="repeat", size=(256, 256)), (1, 1): dict(filter="linear", wrap="clamp", format="r32f", size=(128, 128))}, "color": "rgb565"})
-    vs = spv.compile(spirv.assemble(spv_setup.skin_place(open(f"{R.SPV}/shaders/skin.vert.spvasm").read())), dict(VST, screen=dict(size=(320, 240), perspective=[(v["location"], v["component"]) for v in fs.info["varyings"] if v["kind"] == "perspective"])), target="138k", threads=T, tri=28); ss = spv.compile(spirv.assemble(spv_setup.program(vs.info["outputs"], vs.info["record"], fs.info["varyings"], fs.info["derived"], fs.info.get("scaled", ()))), target="138k", threads=T, tri=28)
+    vs = spv.compile(spirv.assemble(spv_setup.skin_place(open(f"{R.SPV}/shaders/skin.vert.spvasm").read())), dict(VST, screen=dict(size=(320, 240), perspective=[(v["location"], v["component"]) for v in fs.info["varyings"] if v["kind"] == "perspective"])), target="138k", threads=T, tri=28); ss = spv.compile(spirv.assemble(spv_setup.program(vs.info["outputs"], vs.info["record"], fs.info["varyings"], fs.info["derived"], fs.info.get("scaled", ()), slots=SLOTS)), target="138k", threads=T, tri=28)
     vw, sw = words(vs), words(ss); print(f"instructions: vertex {len(vw)}, setup {len(sw)}, pixel {len(fw)}")
     # the scene: run_spv.mmd's textures; the vertices as a model file has them
     _, tl, _, _ = S.build_scene(env); pts, _, _, _, _ = S.mmd_input; M = np.array(S.mmd_eff["cam"], float); nrm = np.array(S.mmd_eff["nrm"], float); P = np.array(pts, float); ps, tex, zm = R.mmd(env)
@@ -49,20 +49,32 @@ def main():
     cs[0], cs[1] = (S.ZC[0] + 32768) & 0xFFFFFFFF, S.ZC[1]; ix = np.concatenate([index, [index[0]] * (4 * (P2 - npair))]); store.append((at_ix, ix.astype(U))) if P2 == npair else None
     if P2 != npair:                                         # (pairs that fill the last warp: a triangle without an area)
         at_ix = top[0]; store.append((at_ix, ix.astype(U))); top[0] += len(ix); cs[D[0, 1] // 4] = far(at_ix)
+    # SLOTS: the setup's records are made in the shared memory (dmem_sd.sv, rec4). The model has them in the SDRAM in the same order of words, the indices where the records will be; for the
+    # circuit a launch's list has 32 words a pair (8 .. 11 of them the indices), region 1, and the programs' constants give the addresses of region 2
+    if SLOTS:
+        assert "LDC" not in ss.text and not ss.info["frame"], "the setup program needs region 1"
+        cs[D[0, 1] // 4] = far(S.RBASE); cs[D[0, 5] // 4: D[0, 5] // 4 + 2] = far(S.RBASE + 12), 4 * (64 * P2 - 12); at_li = -(-top[0] // 8) * 8; top[0] = at_li + 32 * P2 + 8 * (P2 // TMAX + 1); assert top[0] <= 0x1F0000, hex(top[0])
     D = fs.info["descriptors"]; cf[:8] = bits(1); cf[8] = bits(.4); cf[D[1, 0] // 4: D[1, 0] // 4 + 3] = far(at_tex), 4 * tex.size, 256 | 256 << 16; cf[D[1, 1] // 4: D[1, 1] // 4 + 3] = far(at_map), 4 * mw * mw, mw | mw << 16
     store.append((regs[2], cf.copy()))
     ram = np.zeros(1 << 21, U)
     for a0, x in store:
         ram[a0: a0 + len(x)] = x
     ram[S.ABASE: S.ABASE + 2 * P2] = ytab; first = ram.copy(); lau = []
+    if SLOTS:
+        ram[S.RBASE + (np.arange(P2)[:, None] * 64 + np.arange(4)).ravel()] = ix
     for kind, sh, c, n, reg in (("vertex", vs, cv, pad, regs[0]), ("setup", ss, cs, P2, regs[1])):
         for a0 in range(0, n, TMAX):
             c_ = min(TMAX, n - a0); m = sim32.Machine(sh.text, np.zeros(16384, U), c, (), frame=sh.info["frame"], fp18=True, k138=sh.info); sim32.FAR = 0x200000; m.far = ram; k = a0 + np.arange(c_)
-            m.run(c_, dict(vertex=k, instance=0, vout=far(at_vo) + k * 4 * rec) if kind == "vertex" else dict(wgx=k, wgy=0, wgz=0, lidx=0), warp=T); first[reg: reg + 1024] = c
-            d = launch + 24 * len(lau); first[d: d + 24] = [0, c_, 0x1F0000, reg, 0x1F0000, 0x1F0000, prog[1 if kind == "vertex" else 2], 0, *m.uni]; lau.append((kind, d))
+            m.run(c_, dict(vertex=k, instance=0, vout=far(at_vo) + k * 4 * rec) if kind == "vertex" else dict(wgx=k, wgy=0, wgz=0, lidx=0), warp=T); first[reg: reg + 1024] = c; ent, b1, b2, uni = 1, reg, 0x1F0000, m.uni
+            if SLOTS and kind == "setup":
+                D = sh.info["descriptors"]; hc = c.copy(); r2 = 0x40000 - 256 * a0; hc[D[0, 1] // 4], hc[D[0, 2] // 4], hc[D[0, 5] // 4] = (x & 0xFFFFFFFF for x in (r2, r2, r2 + 48)); h = sim32.Machine(sh.text, np.zeros(16384, U), hc, (), frame=0, fp18=True, k138=sh.info); h.far = ram
+                h.launch(c_, dict(wgx=k, wgy=0, wgz=0, lidx=0)); ent, b1, b2, uni = 4 * c_ | 1 << 13, at_li + 32 * a0 + 8 * (a0 // TMAX), S.RBASE + 64 * a0, h.uni; first[b1 + 8 + (np.arange(c_)[:, None] * 32 + np.arange(4)).ravel()] = ix[4 * a0: 4 * (a0 + c_)]
+            d = launch + 24 * len(lau); first[d: d + 24] = [0, c_ | ent << 16, 0x1F0000, b1, b2, 0x1F0000, prog[1 if kind == "vertex" else 2], 0, *uni]; lau.append((kind, d))
     ram[launch: launch + 24 * 64] = first[launch: launch + 24 * 64]
     for reg, c in zip(regs, (cv, cs)):
         ram[reg: reg + 1024] = c
+    if SLOTS:                                               # the records as they are drawn: the halves in order; nothing where a pair has none
+        r = ram[S.RBASE: S.RBASE + 64 * P2].reshape(P2, 2, 32); r[1::2] = r[1::2, ::-1].copy(); r[r[:, 0, 12] == 1 << 17] = 0
     # what the rasterizer has of the records
     draws = []; s16 = lambda v: (int(v) + 32768 & 0xFFFF) - 32768; word = lambda t, n: 20 + 16 * t + n if n > 11 else n if t == 0 else 29 if n == 11 else 17 + n; area0 = 0
     for j in range(npair):
@@ -95,7 +107,10 @@ def main():
         print(r.stderr[-1500:]); return 1
     got = R.dump(f"{out}/mem.hex"); bad = 0
     for name, a0, n in (("vertices", at_vo, pad * rec), ("records", S.RBASE, 64 * P2), ("y table", S.ABASE, 2 * P2)):
-        d = np.nonzero(got[a0: a0 + n] != ram[a0: a0 + n])[0]; bad += len(d); print(f"{name}: {n} words, mismatches={len(d)}" + "".join(f"  word {x}: {got[a0 + x]:08x}, model {ram[a0 + x]:08x}" for x in d[:3]))
+        ne = got[a0: a0 + n] != ram[a0: a0 + n]
+        if name == "records":
+            ne &= ~np.isin(np.arange(n) % 64, (28, 30, 31))   # (no number is there)
+        d = np.nonzero(ne)[0]; bad += len(d); print(f"{name}: {n} words, mismatches={len(d)}" + "".join(f"  word {x}: {got[a0 + x]:08x}, model {ram[a0 + x]:08x}" for x in d[:3]))
     fb = np.array([int(l, 16) if "x" not in l else -1 for l in open(f"{out}/fb.hex").read().split()]).reshape(240, 320); e = (fb != cb) & ~tie; print(f"CHECK pixels={fb.size} drawn={(fb != clear).sum()} colours={len(np.unique(fb))} mismatches={e.sum()} ties={tie.sum()}"); Image.fromarray(c(fb)).resize((640, 480), Image.NEAREST).save(f"{out}/gpu.png")
     return int(bad > 0 or e.any())
 

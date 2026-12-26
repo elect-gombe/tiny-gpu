@@ -104,6 +104,7 @@ module gpu #(
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address_q [DATA_MEM_NUM_CHANNELS-1:0],   // WIDE + MEMQ: from a register, good from a read's second cycle on
     input wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_ready,
     input wire [2:0] sm_out,                                                                // SMH
+    input wire sm_rec4,                                                                     // a thread's record has four slots of 32 words (dispatch.sv holds blocks back)
 
     // Raster unit (RASTER = 1): host registers, status, colour buffer read-back
     input wire reg_we,
@@ -294,6 +295,7 @@ module gpu #(
         .reset(reset),
         .start(start),
         .thread_count(thread_count),
+        .sm_out(sm_out), .sm_rec4(SMH != 0 && sm_rec4),
         .core_done(core_done),
         .core_start(core_start),
         .core_reset(core_reset),

@@ -63,10 +63,12 @@ class B:
         p = self.op("pf", "OpAccessChain", f"%f{buf}", self.i(0), at) if v[1] == "float" else self.op("ps", "OpAccessChain", f"%b{buf}", self.i(0), at); self.body.append(f"OpStore {p[0]} {(v if v[1] == 'float' else self.cast('uint', v))[0]}")
 
 
-def program(outputs, record, varyings, derived, scaled=(), count=28):
-    """outputs, record: the vertex shader's (Shader.info); varyings, derived, scaled: the pixel shader's -> SPIR-V assembly"""
+def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False):
+    """outputs, record: the vertex shader's (Shader.info); varyings, derived, scaled: the pixel shader's -> SPIR-V assembly
+    slots: the records are made in the 20K's shared memory (dmem_sd.sv, rec4): buffer 1 has a pair's four indices where buffer 2 has its record (the unit's DMA puts them there), the halves of
+    a record lie the other way round where the pair's number is odd, and buffer 5 (buffer 2 + 48 bytes) is written last: word 12, with bit 16: finished, or only bit 17: no record"""
     b = B(); at = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["word"] for o in outputs}
-    g = b.op("ps_in", "OpAccessChain", "%gid", b.u(0)); k = b.op("uint", "OpLoad", g); p4 = b.shl(k, 2); vb = [b.mul(b.load(1, b.add(p4, i) if i else p4), record // 4) for i in range(4)]
+    g = b.op("ps_in", "OpAccessChain", "%gid", b.u(0)); k = b.op("uint", "OpLoad", g); p4 = b.shl(k, 6 if slots else 2); vb = [b.mul(b.load(1, b.add(p4, i) if i else p4), record // 4) for i in range(4)]
     get = lambda i, w: b.load(0, b.add(vb[i], w) if w else vb[i]); flo = lambda i, key: b.loadf(0, b.add(vb[i], at[key]) if at[key] else vb[i])
     early = ("Screen", 0) in at; bias = 0x80008000          # (the vertex shader has done what is the same for all triangles of a vertex: "screen" in its state)
     rw = [flo(i, ("Screen", 2)) if early else b.op("float", "OpFDiv", b.f(1), flo(i, ("Position", 3))) for i in range(4)]
@@ -76,7 +78,9 @@ def program(outputs, record, varyings, derived, scaled=(), count=28):
     else:
         (sx, hx), (sy, hy) = (zip(*(b.near(b.add(b.mul(b.mul(flo(i, ("Position", c)), rw[i]), 8 * n), 8 * n)) for i in range(4))) for c, n in ((0, W), (1, H)))
         xy = [b.cast("uint", b.or_(b.and_(sx[i], 0xFFFF), b.shl(sy[i], 16))) for i in range(4)]
-    r0 = b.shl(k, 6); put = lambda w, v: b.store(2, b.add(r0, w) if w else r0, v)
+    r0 = p4 if slots else b.shl(k, 6); half = b.and_(b.shl(k, 5), 32) if slots else None; first_half, second_half = (b.add(r0, half), b.add(b.sub(r0, half), 32)) if slots else (r0, r0)
+    def put(w, v):
+        r, w = (second_half, w - 32) if slots and w > 31 else (first_half, w); b.store(2, b.add(r, w) if w else r, v)
     # a pair whose box has no pixel's centre on the screen: only its line of the y table (no lines), no record
     mm = lambda o, s: b.ext("int", o, b.ext("int", o, s[0], s[1]), b.ext("int", o, s[2], s[3])); (x0, x1), (y0, y1) = ((mm("SMin", s), mm("SMax", s)) for s in (sx, sy))
     if early:                                               # out: the first pixel's centre behind the last one or the screen's end, the last one before its start
@@ -85,7 +89,7 @@ def program(outputs, record, varyings, derived, scaled=(), count=28):
     else:
         none = [b.lt(b.ext("int", "SMin", b.sar(b.sub(hi, 8), 4), b.i(n - 1)), b.ext("int", "SMax", b.sar(b.add(lo, 7), 4), b.i(0))) for lo, hi, n in ((x0, x1, W), (y0, y1, H))]
     c = functools.reduce(lambda x, y: b.op("bool", "OpLogicalOr", x, y), none)[0]; b.body += ["OpSelectionMerge %seen None", f"OpBranchConditional {c} %empty %seen", "%empty = OpLabel"]
-    b.store(3, b.shl(k, 1), b.u(NOLINES)); b.body += ["OpReturn", "%seen = OpLabel"]
+    b.store(3, b.shl(k, 1), b.u(NOLINES)); slots and b.store(5, first_half, b.u(1 << 17)); b.body += ["OpReturn", "%seen = OpLabel"]
     for i in range(4):
         put(13 + i, xy[i])
     X, Y = ([None] + [b.sub(s[i], s[0]) for i in (1, 2, 3)] for s in (sx, sy)); tri = []; sign = []
@@ -117,10 +121,12 @@ def program(outputs, record, varyings, derived, scaled=(), count=28):
         x = b.load(4, b.shr(tree(e), 2)); put(word(0, n), x); put(word(1, n), x)
     lo, _ = b.near(b.mul(b.ext("float", "FMin", b.ext("float", "FMin", z[0], z[1]), b.ext("float", "FMin", z[2], z[3])), 65535))
     neg = lambda s, bit: b.and_(b.shr(b.cast("uint", s), 31 - bit), 1 << bit)
-    put(12, b.or_(b.or_(b.and_(b.cast("uint", b.sub(lo, 32770)), 0xFFFF), neg(sign[0], 31)), neg(sign[1], 30)))
+    w12 = b.or_(b.or_(b.and_(b.cast("uint", b.sub(lo, 32770)), 0xFFFF), neg(sign[0], 31)), neg(sign[1], 30))
+    slots or put(12, w12)
     zc, zs = (b.op("int", "OpLoad", b.op("pp", "OpAccessChain", "%push", b.i(j))) for j in (0, 1)); cl = b.shr(b.cast("uint", b.and_(b.op("int", "OpShiftLeftLogical", b.sub(lo, zc), zs), 0xFFFF)), 12)
     b.store(3, b.shl(k, 1), b.or_(b.and_(b.cast("uint", b.sub(y0, 32768) if early else y0), 0xFFFF), b.shl(b.or_(b.and_(b.cast("uint", b.sub(y1, 32776 if early else 8)), 0xFFF0), cl), 16)))
-    bufs = "\n".join(f"OpDecorate %b{j} DescriptorSet 0\nOpDecorate %b{j} Binding {j}" for j in range(5)) + "".join(f"\nOpDecorate %f{j} DescriptorSet 0\nOpDecorate %f{j} Binding {j}" for j in (0, 2)); vars_ = "\n".join(f"%b{j} = OpVariable %pB StorageBuffer" for j in range(5)) + "".join(f"\n%f{j} = OpVariable %pBf StorageBuffer" for j in (0, 2))
+    slots and b.store(5, first_half, b.or_(w12, 1 << 16)); nb = 6 if slots else 5
+    bufs = "\n".join(f"OpDecorate %b{j} DescriptorSet 0\nOpDecorate %b{j} Binding {j}" for j in range(nb)) + "".join(f"\nOpDecorate %f{j} DescriptorSet 0\nOpDecorate %f{j} Binding {j}" for j in (0, 2)); vars_ = "\n".join(f"%b{j} = OpVariable %pB StorageBuffer" for j in range(nb)) + "".join(f"\n%f{j} = OpVariable %pBf StorageBuffer" for j in (0, 2))
     return f"""OpCapability Shader
 %glsl = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450

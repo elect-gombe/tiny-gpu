@@ -15,7 +15,7 @@ import sys
 from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', '..', '..', 'x138', 'place', 'gpu', 'lib'))
+sys.path.insert(0, HERE)
 import netlist as N  # noqa: E402
 
 PERIOD = 15.873  # clk_gpu, 63 MHz; clk_ser is twice as fast

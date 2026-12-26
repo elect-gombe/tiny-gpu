@@ -34,6 +34,10 @@
 //   busy stays high while a finished record waits to be written out. Word 25 = 2 instead
 //   releases the slot without writing it out (the vertex kernel: it only reads its slot).
 //   Up to 8191 slots a kernel (j: 13 bits).
+// > rec4: a record has four slots, 64 SDRAM words, and one entry of the list, in the first of them: record r is slots 4 r .. 4 r + 3, its entry at base1 + 8 + 32 r (the words
+//   between are not read), and goes to base2 + 64 r. Its halves lie the other way round where r is odd, so that two lanes write two banks (PAR = 2): word w (32 bits) of record r is at
+//   data word 128 r + 2 (w ^ (r odd ? 32 : 0)). Finished by a 32-bit store of word 12 with bit 16 set, the last one; bit 17 instead: nothing is written out. dispatch.sv does not
+//   start a warp whose records are too far ahead of the oldest one, or its load would wait and hold up the memory for that one.
 // > VM = 1: region 0's upper half (A[17:15] = 1) is the vertex memory instead: 1024 vertices of 4 words (x, y,
 //   depth, one free), vertex v at 0x8000 + 4 v, v modulo 1024 (A[11:0] counts): a ring. It is the texture cache's
 //   data memory, idle while kernels run (vm_*), so it costs no BSRAM. No misses, never cleared: it stays from
@@ -60,6 +64,7 @@ module dmem_sd #(
     input wire inv,
     input wire flush,
     input wire [12:0] n_ent,                // entries of the list (0: unknown)
+    input wire rec4,
     output wire busy,
     input wire [20:0] base,                 // region 0 (A[15] = 0)
     input wire [20:0] base1,                // region 0 upper half (A[15] = 1) and region 1
@@ -310,8 +315,8 @@ module dmem_sd #(
     // a store does not wait for the filling: one that comes first is written over by the list's entry
     wire [7:0] cs_rel = A[12:5] - in_p[7:0], cs_rel2 = A2[12:5] - in_p[7:0];
     always @(posedge clk) if (!reset && run) begin
-        if (sa_we && A[4:0] < 5'd16 && !cs_rel[7]) $display("ERROR dmem_sd: a store to slot %0d (mod 256), word %0d, before it is filled (in %0d out %0d), t=%0t", A[12:5], A[4:0], in_p, out_p, $time);
-        if (sa_we2 && A2[4:0] < 5'd16 && !cs_rel2[7]) $display("ERROR dmem_sd: a store to slot %0d (mod 256), word %0d, before it is filled (in %0d out %0d), t=%0t", A2[12:5], A2[4:0], in_p, out_p, $time);
+        if (sa_we && A[4:0] < 5'd16 && !cs_rel[7] && !rec4) $display("ERROR dmem_sd: a store to slot %0d (mod 256), word %0d, before it is filled (in %0d out %0d), t=%0t", A[12:5], A[4:0], in_p, out_p, $time);
+        if (sa_we2 && A2[4:0] < 5'd16 && !cs_rel2[7] && !rec4) $display("ERROR dmem_sd: a store to slot %0d (mod 256), word %0d, before it is filled (in %0d out %0d), t=%0t", A2[12:5], A2[4:0], in_p, out_p, $time);
     end
     wire [7:0] ck_rel = (A[12:5] | PR) - out_p[7:0];
     always @(posedge clk) if (!reset && st == S_LOOK && sm_sel && !op_w && sm_ready != ({5'd0, ck_rel} < fill_n))
@@ -336,9 +341,13 @@ module dmem_sd #(
     reg [4:0] dk;
     reg two;                            // the write-out has two records
     reg [6:0] in_w; reg in_inc;         // slot being filled; in_p counts it a cycle after its last word was given to port b
-    wire [1:0] mk_set = {1'b0, sa_we && A[4:0] == 5'd25} + {1'b0, sa_we2 && sm_sel && A2[4:0] == 5'd25};
+    wire end_a = (A[4:0] == 5'd25) || (rec4 && op_ww && A[4:0] == 5'd24 && !A[5] && A[6] == A[7]);
+    wire end_a2 = (A2[4:0] == 5'd25) || (rec4 && op_ww2 && A2[4:0] == 5'd24 && !A2[5] && A2[6] == A2[7]);
+    wire [1:0] mk_set = {1'b0, sa_we && end_a} + {1'b0, sa_we2 && sm_sel && end_a2};
+    reg skip4;                          // rec4: the record is released, nothing to write out
+    wire [12:0] out_x = {out_p[12:2], out_p[1] ^ (rec4 && out_p[2]), out_p[0]};       // the slot's place in the memory (rec4: the halves)
     wire [20:0] in_a = base1 + 21'd8 + {5'd0, in_p, 3'd0};
-    wire in4 = (in_a[4:3] == 2'd0) && !(&fill_n[6:2]);          // (fill_n < 124)
+    wire in4 = !rec4 && (in_a[4:3] == 2'd0) && !(&fill_n[6:2]);          // (fill_n < 124)
     reg in_end;                         // all read (4 at a time: maybe a few more)
     always @(posedge clk) in_end <= !inv && (n_ent != 13'd0) && (in_p >= n_ent) && !(PAIRS && in_p[0]);
     always @(posedge clk) begin
@@ -348,18 +357,18 @@ module dmem_sd #(
             run <= !reset;
         end else if (SM) begin
             if (flush) run <= 1'b0;
-            mk <= mk + {6'd0, mk_set} - {7'd0, ds == D_CLR};
-            if (in_inc) in_p <= in_p + 13'd1;
+            mk <= mk + {6'd0, mk_set} - {7'd0, ds == D_CLR && (!rec4 || skip4 || &out_p[1:0])};
+            if (in_inc) in_p <= in_p + {10'd0, rec4, 1'b0, !rec4};
             case (ds)
-                D_POLL: begin sb_i <= {out_p[6:0], 4'd12}; ds <= D_W; end   // data word 25 of the oldest slot
+                D_POLL: begin sb_i <= {out_x[6:0], 4'd12}; ds <= D_W; end   // data word 25 of the oldest slot
                 D_W: ds <= D_CHK;
                 D_CHK: begin
-                    two <= 1'b0; dk <= 5'd0;
-                    if (out_p != in_p && sb_hi[0]) begin
+                    two <= 1'b0; dk <= 5'd0; skip4 <= 1'b0;
+                    if (out_p != in_p && (sb_hi[0] || (rec4 && out_p[1]))) begin      // (rec4: the second half goes with the first)
                         sb_i <= {out_p[6:1], 1'b1, 4'd12};
                         ds <= D_W2;
                     end else if (out_p != in_p && sb_hi[1]) begin
-                        sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;      // released, nothing to write out
+                        skip4 <= rec4; sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;      // released, nothing to write out
                     end else if (run && !fill_n[7] && !in_end) begin
                         n_req <= 1'b1; n_we <= 1'b0; n_addr <= in_a; n_nb <= in4 ? 6'd4 : 6'd1;
                         ds <= D_IN;
@@ -368,27 +377,27 @@ module dmem_sd #(
                 D_W2: ds <= D_CHK2;
                 D_CHK2: begin                    // the record after it too?
                     n_req <= 1'b1; n_we <= 1'b1; n_addr <= base2 + {4'd0, out_p, 4'd0};
-                    if (!out_p[0] && sb_hi[0] && fill_n[12:1] != 12'd0) begin two <= 1'b1; n_nb <= (PAIRS && !LIT) ? 6'd3 : 6'd4; end
+                    if (!out_p[0] && (sb_hi[0] || rec4) && fill_n[12:1] != 12'd0) begin two <= 1'b1; n_nb <= (PAIRS && !LIT) ? 6'd3 : 6'd4; end
                     else n_nb <= 6'd2;
-                    sb_i <= {out_p[6:0], 4'd0}; ds <= D_OUT;
+                    sb_i <= {out_x[6:0], 4'd0}; ds <= D_OUT;
                 end
                 D_OUT: begin                     // like the cache's write-back: word dk the cycle after wr_next
                     if (n_ack) n_req <= 1'b0;
-                    if (n_wr_next) begin dk <= dk + 5'd1; sb_i <= {out_p[6:1], out_p[0] ^ (two && (dk + 5'd1) >> 4 == 5'd1), dk[3:0] + 4'd1}; end
+                    if (n_wr_next) begin dk <= dk + 5'd1; sb_i <= {out_x[6:1], out_p[0] ^ (two && (dk + 5'd1) >> 4 == 5'd1), dk[3:0] + 4'd1}; end
                     if (n_done) begin
-                        sb_i <= {out_p[6:0], 4'd12}; sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;
+                        sb_i <= {out_x[6:0], 4'd12}; sb_d <= 32'd0; sb_we_hi <= 1'b1; ds <= D_CLR;
                     end
                 end
                 D_CLR: begin
-                    out_p <= out_p + 13'd1; two <= 1'b0;
-                    if (two) begin sb_i <= {out_p[6:1], 1'b1, 4'd12}; sb_we_hi <= 1'b1; end       // the second one next
+                    out_p <= out_p + {10'd0, skip4, 1'b0, !skip4}; two <= 1'b0;
+                    if (two) begin sb_i <= {out_x[6:1], 1'b1, 4'd12}; sb_we_hi <= 1'b1; end       // the second one next
                     else ds <= D_POLL;
                 end
                 D_IN: begin
                     if (n_ack) n_req <= 1'b0;
                     if (n_rd_valid) begin
                         sb_i <= {in_w, 1'b0, dk[2:0]}; sb_d <= m_rdata; sb_we_lo <= 1'b1; sb_we_hi <= 1'b1; dk <= dk + 5'd1;
-                        if (dk[2:0] == 3'd7) begin in_w <= in_w + 7'd1; in_inc <= 1'b1; end
+                        if (dk[2:0] == 3'd7) begin in_w <= in_w + {4'd0, rec4, 1'b0, !rec4}; in_inc <= 1'b1; end
                     end
                     if (n_done) ds <= D_POLL;
                 end
