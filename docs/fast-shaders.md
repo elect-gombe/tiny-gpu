@@ -141,6 +141,39 @@ With perspective, a / w < c is a / w - c / w < 0 times a w that is never negativ
 
 Together with a plane's three numbers kept off the gap between t[15] and t[16]: `cel.frag` 14 -> 11 instructions (by hand 12), `celshadow.frag` 24 -> 20 (by hand 21).
 
+### 17. Work once a matrix, not once a vertex
+
+A dance frame has 5036 vertices but 369 (bone, bone, weight) combinations, and a resting pose has 1. `palette.comp` blends the two bones and multiplies the result by view-projection, shadow and light, once a combination (307 instructions); `skinned.vert` reads one finished matrix: 472 -> 136 instructions with the rules below.
+
+It changes one meaning: the light is normalized by the matrix's mean length, not for each normal. For bones that turn and move that is the same number; where two bones are blended it differs a little.
+
+Sort the vertices by matrix, but only within a short window (64 here): a line of the cache then serves neighbours, and the triangles still find their corners close together. Matrix words read, the dance frame: 85.7k -> 59.9k. A window of 128 reads fewer still (56.9k), but the triangles' program then misses more (10.9k instead of 8.8k lines).
+
+### 18. Leave out what the next stage does not read
+
+`spv.link(fs, size)` looks at the pixel shader and gives the vertex shader's state: outputs that nobody reads are not written (`reads`), and factors and constant summands that the setup would apply to three corners are applied once a vertex (`scaled`).
+
+With a plain perspective projection z / w = a + b / w, with the same a and b for the whole frame. `link(.., depth=True)` drops the depth from the record and the setup makes it from 1 / w. It saved a word a vertex, and with it the second cache line: 9 words -> 8; with the window of 64 instead of 128 vertices (rule 17), setup 665k -> 573k cycles. Not for an orthographic projection, nor where a vertex shader writes a depth of its own.
+
+### 19. Let the DMA carry whole records
+
+The data memory answers one lane's word at a time. On the 20K a vertex is now fetched into a slot of the shared memory by the DMA (8 words), and its record goes back the same way: the warps wait for the SDRAM only for the matrices. The program has to store the word that marks the record as finished last, and to read nothing of the vertex after its first store (`"record": {"stride": .., "done": (word, value)}`).
+
+### 20. Look at the gaps between launches
+
+Before, 6 registers and 16 constants went over SPI for each launch: about 15,600 cycles in which nothing ran, 500k a frame. Fewer and larger launches (1008 vertices, 512 pairs), and a list in memory that carries the constants (the 20K side's work), leave about 1,900.
+
+### What 17 to 20 are worth
+
+20K in simulation, the undivided MMD frame, `cel3d`, cycles; no pixel, record or vertex different from the model. The circuit with the launch list, `FMULI` and the DMA for vertices has not been synthesized yet, and sending the bones to the board is not counted.
+
+| | matrices + vertices | triangles' numbers | pixels | frame | at 63 MHz |
+|---|---|---|---|---|---|
+| before, resting pose | | | | 3.03M | 21 fps |
+| launch list and `FMULI` only (20K side) | 0.87M | 0.58M | 0.88M | 2.34M | 27 fps |
+| all, resting pose | 209k | 573k | 879k | 1,690,459 | 37 fps |
+| all, a dance frame (125 bones, 369 matrices) | 409k | 603k | 976k | 2,017,051 | 31 fps |
+
 ## What did not pay
 
 - Depths first, colours second (138K, 32 threads): slower for the short toon shaders, better only from about 100 instructions a pixel. The triangles go by twice.

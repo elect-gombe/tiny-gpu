@@ -64,7 +64,7 @@ class Launch:
     """what a launch gives the program: slots (c[16] .. c[31]), registers that are filled at the start, the threads' own memory"""
     def __init__(self, sel, M, V, info):
         self.sel, self.M, self.V, self.info = sel, M, V, info; self.slots = []; self.pins = {}; self.entry = []; self.made = {}; self.quad = None; take = info.pop("take"); more = reserved(sel, V)
-        self.fixed = {k[1] for k in take if k[0] == "c"}; self.most = 16 + info.get("extra", 0); self.room = self.most - len(more) - len(take); self.lits = {k for k in take if k[0] == "num"}
+        self.fixed = {k[1] for k in take if k[0] == "c"}; self.spare = info.get("spare", 0); self.most = 16 + info.get("extra", 0) - self.spare; self.room = self.most - len(more) - len(take); self.lits = {k for k in take if k[0] == "num"}
         self.threads = info.get("threads", 16)
 
     def slot(self, *k):
@@ -77,7 +77,7 @@ class Launch:
         l = [m for _, l in code for m in l if m.op in ("LDK", "FMA", "FMAC", "FMAI")]; at = lambda m: m.s[0][1] if m.op == "LDK" else m.q; no = lambda k: k - 16 - 1000 * (k > 1000)
         is_slot = lambda k: 16 <= k < 32 or k > 1000; u = {no(k) for m in l for k in (at(m), at(m) - (m.op == "FMAC")) if is_slot(k)}
         keep = [n for n, k in enumerate(self.slots) if n in u or k == ("private",)]; new = {n: j for j, n in enumerate(keep)}
-        if len(keep) > 16:
+        if len(keep) > 16 - (self.spare and ("private",) not in self.slots):
             return False
         for m in l:
             k = at(m)
@@ -181,6 +181,8 @@ class Range:
             return 0, 32767
         if op in ("SAT", "FCVTI", "TEX.L"):
             return 0, 65535
+        if op == "SAR" and not isinstance(s[1], self.V) and s[1][1] & 31 and not f(0):
+            n = s[1][1] & 31; return -1 << 31 - n, (1 << 31 - n) - 1
         a = f(0) if s else None
         if op in ("FMIN", "FMAX"):
             a, b = a or (-INF, INF), f(1) or (-INF, INF); g = min if op == "FMIN" else max; return g(a[0], b[0]), g(a[1], b[1])
@@ -791,6 +793,11 @@ def legal(sel, M, V, info):
     apart(sel, M, V, rng)
     size = {id(m): rng(m.s[0]) for _, l in sel.code for m in l if m.op in ("ITOF", "UTOF", "FTOI", "FTOU", "FLOOR")}
     same = {}                                               # a register that holds what another one has already
+    one_ = lambda x: defs[x][0] if isinstance(x, V) and len(defs.get(x, ())) == 1 else None; by16 = lambda m, op: m is not None and m.op == op and m.s[1] == ("i", 16) and isinstance(m.s[0], V) and len(defs.get(m.s[0], ())) == 1; src = {}
+    for d in defs:                                          # d: the lower or upper 16 bits of another register, with their sign
+        m = one_(d)
+        if by16(m, "SAR"):
+            q = one_(m.s[0]); src[d] = ("low", q.s[0]) if by16(q, "SHL") else ("high", m.s[0])
     for _, l in sel.code:
         out = []; near = {}; half = {}; whole = {}; stored = None
         def new(k="R"):
@@ -899,7 +906,8 @@ def legal(sel, M, V, info):
             if r and 0 <= r[0] and r[1] < 65536:
                 return put("FCVTU", d, [x])
             if signed and r and -32768 <= r[0] and r[1] < 32768:
-                return put("FCVTS", d, [x])
+                m = src.get(x)                              # (it takes the lower 16 bits: what only spreads the sign of those is of no use)
+                return put("FCVTS", d, [same.get(m[1], m[1]) if m and m[0] == "low" else put("SHR", new(), [same.get(m[1], m[1]), ("i", 16)]) if m else x])
             lo = put("FCVTU", new("F"), [x]); hi = put("FCVTS" if signed else "FCVTU", new("F"), [put("SHR", new(), [x, ("i", 16)])])
             return put("FADD", d, [put("FMUL", new("F"), [hi, reg(("f", 0x47800000))]), lo])
         def ftou(d, x):

@@ -128,7 +128,11 @@ INL uint smod(uint a, uint b) { uint r = srem(a, b); return r != 0 && (int)(r ^ 
 
 INL float invsqrt(float x) {                                    // Newton from the well-known first guess
     float y = cast<float>(0x5f375a86u - (cast<uint>(x) >> 1)), h = x * .5f;
+#ifdef TG_138K
+    FOR(i, 2) y = y * (1.5f - h * y * y);                       // (3e-2, 2e-3, 5e-6 off: a number of 18 bits has no more)
+#else
     FOR(i, 3) y = y * (1.5f - h * y * y);
+#endif
     return x == 0 ? cast<float>(0x7f800000u) : y;
 }
 INL float sqrt(float x) { float y = invsqrt(x), s = x * y; return x == 0 ? 0.f : s; }

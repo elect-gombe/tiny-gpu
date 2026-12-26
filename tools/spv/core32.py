@@ -885,19 +885,26 @@ def compile_ir(text, fn="sh_main", nreg=(32, 32), info=None, target="full"):
         s = Select(Reader(text), fn)
     if target == "138k":
         import k138
-        for extra in (6, 5, 4, 3, 2, 1, 0):                 # (how many slots turn out to be of no use shows at the end)
-            s = Select(Reader(text), fn); n = {**(info or {}), "extra": extra}
-            try:
-                launch = k138.legal(s, M, V, n)
-            except AssertionError as e:
-                if e.args[:1] != ("slots",) or not extra:
-                    raise
-            if launch:
+        for spare in (0, 1):                                # (1: a slot is left for the threads' own memory, if registers do not suffice)
+            for extra in (6, 5, 4, 3, 2, 1, 0):             # (how many slots turn out to be of no use shows at the end)
+                s = Select(Reader(text), fn); n = {**(info or {}), "extra": extra, "spare": spare}
+                try:
+                    launch = k138.legal(s, M, V, n)
+                except AssertionError as e:
+                    if e.args[:1] != ("slots",) or not extra:
+                        raise
+                if launch:
+                    break
+            if launch is None:
+                raise Err("more than 16 numbers for a launch")
+            a = allocate(s, {I: min(nreg[0], k138.NREG[0]), F: min(nreg[1], k138.NREG[1])}, launch)
+            if len(launch.slots) <= 16:
                 break
-        if launch is None:
-            raise Err("more than 16 numbers for a launch")
-        n.pop("extra"); (info if info is not None else {}).update(n); nreg = (min(nreg[0], k138.NREG[0]), min(nreg[1], k138.NREG[1]))
-    a = allocate(s, {I: nreg[0], F: nreg[1]}, launch); t = a.text()
+            launch = None
+        n.pop("extra"); n.pop("spare"); (info if info is not None else {}).update(n)
+    else:
+        a = allocate(s, {I: nreg[0], F: nreg[1]}, launch)
+    t = a.text()
     if info is not None:
         info.update(instructions=sum(a.count.values()), registers=(a.used[I], a.used[F]), frame=a.frame, spills=a.spills, data=s.words, blocks=len(a.code))
     if launch:
