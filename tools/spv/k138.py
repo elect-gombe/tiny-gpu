@@ -471,7 +471,9 @@ def packed(sel, M, V):
 
 
 def scaled(sel, V, L):
-    """int(plane * number + number), the plane needed for nothing else: the driver gives the plane's three numbers so (info["scaled"]: (its first number, factor, summand), 32 bits each)"""
+    """int(plane * number + number), the plane needed for nothing else: the driver gives the plane's three numbers so (info["scaled"]: (its first number, factor, summand), 32 bits each).
+    int(plane / plane of 1 / w * number + number): the same, the summand times 1 / w: (.., "w"). plane / plane of 1 / w < c: 1 / w is positive, so the sign of plane - c / w says it: no division,
+    and the plane of that difference is the setup's: (.., -2^30 c, "w"), where c may be a number of the constant memory: ("expr", ..), as in info["derived"]"""
     one = singles(sel, V); uses = {}; out = []; made = lambda x, op: one[x] if isinstance(x, V) and x in one and one[x].op == op else None
     for _, l in sel.code:
         for m in l:
@@ -494,20 +496,88 @@ def scaled(sel, V, L):
     def split(x, f):
         """x = y + z, f(z) known -> (y, f(z))"""
         m = made(x, "FADD"); return next(((m.s[1 - j], f(m.s[j])) for j in (0, 1) if f(m.s[j]) is not None), None) if m and alone(x) else None
-    at = lambda k: k if k < 16 else k - 16
+    at = lambda k: k if k < 16 else k - 16; word = lambda x: x[1] if x and x[0] == "f" else None
+    def plane(p, num=number):
+        """-> the first of its three numbers"""
+        y = made(p, "FADD") if num is not number or p is not None and alone(p) else None
+        for j in (0, 1) if y else ():
+            f = lambda x, g: next(((x.s[1 - i], g(x.s[i])) for i in (0, 1) if g(x.s[i]) is not None), None) if x else None; free = num is not number
+            dy = f(made(y.s[j], "FMUL"), num) if free else product(y.s[j], num); r = (f(made(y.s[1 - j], "FADD"), num) if free else split(y.s[1 - j], num)) if dy else None; dx = (f(made(r[0], "FMUL"), num) if free else product(r[0], num)) if r else None
+            if dx and all(pin(q) == n for q, n in ((dx[0], 0), (dy[0], 1))) and at(dx[1]) == at(r[1]) + 1 and at(dy[1]) == at(r[1]) + 2:
+                return at(r[1])
+    def any_(x):
+        m = made(x, "LDK"); return m.s[0][1] if m and (m.s[0][1] < 16 or m.s[0][1] >= 32) else None
+    def over(x):
+        """x = plane / plane of 1 / w -> (the first of its numbers, the plane)"""
+        m = made(x, "FMUL")
+        for j in (0, 1) if m and alone(x) else ():
+            q = made(m.s[j], "FRCP")
+            if q and plane(q.s[0], any_) == 3:
+                k = plane(m.s[1 - j]); return None if k is None else (k, m.s[1 - j])
+    def known(x):
+        """a number that the setup knows: 32 bits, or the constant memory's: ("c", byte) .."""
+        m = made(x, "LDK") if isinstance(x, V) else None
+        if m and 16 <= m.s[0][1] < 32:
+            k = L.slots[m.s[0][1] - 16]; return k[1] if k[0] == "num" else k if k[0] == "c" or k[0] == "expr" and "('m'" not in repr(k) else None
+        return lit(x)
     for _, l in sel.code:
+        n = []
         for m in l:
-            if m.op != "FCVTI" or m.d not in one:
+            n.append(m)
+            if m.op == "CMPF.lt" and m.d in one:            # a < c: the sign of (a - c) * 2^30, which stops at the ends of 16 bits
+                for j in (0, 1):
+                    c = known(m.s[1 - j]); q = (over(m.s[j]) or (plane(m.s[j]), m.s[j], 0)) if c is not None else (None,)
+                    if q[0] is not None and not any(o[0] == q[0] for o in out):
+                        s = ((0xCE800000, 0x4E800000), (0x4E800000, 0xCE800000))[j]; f = lambda x: struct.unpack("<f", struct.pack("<I", x))[0]
+                        k = ("expr", "FMUL", c, ("f", s[0])) if isinstance(c, tuple) else struct.unpack("<I", struct.pack("<f", f(c) * f(s[0])))[0] if abs(f(c)) < 1e18 else None
+                        if k is None:
+                            continue
+                        out.append((q[0], s[1], k) + (("w",) if len(q) == 2 else ())); v = sel.new("R"); n[-1:] = [type(m)("FCVTI", v, [q[1]]), m]; m.op, m.s = "SHR", [v, ("i", 15)]; break
+            if m.op != "FCVTI" or m.d not in one or m is not n[-1]:
                 continue
             a = split(m.s[0], lit); b = product(a[0], lit) if a else None; p = b[0] if b else None
-            y = made(p, "FADD") if p is not None and alone(p) else None
-            if not y:
+            if p is None:
                 continue
-            for j in (0, 1):
-                dy = product(y.s[j], number); r = split(y.s[1 - j], number) if dy else None; dx = product(r[0], number) if r else None
-                if dx and all(pin(q) == n for q, n in ((dx[0], 0), (dy[0], 1))) and at(dx[1]) == at(r[1]) + 1 and at(dy[1]) == at(r[1]) + 2:
-                    m.s = [p]; out.append((at(r[1]), b[1], a[1])); break
+            k = plane(p); q = over(p) if k is None else None
+            if k is not None:
+                m.s = [p]; out.append((k, b[1], a[1]))
+            elif q:
+                m.s = [p]; out.append((q[0], b[1], a[1], "w"))
+        l[:] = n
     L.info["scaled"] = out
+
+
+def signs(sel, M, V):
+    """SHADE looks at bit 15 only: a condition made for it stays the sign of a 16-bit number, through "and", "or" and "not", and never becomes 0 or 1"""
+    one = singles(sel, V); uses = collections.Counter(x for _, l in sel.code for m in l for x in m.reads()); num = lambda x, n: not isinstance(x, V) and x == ("i", n)
+    def look(x, top=False):
+        """-> (new instructions, how to make it) or None where it has to be shifted"""
+        m = one.get(x)
+        if m is None or uses[x] > 1:
+            return None
+        if m.op == "SHR" and num(m.s[1], 15) and isinstance(m.s[0], V) and m.s[0] in one and one[m.s[0]].op == "FCVTI":
+            return 0, lambda put: m.s[0]
+        if m.op == "CMP.lt" and x in sel.shorts and all(isinstance(y, V) and y in one for y in m.s):
+            return 1, lambda put: put("SUB", list(m.s))
+        if m.op in ("AND", "OR") and all(isinstance(y, V) and y in one for y in m.s):
+            q = [look(y) or (1, lambda put, y=y: put("SHL", [y, ("i", 15)])) for y in m.s]; return 1 + q[0][0] + q[1][0], lambda put: put(m.op, [f(put) for _, f in q])
+        if m.op == "XOR" and num(m.s[1], 1):
+            q = look(m.s[0]); return q and (1 + q[0], lambda put: put("XOR", [q[1](put), ("i", 0x8000)]))
+    def cost(x):
+        """what making x as 0 or 1 takes, of the same instructions"""
+        m = one.get(x); return 0 if m is None or uses[x] > 1 else 1 if m.op == "SHR" or m.op == "CMP.lt" and x in sel.shorts else 1 + sum(cost(y) for y in m.s if isinstance(y, V)) if m.op in ("AND", "OR", "XOR") else 0
+    for _, l in sel.code:
+        n = []
+        def put(op, s):
+            d = sel.new("R"); n.append(M(op, d, s)); return d
+        for m in l:
+            c = one.get(m.s[1]) if m.op == "SHADE" else None
+            if c and uses[c.d] == 1 and (c.op == "SHL" and num(c.s[1], 15) or c.op in ("ADD", "SUB") and num(c.s[1], 1 if c.op == "SUB" else 0xFFFFFFFF)):
+                q = look(c.s[0]); no = c.op != "SHL"
+                if q and q[0] + no <= cost(c.s[0]) + 1:
+                    v = q[1](put); m.s[1] = put("XOR", [v, ("i", 0x8000)]) if no else v
+            n.append(m)
+        l[:] = n
 
 
 def dominators(code):
@@ -589,11 +659,14 @@ def fuse(sel, M, V, L):
             l[:] = [m for m in l if m.effect() or m.d in used]
         if not change:
             break
-    scaled(sel, V, L); used = {x for _, l in sel.code for m in l for x in m.reads()} | set(L.pins) | set(L.made.values())
-    for _ in range(4):
-        for _, l in sel.code:
-            l[:] = [m for m in l if m.effect() or m.d in used]
-        used = {x for _, l in sel.code for m in l for x in m.reads()} | set(L.pins) | set(L.made.values())
+    def sweep():
+        while True:
+            used = {x for _, l in sel.code for m in l for x in m.reads() if x is not m.d or m.effect()} | set(L.pins) | set(L.made.values()); n = 0      # (a CMOV reads what it writes: no use)
+            for _, l in sel.code:
+                k = [m for m in l if m.effect() or m.d in used]; n += len(l) - len(k); l[:] = k
+            if not n:
+                return
+    sweep(); scaled(sel, V, L); sweep(); signs(sel, M, V); sweep()
     one = singles(sel, V); uses = {}; lit = {}
     for b, l in sel.code:
         for m in l:

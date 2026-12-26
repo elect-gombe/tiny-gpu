@@ -70,12 +70,13 @@ def tree(x, const, tri=(), word=None):
     return int((r.view(U) if r.dtype == FL else r.astype(U))[0])
 
 
-def scaled(info, n):
+def scaled(info, n, const=()):
     """a triangle's numbers as the shader wants them: the planes in info["scaled"] times a number, plus a number (a driver's setup does that once)"""
     f = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]
-    for k, m, a in info.get("scaled", ()):
+    for k, m, a, *w in info.get("scaled", ()):              # (a: a number, or what makes it of the constant memory; w: the summand is times 1 / w, whose plane is 3 .. 5)
+        a = f(tree(a, const) if isinstance(a, tuple) else a)
         for j in range(3):
-            n[k + j] = struct.unpack("<I", struct.pack("<f", f(n[k + j]) * f(m) + (f(a) if j == 0 else 0)))[0]
+            n[k + j] = struct.unpack("<I", struct.pack("<f", f(n[k + j]) * f(m) + (a * f(n[3 + j]) if w else a if j == 0 else 0)))[0]
     return n
 
 

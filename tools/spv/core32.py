@@ -46,7 +46,7 @@ class M:
 
 class Select:
     def __init__(self, r, fn):
-        self.r, self.blocks = r, self.sorted(r.function(fn)); self.nv = 0; self.val = {}; self.ptr = {}; self.frame = 0; self.out = []; self.code = []; self.words = []; self.at = {}; self.data = None; self.fixed = set()      # fixed: what loads of read-only memory give
+        self.r, self.blocks = r, self.sorted(r.function(fn)); self.nv = 0; self.val = {}; self.ptr = {}; self.frame = 0; self.out = []; self.code = []; self.words = []; self.at = {}; self.data = None; self.shorts = set(); self.fixed = set()      # fixed: what loads of read-only memory give
         self.ir = {i.name: i for _, l in self.blocks for i in l if i.name}; self.ty = {k: i.ty for k, i in self.ir.items()}
         self.preds = {}
         for b, l in self.blocks:
@@ -391,6 +391,8 @@ class Select:
             self.out.append(M("FIX", d, [self.reg(a[0])], (a[1], a[2])))
         elif f == "__tg_texl":
             self.out.append(M("TEX.L", d, [self.reg(a[0]), self.reg(a[1])]))
+        elif f == "__tg_before":                            # (k138.py, signs: the sign of a difference does as well)
+            self.out.append(M("CMP.lt", d, [self.reg(x) for x in a[:2]])); self.shorts.add(d)
         elif f == "__tg_sat" and any(isinstance(x, V) or x[0] != "f" for x in a[1:3]):
             x, y = self.new(F), self.new(F); r = [self.reg(q) for q in a[:3]]; self.out += [M("FMUL", x, r[:2]), M("FADD", y, [x, r[2]]), M("FCVTI", d, [y])]
         elif f == "__tg_sat":

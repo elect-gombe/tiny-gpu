@@ -31,6 +31,7 @@ Measured in simulation, no pixel different from the model; the circuits are unch
 | 11 | Give the pictures' sizes when the program is made | every lookup in memory |
 | 12 | Fold the small leftovers | discards, comparisons, sums |
 | 13 | Order the instructions last | everything |
+| 16 | A comparison is a sign: let the setup subtract, and keep the sign | light thresholds, shadow maps |
 
 ### 1. The cut to an integer clamps for nothing
 
@@ -128,6 +129,16 @@ On the 20K this brought only 3% of that stage and 0.7% of the frame: see below.
 | data memory | 56 | 75 | 40 |
 
 Fewer instructions make pixels faster nearly one for one. The triangles' program writes 62 words a pair, each lane to a line of its own, and the memory takes one lane's word at a time: there only fewer accesses help.
+
+### 16. A comparison is a sign
+
+`light < limit` was FMAC, FMA, LDK, CMPF.lt, and a shift for `SHADE`: 5. The setup can store the plane of (light - limit) * 2^30 instead: FMAC, FMAI, and bit 15 of the result is the answer (FMAI stops at the ends of 16 bits, so the size does not matter). 2 instructions.
+
+With perspective, a / w < c is a / w - c / w < 0 times a w that is never negative: the setup stores the plane of (a - c) / w, and the pixel neither divides nor multiplies. That pays wherever a corrected input is only compared.
+
+`SHADE` looks at bit 15 only, so a condition for it need never become 0 or 1: a comparison of two numbers in 0 .. 32767 (a texel of the shadow map, the depth) is a `SUB`, and `or`, `and`, `not` work on the signs. [`scaled`, `signs`]
+
+Together with a plane's three numbers kept off the gap between t[15] and t[16]: `cel.frag` 14 -> 11 instructions (by hand 12), `celshadow.frag` 24 -> 20 (by hand 21).
 
 ## What did not pay
 
