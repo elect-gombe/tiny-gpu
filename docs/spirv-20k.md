@@ -113,7 +113,10 @@ the first and last band of every 32 pairs, and the later ones leave out what doe
 | and two quads waiting (`QF = 2`), not taken | 919,968 | 1,960,891 | |
 | two quads waiting alone, not taken | 973,680 | 2,014,603 | |
 
-The hand-written toon frame (`toon32`) gains more, as its pixels take less: drawing 565,728 -> 485,232 cycles (-14%), the whole frame -6.6%. The netlist (Gowin's synthesis) has no mismatch in a sixteenth of the dance frame and in `toon32`; placed and routed on the Mac: 72.7 MHz, no violation.
+The hand-written toon frame (`toon32`) gains more, as its pixels take less: drawing 565,728 -> 485,232 cycles (-14%), the whole frame -6.6%. The netlist (Gowin's synthesis) has no mismatch in a sixteenth of the dance frame and in `toon32`; placed and routed on the Mac: 72.7 and 69.4 MHz, no violation in either run.
+
+What is left without a warp, 82,541 cycles (8.9% of the pixels' time, 4.2% of the frame), by what comes next: a record's request not yet taken by the SDRAM 33,023, its words on the way 4,678, the edges' start values 13,327, records here but not taken 7,848, a triangle scanned whose quads are empty or hidden 10,120, no hit found
+yet 6,199, the Z clear and a band's end 3,234, the rest 4,112. No single cause is worth a circuit. Four records ahead instead of two (`RQ = 4`): 1,977,307 cycles, 0.6% slower, not taken.
 
 ## What was changed
 
