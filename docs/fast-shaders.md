@@ -163,6 +163,24 @@ The data memory answers one lane's word at a time. On the 20K a vertex is now fe
 
 Before, 6 registers and 16 constants went over SPI for each launch: about 15,600 cycles in which nothing ran, 500k a frame. Fewer and larger launches (1008 vertices, 512 pairs), and a list in memory that carries the constants (the 20K side's work), leave about 1,900.
 
+### 21. What the next stage reads stays on the chip
+
+The triangles' stage took 603k cycles, and an eighth of the dance frame showed why: in a third of them the data memory waited for a vertex's line from the SDRAM, and it does one thing at a time. Making the program shorter (407 -> 390 instructions) and its reads fewer (32 vertex words a pair -> 23) gave 1%.
+
+The hand-written frame never had that wait: the texture cache's block RAM is idle while kernels run and holds the vertices (4096 halfwords, a ring). The SPIR-V frame now does the same: vertex and triangle launches in turn, the vertices along the mesh (reverse Cuthill-McKee), never more of them ahead than the ring holds. 14 turns for 5,036 vertices with records of 5 words.
+That needs short records, so rule 18 goes further: 9 words -> 8 -> 5.
+
+First measure what a stage waits for, then choose what to shorten. That was rule 15 already; the 1% above is what forgetting it costs.
+
+### 22. A linear function of the place needs no corners
+
+The place in a shadow map is a matrix times the place in the world. Divided by w it is c + cx x + cy y + cw / w, with the same four numbers for every triangle of the launch (x, y on the screen). So the vertex shader does not write it, and the setup makes its three planes from the plane of 1 / w: 25 instructions and 4 reads a plane -> about 8, no reads.
+In `spv.link` and the setup: `affine`. The driver cannot see this from the shaders, the application has to say it. It holds for any output that is a matrix times the world position: shadow maps, fog by height, projected textures. Of 230,400 colour values in a quarter of the frame 17 changed.
+
+### 23. MIN and MAX
+
+The core has them, for signed 16-bit numbers, one instruction instead of three; the compiler uses them where it can see that both operands fit (`MIN16`, `MAX16`), as for a box around corners. They read the lower halves, so x and y packed in a word need no unpacking for x. The upper half of the result is what both operands have there (AND), not 0.
+
 ### What 17 to 20 are worth
 
 20K in simulation, the undivided MMD frame, `cel3d`, cycles; no pixel, record or vertex different from the model. The circuit with the launch list, `FMULI` and the DMA for vertices has not been synthesized yet, and sending the bones to the board is not counted.
@@ -174,7 +192,22 @@ Before, 6 registers and 16 constants went over SPI for each launch: about 15,600
 | all, resting pose | 209k | 573k | 879k | 1,690,459 | 37 fps |
 | all, a dance frame (125 bones, 369 matrices) | 409k | 603k | 976k | 2,017,051 | 31 fps |
 
+### What 21 to 23 are worth
+
+The same frames on top of the 20K side's shorter walk through the y table (2138b7f). Simulated from the sources, 0 mismatches; this circuit (32-bit loads and stores in the vertex memory) has not been synthesized.
+
+| | matrices, vertices and triangles' numbers | pixels | frame | at 63 MHz |
+|---|---|---|---|---|
+| resting pose, before | 782k | | 1.65M | 38 fps |
+| resting pose, after | 516k | 853k | 1,398,331 | 45 fps |
+| dance frame, before | 1,012k | 925k | 1,965,931 | 32 fps |
+| dance frame, after | 693k | 921k | 1,643,419 | 38 fps |
+
+The vertex shader has 94 instructions now (136), the triangles' program 390 (419).
+
 ## What did not pay
+
+- Twelve instructions fewer in the test for empty pairs and the nearest depth, bought with one more constant from memory (390 -> 387): 0.7% slower in that stage. Taken back.
 
 - Depths first, colours second (138K, 32 threads): slower for the short toon shaders, better only from about 100 instructions a pixel. The triangles go by twice.
 - Filtering a shadow with 8-bit integer weights instead of floating point: about 3 instructions fewer on paper, a coarser shadow edge. Not done.

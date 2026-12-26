@@ -24,7 +24,7 @@ import spv
 import test_ops
 U = np.uint32; NB = 12; N = T * NB                          # (threads and blocks of tb_i32.sv)
 THEIRS = {"ADD": "IADD", "SUB": "ISUB", "AND": "IAND", "OR": "IOR", "XOR": "IXOR", "SHL": "ISHL", "SHR": "ISHR", "MUL": "IMUL", "MULHU": "IMULHU", "CMP.eq": "IEQ", "CMP.lt": "ILT", "CMP.ltu": "ILTU", "CMPF.eq": "FEQ", "CMPF.lt": "FLT",
-          "CMPF.le": "FLE", "BITS": "MOV", "FADD": "FADD.32", "FSUB": "FSUB.32", "FMUL": "FMUL.32", "FRCP": "FRCP.32", "FCVTU": "FCVTU.32", "FMA": "FMA.32", "FMAC": "FMAC.32", "FMAI": "FMAI.32", "FMULI": "FMULI.32"}
+          "CMPF.le": "FLE", "BITS": "MOV", "FADD": "FADD.32", "FSUB": "FSUB.32", "FMUL": "FMUL.32", "FRCP": "FRCP.32", "FCVTU": "FCVTU.32", "FMA": "FMA.32", "FMAC": "FMAC.32", "FMAI": "FMAI.32", "FMULI": "FMULI.32", "MIN16": "MIN", "MAX16": "MAX"}
 
 
 def build():

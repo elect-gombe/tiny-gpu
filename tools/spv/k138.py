@@ -69,7 +69,7 @@ class Launch:
 
     def slot(self, *k):
         if k not in self.slots:
-            self.slots.append(k); assert len(self.slots) <= self.most, "slots"
+            self.slots.append(k); assert len(self.slots) <= self.most + self.spare * (k == ("private",)), "slots"
         n = self.slots.index(k); return ("i", 16 + n + 1000 * (n > 15))      # (those above 16 get a number in used() or it does not work out)
 
     def used(self, code):
@@ -255,7 +255,7 @@ def pixels(sel, M, ways):
     sel.code[0][1][:0] = start + ([M("MOV", dead, [("i", 0)])] if dead and not known else [])
 
 
-PURE = {"ADD", "SUB", "MUL", "MULHU", "AND", "OR", "XOR", "SHL", "SHR", "SAR", "MIN", "MAX", "MINU", "MAXU", "FADD", "FSUB", "FMUL", "FMIN", "FMAX", "FABS", "FNEG", "FRCP", "ITOF", "UTOF", "BITS", "BITS.F"}
+PURE = {"MIN16", "MAX16", "ADD", "SUB", "MUL", "MULHU", "AND", "OR", "XOR", "SHL", "SHR", "SAR", "MIN", "MAX", "MINU", "MAXU", "FADD", "FSUB", "FMUL", "FMIN", "FMAX", "FABS", "FNEG", "FRCP", "ITOF", "UTOF", "BITS", "BITS.F"}
 
 
 def singles(sel, V):
@@ -614,7 +614,7 @@ def dominators(code):
 
 def fuse(sel, M, V, L):
     """after legal: the same thing once (in a block and in those that come after it on every way), numbers folded into addresses, products and sums in one instruction where a factor is one of C's 32 numbers (it rounds twice too: the same bits)"""
-    pure = {"ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "MUL", "MULHU", "LDK", "FADD", "FSUB", "FMUL", "FCVTU", "FCVTS", "FCVTI", "FRCP", "BITS", "BITS.F"}; num = lambda x: not isinstance(x, V) and x[0] == "i"
+    pure = {"MIN16", "MAX16", "ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "MUL", "MULHU", "LDK", "FADD", "FSUB", "FMUL", "FCVTU", "FCVTS", "FCVTI", "FRCP", "BITS", "BITS.F"}; num = lambda x: not isinstance(x, V) and x[0] == "i"
     def plus(m):
         """x + number -> (x, number)"""
         return (m.s[0], m.s[1][1] if m.op == "ADD" else u32(-m.s[1][1])) if m and m.op in ("ADD", "SUB") and isinstance(m.s[0], V) and num(m.s[1]) else None
@@ -791,7 +791,7 @@ def legal(sel, M, V, info):
             break
         truth -= no
     apart(sel, M, V, rng)
-    size = {id(m): rng(m.s[0]) for _, l in sel.code for m in l if m.op in ("ITOF", "UTOF", "FTOI", "FTOU", "FLOOR")}
+    size = {id(m): rng(m.s[0]) for _, l in sel.code for m in l if m.op in ("ITOF", "UTOF", "FTOI", "FTOU", "FLOOR")}; short_ = {id(m): [rng(x) for x in m.s] for _, l in sel.code for m in l if m.op in ("MIN", "MAX") and all(isinstance(x, V) for x in m.s)}
     same = {}                                               # a register that holds what another one has already
     one_ = lambda x: defs[x][0] if isinstance(x, V) and len(defs.get(x, ())) == 1 else None; by16 = lambda m, op: m is not None and m.op == op and m.s[1] == ("i", 16) and isinstance(m.s[0], V) and len(defs.get(m.s[0], ())) == 1; src = {}
     for d in defs:                                          # d: the lower or upper 16 bits of another register, with their sign
@@ -799,7 +799,7 @@ def legal(sel, M, V, info):
         if by16(m, "SAR"):
             q = one_(m.s[0]); src[d] = ("low", q.s[0]) if by16(q, "SHL") else ("high", m.s[0])
     for _, l in sel.code:
-        out = []; near = {}; half = {}; whole = {}; stored = None
+        out = []; near = {}; half = {}; whole = {}; stored = None; low16 = {}; upper0 = set()
         def new(k="R"):
             return sel.new(k)
         def put(op, d, s, q=None, tied=False):
@@ -1007,6 +1007,17 @@ def legal(sel, M, V, info):
                 flip(d, two("CMP.eq", new(), *s))
             elif op in ("CMPF.ne", "CMPF.nlt", "CMPF.nle"):
                 flip(d, two("CMPF." + {"ne": "eq", "nlt": "lt", "nle": "le"}[op[5:]], new(), *s))
+            elif id(m) in short_ and all(r and -32768 <= r[0] and r[1] < 32768 for r in short_[id(m)]):      # (one instruction, of the lower 16 bits; the upper ones of the result are those that both have there)
+                def clean(x):
+                    upper0.add(x); return x
+                def low(x):
+                    q = src.get(x)
+                    return low16[x] if x in low16 else same.get(q[1], q[1]) if q and q[0] == "low" else clean(put("SHR", new(), [same.get(q[1], q[1]), ("i", 16)])) if q else x
+                pos = all(r[0] >= 0 for r in short_[id(m)]); y = [low(x) for x in s]; t = put(op + "16", d if pos else new(), y)
+                if not pos:
+                    if any(x in upper0 for x in y):
+                        clean(t)
+                    low16[d] = t; put("SUB", d, [put("XOR", new(), [t if t in upper0 else put("AND", new(), [t, ("i", 0xFFFF)]), ("i", 0x8000)]), ("i", 0x8000)])
             elif op in ("MIN", "MAX", "MINU", "MAXU"):
                 a, b = s if isinstance(s[0], V) else s[::-1]; u = "u" if op[-1] == "U" else ""
                 if num(b):                                  # (a stays where it is, which is often its last use)
@@ -1085,8 +1096,8 @@ def encode(line, at=None, pc=None):
         return 0xF0000000
     if op in ("EMITR", "EMITRZ"):
         return 0x1200 | (op[-1] == "Z") << 4 | _reg(a[0])[0] << 18 | _reg(a[1])[0] << 13
-    if op in ("TEX", "SHADE"):
-        return (0x100 if op == "TEX" else 0xC00) | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
+    if op in ("TEX", "SHADE", "MIN16", "MAX16"):
+        return {"TEX": 0x100, "SHADE": 0xC00, "MIN16": 0xA00, "MAX16": 0xB00}[op] | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
     if op == "TEX.L":
         return 0x1100 | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
     if op == "JOIN":
@@ -1123,8 +1134,8 @@ def decode(w, name=None):
     """a word -> the line that core32.py would write; name: labels by place"""
     if w >> 28 & 15 == 0 and w & 0x1FEF == 0x1200:
         return f"EMITR{'Z' * (w >> 4 & 1)} R{w >> 18 & 31}, R{w >> 13 & 31}"
-    if w >> 28 & 15 == 0 and w & 0x1FFF in (0x100, 0x1100, 0xC00):
-        return f"{({0x100: 'TEX', 0x1100: 'TEX.L', 0xC00: 'SHADE'})[w & 0x1FFF]} R{w >> 23 & 31}, R{w >> 18 & 31}, R{w >> 13 & 31}"
+    if w >> 28 & 15 == 0 and w & 0x1FFF in (0x100, 0x1100, 0xC00, 0xA00, 0xB00):
+        return f"{({0x100: 'TEX', 0x1100: 'TEX.L', 0xC00: 'SHADE', 0xA00: 'MIN16', 0xB00: 'MAX16'})[w & 0x1FFF]} R{w >> 23 & 31}, R{w >> 18 & 31}, R{w >> 13 & 31}"
     if w >> 28 & 15 == 1:
         return f"BR {name[(w >> 12 & 3) << 8 | w & 255]}"
     if w == 0xF0000000:

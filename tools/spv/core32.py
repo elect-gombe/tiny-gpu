@@ -897,9 +897,13 @@ def compile_ir(text, fn="sh_main", nreg=(32, 32), info=None, target="full"):
                     break
             if launch is None:
                 raise Err("more than 16 numbers for a launch")
-            a = allocate(s, {I: min(nreg[0], k138.NREG[0]), F: min(nreg[1], k138.NREG[1])}, launch)
-            if len(launch.slots) <= 16:
-                break
+            try:
+                a = allocate(s, {I: min(nreg[0], k138.NREG[0]), F: min(nreg[1], k138.NREG[1])}, launch)
+                if len(launch.slots) <= 16:
+                    break
+            except AssertionError as e:
+                if e.args[:1] != ("slots",) or spare:
+                    raise
             launch = None
         n.pop("extra"); n.pop("spare"); (info if info is not None else {}).update(n)
     else:
