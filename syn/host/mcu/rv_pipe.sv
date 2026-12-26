@@ -76,7 +76,7 @@ module rv_pipe #(
     wire take = (f3[2] ? (f3[1] ? ltu : lt) : a == b) ^ f3[0];
     assign x_r = x_jalr ? {9'd0, x_t} : x_sum ? sum[31:0] : f3[2] ? (f3[1] ? (f3[0] ? a & b : a | b) : a ^ b) : {31'd0, f3[0] ? ltu : lt};
     wire x_mem = x_ld || x_st;
-    wire x_go = !x_v || (m_ok && (!x_mem || (st == S_RUN && !(x_ld && m_v && m_st))));      // (a load beside a store's write could get either word)
+    wire x_go = !x_v || (m_ok && (!x_mem || (st == S_RUN && !((x_ld || x_st && !f3[1]) && m_v && m_st))));      // (a load, or an sb / sh, beside a store's write could get either word)
     wire tk = x_v && (x_jal || x_br && take), jump = x_go && (tk || x_v && x_jalr);
     // ---------------- F
     wire d_go = d_v && !d_haz && x_go;
@@ -85,11 +85,14 @@ module rv_pipe #(
     wire [22:2] ea = s_x ? sum[22:2] : r_pc + 21'(r_n), fa = tk ? x_t[22:2] : ea;
     wire start_m = st == S_RUN && m_mem && !m_io && (m_fl ? hit : !hit);
     wire start_f = st == S_RUN && f_miss && !jump && !(x_v && x_mem);
-    // ---------------- the block RAM: 512 words, a write of bytes, a read
+    // ---------------- the block RAM: 512 words, a write of a word, a read
+    // > No byte enables: on the GW2AR a write with byte 2 or 3 disabled changed bits of those bytes all the same (issue 19, syn/gw2a/bram_be). sb and sh read their word as a load does (q, the cycle
+    //   before the write) and write all of it, the new bytes put in.
     wire [8:0] rb = st == S_WB ? {aq[10:5], k} : st == S_AGAIN ? aq[10:2] : ea[10:2], ra = (st == S_RUN && tk) ? x_t[10:2] : rb;
     wire w_st = m_mem && m_st && !m_io && !m_fl && m_ok, w_fi = st == S_FILL && m_rd_valid;
     wire [3:0] be = m_f3[1] ? 4'hF : m_f3[0] ? (aq[1] ? 4'hC : 4'h3) : 4'd1 << aq[1:0];
-    rv_ram #(.INIT(INIT), .BOOTW(BOOTW)) m (.clk(clk), .we(w_fi ? 4'hF : w_st ? be : 4'd0), .wa({aq[10:5], w_fi ? k : aq[4:2]}), .wd(w_fi ? m_rdata : m_sd), .ra(ra), .q(q));
+    wire [31:0] mg = {be[3] ? m_sd[31:24] : q[31:24], be[2] ? m_sd[23:16] : q[23:16], be[1] ? m_sd[15:8] : q[15:8], be[0] ? m_sd[7:0] : q[7:0]};
+    rv_ram #(.INIT(INIT), .BOOTW(BOOTW)) m (.clk(clk), .we(w_fi || w_st), .wa({aq[10:5], w_fi ? k : aq[4:2]}), .wd(w_fi ? m_rdata : mg), .ra(ra), .q(q));
     assign m_addr = {(m_we ? te[11:0] : aq[22:11]), aq[10:5], 3'd0};
     assign m_wdata = q;
     // ---------------- M
@@ -150,19 +153,19 @@ module rv_pipe #(
         if (reset) begin st <= S_RUN; m_req <= 1'b0; m_we <= 1'b0; r_i <= 1'b0; h_v <= 1'b0; x_v <= 1'b0; m_v <= 1'b0; r_pc <= START[22:2]; r_n <= 1'b0; end
     end
 endmodule
-// 512 words, bytes written one by one: one block RAM (without a read of the word being written)
-module rv_ram #(parameter INIT = "", parameter [1151:0] BOOTW = 1152'd0) (input wire clk, input wire [3:0] we, input wire [8:0] wa, input wire [31:0] wd, input wire [8:0] ra, output wire [31:0] q);
+// 512 words: one block RAM (without a read of the word being written)
+module rv_ram #(parameter INIT = "", parameter [1151:0] BOOTW = 1152'd0) (input wire clk, input wire we, input wire [8:0] wa, input wire [31:0] wd, input wire [8:0] ra, output wire [31:0] q);
 `ifdef TG_GOWIN
     wire [35:0] o; assign q = {o[34:27], o[25:18], o[16:9], o[7:0]};
     SDPX9B #(.READ_MODE(1'b0), .BIT_WIDTH_0(36), .BIT_WIDTH_1(36), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC"),
         .INIT_RAM_3C(BOOTW[287:0]), .INIT_RAM_3D(BOOTW[575:288]), .INIT_RAM_3E(BOOTW[863:576]), .INIT_RAM_3F(BOOTW[1151:864])) r (
-        .DO(o), .DI({1'b0, wd[31:24], 1'b0, wd[23:16], 1'b0, wd[15:8], 1'b0, wd[7:0]}), .BLKSELA(3'b000), .BLKSELB(3'b000), .ADA({wa, 1'b0, we}), .ADB({ra, 5'b00000}),
-        .CLKA(clk), .CLKB(clk), .CEA(|we), .CEB(1'b1), .OCE(1'b1), .RESETA(1'b0), .RESETB(1'b0));
+        .DO(o), .DI({1'b0, wd[31:24], 1'b0, wd[23:16], 1'b0, wd[15:8], 1'b0, wd[7:0]}), .BLKSELA(3'b000), .BLKSELB(3'b000), .ADA({wa, 1'b0, 4'hF}), .ADB({ra, 5'b00000}),
+        .CLKA(clk), .CLKB(clk), .CEA(we), .CEB(1'b1), .OCE(1'b1), .RESETA(1'b0), .RESETB(1'b0));
 `else
     reg [31:0] m [0:511], qr; assign q = qr;
     initial if (INIT != "") $readmemh(INIT, m);
     always @(posedge clk) begin
-        for (int i = 0; i < 4; i = i + 1) if (we[i]) m[wa][8 * i +: 8] <= wd[8 * i +: 8];
+        if (we) m[wa] <= wd;
         qr <= m[ra];
     end
 `endif

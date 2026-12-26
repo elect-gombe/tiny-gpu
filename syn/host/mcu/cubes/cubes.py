@@ -26,7 +26,7 @@ def build(out):
     open(f"{out}/cubes.bin", "wb").write(bytes(64) + struct.pack(">I", 0x253) + b)
     subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/../bootser.S", f"{out}/bootserw.hex", "-DEND_PAGE=0x7F2"], env=dict(os.environ, RVP="1"), check=True)
     dis = subprocess.run(f"$HOME/.espressif/tools/riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-objdump -d {out}/cubes.hex.elf", shell=True, capture_output=True, text=True).stdout
-    assert "\tsb\t" not in dis, "a byte store: they fail on the chip"
+    assert "\tsb\t" not in dis and "\tsh\t" not in dis, "sb or sh: they spoil other bytes on circuits from before the fix of issue 19"
     print(f"program: {size} of 8192 bytes")
 
 
