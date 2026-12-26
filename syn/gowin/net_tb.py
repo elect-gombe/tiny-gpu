@@ -12,7 +12,9 @@ tb = tb[:i] + '''    // the board top at its own clocks: rPLL below gives clk_gp
     // (the pin's output buffer and clock tree: about 3 of 10 ns; the netlist itself has no delays)
     assign #3 sd_clk = sd_clk_pin;
     fpga_band_host top (.clk(clk27), .btn_reset(rst), .led_done_n(led_n), .led_lock_n(lock_n),
-        .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
+''' + ('''        .flash_clk(f_sck), .flash_cs_n(f_cs_n), .flash_mosi(f_mosi), .flash_miso(f_miso), .uart_tx(uart_tx), .uart_rx(1'b1), .led_mcu_n(),
+''' if 'flash_clk' in open(vo).read() else '''        // (a netlist from before the flash)
+''') + '''        .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
         .tmds_clk_p(), .tmds_clk_n(), .tmds_d_p(), .tmds_d_n(),
         .O_sdram_clk(sd_clk_pin), .O_sdram_cke(sd_cke), .O_sdram_cs_n(sd_cs_n), .O_sdram_ras_n(sd_ras_n), .O_sdram_cas_n(sd_cas_n),
         .O_sdram_wen_n(sd_we_n), .O_sdram_addr(sd_addr), .O_sdram_ba(sd_ba), .O_sdram_dqm(sd_dqm), .IO_sdram_dq(dq));''' + tb[j:]

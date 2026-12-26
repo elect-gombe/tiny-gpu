@@ -40,13 +40,15 @@ module band_host_system #(
     parameter I32 = 0,              // 1: 32-bit integer registers, 64-bit instructions (core_pipe_wide.sv), data addresses of the whole memory (dmem_sd AB)
     parameter PF1 = 1, parameter QF = 1, parameter HQB = 5, parameter SKIP = 1,     // raster, band_ctl
     parameter RF2X = 0,             // I32: how the register files are built (clk2: twice clk, or clk itself for the model of rf_u2x.sv)
-    parameter MCU = 0, parameter MCU_INIT = "",                   // 1: a small RISC-V gives the commands (mcu/rv_min.sv), its program from this file
+    parameter MCU = 0, parameter MCU_INIT = "",                   // 1: a small RISC-V gives the commands (mcu/rv_min.sv), its program from this file; 2: it starts by itself with the loader of mcu/boot.S
     parameter RCP1 = 1, parameter STQ = 1,                         // core_pipe_wide
     parameter FMA = 0               // with ATTR = 0: FMA with a triangle constant
 ) (
     input wire clk,
     input wire clk2,
     input wire btn_reset,
+    output wire f_sck, output wire f_mosi, output wire f_cs_n, input wire f_miso,      // the board's SPI flash (MCU)
+    output reg uart_tx, input wire uart_rx, output reg [1:0] mcu_led,        // (MCU) a serial line, bit by bit by the program; two lamps
     output wire led_done,
     output wire led_x,
     // host SPI (mode 0, SCLK <= clk / 8)
@@ -80,20 +82,27 @@ module band_host_system #(
     reg start_d, done_d; wire dm_busy;
     always @(posedge clk) begin start_d <= ctl_start; done_d <= g_done; end
     wire h_done = done_d && !dm_busy;
-    spi_host host (.clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
+    wire f_busy; wire [31:0] f_q; wire [2:0] mb_a; wire mb_s;       // (mb: the CPU looks at a word of the buffer)
+    spi_host #(.MCU(MCU)) host (.f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .f_busy(f_busy), .f_q(f_q), .clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
         .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .rec4(rec4), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .mcu_run(mcu_run), .x_we(x_we), .x_a(x_a), .x_d(x_d), .k_done(h_done), .l_busy(l_busy));
-    generate if (MCU != 0) begin : mc           // stores: the commands of spi_host.sv, word addresses; every load: the status byte
-        wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b;
-        wire io_ready = x_b == 4'd0 && !reg_we && !reg_pend && !hm_busy;
-        rv_min #(.INIT(MCU_INIT)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(x_d),
-            .io_q({24'd0, 2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}), .io_ready(io_ready));
-        always @(posedge clk) x_b <= {x_b[2:0], x_we || reg_we};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
+    generate if (MCU != 0) begin : mc           // stores: the commands of spi_host.sv, word addresses; a load: the status byte (bit 7: uart_rx), from 128 on the word of the flash, from 136 on the buffer's words; stores to 132, 133: uart_tx, the lamps
+        wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s;
+        wire io_ready = x_b == 4'd0 && !reg_we && !reg_pend && !hm_busy && !f_busy;
+        rv_min #(.INIT(MCU_INIT), .START(MCU == 2 ? 9'd480 : 9'd32)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(x_d),
+            .io_q(io_a[9] ? (io_a[5] ? rb_q : f_q) : {24'd0, rx_s[1], 1'b0, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}), .io_ready(io_ready));
+        always @(posedge clk) x_b <= {x_b[2:0], x_we || reg_we || hm_busy};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
+        assign mb_a = io_a[4:2], mb_s = io_a[9];
+        always @(posedge clk) begin
+            rx_s <= {rx_s[0], uart_rx};
+            if (btn_reset) begin uart_tx <= 1'b1; mcu_led <= 2'd0; end
+            else if (x_we && x_a[7:6] == 2'b10 && x_a[2]) begin if (x_a[0]) mcu_led <= x_d[1:0]; else uart_tx <= x_d[0]; end
+        end
         assign x_we = io_we && io_ready; assign x_a = io_a[9:2];
-    end else begin : nmc assign x_we = 1'b0; assign x_a = 8'd0; assign x_d = 32'd0; end endgenerate
+    end else begin : nmc assign mb_a = 3'd0, mb_s = 1'b0; always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 2'd0; end assign x_we = 1'b0; assign x_a = 8'd0; assign x_d = 32'd0; end endgenerate
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
 
@@ -168,7 +177,7 @@ module band_host_system #(
     wire hb_we = wb_we || s_rd_valid[2];
     wire [2:0] hb_wa = s_rd_valid[2] ? hr_k : wb_a;
     wire [31:0] hb_wd = s_rd_valid[2] ? m_rdata : wb_d;
-    wire [2:0] hb_ra = hm_busy ? hw_k : rb_a;
+    wire [2:0] hb_ra = hm_busy ? hw_k : mb_s ? mb_a : rb_a;
     reg [31:0] hb_q; reg wrn_d;
     wire [31:0] h_wd = wrn_d ? hb_q : 32'd0;          // 0 except the cycle after wr_next
     assign rb_q = hb_q;                               // SPI reads it once the burst is done

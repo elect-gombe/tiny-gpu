@@ -11,3 +11,8 @@ static inline void wait_idle(void) { while (status() & (BUSY | 16)); }
 static inline void run_list(u32 at) { ctrl(7, at); while (!(status() & DONE)); }        /* launches, one after the other */
 static inline void program(u32 at) { ctrl(0, 1); ctrl(6, at); ctrl(0, 0); }
 static inline void burst(u32 at, const u32 *w) { IO[128] = at; for (int i = 0; i < 8; i++) IO[64 + i] = w[i]; }     /* 8 words into the SDRAM */
+/* The board's SPI flash. A read goes on with flash_next() as long as CS is low */
+static inline void flash_cs(u32 v) { IO[129] = v; }
+static inline u32 flash_xfer(u32 v) { IO[130] = v; return IO[130]; }
+static inline u32 flash_next(void) { return flash_xfer(0); }
+static inline void flash_open(u32 byte) { flash_cs(1); flash_cs(0); flash_xfer(0x03000000u | byte); }

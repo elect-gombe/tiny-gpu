@@ -28,6 +28,19 @@ module tb;
     localparam [31:0] UNSET = 32'hDEADBEEF;   // unused program words (Verilator has no x)
     localparam [20:0] PBASE = 21'h0BF000;   // program (up to 1024 words, 1024-aligned), CTRL A = 6
     parameter integer MCU = 0;         // 1: the CPU on the chip gives the commands (mcu/frame.c) instead of cmds.txt over SPI, until it writes to its word 192 (above 1, for a netlist: for so many cycles)
+    parameter integer FLASH = 0;       // 1: nothing over SPI, the SDRAM starts with rubbish: a system with MCU = 2 takes everything from flash.hex (mcu/image.py) and draws, until it says so on its serial line (byte 4); 2: but rest.hex is in the SDRAM already (a netlist: a short flash.hex)
+    wire f_sck, f_mosi, f_cs_n; reg f_miso = 1; reg [31:0] fmem [0:262143]; reg [31:0] f_in; reg [23:0] f_n; reg [31:0] f_ad;
+    always @(negedge f_cs_n) f_n = 0;
+    always @(posedge f_sck) if (!f_cs_n) begin f_in = {f_in[30:0], f_mosi}; f_n = f_n + 1; if (f_n == 32) begin f_ad = f_in[23:0] - 24'h100000; if (f_in[31:24] != 8'h03) $display("ERROR flash command %h", f_in); end end
+    always @(negedge f_sck) if (!f_cs_n && f_n >= 32) f_miso <= #13 fmem[((f_ad * 8 + 32'(f_n) - 32) >> 5) & 262143][31 - ((f_ad * 8 + 32'(f_n)) & 31)];      // (13 of the 20 ns of a bit: about 20 of 32 ns on the board)
+    wire uart_tx; reg [7:0] u_b; reg u_end = 0; integer ui; reg [8*64-1:0] u_l = 0; parameter integer UBIT = 38;      // (mcu/uart.h with UN = 1)
+    initial if (FLASH) begin
+        @(negedge rst); #100;
+        while (!u_end) begin
+            @(negedge uart_tx); #(UBIT * 15); for (ui = 0; ui < 8; ui = ui + 1) begin u_b[ui] = uart_tx; #(UBIT * 10); end
+            if (u_b == 4) u_end = 1; else if (u_b == 10) begin $display("MARK uart %0s", u_l); u_l = 0; end else if (u_b != 13) u_l = {u_l[8*63-1:0], u_b};
+        end
+    end
     reg clk = 0; reg rst = 1;
     parameter integer HALF = 0;        // 1: clk 8 ns (126 MHz), SDRAM 16 ns; 0: 10 ns, the SDRAM too
     localparam HP = HALF ? 4 : 5;
@@ -37,7 +50,7 @@ module tb;
     wire [31:0] dq_o, dq; wire dq_oe;
     assign dq = dq_oe ? dq_o : 32'hzzzzzzzz;
     wire led_done, led_x; wire [15:0] fb_d;
-    band_host_system sys (.clk(clk), .clk2(clk), .btn_reset(rst), .led_done(led_done), .led_x(led_x),
+    band_host_system sys (.clk(clk), .clk2(clk), .btn_reset(rst), .f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .uart_tx(uart_tx), .uart_rx(1'b1), .mcu_led(), .led_done(led_done), .led_x(led_x),
         .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
         .pclk(clk), .preset(rst), .fb_x(10'd0), .fb_y(10'd0), .row_start(1'b0), .frame_start(1'b0), .fb_d(fb_d),
         .sd_clk(sd_clk), .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
@@ -330,27 +343,32 @@ module tb;
     initial begin
         for (i = 0; i < 2048; i = i + 1) prog[i] = UNSET;
         $readmemh("prog.hex", prog);
+        if (FLASH) begin for (i = 0; i < (1 << 21); i = i + 1) mem.mem[i] = i * 32'h9E3779B1 ^ UNSET; for (i = 0; i < 262144; i = i + 1) fmem[i] = 32'hFFFFFFFF; $readmemh("flash.hex", fmem); if (FLASH == 2) $readmemh("rest.hex", mem.mem); end
         repeat (20) @(posedge clk); #1 rst = 0;
         repeat (200) @(posedge clk);
         if (TEST == 1) begin ktest; $finish; end
         if (TEST == 2) begin vtest; $finish; end
         if (TEST == 3) begin stest; if (KONLY) $finish; end
-        if (TEST == 5) $readmemh("frame.hex", mem.mem);      // (run_spv.py: records, textures and numbers as the SDRAM has them)
+        if (TEST == 5 && !FLASH) $readmemh("frame.hex", mem.mem);      // (run_spv.py: records, textures and numbers as the SDRAM has them)
         if (TEST == 4) begin ftest; if (KONLY) $finish; end
         // shader: hold the GPU in reset, write the program, release
+        if (!FLASH) begin
         frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
         loadprog(0);
         frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
+        end
         $display("PROG words=%0d", np);
         tn = 0; taddr = 0; nreg = 0; nmem = 0;
-        if (MCU != 0) begin
+        if (FLASH) begin
+            wait (u_end); $display("MARK cycle=%0d tag=1", cycles);
+        end else if (MCU != 0) begin
             $display("MARK cycle=%0d tag=200", cycles); frame_begin(8'h07, 24'd0); word(32'd4); frame_end;
             if (MCU > 1) repeat (MCU) @(posedge clk);
             else while (!(sys.x_we && sys.x_a == 8'd192)) @(posedge clk);
             $display("MARK cycle=%0d tag=1", cycles);
         end
         f = $fopen("cmds.txt", "r");
-        while (MCU == 0 && !$feof(f)) begin
+        while (MCU == 0 && !FLASH && !$feof(f)) begin
             r = $fscanf(f, "%s", tok);
             if (r == 1) begin
                 if (tok == "w") begin tex_flush; status; while (st[0]) status; end

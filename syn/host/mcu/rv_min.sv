@@ -1,10 +1,11 @@
 `default_nettype none
 // A SMALL RISC-V (RV32I without byte and halfword loads and stores, CSRs and traps) that gives the GPU its commands, so that the board runs without a host.
-// > One block RAM of 512 words holds the registers (words 0 .. 31: x0 .. x31) and the program with its data (from byte 128 on, where it starts). Nothing else is memory.
+// > One block RAM of 512 words holds the registers (words 0 .. 31: x0 .. x31) and the program with its data (from byte 128 on, where it starts; with START = 480 the last 32 words are the loader boot.S). Nothing else is memory.
 // > Five cycles an instruction; a taken branch, a jump or a store 6, a load 7, a shift 5 + its distance. An access outside of the block RAM (address bit 31) waits for io_ready.
 // > Loads and stores are of words; the program must not have others (mk.sh looks for them).
 module rv_min #(
-    parameter INIT = ""             // $readmemh, 512 words; the first 32 are zero
+    parameter INIT = "",            // $readmemh, 512 words; the first 32 are zero
+    parameter [8:0] START = 9'd32   // the word where it starts
 ) (
     input wire clk,
     input wire reset,
@@ -66,6 +67,6 @@ module rv_min #(
             S_L: if (!far || io_ready) begin pc <= pc1; st <= S_F; end
             S_J: begin pc <= sum[10:2]; st <= S_F; end
         endcase
-        if (reset) begin st <= S_F; pc <= 9'd32; end
+        if (reset) begin st <= S_F; pc <= START; end
     end
 endmodule
