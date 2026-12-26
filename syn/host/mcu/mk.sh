@@ -8,6 +8,7 @@ rm -f "$O" "$O.bin" "$O.elf"; AR=rv32i; [ "${RVP:-0}" = 0 ] || AR=rv32i_zmmul; L
 [ $AR = rv32i ] || set -- -DRVP "$@"
 "$G" -march=$AR -mabi=ilp32 -Os -ffreestanding -nostdlib -nostartfiles -fno-builtin -fno-tree-loop-distribute-patterns -I"$H" "$@" $L -Wl,--build-id=none -Wl,--no-warn-rwx-segments $C -o "$O.elf"
 [ $AR != rv32i ] || ! "${B}objdump" -d "$O.elf" | grep -E '	(lb|lbu|lh|lhu|sb|sh|csr[a-z]*|ecall|fence[.i]*)	' || { echo "rv_min has no such instruction"; exit 1; }
+[ $AR = rv32i ] || ! "${B}objdump" -d "$O.elf" | grep -q "$(printf '\tsb\t')" || echo "warning: $C has sb: byte stores lose bits on the chip (docs/cpu-guide.md)"
 "${B}objcopy" -O binary "$O.elf" "$O.bin"
 python3 - "$O.bin" "$O" $A <<'P'
 import struct, sys

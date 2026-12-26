@@ -49,5 +49,5 @@ for i, c in enumerate(cut):
     if i + 1 < len(cut) and (g := int(cut[i + 1][0] - c[-1]) - 1) <= 2048: h = W(1 << 31 | g, a + 8 * len(c)); fl.append(h); ser += [h, b"\xff" * (32 + g // 4) + b"\0"]
 s = total(np.concatenate(got)); end = W(0, *s); head = W(0x52563230, len(prog), *prog); head += b"\xff" * ((8192 if RVP else 2048) - len(head)); img = head + b"".join(fl) + end
 open(out + ".bin", "wb").write(img); open(out + ".hex", "w").write("\n".join(img[i: i + 4].hex() for i in range(0, len(img), 4)) + "\n")
-ser = bytes(4) + W(0x253) + struct.pack(f"{'<' if RVP else '>'}{NP}I", *pser, *[0] * (NP - len(pser))) + b"".join(ser) + end; open(out + ".ser", "wb").write(ser)
+ser = bytes(4) + W(0x253) + struct.pack(f">{NP}I", *pser, *[0] * (NP - len(pser))) + b"".join(ser) + end; open(out + ".ser", "wb").write(ser)
 print(f"{N} frames, {sum(map(len, recs)) // N} words each; flash {len(img)} bytes, serial line {len(ser)} bytes, {len(ser) / 11520:.0f} s")

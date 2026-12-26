@@ -1,8 +1,13 @@
 # A loader for the serial line instead of the flash (the same 32 words as boot.S): waits for the bytes 00 00 02 53, then takes 448 words, highest byte first, to byte 128 on and jumps there.
 # A bit is 38 + 11 * D cycles: D = 46 is 115200 baud at 63 MHz. Each byte: nine samples from the middle of the start bit on, which falls out at the end; it returns in the middle of the stop bit.
-#ifdef RVP               /* rv_pipe.sv: a bit is 10 + 3 * D cycles; 4096 bytes into the SDRAM */
+#ifdef RVP               /* rv_pipe.sv: a bit is 10 + 3 * D cycles; 4096 bytes (END_PAGE) to 0x7F0000, in words, highest byte first too: the chip loses bits in byte stores */
 #define TO lui  t1, 0x7F0
-#define END lui  s3, 0x7F1
+#ifndef END              /* 0x7F1: 4096 bytes; a longer program: RVP=1 mk.sh bootser.S X.hex -DEND_PAGE=0x7F2 (8192) */
+#ifndef END_PAGE
+#define END_PAGE 0x7F1
+#endif
+#define END lui  s3, END_PAGE
+#endif
 #ifndef D
 #define D 179
 #define DH 90
@@ -24,14 +29,6 @@ _start:
     bne  a0, s2, 1b
     TO
     END
-#ifdef RVP               /* (bytes, lowest first) */
-2:  jal  byte
-    sb   a0, 0(t1)
-    addi t1, t1, 1
-    bne  t1, s3, 2b
-    lui  t0, 0x7F0
-    jr   t0
-#else
 2:  li   s4, 4
 3:  jal  byte
     addi s4, s4, -1
@@ -39,6 +36,9 @@ _start:
     sw   a0, 0(t1)
     addi t1, t1, 4
     bne  t1, s3, 2b
+#ifdef RVP               /* (runs at 0x7FFF80: 0x7F0000 is 0xFF80 below, one instruction) */
+    j    _start - 0xFF80
+#else
     jr   128(zero)
 #endif
 byte:
