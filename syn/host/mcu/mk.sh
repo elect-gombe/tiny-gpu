@@ -3,7 +3,7 @@
 set -e
 H=$(cd "$(dirname "$0")" && pwd); C=$1; O=$2; shift 2
 G=${RVCC:-$(ls "$HOME"/.espressif/tools/riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-gcc | tail -1)}; B=${G%gcc}
-L="-T $H/rom.ld $H/crt.S"; A=32; case $C in *boot.S) L="-Wl,-Ttext=1920"; A=480;; esac
+rm -f "$O" "$O.bin" "$O.elf"; L="-T $H/rom.ld $H/crt.S"; A=32; case $C in *boot*.S) L="-Wl,-Ttext=1920"; A=480;; esac
 "$G" -march=rv32i -mabi=ilp32 -Os -ffreestanding -nostdlib -nostartfiles -fno-builtin -fno-tree-loop-distribute-patterns -I"$H" "$@" $L -Wl,--build-id=none -Wl,--no-warn-rwx-segments "$C" -o "$O.elf"
 ! "${B}objdump" -d "$O.elf" | grep -E '	(lb|lbu|lh|lhu|sb|sh|csr[a-z]*|ecall|fence[.i]*)	' || { echo "rv_min has no such instruction"; exit 1; }
 "${B}objcopy" -O binary "$O.elf" "$O.bin"

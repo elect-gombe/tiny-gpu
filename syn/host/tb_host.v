@@ -34,6 +34,14 @@ module tb;
     always @(posedge f_sck) if (!f_cs_n) begin f_in = {f_in[30:0], f_mosi}; f_n = f_n + 1; if (f_n == 32) begin f_ad = f_in[23:0] - 24'h100000; if (f_in[31:24] != 8'h03) $display("ERROR flash command %h", f_in); end end
     always @(negedge f_sck) if (!f_cs_n && f_n >= 32) f_miso <= #13 fmem[((f_ad * 8 + 32'(f_n) - 32) >> 5) & 262143][31 - ((f_ad * 8 + 32'(f_n)) & 31)];      // (13 of the 20 ns of a bit: about 20 of 32 ns on the board)
     wire uart_tx; reg [7:0] u_b; reg u_end = 0; integer ui; reg [8*64-1:0] u_l = 0; parameter integer UBIT = 38;      // (mcu/uart.h with UN = 1)
+    parameter integer SERIAL = 0;      // FLASH: cycles of a bit in which ser.hex (mcu/serial_image.py) goes to uart_rx: the loader is bootser.S
+    reg u_rx = 1; reg [7:0] u_m [0:4194303]; integer uk, uj;
+    initial if (SERIAL != 0) begin
+        $readmemh("ser.hex", u_m); @(negedge rst); #5000;
+        for (uk = 0; ^u_m[uk] !== 1'bx && uk < SERN; uk = uk + 1) begin u_rx = 0; #(SERIAL * 10); for (uj = 0; uj < 8; uj = uj + 1) begin u_rx = u_m[uk][uj]; #(SERIAL * 10); end u_rx = 1; #(SERIAL * 10); end
+        $display("MARK cycle=%0d tag=200", cycles);
+    end
+    parameter integer SERN = 4194304;  // its bytes
     initial if (FLASH) begin
         @(negedge rst); #100;
         while (!u_end) begin
@@ -49,10 +57,15 @@ module tb;
     wire sd_clk, sd_cke, sd_cs_n, sd_ras_n, sd_cas_n, sd_we_n; wire [10:0] sd_addr; wire [1:0] sd_ba; wire [3:0] sd_dqm;
     wire [31:0] dq_o, dq; wire dq_oe;
     assign dq = dq_oe ? dq_o : 32'hzzzzzzzz;
+    // SCAN = 1: the picture is sent out all the while (fb_scan.sv: 20 bursts of the SDRAM a row), 800 x 525 pixels of 25 ns to a clk of 10 ns, as on the board; >1: from that line on
+    parameter integer SCAN = 0; reg pclk = 0; reg [10:0] s_h = 0, s_v = 0;
+    wire [10:0] s_x = s_h < 640 ? s_h : 11'd0, s_y = s_v < 480 ? s_v : 11'd0; wire s_row = SCAN != 0 && s_h == 0 && s_v < 480 && !s_v[0];
+    initial if (SCAN != 0) begin s_v = SCAN - 1; forever #12.5 pclk = ~pclk; end
+    always @(posedge pclk) if (s_h == 799) begin s_h <= 0; s_v <= s_v == 524 ? 0 : s_v + 1; end else s_h <= s_h + 1;
     wire led_done, led_x; wire [15:0] fb_d;
-    band_host_system sys (.clk(clk), .clk2(clk), .btn_reset(rst), .f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .uart_tx(uart_tx), .uart_rx(1'b1), .mcu_led(), .led_done(led_done), .led_x(led_x),
+    band_host_system sys (.clk(clk), .clk2(clk), .btn_reset(rst), .f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .uart_tx(uart_tx), .uart_rx(u_rx), .mcu_led(), .led_done(led_done), .led_x(led_x),
         .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
-        .pclk(clk), .preset(rst), .fb_x(10'd0), .fb_y(10'd0), .row_start(1'b0), .frame_start(1'b0), .fb_d(fb_d),
+        .pclk(SCAN ? pclk : clk), .preset(rst), .fb_x(s_x[10:1]), .fb_y(s_y[10:1]), .row_start(s_row), .frame_start(1'b0), .fb_d(fb_d),
         .sd_clk(sd_clk), .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
         .sd_addr(sd_addr), .sd_ba(sd_ba), .sd_dqm(sd_dqm), .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(dq));
     sdram_model #(.MEMW(21), .TCK(HALF ? 16 : 10), .TAC(2.0)) mem (.clk(sd_clk), .cke(sd_cke), .cs_n(sd_cs_n), .ras_n(sd_ras_n),

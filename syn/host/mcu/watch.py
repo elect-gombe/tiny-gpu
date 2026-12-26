@@ -1,11 +1,20 @@
 #!/usr/bin/env python3
-"""The board's serial line (standalone.c): watch.py PORT [SECONDS, default 20] [FB.hex OUT.png]
+"""The board's serial line (standalone.c): [SEND=ser.bin] watch.py PORT [SECONDS, default 20] [FB.hex OUT.png]
+SEND: first the program and the data for bootser.S (serial_image.py).
 Prints what the board tells. With FB.hex: asks for the picture, compares all of its pixels, writes it to OUT.png (if Pillow is there)."""
 import os, select, sys, termios, time
 port, secs = sys.argv[1], float(sys.argv[2]) if len(sys.argv) > 2 else 20; ref = sys.argv[3] if len(sys.argv) > 3 else None
 f = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); a = termios.tcgetattr(f)
 a[0] = a[1] = a[3] = 0; a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL; a[4] = a[5] = termios.B115200; termios.tcsetattr(f, termios.TCSANOW, a); termios.tcflush(f, termios.TCIOFLUSH)
-buf = b""; shown = 0; end = time.time() + secs; pic = -1; N = 240 * 160 * 4
+buf = b""; shown = 0
+if os.environ.get("SEND"):
+    d = open(os.environ["SEND"], "rb").read(); k = 0; t0 = time.time()
+    while k < len(d):
+        r, w, _ = select.select([f], [f], [], 1)
+        if r: buf += os.read(f, 65536)
+        if w: k += os.write(f, d[k: k + 1024])
+    termios.tcdrain(f); print(f"{k} bytes sent in {time.time() - t0:.0f} s")
+end = time.time() + secs; pic = -1; N = 240 * 160 * 4
 while time.time() < end:
     if ref and pic < 0: os.write(f, b"\0" * 64)          # (seen between two frames)
     if select.select([f], [], [], .02)[0]:

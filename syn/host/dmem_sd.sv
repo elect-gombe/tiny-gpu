@@ -251,7 +251,7 @@ module dmem_sd #(
     end
     // the vertex memory's addresses with bit 14 (AB > 18): 32-bit loads and stores of even addresses; both ports are for the one lane then
     wire vw = (AB > 18) && ((st == S_LOOK && op_w) ? A[14] : nA[14]), vwA = (AB > 18) && A[14];
-    assign ok2 = v2 && (st == S_LOOK) && !((AB > 18) && A2[AB-1]) && ((vm_sel && !vwA && A2[17:14] == 4'b0010) ||
+    assign ok2 = v2 && (st == S_LOOK) && !((AB > 18) && A2[AB-1]) && ((vm_sel && !vwA && A2[17:14] == 4'b0010 && !(op_w && A2[0] == A[0])) ||
                  (PAR >= 2 && sm_sel && A2[17:16] == 2'd2 && A2[BK] != A[BK] && (op_w || pa_ready2)));
 
 

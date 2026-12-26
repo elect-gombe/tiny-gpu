@@ -39,7 +39,8 @@ module sdram_model #(
     // burst state
     reg rd_act = 0, wr_act = 0;
     reg [1:0] b_ba; reg [10:0] b_row; reg [7:0] b_col; reg [2:0] b_k; reg b_ap;
-    // read output pipeline: data scheduled CL edges after the READ
+    // read output pipeline: the data leaves after the edge CL - 1 after the READ's, so that it is there at edge CL (the chip in the GW2AR does so: measured on a
+    // Tang Nano 20K, 2026-12-26; this model was a cycle late before, and the controller with it)
     reg [31:0] q_pipe [0:7];
     reg v_pipe [0:7];
     reg [31:0] dq_out = 0; reg dq_oe = 0;
@@ -54,6 +55,7 @@ module sdram_model #(
     endtask
 
     integer k;
+    reg dq_z = 1;                    // nobody drove the bus at the last edge
     always @(posedge clk) begin
         // close banks whose auto-precharge finished
         for (k = 0; k < 4; k = k + 1)
@@ -65,8 +67,8 @@ module sdram_model #(
         else dq_oe <= #(TAC) 1'b0;
         // burst in progress
         if (rd_act) begin
-            q_pipe[cl] = mem[wa(b_row, b_ba, {b_col[7:3], b_col[2:0] + b_k})];
-            v_pipe[cl] = 1;
+            q_pipe[cl - 1] = mem[wa(b_row, b_ba, {b_col[7:3], b_col[2:0] + b_k})];
+            v_pipe[cl - 1] = 1;
             reads = reads + 1;
             b_k = b_k + 1;
             if (b_k == 0) begin
@@ -103,11 +105,12 @@ module sdram_model #(
                     b_ba = ba; b_row = row[ba]; b_col = addr[7:0]; b_k = 0; b_ap = addr[10];
                     if (we_n) begin
                         rd_act = 1; wr_act = 0;
-                        q_pipe[cl] = mem[wa(b_row, b_ba, b_col)];
-                        v_pipe[cl] = 1;
+                        q_pipe[cl - 1] = mem[wa(b_row, b_ba, b_col)];
+                        v_pipe[cl - 1] = 1;
                         reads = reads + 1;
                         b_k = 1;
                     end else begin
+                        if (dq_z) err("the bus is not driven a cycle before the first word written");   // (the pads turn on slowly)
                         wr_act = 1; rd_act = 0;
                         if (dqm == 4'b0000) mem[wa(b_row, b_ba, b_col)] = dq;
                         writes = writes + 1;
@@ -134,5 +137,10 @@ module sdram_model #(
                 default: ;
             endcase
         end
+`ifdef VERILATOR
+        dq_z = 0;                    // (it takes z for 0: only Icarus checks this, sim/sdram/tb_sdram.v)
+`else
+        dq_z = dq[0] === 1'bz;
+`endif
     end
 endmodule

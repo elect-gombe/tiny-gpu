@@ -122,14 +122,11 @@ module tex_cache #(
     // ------------------------------------------------------------------
     // memories
     // ------------------------------------------------------------------
-    (* no_rw_check *) reg [D-1:0] dmem [0:4095];
     (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
     (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
     reg [11:0] da_a, da_b;
-    reg [D-1:0] dq_a, dq_b;
     reg [D-1:0] dw_a, dw_b;
     reg dwe, dwe_a;
-    assign vm_q = dq_a; assign vm_q2 = dq_b;
     wire dwe_b = vm_sel ? vm_we2 : dwe;
     reg [SB-1:0] ta [0:3];
     reg [TWB-1:0] tq0, tq1, tq2, tq3;      // the block RAMs' output registers
@@ -138,14 +135,15 @@ module tex_cache #(
     reg [TWB-1:0] tw_d;
     reg [SB-1:0] tw_a;
     reg twe;
-    always @(posedge clk) begin
-        if (dwe_a) dmem[da_a] <= dw_a;
-        dq_a <= dmem[da_a];
-    end
-    always @(posedge clk) begin
-        if (dwe_b) dmem[da_b] <= dw_b;
-        dq_b <= dmem[da_b];
-    end
+    // Even addresses in dm0, odd ones in dm1, the ports the other way round there: a word of 32 bits (a fill, a vertex's store) goes in through both memories' first port.
+    // The second port of a 4096 x 4 block RAM wrote single bits wrong, in some words of 10^4, while the first one wrote (Tang Nano 20K, at 45 MHz as well, 10 ns of slack; with the
+    // ports exchanged the errors moved to the other half)
+    wire [D-1:0] q0a, q0b, q1a, q1b; reg oa, ob;
+    tc_bank dm0 (.clk(clk), .wa(dwe_a && !da_a[0]), .a(da_a[11:1]), .da(dw_a), .qa(q0a), .wb(dwe_b && !da_b[0]), .b(da_b[11:1]), .db(dw_b), .qb(q0b));
+    tc_bank dm1 (.clk(clk), .wa(dwe_b && da_b[0]), .a(da_b[11:1]), .da(dw_b), .qa(q1a), .wb(dwe_a && da_a[0]), .b(da_a[11:1]), .db(dw_a), .qb(q1b));
+    always @(posedge clk) begin oa <= da_a[0]; ob <= da_b[0]; end
+    wire [D-1:0] dq_a = oa ? q1b : q0a, dq_b = ob ? q1a : q0b;
+    assign vm_q = dq_a; assign vm_q2 = dq_b;
     wire [SB-1:0] t0a = twe ? tw_a : ta[0];
     wire [SB-1:0] t1a = twe ? tw_a : ta[2];
     always @(posedge clk) begin
@@ -375,4 +373,21 @@ module tex_cache #(
     reg any_s;
     always @(*) begin any_s = 1'b0; for (int k = 0; k < NS; k = k + 1) any_s = any_s | s_valid[k]; end
     assign busy = clearing || filling || any_s;
+endmodule
+
+// 2048 x 16 with two ports, two block RAMs. Nobody reads what the other port writes in the same cycle, or what a port itself writes (written like this for syn/gowin/rtl_src.py)
+module tc_bank (
+    input wire clk,
+    input wire wa, input wire [10:0] a, input wire [15:0] da, output reg [15:0] qa,
+    input wire wb, input wire [10:0] b, input wire [15:0] db, output reg [15:0] qb
+);
+    (* ram_style = "block", no_rw_check *) reg [15:0] m [0:2047];
+    always @(posedge clk) begin
+        if (wa) m[a] <= da;
+        qa <= m[a];
+    end
+    always @(posedge clk) begin
+        if (wb) m[b] <= db;
+        qb <= m[b];
+    end
 endmodule

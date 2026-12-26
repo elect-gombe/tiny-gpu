@@ -14,6 +14,24 @@
 #define EVERY 1
 #endif
 struct sum { u32 a, b; };
+#ifdef SERIAL           /* the data over the serial line (bootser.S), sent twice (serial.py), nothing from the flash: SERIAL = D of bootser.S */
+static __attribute__((noinline)) u32 byte(void) {
+        u32 b, n = 10, t; while ((b = status() & 128) != 0);
+        __asm__ volatile(" li %2, %4\n j 2f\n1: lw %2, 0(%3)\n andi %2, %2, 128\n srli %0, %0, 1\n or %0, %0, %2\n li %2, %5\n2: addi %2, %2, -1\n bnez %2, 2b\n addi %1, %1, -1\n bnez %1, 1b"
+            : "+r"(b), "+r"(n), "=&r"(t) : "r"(IO), "i"((SERIAL - 1) / 2), "i"(SERIAL));
+        return b;
+}
+static __attribute__((noinline)) u32 next(void) { u32 v = 0; for (int k = 4; k; k--) v = v << 8 | byte(); return v; }
+/* nobody listens while something is printed or filled with zeros: there the line has bytes FF (after them any low bit is a start bit) and then one 00 */
+static inline void sync(void) { while (byte()); }
+#define OPEN() sync()
+#define CLOSE() 0
+#else
+#define next flash_next
+#define sync()
+#define OPEN() flash_open(DATA)
+#define CLOSE() flash_cs(1)
+#endif
 #define ADD(s, w) (s.a += (w), s.b += s.a)
 /* until status & mask == want; 23 cycles a turn, counted */
 static __attribute__((noinline)) u32 until(u32 mask, u32 want) {
@@ -32,23 +50,29 @@ static __attribute__((noinline)) struct sum picture(int out) {
 }
 int main(void) {
     struct sum s = {0, 0}; u32 n, bad = 0, good, frames = 0, wrong = 0, t0, t1;
+#ifndef SERIAL
     nl(); P4("tiny"); P4(" GPU"); nl();
+#endif
     for (int pass = 0; pass < 2; pass++) {
-        flash_open(DATA);
-        while ((n = flash_next()) != 0) {                           /* bursts of 8 words (bit 31: zeros), address */
-            u32 at = flash_next(), z = n >> 31; if (!pass) { ADD(s, n); ADD(s, at); }
+        OPEN();
+        while ((n = next()) != 0) {                           /* bursts of 8 words (bit 31: zeros), address */
+            u32 at = next(), z = n >> 31; if (!pass) { ADD(s, n); ADD(s, at); }
             for (n &= 0x7FFFFFFF; n; n--, at += 8) {
                 IO[pass ? 131 : 128] = at;
-                for (int i = 0; i < 8; i++) { u32 w = z ? 0 : flash_next(); if (pass) bad += IO[136 + i] != w; else { IO[64 + i] = w; if (!z) ADD(s, w); } }
+                for (int i = 0; i < 8; i++) { u32 w = z ? 0 : next(); if (pass) bad += IO[136 + i] != w; else { IO[64 + i] = w; if (!z) ADD(s, w); } }
             }
+            if (z) sync();
         }
-        if (!pass) { u32 e = (flash_next() ^ s.a) | (flash_next() ^ s.b); P4("fls "); hex(e); hex(s.b); nl(); good = !e; }
+        if (!pass) { u32 e = (next() ^ s.a) | (next() ^ s.b); P4("fls "); hex(e); hex(s.b); nl(); good = !e; }
     }
-    flash_next(); flash_next(); struct sum e; e.a = flash_next(); e.b = flash_next(); flash_cs(1);
+    next(); next(); struct sum e; e.a = next(); e.b = next(); CLOSE();
     P4("ram "); hex(bad); nl(); good &= !bad; IO[133] = good;
+#ifdef MON              /* back to the loader, the data stays: the next program is probe.c */
+    ((void (*)(void))1920)(); __builtin_unreachable();
+#endif
     for (;;) {
         ctrl(7, LIST); t0 = until(DONE, DONE); program(PROG);
-        for (const u32 *p = regs; p < regs + sizeof regs / 4; p += 2) reg(p[0], p[1]);
+        for (const u32 *p = regs; p < regs + sizeof regs / 4; p++) reg(*p >> 24, *p & 0xFFFFFF);
         IDLE(); reg(1, 4); IDLE(); reg(1, COUNT); reg(1, 8); t1 = IDLE();
         s = picture(0); n = s.a != e.a || s.b != e.b; frames++; wrong += n; IO[133] = good | (!n) << 1;
         if (frames == 1 || n || !(frames & (EVERY - 1))) { P4("frm "); hex(frames); hex(wrong); hex(s.b); hex(t0); hex(t1); nl(); }

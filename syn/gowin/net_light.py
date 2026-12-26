@@ -20,4 +20,19 @@ wire C = (ALU_MODE == 3 || ALU_MODE == 7) ? 1'b1 : ALU_MODE == 5 ? I1 : ALU_MODE
 assign SUM = S ^ CIN; assign COUT = S ? CIN : C;
 endmodule""")
 rep('IOBUF',"module IOBUF (output O, inout IO, input I, input OEN); assign O = IO; assign IO = OEN ? 1'bz : I; endmodule")
+# COLLIDE=1: a block RAM's word read on one port in the cycle in which the other writes it comes out inverted (the chip promises nothing there; Gowin's model gives the old one). 2: only counted; 3: the new word (ports of the same width)
+import os
+if os.environ.get('COLLIDE','0')!='0':
+    X='1' if os.environ['COLLIDE']=='1' else '0'
+    NEW=os.environ['COLLIDE']=='3'
+    def port(b,q,m,w,hit,new):             # the synchronous read of port q
+        s,k=re.subn(r'(%s_sync\[[^\]]*\]\s*<=\s*%s\[[^\]]*\]);(?!\s*if\(bit_width)(?=\s*end)'%(q,m),lambda x:'begin '+(x[1].replace(m+'[','(%s) ? %s['%(hit,new) + '%s-1:0] : '%w + m+'[',1) if NEW else x[1]+' ^ {%s{%s && 1\'b%s}}'%(w,hit,X))+'; if (%s) hits = hits + 1; end'%hit,b); assert k>=1,(q,k); return s
+    over="(addr_a / (BIT_WIDTH_0 > BIT_WIDTH_1 ? BIT_WIDTH_0 : BIT_WIDTH_1)) == (addr_b / (BIT_WIDTH_0 > BIT_WIDTH_1 ? BIT_WIDTH_0 : BIT_WIDTH_1))"
+    for n in ('SDPB','SDPX9B','DPB'):
+        m=re.search(r'(?ms)^module\s+'+n+r'\b.*?^endmodule',t)
+        if not m: continue
+        b=m[0]
+        if n=='DPB': b=port(port(b,'bpa_reg','mem_a','BIT_WIDTH_0',f'(pceb && WREB && {over})','DIB'),'bpb_reg','mem_b','BIT_WIDTH_1',f'(pcea && WREA && {over})','DIA')
+        else: b=port(b,'bp_reg','mem_b','BIT_WIDTH_1',f'(pcea && {over})','DI')
+        b=re.sub(r'endmodule$','integer hits = 0; final if (hits != 0) $display("COLLISIONS %0d in %m", hits);\nendmodule',b); t=t[:m.start()]+b+t[m.end():]
 open(sys.argv[2],'w').write(t); print(sorted(seen))

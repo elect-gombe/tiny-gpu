@@ -1,6 +1,6 @@
 # The 20K without a host: a small RISC-V gives the commands
 
-`syn/host/mcu/`, parameter `MCU = 1` (default 0: nothing changes). Question: can a CPU of about 1000 LUTs on the chip send what the SPI host sends? For the commands of a frame, yes. It also loads them from the board's flash (below). Not on a board yet.
+`syn/host/mcu/`, parameter `MCU = 1` (default 0: nothing changes). Question: can a CPU of about 1000 LUTs on the chip send what the SPI host sends? For the commands of a frame, yes. It also loads them from the board's flash (below). On the board: the last section but one.
 
 ## The core, `rv_min.sv`
 
@@ -51,6 +51,42 @@ python3 $M/frame_h.py $D/cmds.txt > $D/frame.h; $M/mk.sh $M/standalone.c $D/boar
 python3 $M/image.py $D/board.hex.bin $D/frame.hex $FB $D/board          # board.bin goes to byte 0x100000 of the flash
 python3 $M/watch.py /dev/cu.usbserial-... 20 $FB picture.png
 ```
+
+## Over the serial line, for tests
+
+`bootser.S` in place of `boot.S`: the same 32 words, but the program and the data come over the USB serial line (1.2 MB for the whole dance frame, 124 s) and nothing touches the flash. Another loader needs no synthesis: `patch_net.py NET.vg LOADER.hex OUT.vg`, then the same `.cst` through Gowin again (80 s).
+
+```
+$M/mk.sh $M/standalone.c $D/ser.hex -I $D -DSERIAL=46; python3 $M/image.py $D/ser.hex.bin $D/frame.hex $FB $D/ser; python3 $M/serial_image.py $D/ser.hex $D/board_ser
+$M/prog.sh sram net.fs; SEND=$D/board_ser.bin python3 $M/watch.py PORT 6; python3 $M/fetch.py PORT $FB          # reports; one picture, pixel by pixel
+```
+
+With `-DMON` the program goes back to the loader when the data is in the SDRAM, and `probe.py` sends small programs that use it: they draw, then compare every 64 words of what the GPU wrote with the simulation's SDRAM (`tb.DUMP`) by their sums and fetch the blocks that differ. A question to the board then takes seconds, not two minutes. `ramtest.c` with `runser.py`: the SDRAM alone.
+
+## What the board showed that no simulation had
+
+| what was wrong | how it showed | now |
+|---|---|---|
+| SDRAM reads taken a cycle late, in the controller and in our model alike | every word read was the next one | `sdram_ctrl.sv`: the pipes one shorter; the model as the chip |
+| the pads turned on together with the first word written | bits 16 to 31 of a burst's first word wrong | the pads drive from the ACTIVE on; the model reports a bus that nobody drives |
+| the second port of a block RAM of 4096 x 4 bits (DPB) writes a bit wrong in some words of 10^4 while the first port writes, too | some 10 vertices a frame wrong by one bit of the upper half, their triangles in a wrong place | `tex_cache.sv`: even and odd addresses in two memories, a 32-bit word goes in through both memories' first port |
+
+The last one is not timing: the same rate at 45 MHz, 10 ns of setup and 2 ns of hold left at the pins by Gowin's report. It was found by computing for every wrong record which single bit of a vertex gives it (all of them bits 16 to 31), and proved by exchanging the two ports in the finished netlist, with nothing else moved: the errors went to bits 0 to 15. Why the block RAM does so is not known; Gowin's model does not show it. The other memories whose second port writes (the shared memory's DMA, the register files, 16 bits wide) have shown no error so far, a hand-written 16-bit store to an odd address of the vertex memory still uses a second port, but never while the first one of the same memory writes.
+
+Two suspicions that were wrong: hold time at the register files' writes (0.04 ns; a register more, 0.27 ns now, changed nothing) and the two halves of a word in one row of the block RAM.
+
+Words 35 and 51 of a record are used by nobody and hold what was in the shared memory before; they differ from the simulation's.
+
+| with all three mended (2026-12-26, a Tang Nano 20K, whole dance frame, data over the serial line, the circuit in the volatile memory) | |
+|---|---|
+| circuit | 12,294 LUTs, 1937 ALUs, 46 BSRAMs; 70.8 MHz for 63, no violation |
+| `probe.py`, 12 frames, two placements | matrices, records (but words 35 and 51) and pictures as simulated |
+| `standalone.c`, a minute and a half | 2128 frames, 0 wrong; 1.636M cycles each: 26 ms, 38 frames a second |
+| `fetch.py` | 0 pixels differ |
+
+Not tried yet: a screen on the HDMI socket, and starting from the flash.
+
+`programmer_cli --run 32` (external flash, C binary) ignored `--spiaddr` and wrote to byte 0, over the board's own circuit: `prog.sh data` is switched off. `flashdump.sv` with `flashdump.py` reads the flash back.
 
 ## What a board alone still lacks
 

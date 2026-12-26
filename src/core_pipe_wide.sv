@@ -1452,7 +1452,8 @@ module core_pipe_wide #(
         reg [T-1:0] rf_mid /* synthesis syn_preserve = 1 */ = '0;
         if (RF2X) begin : ph
             always @(posedge clk) tg <= !tg;
-            always @(posedge clk2) begin tg2 <= tg; rf_mid <= {T{tg == tg2}}; end
+            wire tg_a /* synthesis syn_keep = 1 */ = ~tg, tg_b /* synthesis syn_keep = 1 */ = ~tg_a;       // two LUTs: at the shared edge the old tg is still there, however far apart clk and clk2 arrive
+            always @(posedge clk2) begin tg2 <= tg_b; rf_mid <= {T{tg_b == tg2}}; end
         end
         for (gl = 0; gl < T; gl = gl + 1) begin : lane
             assign iwd[gl] = wb_i ? s3_val[gl] : fp_iw ? fp_res[gl][D-1:0] : xi_v ? xi_d[gl] : tx_go ? tex_res[gl] : ld_i ? lsu_out[mw * T + gl] : preload_d[gl];
