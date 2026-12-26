@@ -32,6 +32,8 @@ Measured in simulation, no pixel different from the model; the circuits are unch
 | 11 | Give the pictures' sizes when the program is made | every lookup in memory |
 | 12 | Fold the small leftovers | discards, comparisons, sums |
 | 13 | Order the instructions last | everything |
+| 24 | Skip what a dark quad does not need, with a vote of the whole warp | cel shaders, shadow maps, 4 threads |
+| 25 | Three rows of the matrix are enough | skinned vertices |
 | 16 | A comparison is a sign: let the setup subtract, and keep the sign | light thresholds, shadow maps |
 
 ### 1. The cut to an integer clamps for nothing
@@ -181,6 +183,21 @@ In `spv.link` and the setup: `affine`. The driver cannot see this from the shade
 
 The core has them, for signed 16-bit numbers, one instruction instead of three; the compiler uses them where it can see that both operands fit (`MIN16`, `MAX16`), as for a box around corners. They read the lower halves, so x and y packed in a word need no unpacking for x. The upper half of the result is what both operands have there (AND), not 0.
 
+### 24. A quad that is dark anyway needs no shadow
+
+A cel shader is dark where the light does not reach or where the shadow map says so. In the 640 x 480 dance frame 58% of the quads are dark in all four pixels by the light alone; working out the place in the shadow map and reading it (11 of 20 instructions) is for nothing there.
+On a core whose warp is one quad (4 threads) the compiler makes two ends of such a shader: the first test, a vote, then either the rest or a short end without the other tests. It is done by itself where a condition is an OR and one part of it spares at least 6 instructions (`SKIPDARK=0` turns it off).
+
+What the branch is made of matters more than what it skips:
+- `BNZ`, `BZ` and `JOIN` wait until all the warp has on its way is back, a texel too, and stop the prefetch. With them the gain was a third of what it could be.
+- `CMP rs, R31` and `BRp` (`VOTE`, `BRALL`) wait for nothing but the comparison: bit 15 of rs is set in all four threads, or not. The whole warp goes one way, so there is nothing to join. The comparison has to stand some instructions before the branch, else the hidden wait eats the gain (`LVOTE` in the 20K side's `sched32.py`).
+
+### 25. The vertex works with x, y and w; the rest follows
+
+z of a perspective projection is a function of w, and a place in a shadow map is a linear function of clip x, y, w and 1 (rule 22, seen from the vertex). So a finished matrix needs 3 rows and the light: 64 bytes instead of 128 (`palette64.comp`, `skinned64.vert`), fewer loads for each vertex and less than two thirds of the matrices' program.
+`spv.link` gives an `affine` output that the pixel shader takes without perspective to the vertex shader: x a + y b + w c + d, four floats from the constant memory at `state["screen"]["clip"][key]`, the pixel shader's scale and summand already in them.
+Also: the pixel shader's factor moves through a clamp (`max(x a, b) p` is `max(x (a p), b p)` for a power of 2), and the plane of 1 / w is not stored where no input is perspective-correct.
+
 ### What 17 to 20 are worth
 
 20K in simulation, the undivided MMD frame, `cel3d`, cycles; no pixel, record or vertex different from the model. The circuit with the launch list, `FMULI` and the DMA for vertices has not been synthesized yet, and sending the bones to the board is not counted.
@@ -204,6 +221,20 @@ The same frames on top of the 20K side's shorter walk through the y table (2138b
 | dance frame, after | 693k | 921k | 1,643,419 | 38 fps |
 
 The vertex shader has 94 instructions now (136), the triangles' program 390 (419).
+
+### What 24 and 25 are worth
+
+The dance frame at 640 x 480 on the 20K (63 MHz), back faces left out, simulated from the sources of 0d832f0 and the 20K side's work of that day; no pixel, record or matrix different from the model. Not run on the board. The 20K side's part of it, against its 52f561c: `tools/spv/20k/palette64.patch`.
+
+| | matrices, vertices and triangles' numbers | pixels | frame | at 63 MHz |
+|---|---|---|---|---|
+| `celshadow`, before | 797k | 1,302,720 | 2,122,475 | 29.7 fps |
+| `celshadow`, rule 24 | 795k | 1,155,984 | 1,977,915 | 31.9 fps |
+| `celshadow`, 24 and 25 | 652k | 1,155,984 | 1,834,203 | 34.3 fps |
+| `cel3d`, rule 25 only | 600k | 1,807,152 | 2,435,851 | 25.9 fps |
+| `cel3d`, 24 and 25 | 600k | 1,608,576 | 2,240,171 | 28.1 fps |
+
+Instructions, `celshadow`: matrices 307 -> 197, vertex 121 -> 110, triangles' numbers 422 -> 378. Rule 25 changes 2 of the 107,099 pixels drawn (rounding).
 
 ## What did not pay
 

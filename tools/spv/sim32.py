@@ -199,6 +199,12 @@ class Warp:
                     self.stack.pop()
                 self.stack += [[pc + 1, j, e], [a[1][1], j, t]]
             return
+        if h == "VOTE":                                     # is the number (its lower 16 bits, with their sign) negative in all threads of the warp?
+            assert on.all(), "a vote while threads are elsewhere"; self.all = bool((self.R[a[0][1]] & U(0x8000) != 0).all()); return
+        if h == "BRALL":
+            if self.all:
+                top[0] = a[0][1]
+            return
         if h == "BR":
             top[0] = a[0][1]; return
         if h == "EXIT":

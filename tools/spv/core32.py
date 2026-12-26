@@ -38,7 +38,7 @@ class M:
         return [x for x in self.s if isinstance(x, V)] + ([self.d] if self.tied else [])
 
     def effect(self):
-        return self.op.split(".")[0] in ("ST", "ATOM", "CAS", "BARRIER", "KILL", "KILLIF", "EMIT", "BR", "BNZ", "BZ", "EXIT", "EMITR", "EMITRZ")
+        return self.op.split(".")[0] in ("ST", "ATOM", "CAS", "BARRIER", "KILL", "KILLIF", "EMIT", "BR", "BNZ", "BZ", "BRALL", "EXIT", "EMITR", "EMITRZ")
 
     def __repr__(self):
         return f"{self.op} {self.d} {self.s} {self.q or ''} {self.to or ''}"
@@ -758,6 +758,11 @@ class Alloc:
                 if m.op == "BR":
                     if m.to[0] != nxt:
                         body.append(f"BR {lab(m.to[0])}"); used.add(m.to[0])
+                    continue
+                if m.op == "BRALL":                         # (the whole warp goes one way: nobody waits for anybody)
+                    body += [f"VOTE {s[0]}", f"BRALL {lab(m.to[0])}"]; used.add(m.to[0])
+                    if m.to[1] != nxt:
+                        body.append(f"BR {lab(m.to[1])}"); used.add(m.to[1])
                     continue
                 if m.op in ("BNZ", "BZ"):
                     a, c = m.to; op = m.op

@@ -438,10 +438,18 @@ class Cpp:
                 p = {q["component"]: q["x"] for q in o if q["builtin"] == "Position"}; div = {tuple(k) for k in s["perspective"]}; more = dict(s.get("scaled", ())); w, h = s["size"]; one = {"float": True, "location": None}
                 r.append(f"float rw = rcp({p[3]}); uint sx = __tg_sat({p[0]} * rw, {8 * w}.f, {8 * w}.5f), sy = __tg_sat({p[1]} * rw, {8 * h}.f, {8 * h}.5f);")
                 def by(x, k, r):                            # (what the pixel shader wants x / w or the depth times and plus, too: once a vertex, not for every corner)
-                    m, t = (struct.unpack("<f", struct.pack("<I", b & 0xFFFFFFFF))[0] for b in more[k]) if k in more else (1, 0); n = lambda v: f"({v!r}f)"; e = x if m == 1 else f"({x}) * {n(m)}"
+                    m, t = (struct.unpack("<f", struct.pack("<I", b & 0xFFFFFFFF))[0] for b in more[k][:2]) if k in more else (1, 0); n = lambda v: f"({v!r}f)"; e = x if m == 1 else f"({x}) * {n(m)}"
                     return {"x": f"({e if not t else e + ' + ' + n(t)}) * rw" if r else f"({x}) * rw" if k not in more else f"({x}) * rw * {n(m)} + {n(t)}", **({"scaled": more[k]} if k in more else {})}
+                clip = {tuple(k): a for k, a in dict(s.get("clip", ())).items()}; cw = lambda a: f"__tg_cf({a}u)"
+                def rest(q):
+                    """an output that is not divided by w: from the place on the screen, by four numbers of the constant memory; or times and plus, if the pixel shader wants that"""
+                    k = (q["location"], q["component"]); a = clip.get(k); sc = {"scaled": more[k]} if k in more else {}
+                    if a is not None:
+                        return {**q, "x": f"{p[0]} * {cw(a)} + {cw(a + 12)} + {p[1]} * {cw(a + 4)} + {p[3]} * {cw(a + 8)}", **sc}
+                    m, t = (struct.unpack("<f", struct.pack("<I", b & 0xFFFFFFFF))[0] for b in more[k][:2]) if k in more and q["float"] else (1, 0); return {**q, "x": f"({q['x']}) * {m!r}f" + (f" + {t!r}f" if t else ""), **sc} if m != 1 or t else q
+                o += [{"key": k, "location": k[0], "component": k[1], "builtin": None, "float": True, "x": "0.f"} for k in clip if k not in {(q["location"], q["component"]) for q in o}]      # (the shader need not have it)
                 o = [{**one, "x": "(sx | sy << 16)", "float": False, "component": 0, "builtin": "Screen"}, *([{**one, **by(p[2], "z", False), "component": 1, "builtin": "Screen"}] if not s.get("depth") else []), {**one, "x": "rw", "component": 2, "builtin": "Screen"},
-                     *({**q, **by(q["x"], (q["location"], q["component"]), True), "divided": True} if (q["location"], q["component"]) in div and q["float"] else q for q in o if q["builtin"] is None)]
+                     *({**q, **by(q["x"], (q["location"], q["component"]), True), "divided": True} if (q["location"], q["component"]) in div and q["float"] else rest(q) for q in o if q["builtin"] is None)]
             for n, q in enumerate(o):
                 q["word"] = n; x = q.pop("x"); f = q.pop("float"); q.pop("key", None)
                 r.append(f"space<1>::st<{'float' if f else 'uint'}>((space<1>::p)__tg_sr(SR_VOUT) + {4 * n}, {x});")

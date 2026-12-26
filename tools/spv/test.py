@@ -158,7 +158,8 @@ def skin(rnd, warp, nreg, fp18):
 
 
 def skinned(rnd, warp, nreg, fp18):
-    """palette.comp, then skinned.vert with what it left"""
+    """palette.comp, then skinned.vert with what it left; or palette64.comp and skinned64.vert, their place in the shadow map made of gl_Position"""
+    small = False; clip = np.zeros(12, FL)
     SC = {(0, 0): (65536., 0.), (1, 0): (100., -.5), "z": (65535., -32768.)}; f = lambda a=-2, b=2: rnd.uniform(a, b); n, nb, np_ = 24, 6, 8; stride = rnd.choice((36, 40)); r32 = lambda x: np.asarray(x, FL)
     st = {"vertex": {0: dict(binding=0, stride=stride, offset=0, format="rgb32f"), 1: dict(binding=0, stride=stride, offset=12, format="rgb32f"), 2: dict(binding=0, stride=stride, offset=24, format="rg32f"), 3: dict(binding=0, stride=stride, offset=32, format="r32ui")}}
     if nreg is None and rnd.random() < .5:                  # (the pixel shader does not read location 2)
@@ -167,6 +168,8 @@ def skinned(rnd, warp, nreg, fp18):
             st["screen"]["scaled"] = {k: tuple(int(x) for x in fbits(SC[k])) for k in SC}
         if rnd.random() < .5:                               # (the setup makes z / w of 1 / w)
             st["screen"]["depth"] = True; st["screen"].get("scaled", {}).pop("z", None)
+            if rnd.random() < .6:
+                small = True; clip = np.asarray([rnd.uniform(-2, 2) for _ in range(12)], FL); st["screen"]["clip"] = {(3, j): 64 + 16 * j for j in range(3)}
         if rnd.random() < .5:                               # (records of 64 bytes, a word written last)
             st["record"] = {"stride": 64, "done": (12, 1 << 16)}
     if stride == 40:                                        # (a word in the vertex that says that it has been read)
@@ -176,14 +179,15 @@ def skinned(rnd, warp, nreg, fp18):
     mem = np.zeros(4096, U); mem[: 32] = np.concatenate([fbits(A.T), fbits(P), fbits([*L, K])]); mem[64: 64 + 12 * nb] = fbits(B)
     for j, (a, b, x, y) in enumerate(use):
         mem[256 + 4 * j: 260 + 4 * j] = a, b, *fbits([x, y])
-    c = compile(spv.load(path("palette.comp")), nreg=nreg); m = dispatch(c, mem, const(c, {(0, 0): (0, 128), (0, 1): (256, 48 * nb), (0, 2): (1024, 16 * np_), (0, 3): (2048, 128 * np_)}), (np_, 1, 1), warp, fp18=fp18); bad = []; tol = 3e-3 if fp18 else 3e-5
+    name = lambda a: path(a.replace(".", "64.") if small else a); pw = 16 if small else 32
+    c = compile(spv.load(name("palette.comp")), {"launch": [(0, j) for j in range(4)]} if nreg is None else None, nreg=nreg); m = dispatch(c, mem, const(c, {(0, 0): (0, 128), (0, 1): (256, 48 * nb), (0, 2): (1024, 16 * np_), (0, 3): (2048, 4 * pw * np_)}), (np_, 1, 1), warp, fp18=fp18); bad = []; tol = 3e-3 if fp18 else 3e-5
     M = [np.vstack([B[a].astype(float) * x + B[b].astype(float) * y, [0, 0, 0, 1]]) for a, b, x, y in use]; A4, P4 = A.astype(float), P.astype(float)
     for j, q in enumerate(M):
-        g = m.mem[512 + 32 * j: 543 + 32 * j].copy().view(FL); w = np.concatenate([(A4 @ q).T.ravel(), (P4 @ q).ravel(), L @ q[:3, :3] * K / (np.linalg.norm(q[:3, :3]) / 3 ** .5)]); bad += [(j, "matrix", k, float(x), float(y)) for k, (x, y) in enumerate(zip(g, w)) if not close(float(x), y, tol * 20)]
+        g = m.mem[512 + pw * j: 511 + pw + pw * j].copy().view(FL); w = np.concatenate([(A4 @ q)[[0, 1, 3]].ravel() if small else np.append((A4 @ q).T.ravel(), (P4 @ q).ravel()), L @ q[:3, :3] * K / (np.linalg.norm(q[:3, :3]) / 3 ** .5)]); bad += [(j, "matrix", k, float(x), float(y)) for k, (x, y) in enumerate(zip(g, w)) if not close(float(x), y, tol * 20)]
     V = []; mem = m.mem
     for v in range(n):
         p, nn, uv, b = [f() for _ in range(3)], [f() for _ in range(3)], [f(), f()], rnd.randrange(np_); a = 1024 + v * stride // 4; mem[a: a + 9] = [*fbits(p + nn + uv), b]; V.append((p, nn, uv, M[b]))
-    sh = compile(spv.load(path("skinned.vert")), st, nreg=nreg); r = sh.info["record"]; out = 8192; m = sim32.Machine(sh.text, mem, const(sh, {(0, 0): (2048, 128 * np_)}, b160=4096), frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, fp18=fp18); m.run(n, dict(vertex=np.arange(n), instance=7, vout=out + np.arange(n) * r), warp=warp)
+    sh = compile(spv.load(name("skinned.vert")), st, nreg=nreg); r = sh.info["record"]; out = 8192; m = sim32.Machine(sh.text, mem, const(sh, {(0, 0): (2048, 4 * pw * np_)}, [0] * 16 + [*fbits(clip)], b160=4096), frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, fp18=fp18); m.run(n, dict(vertex=np.arange(n), instance=7, vout=out + np.arange(n) * r), warp=warp)
     if "release" in st:
         ls = [l.split() for l in sh.text.split("\n") if l.strip() and l.split()[0][:2] == "ST"]; bad += [("not released", v) for v in range(n) if m.mem[1024 + 10 * v + 9] != 1 << 17] + ([] if ls[-1][3] in ("#36],", "#18],") else [("the last store is another", ls[-1])])
     if "record" in st:
@@ -194,7 +198,7 @@ def skinned(rnd, warp, nreg, fp18):
         bad.append(("an output nobody reads", r))
     for v, (p, nn, uv, q) in enumerate(V):
         h = np.array(p + [1]); c4 = A4 @ q @ h; pc = P4 @ q @ h; l = max(float(q[:3, :3] @ nn @ L) * K / (np.linalg.norm(q[:3, :3]) / 3 ** .5), 0)
-        want = {("Position", j): c4[j] for j in range(4)} | {(0, j): uv[j] for j in range(2)} | {(1, 0): l, (2, 0): 7} | {(3, j): pc[j] for j in range(3)}; one = tol
+        want = {("Position", j): c4[j] for j in range(4)} | {(0, j): uv[j] for j in range(2)} | {(1, 0): l, (2, 0): 7} | {(3, j): pc[j] if not small else float(clip[4 * j: 4 * j + 4].astype(float) @ [c4[0], c4[1], c4[3], 1]) for j in range(3)}; one = tol
         big = {}                                            # (how large the numbers were before the summand)
         if "screen" in st:
             w_ = c4[3]; one = tol * 40 * (1 + max(map(abs, c4)) / abs(w_)); want = {("Screen", 1): c4[2] / w_, ("Screen", 2): 1 / w_} | {k: x / w_ if k in DIV else x for k, x in want.items() if k[0] in (0, 1, 3)}

@@ -42,12 +42,15 @@ def to_ir(cpp, more=()):
 
 
 def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
-    """threads: of a warp, for the 138K core; tri: a triangle's numbers in the core (more: from memory)"""
+    """state["launch"]: [(set, binding) or byte]: buffers whose address is another one in each launch: always in its slots (c[16] ..), never read from the constant memory
+    threads: of a warp, for the 138K core; tri: a triangle's numbers in the core (more: from memory)"""
     if target == "138k":
         if (state or {}).get("color", "rgb565") != "rgb565":
             raise Err("a pixel of 32 bits (138K: rgb565)")
         state = {**(state or {}), "color": "rgb565", "demote": True, "TG_138K": True}
     c = tocpp.Cpp(data, state); cpp = "#define TG_138K 1\n" * (target == "138k") + c.text(); base = {**c.info, "stage": c.model, "local": c.local, "threads": threads, "tri": tri}
+    if (state or {}).get("launch"):
+        base["launch"] = [k if isinstance(k, int) else c.info["descriptors"][tuple(k)] for k in state["launch"]]
     for more in (UNROLL + PLUS, PLUS) if target == "138k" else ((),):
         ir = to_ir(cpp, more); info = copy.deepcopy(base)
         try:
@@ -59,19 +62,27 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
         else:
             if not more or info["instructions"] <= LONG:
                 break
+    lost = [b for b in info.get("launch", ()) if ("half", b) not in info["slots"]]
+    if lost:                                                # (read from the constant memory, which has not the launch's number)
+        raise Err(f"constants that a launch changes got no slot: {lost}")
     return Shader(t, info, words, cpp, ir)
+
+
+CLIP = 64                                                   # (link: behind the push constants of these shaders)
 
 
 def link(fs, size, depth=False, affine=()):
     """what a vertex shader's state gets from its pixel shader (Shader): the outputs that are read, and for "screen" what is divided by w, scaled and moved where the pixel shader
     wants that (numbers known here only; the rest is left to the program that makes the triangles' numbers: outputs of the vertex shader's info with "scaled" are done).
     depth: z / w = a + b / w for all vertices, as every plain perspective projection has it, and the driver knows a and b: no output for it.
-    affine: outputs (location, component) that are a linear function of the place in the world (a place in a shadow map): no output for them either, the driver gives the function to the setup"""
-    v = fs.info["varyings"]; at = {x["tri"]: (x["location"], x["component"]) for x in v if x["kind"] == "perspective"}; done = {}
+    affine: outputs (location, component) that are a linear function of the place in the world (a place in a shadow map): no output for them either, the driver gives the function to the setup.
+    One that the pixel shader takes without perspective: the vertex shader works it out from gl_Position (x, y, w and 1 times four floats of the constant memory, from byte state["screen"]["clip"][key] on: with the pixel shader's scale and summand in them)"""
+    v = fs.info["varyings"]; at = {x["tri"]: (x["location"], x["component"]) for x in v if x["kind"] == "perspective"}; lin = {x["tri"]: (x["location"], x["component"]) for x in v if x["kind"] == "linear"}; done = {}
+    clip = {k: CLIP + 16 * j for j, k in enumerate(k for k in affine if k in lin.values())}; affine = [k for k in affine if k not in clip]
     for k, m, s, *w in fs.info.get("scaled", ()):
-        if not isinstance(s, tuple) and (k == 0 and not any(w) or k in at and any(w)):
-            done["z" if k == 0 else at[k]] = (m, s)
-    return {"reads": [(x["location"], x["component"]) for x in v if (x["location"], x["component"]) not in affine], "screen": {"size": tuple(size), "perspective": [k for k in at.values() if k not in affine], "scaled": {k: x for k, x in done.items() if (k != "z" or not depth) and k not in affine}, "depth": depth}}
+        if k == 0 and not any(w) and not isinstance(s, tuple) or k in at and any(w) or k in lin and not any(w):
+            done["z" if k == 0 else at.get(k) or lin[k]] = (m, 0, s) if isinstance(s, tuple) else (m, s)      # (a summand that the constant memory has: left to the setup)
+    return {"reads": [(x["location"], x["component"]) for x in v if (x["location"], x["component"]) not in affine], "screen": {"size": tuple(size), "perspective": [k for k in at.values() if k not in affine], "scaled": {k: x for k, x in done.items() if (k != "z" or not depth) and k not in affine}, "depth": depth, "clip": clip}}
 
 
 def load(path):
