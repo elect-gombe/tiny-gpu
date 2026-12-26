@@ -1,0 +1,23 @@
+#!/bin/sh
+# Simulator build with iverilog's arguments: sim/vcc [-g2012] [-DNAME[=V]] [-P tb.NAME=V] -o EXE FILE...
+# SIM=vl (default): Verilator --binary into EXE (top module tb, -P tb.X=V becomes -GX=V);
+# SIM=iv: iverilog as given. Run EXE with sim/vrun (vvp for Icarus, the binary for Verilator).
+# VLOPT (default -O1) is the C++ optimization: -O1 compiles about twice as fast as -O3.
+if [ "${SIM:-vl}" = iv ]; then exec iverilog "$@"; fi
+EXE=; ARGS=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -g*) ;;
+        -o) EXE=$2; shift ;;
+        -P) ARGS="$ARGS -G$(echo "$2" | sed -E 's/^[A-Za-z0-9_]+\.//')"; shift ;;
+        -D*) ARGS="$ARGS $1" ;;
+        *) ARGS="$ARGS $1" ;;
+    esac
+    shift
+done
+[ -n "$EXE" ] || { echo "vcc: no -o" >&2; exit 2; }
+EXE=$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")
+MD=$EXE.vl; rm -rf "$MD"; mkdir -p "$MD"
+verilator --binary --timing -j 0 --top-module tb --timescale 1ns/1ns -Wno-fatal -Wno-lint -Wno-style \
+    -CFLAGS "${VLOPT:--O1}" --Mdir "$MD" -o "$EXE" $ARGS > "$MD/build.log" 2>&1 \
+    || { tail -40 "$MD/build.log" >&2; exit 1; }

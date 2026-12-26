@@ -1,0 +1,9 @@
+#!/bin/sh
+# Runs a simulator built with sim/vcc: sim/vrun EXE [+PLUSARG=V ...]. Stops it after SIM_TIMEOUT seconds (default 900)
+# and then prints "TIMEOUT" and exits 124.
+EXE=$1; shift; case "$EXE" in */*) ;; *) EXE=./$EXE ;; esac
+if [ "${SIM:-vl}" = iv ]; then set -- vvp -n "$EXE" "$@"; else set -- "$EXE" "$@"; fi
+perl -e 'alarm shift; exec @ARGV' "${SIM_TIMEOUT:-900}" "$@"
+rc=$?
+if [ $rc = 142 ]; then echo "TIMEOUT: simulation stopped after ${SIM_TIMEOUT:-900} s"; exit 124; fi
+exit $rc

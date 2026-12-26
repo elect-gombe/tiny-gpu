@@ -9,7 +9,8 @@
 module video_dvi #(
     parameter FB_W = 128,
     parameter FB_H = 96,
-    parameter SCALE = 5
+    parameter SCALE = 5,
+    parameter TAB = 1                   // 1: the encoders are two block RAMs (tmds_tab.sv), 0: logic (260 LUTs)
 ) (
     input wire clk,                     // pixel clock
     input wire reset,
@@ -77,9 +78,17 @@ module video_dvi #(
     wire [7:0] g = {fb_rdata[10:5], fb_rdata[10:9]};
     wire [7:0] b = {fb_rdata[4:0], fb_rdata[4:2]};
 
-    tmds_encode e0 (.clk(clk), .reset(reset), .d(b), .c({vs1, hs1}), .de(de1), .q(tmds0));
-    tmds_encode e1 (.clk(clk), .reset(reset), .d(g), .c(2'b00), .de(de1), .q(tmds1));
-    tmds_encode e2 (.clk(clk), .reset(reset), .d(r), .c(2'b00), .de(de1), .q(tmds2));
+    generate if (TAB) begin : tab
+        wire [13:0] q0, q1, q2;
+        tmds_tab #(.SIX(0)) t0 (.clk(clk), .rst(reset), .a({q0[13:10], !de1, de1 ? fb_rdata[4:0] : {3'd0, vs1, hs1}}), .q(q0),
+                                .rst_b(reset), .b({q2[13:10], !de1, de1 ? fb_rdata[15:11] : 5'd0}), .qb(q2));
+        tmds_tab #(.SIX(1)) t1 (.clk(clk), .rst(reset || !de1), .a({q1[13:10], fb_rdata[10:5]}), .q(q1), .rst_b(1'b1), .b(10'd0), .qb());
+        assign tmds0 = q0[9:0] ^ 10'h354; assign tmds1 = q1[9:0] ^ 10'h354; assign tmds2 = q2[9:0] ^ 10'h354;
+    end else begin : enc
+        tmds_encode e0 (.clk(clk), .reset(reset), .d(b), .c({vs1, hs1}), .de(de1), .q(tmds0));
+        tmds_encode e1 (.clk(clk), .reset(reset), .d(g), .c(2'b00), .de(de1), .q(tmds1));
+        tmds_encode e2 (.clk(clk), .reset(reset), .d(r), .c(2'b00), .de(de1), .q(tmds2));
+    end endgenerate
 endmodule
 
 // TMDS 8b/10b encoder (DVI 1.0, section 3.2.2), registered output

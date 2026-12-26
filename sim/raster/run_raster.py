@@ -101,6 +101,21 @@ def make_texture():
 # ----------------------------------------------------------------------------------------
 # Triangle setup (host side)
 # ----------------------------------------------------------------------------------------
+GEN = 0      # 1: the shader computes z / u / v (raster ATTR = 0), see setup()
+FMA = 0      # with GEN: the shader's planes use FMA (rs * C[k] + rt)
+
+
+def _fpu():
+    sys.path.insert(0, os.path.join(ROOT, 'sim', 'fpu'))
+    import check
+    return check
+
+
+def fp32(v):
+    """Fraction -> FP32-18 bits (round to nearest even, as alu32f)"""
+    return _fpu().encode(Fr(v), 1, 1, 0)
+
+
 def snap(p):
     return int(round(p * SUB))
 
@@ -165,10 +180,41 @@ def setup(tri):
         writes = [(2, bx0 | (bx1 << 16)), (25, by0 | (by1 << 16))]
     else:
         writes = [(2, bx0 | (bx1 << 8) | (by0 << 16) | (by1 << 24))]
-    writes += [(3 + i, m(edges[i][0])) for i in range(3)]
-    writes += [(6 + i, m(edges[i][1])) for i in range(3)]
-    writes += [(9 + i, m(edges[i][2])) for i in range(3)]
     planes = [zp, up, vp]
+    if GEN and BAND:
+        # vertex-form edges (raster ATTR = 0, band_ctl.sv): {ya, xa} and {B, A} per edge; the
+        # band control computes e and the steps
+        h = lambda v: v & 0xFFFF
+        for i in range(3):
+            xa, ya = P[i][0], P[i][1]
+            xb, yb = P[(i + 1) % 3][0], P[(i + 1) % 3][1]
+            writes += [(3 + i, h(xa) | (h(ya) << 16))]
+        for i in range(3):
+            xa, ya = P[i][0], P[i][1]
+            xb, yb = P[(i + 1) % 3][0], P[(i + 1) % 3][1]
+            writes += [(6 + i, h(ya - yb) | (h(xb - xa) << 16))]
+    else:
+        writes += [(3 + i, m(edges[i][0])) for i in range(3)]
+        writes += [(6 + i, m(edges[i][1])) for i in range(3)]
+        writes += [(9 + i, m(edges[i][2])) for i in range(3)]
+    if GEN:
+        # the shader evaluates A(x, y) = a0 + dx x + dy y at the pixel index (x, y) in FP32-18:
+        # z as z * 65535 - 32768 (int16 after FCVT, the shader adds 0x8000), u, v in 8.8.
+        # Constant words (CDATA, register 12): a0, dx, dy for z, then u, then v.
+        gp = []
+        for (k, scale, off) in ((2, 65535, -32768), (3, 256, 0), (4, 256, 0)):
+            a0_, a1_, a2_ = [Fr(P[i][k]) * scale for i in range(3)]
+            X0, Y0 = Fr(P[0][0], SUB), Fr(P[0][1], SUB)
+            X1, Y1 = Fr(P[1][0], SUB), Fr(P[1][1], SUB)
+            X2, Y2 = Fr(P[2][0], SUB), Fr(P[2][1], SUB)
+            det = (X1 - X0) * (Y2 - Y0) - (X2 - X0) * (Y1 - Y0)
+            dadx = ((a1_ - a0_) * (Y2 - Y0) - (a2_ - a0_) * (Y1 - Y0)) / det
+            dady = ((a2_ - a0_) * (X1 - X0) - (a1_ - a0_) * (X2 - X0)) / det
+            org = a0_ + dadx * (Fr(1, 2) - X0) + dady * (Fr(1, 2) - Y0) + off   # pixel (0, 0) centre
+            gp.append(tuple(fp32(v) for v in (org, dadx, dady)))
+        writes += [(12, w) for pl in gp for w in pl]
+        writes += [(1, 1)]
+        return writes, dict(box=(bx0, bx1, by0, by1), edges=edges, planes=planes, gplanes=gp)
     writes += [(12 + i, planes[i][0]) for i in range(3)]
     writes += [(15 + i, planes[i][1]) for i in range(3)]
     writes += [(18 + i, planes[i][2]) for i in range(3)]
@@ -290,10 +336,231 @@ def persp_model(q16, s, t, sh=3):
     return u, v, (0xFFFF - q16) & 0xFFFF
 
 
+# General shading (raster ATTR = 0, GEN=1): the launcher preloads R1 the triangle's constant
+# block, R2 x, R3 y (lane's pixel); the shader evaluates z, u, v from the planes there. LDC
+# reads one 16-bit half (k even: low), so an FP32-18 constant takes two (a register pair).
+def _gplane(dst, w):
+    """attribute plane at constant words w (a0), w + 1 (dx), w + 2 (dy) -> int16 in dst"""
+    ld = lambda r, word: f"        LDC R{r}, R1, #{2 * word}\n        LDC R{r + 1}, R1, #{2 * word + 1}\n"
+    if FMA:
+        return (ld(8, w) + f"        FMA.32 R8, R4, R8, #{w + 1}\n        FMA.32 R8, R6, R8, #{w + 2}\n"
+                f"        FCVT.32 {dst}, R8, 1\n")
+    return (ld(8, w + 1) + ld(10, w + 2) + ld(12, w) +
+            "        FMUL.32 R8, R8, R4\n        FMUL.32 R10, R10, R6\n        FADD.32 R8, R8, R10\n        FADD.32 R8, R8, R12\n"
+            f"        FCVT.32 {dst}, R8, 1\n")
+def _gxyz_src():
+    return ("        CONST R15, 0x8000\n    main:\n        FCVT.32 R4, R2, 0\n        FCVT.32 R6, R3, 0\n" +
+            _gplane("R14", 0) + "        ADD R14, R14, R15\n" + _gplane("R16", 3) + _gplane("R17", 6))
+def _gtexc_src():
+    """gtex keeping the plane slopes in registers while a warp stays on one triangle: R0 holds
+    the constant base they came from; a quad of another triangle reloads them (12 LDC). Same
+    FP ops in the same order as gtex (bit-exact with gen_attrs)."""
+    slope = {0: (16, 18), 1: (20, 22), 2: (24, 26)}       # plane -> (dx pair, dy pair)
+    L = ["CONST R15, 0x8000", "CONST R0, 0xFFFF", "main:", "FCVT.32 R4, R3, 0", "FCVT.32 R2, R2, 0",
+         "CMP R1, R0", "BRZ have", "OR R0, R1, R1"]
+    for k, (rx, ry) in slope.items():
+        for r, wd in ((rx, 3 * k + 1), (ry, 3 * k + 2)):
+            L += [f"LDC R{r}, R1, #{2 * wd}", f"LDC R{r + 1}, R1, #{2 * wd + 1}"]
+    L += ["have:"]
+    def plane(dst, k):
+        rx, ry = slope[k]
+        return [f"LDC R10, R1, #{6 * k}", f"LDC R11, R1, #{6 * k + 1}",
+                f"FMUL.32 R6, R{rx}, R2", f"FMUL.32 R8, R{ry}, R4",
+                "FADD.32 R6, R6, R8", "FADD.32 R6, R6, R10", f"FCVT.32 {dst}, R6, 1"]
+    L += plane("R12", 1) + plane("R13", 2) + ["TEX R12, R12, R13"] + plane("R14", 0)
+    L += ["ADD R14, R14, R15", "EMITR R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+def _gtexcs_src(cached=True):
+    """gtexc / gtex with the three planes interleaved, each on its own registers, so a
+    scoreboard can overlap them (same FP ops per plane, in the same order: bit-exact).
+    Pairs: x R2, y R4; plane z R6 + R8, u R10 + R12, v reuses x / y (their last use)."""
+    L = ["CONST R28, 0x8000"]
+    if cached:
+        L += ["CONST R0, 0xFFFF"]
+    L += ["main:", "FCVT.32 R4, R3, 0", "FCVT.32 R2, R2, 0"]
+    if cached:
+        L += ["CMP R1, R0", "BRZ have", "OR R0, R1, R1"]
+        for k, (rx, ry) in {0: (16, 18), 1: (20, 22), 2: (24, 26)}.items():
+            for r, wd in ((rx, 3 * k + 1), (ry, 3 * k + 2)):
+                L += [f"LDC R{r}, R1, #{2 * wd}", f"LDC R{r + 1}, R1, #{2 * wd + 1}"]
+        L += ["have:"]
+    else:
+        for k, (rx, ry) in {0: (16, 18), 1: (20, 22), 2: (24, 26)}.items():
+            for r, wd in ((rx, 3 * k + 1), (ry, 3 * k + 2)):
+                L += [f"LDC R{r}, R1, #{2 * wd}", f"LDC R{r + 1}, R1, #{2 * wd + 1}"]
+    L += ["FMUL.32 R6, R16, R2", "FMUL.32 R10, R20, R2", "FMUL.32 R8, R18, R4", "FMUL.32 R12, R22, R4",
+          "FMUL.32 R2, R24, R2", "FMUL.32 R4, R26, R4",
+          "FADD.32 R6, R6, R8", "FADD.32 R10, R10, R12", "FADD.32 R2, R2, R4",
+          "LDC R8, R1, #0", "LDC R9, R1, #1", "LDC R12, R1, #6", "LDC R13, R1, #7", "LDC R4, R1, #12", "LDC R5, R1, #13",
+          "FADD.32 R6, R6, R8", "FADD.32 R10, R10, R12", "FADD.32 R2, R2, R4",
+          "FCVT.32 R12, R10, 1", "FCVT.32 R13, R2, 1", "FCVT.32 R14, R6, 1", "ADD R14, R14, R28",
+          "TEX R12, R12, R13", "EMITR R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+def _gtexq_src():
+    """gtexf with x, y already in F0, F1 (raster FPIN), the constant term from the constant memory (FMAC) and the depth's offset
+    in the EMIT: 11 instructions instead of 17, the same FP operations (bit-exact). FMA only; preload count 2."""
+    L = ["main:", "FMAC.32 F11, F0, #1", "FMAC.32 F12, F0, #4", "FMAC.32 F15, F0, #7",
+         "FMA.32 F11, F1, F11, #2", "FMA.32 F12, F1, F12, #5", "FMA.32 F15, F1, F15, #8",
+         "FCVT.32 R12, F12, 1", "FCVT.32 R13, F15, 1", "FCVT.32 R14, F11, 1", "TEX R12, R12, R13", "EMITRZ R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+def _gtexi_src():
+    """gtexq with the three FCVT inside the last FMAs (FMAI): 8 instructions"""
+    L = ["main:", "FMAC.32 F11, F0, #1", "FMAC.32 F12, F0, #4", "FMAC.32 F15, F0, #7",
+         "FMAI.32 R14, F1, F11, #2", "FMAI.32 R12, F1, F12, #5", "FMAI.32 R13, F1, F15, #8",
+         "TEX R12, R12, R13", "EMITRZ R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+TOON_THR = 0.2                       # N . L below which a pixel is in the shade
+TOON_K = (0x39E7, 0x00E3)            # what the shade takes off: 1/4 of every colour, 1/8 more of green and blue (SHADE in core_pipe_wide.sv)
+
+
+def _gtoon_src():
+    """gtexi with a fourth plane, the light N . L worked out at the vertices (2^13 = 1): against a threshold; the shade is darker and warmer (SHADE)"""
+    L = [f"CONST R24, #{int(TOON_THR * 8192)}",
+         "main:", "FMAC.32 F11, F0, #1", "FMAC.32 F12, F0, #4", "FMAC.32 F15, F0, #7", "FMAC.32 F10, F0, #10",
+         "FMAI.32 R14, F1, F11, #2", "FMAI.32 R12, F1, F12, #5", "FMAI.32 R13, F1, F15, #8", "FMAI.32 R15, F1, F10, #11",
+         "TEX R12, R12, R13", "SUB R15, R15, R24", "SHADE R12, R12, R15", "EMITRZ R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+SELF = None                           # the self-shadow (syn/host/run_frame.py SELF=1): the shader's 12 numbers, what a pixel looks up, the map's place in the texture
+SELF_REG = ("g", "ua", "uc", "ud", "va", "vb", "vc", "vd", "da", "db", "dc", "dd")
+
+
+SELF_C = ("uc", "ua", "vc", "va", "vb", "dc", "da", "db", "one")       # the frame's constants 16 .. (raster.sv register 12)
+
+
+def _gself_src(num):
+    """gtoon and a look into a map of depths seen from the light, in an unused part of the texture. num: 12 numbers (FP32 words) of the frame:
+    t = 1 / (depth + g) goes back to the eye's distance; u = (ua X + uc) t + ud, v and d = (a X + b Y + c) t + d: the pixel's texel in the map and its
+    own depth from the light, less a margin (the map lies so that u does not need Y). No instruction of its own (FPIN: R2, R3 are X, Y); the products'
+    numbers and 1 are constants 16 .. 24 of the frame (SELF_C), so a product and a sum are one instruction"""
+    n = dict(zip(SELF_REG, num)); c = lambda x: 16 + SELF_C.index(x); L = []
+    reg = {"g": "F16", "ud": "F17", "vd": "F18", "dd": "F19"}
+    for k, f in reg.items():
+        L += [f"CONST.F {f}, #{n[k][0]}", f"CONST.F F28, #{n[k][1]}", f"FADD.32 {f}, {f}, F28"]
+    t = [x.strip() for x in _gtoon_src().strip().split("\n")]
+    k = next(k for k, x in enumerate(t) if x.startswith("SUB R15"))
+    L += t[:k + 1] + ["FCVT.32 F2, R2, 0", "FCVT.32 F3, R3, 0", "FCVT.32 F4, R14, 0", "FADD.32 F4, F4, F16", "FRCP.32 F4, F4"]
+    for f, x, r in (("F5", "u", "R5"), ("F6", "v", "R6"), ("F7", "d", "R7")):
+        L += [f"FMAC.32 {f}, F2, #{c(x + 'a')}"] + ([f"FMA.32 {f}, F3, {f}, #{c(x + 'b')}"] if x != "u" else []) + [f"FMUL.32 {f}, {f}, F4", f"FMAI.32 {r}, {f}, {reg[x + 'd']}, #{c('one')}"]
+    L += ["TEX R8, R5, R6", "SUB R8, R8, R7", "OR R15, R15, R8", *t[k + 1:]]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+def _gselfx_src():
+    """gself with the texel and the depth from the light as three planes more of the triangle (constants 16 .. 24: band_ctl ext)"""
+    t = [x.strip() for x in _gtoon_src().strip().split("\n")]
+    j = t.index("TEX R12, R12, R13"); k = next(k for k, x in enumerate(t) if x.startswith("SUB R15"))
+    L = t[:j] + ["FMAC.32 F2, F0, #17", "FMAC.32 F3, F0, #20", "FMAC.32 F4, F0, #23", "FMAI.32 R5, F1, F2, #18", "FMAI.32 R6, F1, F3, #21", "FMAI.32 R7, F1, F4, #24"]
+    L += t[j:k + 1] + ["TEX R8, R5, R6", "SUB R8, R8, R7", "OR R15, R15, R8", *t[k + 1:]]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+def _gdepth_src():
+    """the depth as the colour (int16), for the map"""
+    return "    main:\n        FMAC.32 F11, F0, #1\n        FMAI.32 R14, F1, F11, #2\n        EMITRZ R14, R14\n"
+
+
+def toon_model(texel, light):
+    return (texel - (((texel >> 2) & TOON_K[0]) + ((texel >> 3) & TOON_K[1])) * (((light - int(TOON_THR * 8192)) & 0xFFFF) >> 15)) & 0xFFFF
+
+
+def _gtexf_src(cached=False):
+    """gtex for FPRF (FP registers F0..F31): every constant in its own F register (LDC.F), the
+    three planes interleaved; cached: the nine constants stay while R0 == R1. Same FP ops per
+    plane in the same order as gtex (bit-exact)."""
+    L = ["CONST R28, 0x8000"] + (["CONST R0, 0xFFFF"] if cached else [])
+    L += ["main:", "FCVT.32 F0, R2, 0", "FCVT.32 F1, R3, 0"]
+    if FMA:     # rs * C[k] + rt: per plane a0 from LDC.F, then x dx + a0, y dy + that (gen_attrs)
+        lds = [f"LDC.F F{r}, R1, #{wd}" for r, wd in ((8, 0), (9, 3), (10, 6))]
+        L += (["CMP R1, R0", "BRZ have", "OR R0, R1, R1"] + lds + ["have:"]) if cached else lds
+        L += ["FMA.32 F11, F0, F8, #1", "FMA.32 F12, F0, F9, #4", "FMA.32 F15, F0, F10, #7",
+              "FMA.32 F11, F1, F11, #2", "FMA.32 F12, F1, F12, #5", "FMA.32 F15, F1, F15, #8",
+              "FCVT.32 R12, F12, 1", "FCVT.32 R13, F15, 1", "FCVT.32 R14, F11, 1", "ADD R14, R14, R28",
+              "TEX R12, R12, R13", "EMITR R12, R14"]
+        return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+    lds = [f"LDC.F F{r}, R1, #{wd}" for r, wd in ((2, 1), (3, 2), (4, 4), (5, 5), (6, 7), (7, 8), (8, 0), (9, 3), (10, 6))]
+    if cached:
+        L += ["CMP R1, R0", "BRZ have", "OR R0, R1, R1"] + lds + ["have:"]
+    else:
+        L += lds
+    L += ["FMUL.32 F11, F2, F0", "FMUL.32 F12, F4, F0", "FMUL.32 F13, F3, F1", "FMUL.32 F14, F5, F1",
+          "FMUL.32 F15, F6, F0", "FMUL.32 F16, F7, F1",
+          "FADD.32 F11, F11, F13", "FADD.32 F12, F12, F14", "FADD.32 F15, F15, F16",
+          "FADD.32 F11, F11, F8", "FADD.32 F12, F12, F9", "FADD.32 F15, F15, F10",
+          "FCVT.32 R12, F12, 1", "FCVT.32 R13, F15, 1", "FCVT.32 R14, F11, 1", "ADD R14, R14, R28",
+          "TEX R12, R12, R13", "EMITR R12, R14"]
+    return "\n".join("        " + x if not x.endswith(":") else "    " + x for x in L) + "\n"
+
+
+SHADER_LAT = (9, 4, 30)      # sim/sched.py: assumed FP, integer, load latency
+SHADER_BIAS = 24             # ... and the weight of the written order
+
+
+def gen_shaders():
+    SHADERS["gtexf"] = _gtexf_src(False)
+    SHADERS["gtexq"] = _gtexq_src()
+    SHADERS["gtexi"] = _gtexi_src()
+    SHADERS["gtoon"] = _gtoon_src()
+    SHADERS["gdepth"] = _gdepth_src()
+    if SELF:
+        if SELF.get("ext"):
+            SHADERS["gselfx"] = _gselfx_src()
+        else:
+            SHADERS["gself"] = _gself_src(SELF["num"])
+    # gtexcf (and gtexc, gtexcs): R1 is the slot (one of 8) of the constants, so R1 == R0 can also be
+    # another triangle in the same slot: right only while a warp never sits out 8 triangles
+    SHADERS["gtexcf"] = _gtexf_src(True)
+    # gtexf with a wait of about 1000 cycles before it reads its constants (test of the slots' reuse)
+    SHADERS["gslow"] = SHADERS["gtexf"].replace("main:\n", "main:\n        CONST R20, 0\n        CONST R21, 1\n"
+        "        CONST R22, 100\n    wait:\n        ADD R20, R20, R21\n        CMP R20, R22\n        BRn wait\n")
+    SHADERS["gtexcs"] = _gtexcs_src(True)
+    SHADERS["gtexs"] = _gtexcs_src(False)
+    SHADERS["gtexc"] = _gtexc_src()
+    g = _gxyz_src()
+    SHADERS["gtex"] = g + "        TEX R18, R16, R17\n        EMITR R18, R14\n"
+    SHADERS["gfog"] = ("        CONST R19, 12\n        CONST R20, 32\n" + g +
+        "        TEX R18, R16, R17\n        SHR R21, R14, R19\n        SUB R21, R20, R21\n        CSCALE R18, R18, R21\n        EMITR R18, R14\n")
+
+
+_cvt_cache = {}
+
+
+def gen_attrs(gp, px, py, org=None):
+    """the gtex / gfog shaders' arithmetic, bit-exact: z (unsigned 16), u, v (8.8)"""
+    C = _fpu()
+    def cvt(i):
+        if i not in _cvt_cache:
+            _cvt_cache[i] = C.ref(0xE, 1, 0, i, 0, 1, 0)[1]
+        return _cvt_cache[i]
+    # org: planes from the triangle's first vertex (12.4), the pixel's centre relative to it (run_setup.py)
+    xf, yf = (cvt(px), cvt(py)) if org is None else (cvt((16 * px + 8 - org[0]) & 0xFFFF), cvt((16 * py + 8 - org[1]) & 0xFFFF))
+    out = []
+    for (a0, dx, dy) in gp:
+        if FMA:
+            t = C.ref(0xA, 1, 0, C.ref(0xC, 1, 0, xf, dx, 1, 0)[1], a0, 1, 0)[1]
+            t = C.ref(0xA, 1, 0, C.ref(0xC, 1, 0, yf, dy, 1, 0)[1], t, 1, 0)[1]
+        else:
+            t1 = C.ref(0xC, 1, 0, dx, xf, 1, 0)[1]
+            t2 = C.ref(0xC, 1, 0, dy, yf, 1, 0)[1]
+            t = C.ref(0xA, 1, 0, t1, t2, 1, 0)[1]
+            t = C.ref(0xA, 1, 0, t, a0, 1, 0)[1]
+        out.append(C.ref(0xE, 1, 1, t, 0, 1, 0)[1] & 0xFFFF)
+    return ((out[0] + 0x8000) & 0xFFFF, *out[1:])               # (and the light, gtoon's fourth plane)
+
+
 def shade_model(name, texel, z):
-    if name == "tex":
+    if name in ("tex", "gtex", "gtexc", "gtexs", "gtexcs", "gtexf", "gtexq", "gtexi", "gtoon", "gself", "gselfx", "gdepth", "gtexcf", "gslow"):          # (gtoon: toon_model does the rest)
         return texel
-    if name in ("fog", "fog_ops"):
+    if name in ("fog", "fog_ops", "gfog"):
         f = 32 - (z >> 12)
         r = (((texel >> 11) * f) >> 5) << 11
         g = (((((texel >> 5) & 63) * f) >> 5) << 5) & 0xFFFF
@@ -314,7 +581,8 @@ TEXLW = TEXLH = 6
 BAND = 0
 
 
-def model(tris, tex, shader, clear=0x0000):
+def model(tris, tex, shader, clear=0x0000, ties=None):
+    """the frame, the first of two triangles of the same depth in front; ties (a dict) gets the colours of the others"""
     zb = [0xFFFF] * (W * H)
     cb = [clear] * (W * H)
     for t in tris:
@@ -325,18 +593,40 @@ def model(tris, tex, shader, clear=0x0000):
                 inside = all(s32(e + a * dx + b * dy, EW) >= 0 for (e, a, b) in t['edges'])
                 if not inside:
                     continue
-                vals = [(o + a * dx + b * dy) & M32 for (o, a, b) in t['planes']]
-                z = vals[0] >> 16
-                u = (vals[1] >> 8) & 0xFFFF
-                v = (vals[2] >> 8) & 0xFFFF
+                if GEN:
+                    z, u, v, *li = gen_attrs(t['gplanes'], px, py, t.get('org'))
+                else:
+                    vals = [(o + a * dx + b * dy) & M32 for (o, a, b) in t['planes']]
+                    z = vals[0] >> 16
+                    u = (vals[1] >> 8) & 0xFFFF
+                    v = (vals[2] >> 8) & 0xFFFF
                 if shader in ("persp", "persp8"):
                     u, v, z = persp_model(z, u, v, 5 if shader == "persp8" else 3)
                 texel = tex[(((v >> 8) & ((1 << TEXLH) - 1)) << TEXLW) | ((u >> 8) & ((1 << TEXLW) - 1))]
                 c = texel if shader in ("persp", "persp8") else shade_model(shader, texel, z)
+                if shader == "gtoon":
+                    c = toon_model(c, li[0])
+                elif shader == "gselfx":
+                    tu, tv = (u >> 8) & 255, (v >> 8) & 255; x0, y0, mw, mh = SELF["at"]
+                    assert not (x0 <= tu < x0 + mw and y0 <= tv < y0 + mh), f"texel {tu}, {tv} is in the map"
+                    if len(li) > 1:           # (an outline or a shadow on the floor: its light is 0 anyway)
+                        assert x0 <= li[1] >> 8 < x0 + mw and y0 <= li[2] >> 8 < y0 + mh, f"{li[1:]} at {px}, {py}: outside the map"
+                    c = toon_model(c, 0 if len(li) > 1 and ((tex[(li[2] >> 8) << 8 | li[1] >> 8] - li[3]) & 0xFFFF) >> 15 else li[0])
+                elif shader == "gself":
+                    tu, tv = (u >> 8) & 255, (v >> 8) & 255; x0, y0, mw, mh = SELF["at"]
+                    assert not (x0 <= tu < x0 + mw and y0 <= tv < y0 + mh), f"texel {tu}, {tv} is in the map"
+                    mu, mv, md = SELF["look"](px, py, z)
+                    c = toon_model(c, 0 if ((tex[(mv >> 8) << 8 | mu >> 8] - md) & 0xFFFF) >> 15 else li[0])
+                elif shader == "gdepth":
+                    c = z ^ 0x8000
                 i = py * W + px
                 if z < zb[i]:
                     zb[i] = z
                     cb[i] = c
+                    if ties is not None:
+                        ties.pop(i, None)
+                elif ties is not None and z == zb[i]:
+                    ties.setdefault(i, set()).add(c)
     return cb
 
 
@@ -392,7 +682,19 @@ def scene_floor():
     return [(a, b, c), (a, c, d)]
 
 
-SCENES = {"scene": scene_basic, "many": scene_many, "floor": scene_floor}
+def scene_slots():
+    """runs of 24 triangles without a pixel (slivers between the pixel centres, so they pass the box
+    test) after each small textured one: constant slots go round while a warp still draws"""
+    tris = []
+    for g in range(12):
+        x = 6 + 9 * g; y = 40.0
+        tris.append(((x, y, 0.5, 0.5, 0.5), (x + 6, y, 0.5, 31.5, 0.5), (x, y + 5, 0.5, 0.5, 31.5)))
+        for k in range(24):
+            tris.append(((x + 0.55, y + 0.55, 0.3, 32.5, 32.5), (x + 0.8, y + 0.55, 0.3, 63.5, 32.5), (x + 0.55, y + 0.8, 0.3, 32.5, 63.5)))
+    return tris
+
+
+SCENES = {"scene": scene_basic, "many": scene_many, "floor": scene_floor, "slots": scene_slots}
 W_SCENES = {"floor"}            # vertices carry the view depth w instead of z
 
 
@@ -412,10 +714,13 @@ W_SCENES.add("bigfloor")
 
 
 def main():
-    global TEXLW, TEXLH, BAND, W, H, EW
+    global TEXLW, TEXLH, BAND, W, H, EW, GEN, FMA
     env = os.environ
     texc = int(env.get("TEXC", "0"))
     BAND = int(env.get("BAND", "0"))
+    GEN = int(env.get("GEN", "0"))
+    FMA = int(env.get("FMA", "0"))
+    gen_shaders()
     bhb = int(env.get("BHB", "3")); pp = int(env.get("PP", "1"))
     if BAND:
         texc = 1
@@ -423,6 +728,8 @@ def main():
     TEXLW = TEXLH = int(env.get("TEXLOG", "6"))
     scene = env.get("SCENE", "scene")
     shader = env.get("SHADER", "tex")
+    assert bool(GEN) == shader.startswith("g"), "shaders g* read a constant block: they need GEN=1, the others GEN=0"
+    assert BAND or not GEN, "GEN=1 needs BAND=1: only band_ctl turns the vertex-form edges into the scanner's"
     warps = int(env.get("WARPS", "4"))
     fpl = int(env.get("FP_LANES", "2"))
     logic = int(env.get("LOGIC", "1"))
@@ -430,7 +737,18 @@ def main():
     os.makedirs(out, exist_ok=True)
 
     tex = make_texture() if TEXLW == 6 else make_texture_big(TEXLW)
-    tris_in = SCENES[scene]()
+    if scene == "mmd":
+        # model1052 as syn/host/run_setup.py builds it (vertex kernel model, 128 x 128 texture);
+        # host setup here, for render timing and stats (BAND only)
+        sys.path.insert(0, os.path.join(ROOT, "syn", "host"))
+        import run_setup
+        mv, mtl, tex, TEXLW = run_setup.build_scene(dict(SCENE="mmd"))
+        TEXLH = TEXLW
+        def s16(v): v &= 0xFFFF; return v - 0x10000 if v & 0x8000 else v
+        tris_in = [tuple((s16(mv[i][0]) / 16 / 2.5, s16(mv[i][1]) / 16 / 2.5, (mv[i][2] & 0xFFFF) / 65535,
+                          us[k] / 256, vs[k] / 256) for k, i in enumerate(idx)) for (idx, us, vs) in mtl]
+    else:
+        tris_in = SCENES[scene]()
     if scene in W_SCENES:
         wmin = min(p[2] for t in tris_in for p in t); wmax = max(p[2] for t in tris_in for p in t)
         if shader.startswith("persp"):
@@ -449,11 +767,14 @@ def main():
         tris_in = [tuple((p[0] * 2.5, p[1] * 2.5) + tuple(p[2:]) for p in t) for t in tris_in]
     sets = [s for s in (setup(t) for t in tris_in) if s]
     prog, labels = asm.assemble(SHADERS[shader], want_labels=True)
-    entry = labels.get("main", 0)
+    import sbann
+    import sched
+    prog, _, entry = sched.for_env(prog, SHADERS[shader], env, SHADER_LAT, labels.get("main", 0), SHADER_BIAS)
+    prog = sbann.for_env(prog, env)
     with open(os.path.join(out, "prog.hex"), "w") as f:
         f.write("".join(f"{w:08x}\n" for w in prog))
     clear = rgb565(16, 16, 24)
-    npre = int(env.get("NPRE", "3"))                  # shaders read R1 z, R2 u, R3 v only
+    npre = int(env.get("NPRE", "2" if shader in ("gtexq", "gtexi", "gtoon") else "3"))                  # shaders read R1 z, R2 u, R3 v only
     cmds = [f"00 {1 | (npre << 1):x}"]                # raster mode
     if texc:                                          # texture to SDRAM in tile order
         base = 0x180000
@@ -527,21 +848,24 @@ def main():
     srcs = " ".join(sorted(os.path.join(srcdir, x) for x in os.listdir(srcdir) if x.endswith(".sv")))
     G = (f"-G NUM_CORES=1 -G WARPS_PER_CORE={warps} -G PIPELINE=1 -G ICACHE=1 -G WIDE=1 -G FP_LANES={fpl} "
          f"-G RASTER=1 -G LOGIC={logic} -G ICACHE_LINES=128 -G DATA_MEM_DATA_BITS=16 -G PROGRAM_MEM_DATA_BITS=32 -G TEXC={texc} "
-         f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} "
+         f"-G BAND={BAND} -G BHB={bhb} -G PP={pp} -G FB_W={W} -G FB_H={H} -G ATTR={0 if GEN else 1} -G FMA={env.get('FMAHW', FMA)} "
          f"-G TCTS={env.get('TCTS', '2')} -G TCWAYS={env.get('TCWAYS', '1')}")
-    for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT"):   # passed only when set, so the gpu.sv defaults stay otherwise
+    for p in ("HAS_DIV", "RCP", "CSCALE", "RF_BRAM_RS", "RF_BRAM_RT", "FP_IREG", "FP_FPIPE", "SB", "FP16", "FPRF"):   # passed only when set, so the gpu.sv defaults stay otherwise
         if p in env:
             G += f" -G {p}={env[p]}"
     subprocess.run(["yowasp-yosys", "-q", "-p",
-                    f"read_slang -j 1 --top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
+                    f"read_slang -j 1 {'-D TINYGPU_STATS ' if env.get('STATS') else ''}--top gpu {G} {srcs}; hierarchy -top gpu; proc; flatten; "
                     f"setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr {net}"], check=True)
     simbin = os.path.join(out, "sim")
+    if os.path.exists(os.path.join(out, "fb.hex")):      # no stale result after a hang
+        os.remove(os.path.join(out, "fb.hex"))
     extra = [os.path.join(srcdir, "sdram_ctrl.sv"),os.path.join(ROOT, "sim", "sdram", "sdram_model.v")] if (texc or BAND) else []
-    subprocess.run(["iverilog", "-g2012", "-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
+    subprocess.run([os.path.join(ROOT, "sim", "vcc"), "-g2012"] + (["-DRFSTATS"] if env.get("STATS") else []) +
+                   (["-DTB_SD"] if texc or BAND else []) + (["-DTB_TEXC"] if texc else []) + (["-DTB_BAND"] if BAND else []) + ["-P", f"tb.WR1={env.get('WR1', '1')}", "-P", f"tb.TEXC={texc}",
                     "-P", f"tb.BAND={BAND}", "-P", f"tb.FBW={W}", "-P", f"tb.NPIX={W * H}", "-o", simbin,
                     os.path.join(HERE, "tb_raster.v"), net] + extra, check=True)
-    r = subprocess.run(["vvp", "-n", simbin], cwd=out, capture_output=True, text=True)
-    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM", "BAND"))]
+    r = subprocess.run([os.path.join(ROOT, "sim", "vrun"), simbin], cwd=out, capture_output=True, text=True)
+    lines = [l for l in r.stdout.splitlines() if l.startswith(("RESULT", "MARK", "TIMEOUT", "TEXC", "SDRAM", "BAND", "RF ", "RF_BRAM", "SB_"))]
     print("\n".join(lines))
 
     got = [int(l, 16) for l in open(os.path.join(out, "fb.hex")).read().split()]

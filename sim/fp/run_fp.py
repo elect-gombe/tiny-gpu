@@ -153,11 +153,11 @@ def main():
                     'setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr %s' % (g, srcs, net)],
                    check=True, stderr=subprocess.DEVNULL)
     want = expected(mem) if kern == 'mix' else expected_poly(mem, 8, f)
+    exe = os.path.join(work, 'sim')
+    subprocess.run([os.path.join(ROOT, 'sim', 'vcc'), '-g2005', '-DSTATS', '-DFPP=%d' % (4 // nfp), '-o', exe,
+                    os.path.join(HERE, 'tb_fp.v'), net], check=True)
     for lat in lats:
-        exe = os.path.join(work, 'sim')
-        subprocess.run(['iverilog', '-g2005', '-DSTATS', '-DFPP=%d' % (4 // nfp), '-o', exe, '-P', 'tb.LAT=%s' % lat,
-                        os.path.join(HERE, 'tb_fp.v'), net], check=True)
-        r = subprocess.run(['vvp', '-n', exe], cwd=work, check=True, capture_output=True, text=True)
+        r = subprocess.run([os.path.join(ROOT, 'sim', 'vrun'), exe, '+LAT=%s' % lat], cwd=work, check=True, capture_output=True, text=True)
         line = [l for l in r.stdout.split('\n') if l.startswith('RESULT')][0]
         dump = [int(x, 16) for x in open(os.path.join(work, 'dump.txt')).read().split()]
         bad = [(a, dump[a], w) for a, w in sorted(want.items()) if not same(dump[a], w, a)]
