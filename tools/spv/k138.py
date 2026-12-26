@@ -215,16 +215,32 @@ class Range:
         return None if r[0] != r[0] or r[1] != r[1] else (r[0] - abs(r[0]) * 1e-4, r[1] + abs(r[1]) * 1e-4)      # (rounding)
 
 
+def ratio(sel, V):
+    """x * k < n, both numbers: x < n / k"""
+    one = singles(sel, V); uses = collections.Counter(x for _, l in sel.code for m in l for x in m.reads()); val = lambda x: struct.unpack("<f", struct.pack("<I", x[1]))[0]; lit = lambda x: not isinstance(x, V) and x[0] == "f"
+    for _, l in sel.code:
+        for m in l:
+            if m.op[:5] == "CMPF." and len(m.s) == 2 and sum(map(lit, m.s)) == 1:
+                j = int(lit(m.s[0])); q = one.get(m.s[j]); k = next((i for i in (0, 1) if q and q.op == "FMUL" and lit(q.s[i])), None)
+                if k is None or uses[q.d] > 1 or not isinstance(q.s[1 - k], V) or q.s[1 - k] not in one or not 1e-18 < val(q.s[k]) < 1e18 or not (val(m.s[1 - j]) == 0 or 1e-18 < abs(val(m.s[1 - j])) < 1e18):
+                    continue
+                m.s[1 - j] = ("f", struct.unpack("<I", struct.pack("<f", val(m.s[1 - j]) / val(q.s[k])))[0], *m.s[1 - j][2:]); m.s[j] = q.s[1 - k]
+
+
 def pixels(sel, M, ways):
     """one EMIT, at the end, where all threads have met; what is not to be written gets the depth 0xFFFF (nothing is nearer than that to anything)"""
-    c, z, dead = sel.new("R"), sel.new("R"), None; start = [M("MOV", c, [("i", 0)]), M("MOV", z, [("i", 0xFFFF)])] if ways else []
+    kill = [(l, m) for _, l in sel.code for m in l if m.op in ("KILL", "KILLIF")]; first = sel.code[0][1]
+    known = kill[0][1].s[0] if len(kill) == 1 and kill[0][1].op == "KILLIF" and kill[0][0] is first and kill[0][1].s[0] in singles(sel, type(kill[0][1].s[0])) else None      # (decided in the first block, once: the condition itself)
+    c, z, dead = sel.new("R"), sel.new("R"), known; start = [M("MOV", c, [("i", 0)]), M("MOV", z, [("i", 0xFFFF)])] if ways else []
     for _, l in sel.code:
         for k, m in enumerate(l):
             if m.op.split(".")[0] in ("ST", "ATOM", "CAS") and m.q[1] != "p":
                 raise Err("a pixel shader that writes to memory (138K: pixels outside the triangle would write too)")
             if m.op == "KILL" and not (l[k + 1].op == "EXIT" or l[k + 1].op == "BR" and l[k + 1].to == ["exit"]):
                 dead = dead or sel.new("R"); l[k] = M("MOV", dead, [("i", 1)])
-            if m.op == "KILLIF":
+            if m.op == "KILLIF" and known:
+                l[k] = M("KILL")                            # (goes, below)
+            elif m.op == "KILLIF":
                 dead = dead or sel.new("R"); l[k] = M("CMOV", dead, [m.s[0], ("i", 1)], tied=True)
         l[:] = [m for m in l if m.op != "KILL"]
     for _, l in sel.code:
@@ -233,7 +249,7 @@ def pixels(sel, M, ways):
             l[k: k + 1] = [M("MOV", c, [l[k].s[0]]), M("DEPTH", z, [l[k].s[1]])] + ([M("CMOV", z, [dead, ("i", 0xFFFF)], tied=True)] if dead else [])
         if l[-1].op == "EXIT":
             l[-1] = M("EMITR", None, [c, z])
-    sel.code[0][1][:0] = start + ([M("MOV", dead, [("i", 0)])] if dead else [])
+    sel.code[0][1][:0] = start + ([M("MOV", dead, [("i", 0)])] if dead and not known else [])
 
 
 PURE = {"ADD", "SUB", "MUL", "MULHU", "AND", "OR", "XOR", "SHL", "SHR", "SAR", "MIN", "MAX", "MINU", "MAXU", "FADD", "FSUB", "FMUL", "FMIN", "FMAX", "FABS", "FNEG", "FRCP", "ITOF", "UTOF", "BITS", "BITS.F"}
@@ -289,6 +305,8 @@ def hoist(sel, M, V, info):
         for x, y in times.items():
             summed[x] = sum(y) + all(y)
         for m in l:
+            if m.op == "FIX":
+                n[m.q[0][1]] += 2
             if m.op == "PLACE":
                 n[struct.unpack("<I", struct.pack("<f", 16 * struct.unpack("<f", struct.pack("<I", m.q[1]))[0]))[0]] += 2
             if m.op == "DEPTH" or m.op == "SAT" and m.q[0]:
@@ -523,6 +541,8 @@ def fuse(sel, M, V, L):
                     m.op, m.s, change = "ADD", [p[0], ("i", u32(p[1] + plus(m)[1]))], True
                 elif m.op == "SHL" and num(m.s[1]) and p and p[0] in one and one[p[0]].op == "SHR" and one[p[0]].s[0].k == "F" and num(one[p[0]].s[1]) and 0 < m.s[1][1] < one[p[0]].s[1][1] <= 6:      # (the low 6 bits of an F register are 0)
                     s = one[p[0]].s; v = sel.new("R"); n.append(M("SHR", v, [s[0], ("i", s[1][1] - m.s[1][1])])); m.op, m.s, change = "ADD", [v, ("i", u32(p[1] << m.s[1][1]))], True
+                elif m.op in ("SHR", "SHL") and num(m.s[1]) and a and a.op == "SHR" and a.s[0] in one and num(a.s[1]) and (m.op == "SHR" and m.s[1][1] + a.s[1][1] < 32 or a.s[0].k == "F" and m.op == "SHL" and m.s[1][1] < a.s[1][1] <= 6):
+                    n_ = a.s[1][1] + (m.s[1][1] if m.op == "SHR" else -m.s[1][1]); m.op, m.s, change = "SHR", [a.s[0], ("i", n_)], True
                 elif m.op == "FCVTU" and a and a.op == "AND" and a.s[1] == ("i", 0xFFFF) and a.s[0] in one:
                     m.s, change = [a.s[0]], True
                 elif m.op in ("LD", "LD.F", "ST", "ST.F") and m.q[1] == "g" and p and p[0] in one:
@@ -603,7 +623,13 @@ def fuse(sel, M, V, L):
     for _, l in sel.code:                                   # the depth's top bit: EMITRZ turns it
         z = one.get(l[-1].s[1]) if l[-1].op == "EMITR" else None
         if z and z.op == "XOR" and z.s[1] == ("i", 0x8000) and uses[z.d] == 1 and z in l:
-            l[-1].op, l[-1].s[1] = "EMITRZ", z.s[0]; l.remove(z)
+            l[-1].op, l[-1].s[1] = "EMITRZ", z.s[0]; l.remove(z); continue
+        if l[-1].op == "EMITR" and isinstance(l[-1].s[1], V) and uses[l[-1].s[1]] == 1 + sum(m.d is l[-1].s[1] and m.tied for _, q in sel.code for m in q):      # (or a number in its place: turned too)
+            d = [m for _, q in sel.code for m in q if m.d is l[-1].s[1]]; top = lambda x: ("i", x[1] ^ 0x8000)
+            if any(m.op == "XOR" for m in d) and all(m.op == "XOR" and m.s[1] == ("i", 0x8000) or m.op in ("MOV", "CMOV") and not isinstance(m.s[-1], V) and m.s[-1][0] == "i" for m in d):
+                for m in d:
+                    m.op, m.s = ("MOV", m.s[:1]) if m.op == "XOR" else (m.op, m.s[:-1] + [top(m.s[-1])])
+                l[-1].op = "EMITRZ"
 
 
 def legal(sel, M, V, info):
@@ -613,6 +639,7 @@ def legal(sel, M, V, info):
         for l in ends:
             l[-1] = M("BR", to=["exit"])
         sel.code.append(("exit", [M("EXIT")]))
+    ratio(sel, V)
     if info.get("stage") == "Fragment":
         pixels(sel, M, len(ends) > 1)
     packed(sel, M, V)
@@ -807,6 +834,9 @@ def legal(sel, M, V, info):
                 x = reg(s[0]); cmov(d, put("CMP.lt", new(), [x, ("i", 0)]), two("ADD", new(), x, s[1]), x); continue
             if op == "SAT":
                 put("FCVTI", d, [put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(m.q[0])]) if m.q[0] else reg(s[0]), reg(m.q[1])])]); continue
+            if op == "FIX":                                 # + 3 * 2^16: no bits left for a fraction
+                x = put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(m.q[0])]), reg(("f", struct.unpack("<I", struct.pack("<f", 196608 + struct.unpack("<f", struct.pack("<I", m.q[1][1]))[0]))[0]))])
+                put("SHR", d, [x, ("i", 6)]); continue
             if op == "PLACE":                               # a * 16 k + 3 * 2^16 has no bits left for less than a 16th; the bits above the texture's side do not count
                 x = put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(("f", struct.unpack("<I", struct.pack("<f", 16 * struct.unpack("<f", struct.pack("<I", m.q[1]))[0]))[0]))]), reg(("f", 0x483FFE00))])
                 put("SHR", d, [x, ("i", 2)]); continue

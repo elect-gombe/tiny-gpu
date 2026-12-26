@@ -387,6 +387,8 @@ class Select:
             self.out.append(M("WRAP", d, [self.reg(a[0]), a[1]]))
         elif f == "__tg_place":
             self.out.append(M("PLACE", d, [self.reg(a[0])], a[1]))
+        elif f == "__tg_fix":
+            self.out.append(M("FIX", d, [self.reg(a[0])], (a[1], a[2])))
         elif f == "__tg_texl":
             self.out.append(M("TEX.L", d, [self.reg(a[0]), self.reg(a[1])]))
         elif f == "__tg_sat" and any(isinstance(x, V) or x[0] != "f" for x in a[1:3]):
@@ -610,8 +612,15 @@ class Alloc:
             return v
         for _, d, s in sorted(mv, key=lambda x: -x[0]):     # copies: one register for both, if the result is no harder to colour
             d, s = find(d), find(s)
-            if d is s or s in adj[d] or d in self.pins or s in self.pins:
+            if d is s or s in adj[d] or d in self.pins and s in self.pins:
                 continue
+            if d in self.pins or s in self.pins:            # (a register with a place of its own takes the other in, where that leaves its neighbours as easy to colour)
+                p, v = (d, s) if d in self.pins else (s, d)
+                if any(x in self.pins and self.pins[x] == self.pins[p] for x in adj[v]) or not self.eager and any(x not in adj[p] and x not in self.pins and len(adj[x]) >= self.nreg[d.k] for x in adj[v]):
+                    continue
+                for x in adj.pop(v):
+                    adj[x].discard(v); adj[x].add(p); adj[p].add(x)
+                rep[v] = p; continue
             k = self.nreg[d.k]; n = adj[d] | adj[s]
             if not self.eager and sum(1 for v in n if len(adj[v]) >= k) >= k:
                 continue

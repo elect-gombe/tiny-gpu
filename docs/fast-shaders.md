@@ -1,6 +1,6 @@
 # What makes a shader short on this core
 
-Lessons from taking the toon shader from 243 to 127 instructions (87 of them by the texture unit's bilinear texels, `TEX.L`) and the vertex shader from 631 to 424, written so that they can be used elsewhere: in hand-written programs, in `tools/shc`, on the 20K board. The compiler (`tools/spv`) does all of this by itself; the names in brackets are where.
+Lessons from taking the toon shader from 243 to 120 instructions (87 of them by the texture unit's bilinear texels, `TEX.L`) and the vertex shader from 631 to 424, written so that they can be used elsewhere: in hand-written programs, in `tools/shc`, on the 20K board. The compiler (`tools/spv`) does all of this by itself; the names in brackets are where.
 
 **First of all: count what a warp runs.** Where the warps keep the core busy, a pixel's time is the number of its instructions, and nothing else helped as much as having fewer. Where they wait (vertices: matrices from the SDRAM), fewer instructions help less; look at a trace before.
 
@@ -10,9 +10,9 @@ Measured in simulation, no pixel different from the model; the circuits are unch
 
 | | before | after |
 |---|---|---|
-| 138K, 32 threads, toon with `TEX.L`, whole MMD frame, pixels | 156 instructions, 411,936 cycles | 127, 345,408 |
-| 20K (`I32=1`, 4 threads), toon from memory, a quarter of the MMD frame's triangles, pixels | 224 instructions, 1,231,152 cycles | 202, 1,146,768 |
-| Vertex shader, instructions a warp of 4 runs (cycles on a whole system not measured) | 605 | 406 |
+| 138K, 32 threads, toon with `TEX.L`, whole MMD frame, pixels | 156 instructions, 411,936 cycles | 120, 328,992 |
+| 20K (`I32=1`, 4 threads), toon from memory, a quarter of the MMD frame's triangles, pixels | 224 instructions, 1,231,152 cycles | 185, 1,052,592 |
+| Vertex shader, instructions a warp of 4 runs (cycles on a whole system not measured) | 605 | 389 |
 
 ## Rules
 
@@ -28,6 +28,9 @@ Measured in simulation, no pixel different from the model; the circuits are unch
 | 8 | A mask instead of a subtraction, where the driver can align | the four pixels' own memory |
 | 9 | Compare the way round that has the number in rt | conditions, branches |
 | 10 | Write short loops out | bone matrices, small filters |
+| 11 | Give the pictures' sizes when the program is made | every lookup in memory |
+| 12 | Fold the small leftovers | discards, comparisons, sums |
+| 13 | Order the instructions last | everything |
 
 ### 1. The cut to an integer clamps for nothing
 
@@ -74,6 +77,8 @@ Blue is one `SHL` by 11 (`FCVTU` reads the low 16 bits only, so no mask).
 
 For a side of n texels, clamped: r = 0 .. 65535 from the middle of the first texel to that of the last (rule 1), p = r * (n - 1). The texel is `p >> 16`, and `FCVTU` of p is the way to the next one in 1/65536. That replaces `floor`, a subtraction, the clamping and the half texel. 1/65536 of the picture is exact enough: the 18-bit numbers have no more at the far end.
 
+A repeated coordinate, the side a known power of 2 up to 256: take the nearest whole number away (u - near(u) is -1/2 .. 1/2), then add 3 * 2^16 to it times 256 n, less 128 for the half texel. The number's bits from 6 on are the place in 1/256 texel: the texel is `SHR 14` and a mask, the way to the next `SHR 6` and 255. 15 instructions fewer than a whole number and a rest for each axis. [`two<REPEAT>`, `FIX`]
+
 A repeated coordinate for the texture unit: add 3 * 2^16 and the number's own bits are the place in 16ths of a texel (`PLACE`).
 
 ### 8. Align and mask
@@ -87,6 +92,22 @@ A thread finds the memory of the first of its four pixels by `AND` with -4 * (by
 ### 10. Loops with few turns
 
 Written out, the counters and the address sums go, and what the turns share is made once. Stop at about 900 instructions: a program has 1,024, and one that is longer than the instruction cache pays for it. The program gets longer although a warp runs less of it, so compare what is run, not its length.
+
+### 11. Say what is known
+
+The pictures' sizes in the pipeline's state (`"size"`) take 30 instructions from the toon with its textures in memory, 5 where only the shadow map is there: the row's length becomes a shift, the next row an offset in the `LD`, the repeat a mask.
+
+### 12. Small ones that every shader has
+
+- `x * k < n` with two numbers is `x < n / k`.
+- A discard that is decided once, at the start, needs no flag: the condition itself chooses the depth 0xFFFF, or 0x7FFF before `EMITRZ` turns it.
+- Two of four channels (`t & 0xff00ff`, weighted) come from the others: the weighted sum of the whole words, less the other two channels' sum << 8.
+- `x + 0` goes if signed zeros do not matter (`-fno-signed-zeros`): a sum that starts at 0 pays for its first term otherwise.
+- A copy of a register that the launch fills (F0, F1) is one register with it.
+
+### 13. Then order them
+
+`sim/sched32.py` (branches `tang-console-138k`, `spirv-20k`) orders each block so that a warp rarely waits for its own results: 369,312 -> 345,408 cycles for the 127 instructions. After that the core issues an instruction in nearly every cycle, so only fewer instructions help.
 
 ## What did not pay
 

@@ -23,6 +23,7 @@ FLAGS = ["--target=armv7-none-eabi", "-std=c++20", "-O2", "-ffreestanding", "-fn
          "-fno-jump-tables", "-fno-finite-loops", "-mllvm", "-unroll-runtime=false", "-mllvm", "-replexitval=never", "-w"]
 
 UNROLL = ["-mllvm", "-unroll-threshold=300"]              # (138K: a turn's copies, counting and branch cost more there than words of the program do)
+PLUS = ["-fno-signed-zeros"]                                # (x + 0 is x)
 LONG = 900                                                 # instructions; with more than that loops stay loops (the program memory: 1024)
 
 
@@ -47,7 +48,7 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
             raise Err("a pixel of 32 bits (138K: rgb565)")
         state = {**(state or {}), "color": "rgb565", "demote": True}
     c = tocpp.Cpp(data, state); cpp = "#define TG_138K 1\n" * (target == "138k") + c.text(); base = {**c.info, "stage": c.model, "local": c.local, "threads": threads, "tri": tri}
-    for more in (UNROLL, ()) if target == "138k" else ((),):
+    for more in (UNROLL + PLUS, PLUS) if target == "138k" else ((),):
         ir = to_ir(cpp, more); info = copy.deepcopy(base)
         try:
             t, words = core32.compile_ir(ir, "sh_main", nreg, info, target)

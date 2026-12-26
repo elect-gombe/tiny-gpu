@@ -157,6 +157,8 @@ def texl(rnd, warp, nreg, fp18):
 def toon(rnd, warp, nreg, fp18, unit=False):
     """quads at places all over a triangle; the reference samples and filters by itself"""
     st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": rnd.choice(("rgba8", "rgb565")) if nreg else "rgb565"}
+    if nreg is None and rnd.random() < .5:                  # (programs for images of a known size)
+        st["images"][1, 0]["size"], st["images"][1, 1]["size"] = (16, 8), (32, 32)
     if unit:
         st["images"][1, 0].update(unit=True, format="rgb565", size=(16, 8))
     sh = compile(spv.load(path("toon.frag")), st, nreg=nreg, tri=12 if warp == 4 else 28)      # (138k: a core with 12 numbers a triangle, and one with 28)
