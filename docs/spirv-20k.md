@@ -261,7 +261,7 @@ Reckoned for the 121 frames from their quads: `celshadow` 1.58M cycles on averag
 This frame has 55,655 quads of pixels; the 121 frames of the dance have 45,956 on average, 39,191 to 58,673.
 
 Size (Gowin's synthesis, Standard edition, with the CPU): 12,205 LUTs, 1936 ALUs, 7653 registers with bands of 12 lines for 320 x 240; **12,151, 2000, 7680 with tiles**, 46 block RAMs both. Placed and routed on the Mac: Logic 71%, 74.8 and 74.5 MHz for 63, no violation.
-Tests: `sim/check.sh kspi32 spi32 small32 spi setup vtx` with `TILE = 0` and with `TILE = 1`, `toon32 selfx` with `TILE = 1`: 0 mismatches. What the board did: `docs/standalone-20k.md`, "640 x 480".
+Tests: `sim/check.sh kspi32 spi32 small32 spi setup vtx` with `TILE = 0` and with `TILE = 1`, `toon32 selfx` with `TILE = 1`: 0 mismatches. With the bit for the screen's period and the shorter shaders: 12,170 LUTs, 2001 ALUs, 7681 registers. On the board 121 frames run at 30.00 frames a second: `docs/standalone-20k.md`, "640 x 480".
 
 ## What does not run
 

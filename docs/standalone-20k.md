@@ -100,6 +100,7 @@ for k in ..; do PS=cel3d POSE=POSES/s25_$k.txt NOSIM=1 OUT=$D/m$k python3 syn/ho
 python3 $M/anim.py $D 121 $D/x; $M/mk.sh $M/anim.c $D/an.hex -I DIR_OF_frame.h; $M/mk.sh $M/load.c $D/lo.hex; $M/mk.sh $M/load.c $D/lo_ser.hex -DSERIAL
 python3 $M/anim.py $D 121 $D/x $D/lo $D/an          # x.bin for the flash (2.4 MB), x.ser for the serial line (227 s)
 $M/runanim.sh NET.fs PORT $D 121 $D/out 14          # or all of it over the serial line: data, programs, the circuit into the volatile memory, what the board tells
+python3 $M/anim_ties.py $D FILE          # what anim_rounds.py printed: is a sum that differs only a tie?
 python3 $M/anim_speed.py PORT 121 20; python3 $M/anim_rounds.py PORT 60; python3 $M/anim_fetch.py PORT $D 5 11          # all pictures summed up, round after round; single pictures, pixel by pixel
 ```
 
@@ -109,7 +110,7 @@ On the board (2026-12-26, 72.8 MHz build, data over the serial line, volatile me
 
 A sum that is not the model's need not be an error: where two triangles are equally deep the circuit may show the other one, and at a few pixels which one depends on the moment (frame 11 gave one of two sums in turn). `anim_fetch.py` tells such pixels from wrong ones.
 
-**No violation is not enough.** One build with 0 violations and 1.17 ns to spare within `clk_gpu` (68.0 MHz) drew wrong pixels in some frames, with right records; and a longer motion stopped half way; the same placement, routed again for 45 MHz, ran the self-test of one still frame 464 times without a wrong one. That points to timing, it does not prove it. The builds that were right on the board had 1.75, 2.13 and 2.85 ns to spare (70.8, 72.8, 76.8 MHz). One board, few builds: take the placement with the most to spare, and compare whole frames on the board.
+**No violation is not enough.** One build with 0 violations and 1.17 ns to spare within `clk_gpu` (68.0 MHz) drew wrong pixels in some frames, with right records; and a longer motion stopped half way; the same placement, routed again for 45 MHz, ran the self-test of one still frame 464 times without a wrong one. That points to timing, it does not prove it. The builds that were right on the board had 1.75, 2.13 and 2.85 ns to spare (70.8, 72.8, 76.8 MHz). One board, few builds: take the placement with the most to spare, and compare whole frames on the board ("640 x 480" below has more on it: 1.84 ns was not enough either).
 
 ## 640 x 480
 
@@ -118,7 +119,19 @@ The circuit with tiles (`TILE=1`, `docs/spirv-20k.md`) draws a picture of any si
 Time is short at this size, so the parts of a frame overlap: what only the vertices and the setup read is copied while the frame before is drawn, and the vertices and the setup run while that one waits for the screen. A frame that takes longer than 1/30 s does no harm if its neighbours take less.
 Bit 31 of the status word changes with every frame of the screen (one register); `anim.c` keeps every frame there for two of them, so the motion runs at an even 30 frames a second.
 
-On the board (2026-12-27, data over the serial line, volatile memory only), before that bit was there: 121 frames round after round, 32.55 frames a second on average (light frames stayed for one period of the screen only). Loading: 0 bursts wrong. Four rounds with every picture summed up gave the same sums each time, 109 of 121 the model's; the other 12 were fetched: one pixel differs in each, all of them ties, 0 others.
+On the board (2026-12-27, data over the serial line, volatile memory only, the shorter shaders, 4,926 words a frame): **30.00 frames a second** timed over 7 rounds of 121 frames, 0 bursts wrong; 10 rounds with every picture summed up: the model's sums but for 13 frames, and those differ by one pixel each where two triangles are equally deep (`anim_ties.py`). The circuit: 12,170 LUTs, 2001 ALUs, 7681 registers, 46 block RAMs; without the wait for the screen's period it ran at 32.55 frames a second with the longer shaders.
+
+**How much time a placement has to have to spare.** The same circuit, the same data, three placements, all with 0 violations by Gowin's report:
+
+| | within `clk_gpu` | from the register files' block RAMs, half a period | pictures that no tie explains |
+|---|---|---|---|
+| `t3w/r_s3r1` | 1.84 ns | 1.83 ns | 24 of 484, single pixels in the wrong colour, others in every round |
+| `t1w/r_s1` (without bit 31) | 2.50 ns | 2.84 ns | 0 of 1,089 |
+| `t3w/r_s9r3` | 2.55 ns | 3.15 ns | 0 of 1,210 |
+
+Which of the two paths was too slow is not known. Builds that were right before had 1.75 and 3.51, 2.13 and 2.27; the wrong one before 1.17 and 2.29. So take 2.1 ns within `clk_gpu` and 2.25 ns from the block RAMs as the least, more if it is to be had: six more seeds (`SEEDS=".." J=6 SECS=60 mac20.sh`) take about seven minutes. The router needs longer than half an hour for a rare placement: stop it and take another one.
+
+`anim_ties.py` misses some wrong pixels at odd places (its header says why), so 0 means none found.
 
 ## What a board alone still lacks
 
