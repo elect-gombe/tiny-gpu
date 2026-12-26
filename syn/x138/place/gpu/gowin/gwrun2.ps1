@@ -19,10 +19,10 @@ $l += $Opt
 $l += 'run pnr'
 [IO.File]::WriteAllText("$Dir\run.tcl", ($l -join "`n") + "`n", $enc)
 
-$wslDir = '/mnt/c/' + $p.Substring(3)
+$wslDir = '/mnt/' + $p.Substring(0, 1).ToLower() + $p.Substring(2)
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $start = @{
-    FilePath               = 'C:\Gowin\Gowin_V1.9.12.04_x64\IDE\bin\gw_sh.exe'
+    FilePath               = $gowin
     ArgumentList           = "`"$Dir\run.tcl`""
     WorkingDirectory       = $Dir
     RedirectStandardOutput = "$Dir\out.log"
