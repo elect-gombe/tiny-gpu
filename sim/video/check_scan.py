@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """scan.txt of tb_scan.v: the TMDS symbols back into pixels; every field has 640 x 480 of them in 800 x 525, the syncs of 640 x 480 at 60 Hz (both low), and the frame it should have, whole. Usage: check_scan.py DIR"""
-import sys
+import os, sys
+FW = int(os.environ.get('W', '320')); FH = FW * 3 // 4; S = 640 // FW
 CTRL = {0b1101010100: 0, 0b0010101011: 1, 0b0101010100: 2, 0b1010101011: 3}      # (vs, hs)
 def dec(q):
     d = q & 0xFF ^ (0xFF if q >> 9 else 0); o = d & 1
     for i in range(1, 8): o |= ((d >> i ^ d >> i - 1) & 1 ^ (q >> 8 & 1) ^ 1) << i
     return o
 D = {q: dec(q) for q in range(1024)}; s = [tuple(int(x, 16) for x in l.split()) for l in open(sys.argv[1] + "/scan.txt")]
-fb = [int(x, 16) for x in open(sys.argv[1] + "/fb.hex").read().split()]; assert len(fb) == 76800; W, H = 800, 525
+fb = [int(x, 16) for x in open(sys.argv[1] + "/fb.hex").read().split()]; assert len(fb) == FW * FH; W, H = 800, 525
 def runs(v):
     r = []; a = 0
     for i in range(1, len(v) + 1):
@@ -27,6 +28,6 @@ for k, a in enumerate(first):
     e = [0, 0]
     for y in range(480):
         for x in range(640):
-            r, g, b = (D[q] for q in s[a + W * y + x]); p = (r >> 3) << 11 | (g >> 2) << 5 | b >> 3; w = fb[y // 2 * 320 + x // 2]; e[0] += p != w; e[1] += p != w ^ 0xFFFF
+            r, g, b = (D[q] for q in s[a + W * y + x]); p = (r >> 3) << 11 | (g >> 2) << 5 | b >> 3; w = fb[y // S * FW + x // S]; e[0] += p != w; e[1] += p != w ^ 0xFFFF
     print(f"field {k}: wrong pixels against the first frame {e[0]}, the second {e[1]}"); bad += e[k > 0] != 0
 print("BAD" if bad else "PASS video mismatches=0"); sys.exit(bool(bad))

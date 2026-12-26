@@ -2,7 +2,7 @@
 // Tang Nano 20K board top with HDMI and band rendering, driven by an external host over SPI
 // (spi_host.sv in band_system; pins in tangnano20k_hdmi_spi.cst): the host loads the shader,
 // textures and triangles; the 320 x 240 frame in the SDRAM inside the GW2AR is shown at
-// 640 x 480 @ 60 Hz (each pixel as a 2 x 2 block). The GPU and the SDRAM run at 63 MHz (the
+// 640 x 480 @ 60 Hz (each pixel as a 2 x 2 block; TILE = 1: or a frame of 640 x 480 pixel by pixel). The GPU and the SDRAM run at 63 MHz (the
 // SDRAM clock pin gets the inverted clock), the video at the 25.2 MHz pixel clock; they meet
 // at the scan-out's line buffers. The SDRAM pins are the GW2AR's internal ones, found by name
 // (O_sdram_*, IO_sdram_dq), not in the .cst file.
@@ -11,6 +11,9 @@
 //   video_dvi makes the TMDS symbols, OSER10 serialises them, TLVDS_OBUF drives the pairs.
 // Pins in syn/tangnano20k_hdmi.cst (Sipeed's HDMI example). LEDs are active low.
 module fpga_band_host #(
+    parameter TEXQ = 1,                              // texture requests at once (tex_cache.sv)
+    parameter TILE = 0,                              // 1: 64 x 64 tiles, a picture of any size (register 2), shown as 320 x 240 or 640 x 480 (mcu/anim.c)
+    parameter FB_W = 320, parameter FB_H = 240,      // TILE: the size after a reset
     parameter WARPS_PER_CORE = 4,
     parameter FP_LANES = 2,
     parameter FP32 = 1,
@@ -106,7 +109,7 @@ module fpga_band_host #(
     wire [15:0] fb_d;
     wire [31:0] dq_o; wire [3:0] dq_oen;
     for (genvar i = 0; i < 32; i = i + 1) begin : pad assign IO_sdram_dq[i] = dq_oen[i / 8] ? 1'bz : dq_o[i]; end
-    band_host_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
+    band_host_system #(.TEXQ(TEXQ), .TILE(TILE), .FB_W(FB_W), .FB_H(FB_H), .WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .MCU(MCU), .MCU_INIT(MCU_INIT), .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
         .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .I32(I32), .RF2X(RF2X), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
         .clk(clk_gpu), .clk2(clk_ser), .btn_reset(reset), .led_done(done), .led_x(unused_x),
@@ -123,7 +126,7 @@ module fpga_band_host #(
 
     // video
     wire [9:0] t0, t1, t2;
-    video_dvi #(.FB_W(320), .FB_H(240), .SCALE(2)) vid (.clk(clk_pix), .reset(reset_pix), .fb_raddr(),
+    video_dvi #(.FB_W(TILE ? 640 : FB_W), .FB_H(TILE ? 480 : FB_H), .SCALE(TILE ? 1 : 640 / FB_W)) vid (.clk(clk_pix), .reset(reset_pix), .fb_raddr(),
                    .fb_rdata(fb_d), .tmds0(t0), .tmds1(t1), .tmds2(t2), .frame_start(frame_start),
                    .fb_x(fx), .fb_y(fy), .row_start(row_start));
 

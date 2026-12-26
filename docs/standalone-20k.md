@@ -111,6 +111,15 @@ A sum that is not the model's need not be an error: where two triangles are equa
 
 **No violation is not enough.** One build with 0 violations and 1.17 ns to spare within `clk_gpu` (68.0 MHz) drew wrong pixels in some frames, with right records; and a longer motion stopped half way; the same placement, routed again for 45 MHz, ran the self-test of one still frame 464 times without a wrong one. That points to timing, it does not prove it. The builds that were right on the board had 1.75, 2.13 and 2.85 ns to spare (70.8, 72.8, 76.8 MHz). One board, few builds: take the placement with the most to spare, and compare whole frames on the board.
 
+## 640 x 480
+
+The circuit with tiles (`TILE=1`, `docs/spirv-20k.md`) draws a picture of any size, so `anim.c` is the same program for both; `frame.h` has the size. The frames are made with `RES=640 PS=celshadow` (`run_spvf.py`), the second one lies at word 0x1A0000. A frame's record is 4,477 words on average, 2.7 MB of flash for 121 frames.
+
+Time is short at this size, so the parts of a frame overlap: what only the vertices and the setup read is copied while the frame before is drawn, and the vertices and the setup run while that one waits for the screen. A frame that takes longer than 1/30 s does no harm if its neighbours take less.
+Bit 31 of the status word changes with every frame of the screen (one register); `anim.c` keeps every frame there for two of them, so the motion runs at an even 30 frames a second.
+
+On the board (2026-12-27, data over the serial line, volatile memory only), before that bit was there: 121 frames round after round, 32.55 frames a second on average (light frames stayed for one period of the screen only). Loading: 0 bursts wrong. Four rounds with every picture summed up gave the same sums each time, 109 of 121 the model's; the other 12 were fetched: one pixel differs in each, all of them ties, 0 others.
+
 ## What a board alone still lacks
 
 | | size | on the board alone |

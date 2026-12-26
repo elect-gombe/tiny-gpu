@@ -58,14 +58,15 @@ module tb;
     wire [31:0] dq_o, dq; wire dq_oe;
     assign dq = dq_oe ? dq_o : 32'hzzzzzzzz;
     // SCAN = 1: the picture is sent out all the while (fb_scan.sv: 20 bursts of the SDRAM a row), 800 x 525 pixels of 25 ns to a clk of 10 ns, as on the board; >1: from that line on
-    parameter integer SCAN = 0; reg pclk = 0; reg [10:0] s_h = 0, s_v = 0;
+    parameter integer SCAN = 0, TILE = 0; reg pclk = 0; reg [10:0] s_h = 0, s_v = 0;
     wire [10:0] s_x = s_h < 640 ? s_h : 11'd0, s_y = s_v < 480 ? s_v : 11'd0; wire s_row = SCAN != 0 && s_h == 0 && s_v < 480 && !s_v[0];
+    wire [9:0] sc_x = TILE != 0 ? (s_h < 640 ? s_h : 11'd640) : s_x[10:1], sc_y = TILE != 0 ? (s_v < 480 ? s_v : 11'd480) : s_y[10:1];
     initial if (SCAN != 0) begin s_v = SCAN - 1; forever #12.5 pclk = ~pclk; end
     always @(posedge pclk) if (s_h == 799) begin s_h <= 0; s_v <= s_v == 524 ? 0 : s_v + 1; end else s_h <= s_h + 1;
     wire led_done, led_x; wire [15:0] fb_d;
     band_host_system sys (.clk(clk), .clk2(clk), .btn_reset(rst), .f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .uart_tx(uart_tx), .uart_rx(u_rx), .mcu_led(), .led_done(led_done), .led_x(led_x),
         .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
-        .pclk(SCAN ? pclk : clk), .preset(rst), .fb_x(s_x[10:1]), .fb_y(s_y[10:1]), .row_start(s_row), .frame_start(1'b0), .fb_d(fb_d),
+        .pclk(SCAN ? pclk : clk), .preset(rst), .fb_x(sc_x), .fb_y(sc_y), .row_start(s_row), .frame_start(1'b0), .fb_d(fb_d),
         .sd_clk(sd_clk), .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
         .sd_addr(sd_addr), .sd_ba(sd_ba), .sd_dqm(sd_dqm), .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(dq));
     sdram_model #(.MEMW(21), .TCK(HALF ? 16 : 10), .TAC(2.0)) mem (.clk(sd_clk), .cke(sd_cke), .cs_n(sd_cs_n), .ras_n(sd_ras_n),
@@ -456,7 +457,7 @@ module tb;
         if (DUMP) $writememh("mem.hex", mem.mem);
         f = $fopen("fb.hex", "w");
         for (i = 0; i < NPIX; i = i + 1) begin
-            d = mem.mem[(i / FBW) * 256 + (i % FBW) / 2];
+            d = mem.mem[(i / FBW) * (FBW > 512 ? 512 : 256) + (i % FBW) / 2];
             $fdisplay(f, "%h", (i % 2) ? d[31:16] : d[15:0]);
         end
         $fclose(f);

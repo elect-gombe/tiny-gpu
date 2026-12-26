@@ -654,6 +654,11 @@ def uv_entry(us, vs):
     return o
 
 
+def frame_size(w, h, cols=False):
+    """register 2 with TILE (src/band_ctl.sv): the picture's size; cols: the y table's words have the columns"""
+    return cols << 17 | (w > 512) << 16 | (h - 1 & 63) << 8 | (h - 1) // 64 << 4 | (w - 1) // 64
+
+
 def depth_class(d):
     """4 bits of a least vertex depth (unsigned) for the drawing order: header words 4 (base, int16), 5 (shift)"""
     return ((((d - 32768 - ZC[0]) & 0xFFFF) << ZC[1]) & 0xFFFF) >> 12
@@ -1019,8 +1024,8 @@ def build_mmd(env):
     return verts, tl, tex, lw
 
 
-def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", more=(), last=0):
-    """prog.hex and cmds.txt for the render of n triangles from record first on; -> clear colour. tex: None: it is there already. last: the last band of 12 lines to draw (0: all)"""
+def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", more=(), last=0, lines=None):
+    """prog.hex and cmds.txt for the render of n triangles from record first on; -> clear colour. tex: None: it is there already. last: the last band of 12 lines to draw (0: all); lines: the same for tiles (TILE=1)"""
     # the render: shader, texture, bases, the count from the kernel, render
     RR.gen_shaders()
     shader = env.get("SHADER", "gtex")
@@ -1035,7 +1040,7 @@ def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", mor
     cmds = [f"00 {1 | ((2 if env.get('SHADER') in ('gtexq', 'gtexi', 'gtexh', 'gtoon', 'gdepth', 'gselfx') else 3) << 1) | (16 if env.get('SHADER') == 'gselfx' else 0):x}", f"1a {base:x}", f"1b {(tlog << 4) | tlog:x}", f"15 {base:x}"]
     if tex is not None:
         cmds += [f"16 {w:x}" for w in RR.tile_order(tex, tlog, tlog, int(env.get("TCTS", "3")))]
-    cmds += [f"18 {entry:x}"]
+    cmds += [f"18 {entry:x}"] + ([f"02 {frame_size(W, lines or H):x}"] if env.get("TILE") == "1" else [])
     if shader == "gself":                 # the frame's constants
         N = dict(zip(RR.SELF_REG, RR.SELF["N"]), one=0x3F800000)
         cmds += [f"0c {N[x]:x}" for x in RR.SELF_C]

@@ -64,13 +64,15 @@ class B:
         p = self.op("pf", "OpAccessChain", f"%f{buf}", self.i(0), at) if v[1] == "float" else self.op("ps", "OpAccessChain", f"%b{buf}", self.i(0), at); self.body.append(f"OpStore {p[0]} {(v if v[1] == 'float' else self.cast('uint', v))[0]}")
 
 
-def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False, affine=(), direct=False):
+def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False, affine=(), direct=False, cull=False, tile=False):
     """outputs, record: the vertex shader's (Shader.info); varyings, derived, scaled: the pixel shader's -> SPIR-V assembly
     slots: the records are made in the 20K's shared memory (dmem_sd.sv, rec4): buffer 1 has a pair's four indices where buffer 2 has its record (the unit's DMA puts them there), the halves of
     a record lie the other way round where the pair's number is odd, and buffer 5 (buffer 2 + 48 bytes) is written last: word 12, with bit 16: finished, or only bit 17: no record"""
     # affine: outputs (location, component), divided by w, that are a plain linear function of the vertex's place in the world (a place in a shadow map, fog's height): output / w = c + cx * x + cy * y + cw / w
     # with the same four numbers for the whole launch, x and y in 1/16 pixel. The driver gives them (push constants from byte 16 on, four floats each, scaled as the pixel shader wants the output; c for x and y + 2^15);
     # the vertex shader has no such output. So the planes need neither the corners nor the edges.
+    # tile: the y table's word has the pair's columns, too (TILE)
+    # cull: triangles that show their back are not drawn: no record where both do, else that one gets no area (its second corner, or v3, is v0)
     # direct: buffer 1 has the places of the vertices' records in buffer 0, in halfwords, not their numbers
     b = B(); at = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["word"] for o in outputs}
     g = b.op("ps_in", "OpAccessChain", "%gid", b.u(0)); k = b.op("uint", "OpLoad", g); p4 = b.shl(k, 6 if slots else 2); vb = [b.load(1, b.add(p4, i) if i else p4) for i in range(4)]; vb = vb if direct else [b.mul(x, record // 4) for x in vb]; at = {k: x * 2 if direct else x for k, x in at.items()}
@@ -94,14 +96,17 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
         none = [q for lo, hi, n in cut for q in (b.lt(hi, lo), b.lt(hi, b.i(32768)), b.op("bool", "OpSLessThanEqual", b.i(n), lo))]
     else:
         none = [b.lt(b.ext("int", "SMin", b.sar(b.sub(hi, 8), 4), b.i(n - 1)), b.ext("int", "SMax", b.sar(b.add(lo, 7), 4), b.i(0))) for lo, hi, n in ((x0, x1, W), (y0, y1, H))]
+    X, Y = ([None] + [b.sub(s[i], s[0]) for i in (1, 2, 3)] for s in (sx, sy)); sign = [b.sub(b.mul(X[p], Y[q]), b.mul(Y[p], X[q])) for p, q in ((1, 2), (2, 3))]
+    if cull:
+        back = [b.op("bool", "OpSLessThanEqual", s, b.i(0)) for s in sign]; none.append(b.op("bool", "OpLogicalAnd", *back))
     c = functools.reduce(lambda x, y: b.op("bool", "OpLogicalOr", x, y), none)[0]; b.body += ["OpSelectionMerge %seen None", f"OpBranchConditional {c} %empty %seen", "%empty = OpLabel"]
     b.store(3, b.shl(k, 1), b.u(NOLINES)); slots and b.store(5, first_half, b.u(1 << 17)); b.body += ["OpReturn", "%seen = OpLabel"]
     for i in range(4):
-        put(13 + i, xy[i])
-    X, Y = ([None] + [b.sub(s[i], s[0]) for i in (1, 2, 3)] for s in (sx, sy)); tri = []; sign = []
+        put(13 + i, b.sel(back[i // 2], xy[0], xy[i]) if cull and i in (1, 3) else xy[i])
+    tri = []
     hx, hy = ([b.op("float", "OpConvertUToF", b.cast("uint", x)) for x in s] for s in (sx, sy)) if early else (hx, hy); fx, fy = ([None] + [b.sub(x, s[0]) for x in s[1:]] for s in (hx, hy))
-    for p, q in ((1, 2), (2, 3)):
-        area = b.sub(b.mul(X[p], Y[q]), b.mul(Y[p], X[q])); sign.append(area); r = b.op("float", "OpFDiv", b.f(1), b.tofloat(area)); tri.append((p, q, *(b.mul(x, r) for x in (fy[q], fy[p], fx[p], fx[q]))))
+    for area, (p, q) in zip(sign, ((1, 2), (2, 3))):
+        r = b.op("float", "OpFDiv", b.f(1), b.tofloat(area)); tri.append((p, q, *(b.mul(x, r) for x in (fy[q], fy[p], fx[p], fx[q]))))
     word = lambda t, n: 20 + 16 * t + n if n > 11 else n if t == 0 else 29 if n == 11 else 17 + n
     num = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]; did = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["scaled"] for o in outputs if "scaled" in o}      # (done once a vertex)
     did_ = {0 if k == ("Screen", 1) else next(v["tri"] for v in varyings if (v["location"], v["component"]) == k) for k in did}; made = ("Position", 2) not in at and ("Screen", 1) not in at; did.update({("Screen", 1): next(((m, s) for k, m, s, *w in scaled if k == 0), (0x3F800000, 0))} if made else {}); did_ |= {0} if made else set(); scale = {k: (num(m), s if isinstance(s, tuple) else num(s), bool(w)) for k, m, s, *w in scaled if k not in did_}
@@ -147,10 +152,13 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
     zl = b.add(b.mul(low("FMax", rw), zb), za) if made else low("FMin", z)      # (made: b < 0, the nearest is at the largest 1 / w)
     zl = zl if zm == 65535 else b.mul(zl, 65535 / zm); lo, _ = b.near(b.add(zl, -zs * 65535 / zm) if zs else zl)
     neg = lambda s, bit: b.and_(b.shr(b.cast("uint", s), 31 - bit), 1 << bit)
-    w12 = b.or_(b.or_(b.and_(b.cast("uint", b.sub(lo, 32770)), 0xFFFF), neg(sign[0], 31)), neg(sign[1], 30))
+    w12 = b.and_(b.cast("uint", b.sub(lo, 32770)), 0xFFFF); w12 = w12 if cull else b.or_(b.or_(w12, neg(sign[0], 31)), neg(sign[1], 30))
     slots or put(12, w12)
     zc, zs = (b.op("int", "OpLoad", b.op("pp", "OpAccessChain", "%push", b.i(j))) for j in (0, 1)); cl = b.shr(b.cast("uint", b.and_(b.op("int", "OpShiftLeftLogical", b.sub(lo, zc), zs), 0xFFFF)), 12)
-    b.store(3, b.shl(k, 1), b.or_(b.and_(b.cast("uint", b.sub(y0, 32768) if early else y0), 0xFFFF), b.shl(b.or_(b.and_(b.cast("uint", b.sub(y1, 32776 if early else 8)), 0xFFF0), cl), 16)))
+    if tile:                                                # (band_ctl.sv, size bit 17: tiles of 64 pixels instead of lines)
+        part = lambda y, x: b.or_(b.and_(b.cast("uint", y), 0xFC00), b.and_(b.shr(b.cast("uint", x), 6), 0x3F0))
+        w3 = b.or_(part(y0, x0), b.shl(b.or_(part(b.sub(y1, 8), b.sub(x1, 8)), cl), 16)); b.store(3, b.shl(k, 1), b.op("uint", "OpBitwiseXor", w3, b.u(0x82008200)) if early else w3)
+    else: b.store(3, b.shl(k, 1), b.or_(b.and_(b.cast("uint", b.sub(y0, 32768) if early else y0), 0xFFFF), b.shl(b.or_(b.and_(b.cast("uint", b.sub(y1, 32776 if early else 8)), 0xFFF0), cl), 16)))
     slots and b.store(5, first_half, b.or_(w12, 1 << 16)); nb = 6 if slots else 5
     bufs = "\n".join(f"OpDecorate %b{j} DescriptorSet 0\nOpDecorate %b{j} Binding {j}" for j in range(nb)) + "".join(f"\nOpDecorate %f{j} DescriptorSet 0\nOpDecorate %f{j} Binding {j}" for j in (0, 2, 4)); vars_ = "\n".join(f"%b{j} = OpVariable %pB{'h' * (not j)} StorageBuffer" for j in range(nb)) + "".join(f"\n%f{j} = OpVariable %pBf{'h' * (not j)} StorageBuffer" for j in (0, 2, 4))
     na = 4 * len(affine); dec = "".join(f"OpMemberDecorate %P {4 + j} Offset {16 + 4 * j}\n" for j in range(na))

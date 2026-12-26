@@ -3,18 +3,20 @@
 // scan.txt for check_scan.py; the other frame is asked for in the middle of the second field.
 module tb;
     reg pclk = 0, clk = 0, reset = 1; always #19.841 pclk = ~pclk; always #7.936 clk = ~clk;
-    reg [15:0] fb [0:76799]; wire [15:0] d; wire [9:0] t0, t1, t2, x, y; wire fs, rs; reg flip = 0; wire [20:0] shown;
-    wire req; wire [20:0] a; wire [5:0] nb; reg ack = 0, v = 0; reg [31:0] q; integer k = 0, w = 0, seed = 1; reg [20:0] at; reg on = 0;
-    fb_scan scan (.clk(clk), .reset(reset), .base({4'd0, flip, 16'd0}), .shown(shown), .m_req(req), .m_we(), .m_addr(a), .m_nb(nb), .m_ack(ack), .m_rd_valid(v), .m_rdata(q), .m_done(1'b0),
+    parameter integer TILE = 0, W = 320, H = 240; localparam [20:0] F1 = W > 512 ? 21'h1A0000 : 21'h10000;
+    reg [15:0] fb [0:W*H-1]; wire [15:0] d; wire [9:0] t0, t1, t2, x, y; wire fs, rs; reg flip = 0; wire [20:0] shown;
+    wire req; wire [20:0] a; wire [5:0] nb; reg ack = 0, v = 0; reg [31:0] q; integer k = 0, w = 0, seed = 1; reg [20:0] at; reg on = 0, dn = 0;
+    fb_scan #(.TILE(TILE), .FB_W(W), .FB_H(H)) scan (.wide(W > 512), .clk(clk), .reset(reset), .base(flip ? F1 : 21'd0), .shown(shown), .m_req(req), .m_we(), .m_addr(a), .m_nb(nb), .m_ack(ack), .m_rd_valid(v), .m_rdata(q), .m_done(dn),
         .pclk(pclk), .preset(reset), .fb_x(x), .fb_y(y), .row_start(rs), .frame_start(fs), .fb_rdata(d));
     video_dvi vid (.clk(pclk), .reset(reset), .fb_raddr(), .fb_rdata(d), .tmds0(t0), .tmds1(t1), .tmds2(t2), .frame_start(fs), .fb_x(x), .fb_y(y), .row_start(rs));
-    wire [16:0] p = {at[15:8], 8'd0} + {at[15:8], 6'd0} + {at[7:0], 1'b0};      // (pixel: 320 y + 2 word)
+    wire f1 = at >= F1; wire [20:0] ao = f1 ? at - F1 : at;
+    wire [18:0] p = W > 512 ? ao[17:9] * 640 + ao[8:0] * 2 : ao[15:8] * 320 + ao[7:0] * 2;
     always @(posedge clk) begin
-        ack <= 0; v <= 0;
+        ack <= 0; v <= 0; dn <= 0;
         if (!on) begin if (req && !ack) begin on <= 1; at <= a; k <= 8 * nb; w <= 10 + $unsigned($random(seed)) % 190; ack <= 1; end end
         else if (w != 0) w <= w - 1;
-        else if (k == 0) on <= 0;
-        else begin v <= 1; q <= {fb[p + 1], fb[p]} ^ {32{at[16]}}; at <= at + 1; k <= k - 1; if (k % 8 == 1) w <= $unsigned($random(seed)) % 12; end      // (the second frame: all bits the other way round)
+        else if (k == 0) begin on <= 0; dn <= 1; end
+        else begin v <= 1; q <= {fb[p + 1], fb[p]} ^ {32{f1}}; at <= at + 1; k <= k - 1; if (k % 8 == 1) w <= $unsigned($random(seed)) % 12; end      // (the second frame: all bits the other way round)
     end
     integer f, i;
     initial begin

@@ -38,6 +38,7 @@ module gpu #(
     parameter DATA_MEM_BANKED = 0,           // 1: LSU j uses data channel j % channels (controller_banked.sv)
     parameter SHARED_LSU = 1,                // with WIDE + PIPELINE: THREADS_PER_BLOCK LSUs per core, shared by its warps
     parameter TEXC = 0,                      // with RASTER: texture in SDRAM behind a cache (gfx_* port)
+    parameter TILE = 0,                      // with BAND: 64 x 64 tiles, a picture of any size (raster.sv)
     parameter BAND = 0,                      // with RASTER: band rendering, frame in SDRAM (FB_W x FB_H up to 1023)
     parameter BHB = 3,                       // with BAND: log2 band height
     parameter PP = 1,                        // with BAND: two band buffers
@@ -400,7 +401,7 @@ module gpu #(
                 for (genvar q = 0; q < 6; q = q + 1) begin : gz assign gx_addr[q] = 21'd0; assign gx_nb[q] = 6'd1; end
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
-                         .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
+                         .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXQ(TEXQ), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .PF1(PF1), .QF(QF), .HQB(HQB), .SKIP(SKIP), .T28(I32 != 0 && PAIRS != 0 && LIT != 0), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
                     .clk(clk), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),

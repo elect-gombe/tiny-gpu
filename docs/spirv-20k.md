@@ -221,6 +221,39 @@ Of the cache's misses in the vertex and triangle stages two thirds were stores, 
 
 Block RAMs that hold little: the host's buffer (8 words), the quad queue (2 x 64 words), the texture cache's tags (2 x 64), the reciprocal table (128). About 700 LUTs would free six.
 
+## Tiles, and a picture of any size (`TILE = 1`)
+
+640 x 480 pixels really drawn, and a circuit that does not know the picture's size. Bands of 12 lines are 320 pixels wide because the block RAMs of a band are; with twice the pixels a line a band would have 6 lines, and every triangle would be fetched for twice as many bands.
+Tiles of 64 x 64 pixels use the same block RAMs (1024 words a bank, `{y[5:1], x[5:1]}`, so the address needs no adder) and nothing in the raster unit depends on the width any more. `TILE = 0` is the circuit as before.
+
+**Size**: register 2 of the raster unit, `{17: the table's words have columns, 16: 512 words of SDRAM a line (0: 256), 13:8 last line of the last row of tiles, 7:4 rows of tiles - 1, 3:0 columns - 1}`, up to 1024 x 1024 (`frame_size` in `run_setup.py`). After a reset it is `FB_W` x `FB_H`.
+
+**Which tiles**: the y table's word had room. With bit 17 it is `{max y - 8 [15:10], max x - 8 [15:10], depth class, min y [15:10], min x [15:10], 0000}`, made by the setup program; without the bit (the hand-written setup programs, unchanged) a pair is looked at in every tile of its rows, right but slower. The notes on 32 pairs (`SKIP`) hold columns, too.
+
+**Tiles without a triangle** (33 to 37 of 80 in the dance) are not cleared and not drawn. They wait in a list of 16, and the write-out sends the buffer that is not being drawn, which is clear, when it has nothing else to do.
+
+**Screen**: always the 640 x 480 timing; a 320 x 240 picture is doubled. Which one goes with the frame's address: CPU word 134, `[4:0]` address / 65536, bit 5 640 x 480. The scan-out's ring has 8 pieces of 128 screen pixels.
+
+Two things in the programs came with it, for both sizes: the setup program gives triangles that show their back no area (`CULL=1`; all materials of this model that are drawn are one-sided; 4,334 triangles with pixels become 2,354), and the pairs of a launch are ordered so that the four of a warp look the same way (`FACING=1`, by the resting pose).
+`PS=celshadow` is `cel3d` with u, v and the shadow's place interpolated without the division by w (20 instructions instead of 28): not the same picture: 13,538 of the 107,099 pixels drawn differ, 1,860 of them by more than 2 of 31 steps of a colour, 361 by more than 6.
+
+A dance frame at 640 x 480, `PS=celshadow`, from the sources, 0 mismatches in matrices, records, y table and 307,200 pixels:
+
+| | cycles | at 63 MHz |
+|---|---|---|
+| bands of 6 lines, `cel3d` | 3,500,155 | 18.0 frames a second |
+| bands of 6 lines, `celshadow` | 2,885,243 | 21.8 |
+| and no back faces | 2,122,475 | 29.7 |
+| **tiles** | 2,077,211 | 30.3 |
+| and pairs ordered by the way they look | 2,069,291 | 30.4 |
+| and two texture requests at once (`TEXQ = 2`), not taken: 169 LUTs, 129 registers | 2,007,947 | 31.4 |
+| that and a queue of 2 or 4 quads instead of 1 (`QF`), not taken | 2,019,899, 2,012,699 | |
+
+This frame has 55,655 quads of pixels; the 121 frames of the dance have 45,956 on average, 39,191 to 58,673.
+
+Size (Gowin's synthesis, Standard edition, with the CPU): 12,205 LUTs, 1936 ALUs, 7653 registers with bands of 12 lines for 320 x 240; **12,151, 2000, 7680 with tiles**, 46 block RAMs both. Placed and routed on the Mac: Logic 71%, 74.8 and 74.5 MHz for 63, no violation.
+Tests: `sim/check.sh kspi32 spi32 small32 spi setup vtx` with `TILE = 0` and with `TILE = 1`, `toon32 selfx` with `TILE = 1`: 0 mismatches. What the board did: `docs/standalone-20k.md`, "640 x 480".
+
 ## What does not run
 
 - `groups.comp`: barriers across warps and atomic operations have no instruction in this circuit.

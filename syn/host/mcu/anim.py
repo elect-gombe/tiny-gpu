@@ -5,36 +5,39 @@
 The first frame lies in the SDRAM as it is; a frame's record has the bursts that differ from the frame before (the first one's: from the last), so the motion goes round."""
 import os, struct, sys
 import numpy as np
-D, N, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]; AREAS = [(0x6A000, 0xBF000), (0xE2000, 0x140000), (0x1A0000, 0x1F0000)]      # free words of the SDRAM
+D, N, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]; AREAS = [(0x6A000, 0xBF000), (0xE2000, 0x140000), (0x1DC000, 0x1F0000)]      # free words of the SDRAM (640 x 480 has frames up to 0x3C000 and from 0x1A0000 to 0x1DC000)
 def rd(p):
     m = np.zeros(1 << 21, np.uint32); at = 0
     for x in open(p).read().split():
         if x[0] == "@": at = int(x[1:], 16)
         else: m[at] = int(x, 16); at += 1
     return m
+FH, FW = np.load(f"{D}/m000/model.npz")["cb"].shape
 if len(sys.argv) < 5:
     H = os.path.dirname(os.path.abspath(__file__)); h = {os.popen(f"python3 {H}/frame_h.py {D}/m{k:03d}/cmds.txt").read() for k in range(N)}; assert len(h) == 1, "the frames want different commands"
-    open(out + ".h", "w").write(h.pop() + f"#define ANIM 0x{AREAS[0][0]:x}\n#define FRAMES {N}\n"); sys.exit()
+    open(out + ".h", "w").write(h.pop() + f"#define ANIM 0x{AREAS[0][0]:x}\n#define FRAMES {N}\n#define FH {FH}\n#define FW {FW}\n"); sys.exit()
 def total(ws):
     c = np.cumsum(np.asarray(ws, np.uint64)); return int(c[-1]) & 0xFFFFFFFF, sum(int(x) for x in c % (1 << 32)) & 0xFFFFFFFF
 f = [rd(f"{D}/m{k:03d}/frame.hex") for k in range(N)]; assert len({open(f"{D}/m{k:03d}/prog.hex").read() for k in range(N)}) == 1; m = f[0].copy(); own = m != 0
 for a, b in AREAS: assert not any(x[a:b].any() for x in f), hex(a)
 def record(k):
     d = np.unique(np.nonzero(f[k] != f[k - 1])[0] >> 3) * 8; px = np.load(f"{D}/m{k:03d}/model.npz")["cb"].ravel().astype(np.uint32); r = [*total(px[::2] | px[1::2] << 16), k, 0, 0, 0, 0, 0]
-    for i in range(0, len(d) + 1, 8):
-        g = [int(x) for x in d[i: i + 8]]; r += g + [1 << 31] * (8 - len(g)) + [int(x) for a in g for x in f[k][a: a + 8]]
+    late = (d >= UNIT) & (d < UNIT + 32768)               # (the shadow map lies in the raster unit's texture)
+    for q in (d[~late], d[late]):
+        for i in range(0, len(q) + 1, 8):
+            g = [int(x) for x in q[i: i + 8]]; r += g + [1 << 31] * (8 - len(g)) + [int(x) for a in g for x in f[k][a: a + 8]]
     return r
+UNIT = next(int(l.split()[1], 16) for l in open(f"{D}/m000/cmds.txt") if l.startswith("1a "))
 recs = [record(k) for k in range(N)]; at = []; ar = 0; p = AREAS[0][0]
 for r in recs:
     if p + len(r) > AREAS[ar][1]: ar += 1; p = AREAS[ar][0]
     at.append(p); p += len(r)
 for k, r in enumerate(recs):
     nx = at[(k + 1) % N]; r = np.array(r, np.uint32)
-    j = 8                                                 # (the ends of the lists: the next record's place)
-    while True:
-        e = np.nonzero(r[j: j + 8] >> 31)[0]
-        if len(e): r[j + e] = 1 << 31 | nx; break
-        j += 72
+    j = 8                                                 # (the ends of the lists: the second list's, the next record's place)
+    for last in (False, True):
+        while not len(e := np.nonzero(r[j: j + 8] >> 31)[0]): j += 72
+        n = j + 8 + 8 * int(e[0]); r[j + e] = 1 << 31 | (nx if last else at[k] + n); j = n
     m[at[k]: at[k] + len(r)] = r; own[at[k]: at[k] + len(r)] = True
 def words(p, n):
     b = open(p + ".hex.bin", "rb").read(); b += b"\0" * (-len(b) % 4); w = struct.unpack(f"<{len(b) // 4}I", b); assert len(w) <= n, (p, len(w)); return w

@@ -3,13 +3,16 @@
 program that makes the triangles' numbers (spv_setup.py), then the pixel shader (toon.frag). The SDRAM the launches leave and every pixel are compared with sim32.py.
 PS=cel3d: cel3d.frag instead, a shader for the raster unit's own texture (TEX, SHADE, EMITRZ): the nearest texel, the map of 52 x 56 texels of 15 bits in a part of the texture that the model does not use.
 VS=skinned (default): the matrices once a bone or pair of bones (palette.comp, a launch before the others), then skinned.vert; VS=skin: skin.vert, everything once a vertex.
+RES=640: a picture of 640 x 480 instead of 320 x 240.
+CULL=0: draw the triangles that show their back, too (all materials of this model that are drawn are one-sided).
+PS=celshadow: the same without a division by w at the pixel (noperspective).
 POSE=file (pose.sh): a frame of a motion, its bones and pairs of bones.
 Usage: python3 syn/host/run_spvf.py [PS=cel3d] [VS=skin] [PART=0/4: some of the pairs, and their vertices only] [ROTY=30] [NOSIM=1] [OUT=dir]"""
 import os, subprocess, sys
 import run_spv as R
 from run_spv import S, RR, U, F, T, sim32, spv, k138, bits, np
 import spirv, spv_setup
-HERE = R.HERE; SLOTS = os.environ.get("SLOTS", "1") == "1"; LIST = os.environ.get("LIST", "1") == "1"; TMAX, TSET = (int(x) for x in os.environ.get("TMAX", "1008,512").split(",")); FAR = 0x140000; far = lambda w: 4 * (0x200000 + w)
+HERE = R.HERE; CULL = os.environ.get("CULL", "1") == "1"; TILE = os.environ.get("TILE", "1" if R.W == 640 else "0") == "1"; W, H = R.W, R.H; SLOTS = os.environ.get("SLOTS", "1") == "1"; LIST = os.environ.get("LIST", "1") == "1"; TMAX, TSET = (int(x) for x in os.environ.get("TMAX", "1008,512").split(",")); FAR = 0x140000; far = lambda w: 4 * (0x200000 + w)
 STRIDE = 44; VST = {"vertex": {0: dict(binding=0, stride=STRIDE, offset=0, format="rgb32f"), 1: dict(binding=0, stride=STRIDE, offset=12, format="rgb32f"), 2: dict(binding=0, stride=STRIDE, offset=24, format="rg32f"), 3: dict(binding=0, stride=STRIDE, offset=32, format="rgba8ui"), 4: dict(binding=1, stride=16, offset=0, format="rgba32f")}}
 NEW = os.environ.get("VS", "skinned") == "skinned"
 if NEW:
@@ -26,12 +29,20 @@ def words(sh):
     return R.circuit.sbann.annotate(R.sched32.schedule([x for _, x in w if x is not None]), True)
 
 
+def windows(ix, pad, size):
+    """RING: the pairs of each turn: as many vertices as the ring holds beside those that pairs still want, then all pairs that have theirs"""
+    low = np.append(np.minimum.accumulate(ix[::-1].min(1))[::-1], pad); high = np.maximum.accumulate(ix.max(1)); p = 0; r = []
+    while p < len(ix):
+        t = min(pad, (int(low[p]) + size) // T * T); q = len(ix) if t == pad else int(np.searchsorted(high, t)) // T * T; r.append((p, q)); p = q
+    return r
+
+
 def main():
-    env = dict(os.environ, SCENE="mmd"); out = os.path.abspath(env.get("OUT", os.path.join(S.ROOT, "syn", "build", "spvf"))); os.makedirs(out, exist_ok=True); S.W, S.H = 320, 240; RR.W, RR.H = 320, 240; RR.EW = 28
+    env = dict(os.environ, SCENE="mmd"); out = os.path.abspath(env.get("OUT", os.path.join(S.ROOT, "syn", "build", "spvf"))); os.makedirs(out, exist_ok=True); S.W, S.H = RR.W, RR.H = spv_setup.W, spv_setup.H = W, H; RR.EW = 28
     ps_ = env.get("PS", "toon"); X0, Y0, MW, MH = S.MAP; cel = ps_ != "toon"      # (u, v of the model: -1/2 .. 1/2)
     fs, fw = R.program(f"{ps_}.frag.spvasm", {"images": {(1, 0): dict(filter="nearest", wrap="inside", format="rgb565", at=(0, 0), size=(256, 256)), (1, 1): dict(filter="nearest", wrap="inside", format="d15", at=(X0, Y0), size=(MW, MH))}, "color": "rgb565"} if cel else {"images": {(1, 0): dict(filter="linear", wrap="repeat", size=(256, 256)), (1, 1): dict(filter="linear", wrap="clamp", format="r32f", size=(128, 128))}, "color": "rgb565"})
-    AFF = [(3, j) for j in range(3)] if NEW else []      # (the place in the shadow map: a matrix times the place in the world)
-    vs = spv.compile(spv.load(f"{R.SPV}/shaders/skinned.vert.spvasm") if NEW else spirv.assemble(spv_setup.skin_place(open(f"{R.SPV}/shaders/skin.vert.spvasm").read())), dict(VST, **spv.link(fs, (320, 240), NEW, AFF)), target="138k", threads=T, tri=28); ss = spv.compile(spirv.assemble(spv_setup.program(vs.info["outputs"], vs.info["record"], fs.info["varyings"], fs.info["derived"], fs.info.get("scaled", ()), slots=SLOTS, affine=AFF, direct=RING)), target="138k", threads=T, tri=28)
+    AFF = [(3, j) for j in range(3)] if NEW and all(v["kind"] == "perspective" for v in fs.info["varyings"] if v["location"] == 3) else []      # (the place in the shadow map: a matrix times the place in the world)
+    vs = spv.compile(spv.load(f"{R.SPV}/shaders/skinned.vert.spvasm") if NEW else spirv.assemble(spv_setup.skin_place(open(f"{R.SPV}/shaders/skin.vert.spvasm").read())), dict(VST, **spv.link(fs, (W, H), NEW, AFF)), target="138k", threads=T, tri=28); ss = spv.compile(spirv.assemble(spv_setup.program(vs.info["outputs"], vs.info["record"], fs.info["varyings"], fs.info["derived"], fs.info.get("scaled", ()), slots=SLOTS, affine=AFF, direct=RING, cull=CULL, tile=TILE)), target="138k", threads=T, tri=28)
     vw, sw = words(vs), words(ss); pl = spv.compile(spv.load(f"{R.SPV}/shaders/palette.comp.spvasm"), {}, target="138k", threads=T, tri=28) if NEW else None; lw = words(pl) if NEW else np.zeros(1, np.uint64); print(f"instructions: {f'matrices {len(lw)}, ' * NEW}vertex {len(vw)}, setup {len(sw)}, pixel {len(fw)}")
     # the scene: run_spv.mmd's textures; the vertices as a model file has them
     _, tl, t565, _ = S.build_scene(env); pts, _, _, _, _ = S.mmd_input; M = np.array(S.mmd_eff["cam"], float); nrm = np.array(S.mmd_eff["nrm"], float); P = np.array(pts, float); ps, tex, zm = R.mmd(env); unit = None
@@ -39,7 +50,7 @@ def main():
     REST = P; bones = np.array(S.mmd_eff["skin"], float); use = [(j, j, 1., 0.) for j in range(len(bones))]; of = S.mmd_input[3]
     if env.get("POSE"):
         use += [(a, b, S.V18(x), S.V18(y)) for a, b, x, y in S.mmd_mix]; mats = np.stack([bones[a] * x + bones[b] * y for a, b, x, y in use]); P = np.einsum("nij,nj->ni", mats[of], np.c_[REST, np.ones(len(REST))])[:, :3]
-    A = M.copy(); A[0] /= 16 * 320 / 1; A[1] /= 16 * 240 / 1      # (cam: 12.4 of the screen without its middle: x / w * 16 * W)
+    A = M.copy(); A[0] /= 16 * W / 1; A[1] /= 16 * H / 1      # (cam: 12.4 of the screen without its middle: x / w * 16 * W)
     A[0] *= 2; A[1] *= 2; w = (np.c_[P, np.ones(len(P))] @ M.T)[:, 3]; lo, hi = w.min(), w.max(); A[2] = 0      # z / w = a + b / w: 0.05 at the nearest, 0.95 at the farthest
     b_ = -.9 / (1 / lo - 1 / hi); a_ = .05 - b_ / lo; A[2] = a_ * M[3]; A[2][3] += b_
     L = np.array(S.LIGHT) / np.linalg.norm(S.LIGHT); a = np.cross(L, [0, 1, 0]); a /= np.linalg.norm(a); Q = np.stack([a, np.cross(L, a), -L]); q = P @ Q.T; ql, qh = q.min(0), q.max(0); k = np.array([.96, .96, .9]) / (qh - ql); LM = np.zeros((4, 4)); LM[:3, :3] = Q * k[:, None]; LM[:3, 3] = [.02, .02, .05 - (float(env.get("BIAS", ".03")) if cel else .012)] - ql * k
@@ -58,6 +69,15 @@ def main():
         ks = list(vert); order = [k for j in range(0, len(ks), near) for k in sorted(ks[j: j + near], key=lambda k: of[k[0]])]; new = {vert[k]: j for j, k in enumerate(order)}; index = [new[j] for j in index]; vert = {k: j for j, k in enumerate(order)}
     if RING:                                                # the pairs in the order in which their last vertex comes
         o = sorted(range(len(pairs)), key=lambda j: (max(index[4 * j: 4 * j + 4]), min(index[4 * j: 4 * j + 4]))); pairs = [pairs[j] for j in o]; index = [index[4 * j + i] for j in o for i in range(4)]
+    if RING and CULL and env.get("FACING", "1") == "1":       # within a launch the pairs that look the same way side by side: a warp whose four show their backs is over early
+        rec = vs.info["record"] // 4; ix = np.array(index + index[-4:] * (-len(pairs) % T)).reshape(-1, 4); pl_ = pairs + [pairs[-1]] * (-len(pairs) % T); o = []
+        g = [np.cross(REST[i[1]] - REST[i[0]], REST[i[2]] - REST[i[0]]) + np.cross(REST[i[2]] - REST[i[0]], REST[i[3]] - REST[i[0]]) for i, *_ in pl_]; g = np.array([x / (np.linalg.norm(x) or 1) for x in g])
+        for p, q in windows(ix, -(-len(vert) // T) * T, 4096 // (2 * rec)):
+            for a in range(p, q, TSET):
+                left = list(range(a, min(q, a + TSET)))
+                while left:                                 # the first one left and the three nearest to it
+                    s = sorted(left, key=lambda j: -g[j] @ g[left[0]])[:T]; o += s; left = [j for j in left if j not in s]
+        pairs = [pl_[j] for j in o]; index = [int(x) for x in ix[o].ravel()]
     nv, npair = len(vert), len(pairs); vb = np.zeros((nv, 8 if NEW else STRIDE // 4), U); wb = np.zeros((1 if NEW else nv, 4), F)
     for (x, u, v), k in vert.items():
         vb[k, :6] = np.array([*REST[x], *nrm[x]], F).view(U); a, b, wa, wb_ = use[of[x]]
@@ -85,7 +105,7 @@ def main():
     cs[0], cs[1] = (S.ZC[0] + 32768) & 0xFFFFFFFF, S.ZC[1]; zm, zs = next((np.array([m, s], U).view(F).astype(float) for k, m, s, *_ in fs.info["scaled"] if k == 0), (1., 0.)); cs[2], cs[3] = bits(b_ * zm), bits(a_ * zm + zs); assert b_ * zm < 0
     G = LM @ np.linalg.inv(np.stack([A[0], A[1], A[3], [0, 0, 0, 1]])); did = {(v["location"], v["component"]): np.array([m, s], U).view(F).astype(float) for k, m, s, *_ in fs.info["scaled"] for v in fs.info["varyings"] if k == v["tri"] and (v["location"], v["component"]) in AFF}
     for i, k_ in enumerate(AFF):                            # place / w * m + s / w = c + cx x + cy y + cw / w (x, y in 1/16 pixel, + 2^15)
-        m_, s_ = did.get(k_, (1., 0.)); g = G[k_[1]]; gx, gy = m_ * g[0] / (8 * 320), m_ * g[1] / (8 * 240); cs[4 + 4 * i: 8 + 4 * i] = [bits(x) for x in (gx, gy, m_ * g[3] + s_, m_ * g[2] - gx * (32768 + 8 * 320) - gy * (32768 + 8 * 240))]
+        m_, s_ = did.get(k_, (1., 0.)); g = G[k_[1]]; gx, gy = m_ * g[0] / (8 * W), m_ * g[1] / (8 * H); cs[4 + 4 * i: 8 + 4 * i] = [bits(x) for x in (gx, gy, m_ * g[3] + s_, m_ * g[2] - gx * (32768 + 8 * W) - gy * (32768 + 8 * H))]
     ix = np.concatenate([index, [index[0]] * (4 * (P2 - npair))]); store.append((at_ix, ix.astype(U))) if P2 == npair else None
     if P2 != npair:                                         # (pairs that fill the last warp: a triangle without an area)
         at_ix = top[0]; store.append((at_ix, ix.astype(U))); top[0] += len(ix); cs[D[0, 1] // 4] = far(at_ix)
@@ -153,7 +173,7 @@ def main():
         nz = np.nonzero(first)[0]; cut = np.split(nz, np.nonzero(np.diff(nz) > 1)[0] + 1)
         f.write("".join(f"@{c[0]:x}\n" + "\n".join(f"{x:08x}" for x in first[c[0]: c[-1] + 1]) + "\n" for c in cut))
     open(f"{out}/prog.hex", "w").write("".join(f"{w & 0xFFFFFFFF:08x}\n{w >> 32:08x}\n" for w in fw))
-    cmds = ["c 200", *(x for k, (kind, d) in enumerate(lau) for x in ([f"c {201}"] if k and kind == "setup" != lau[k - 1][0] and not RING else []) + ([f"g {d:x}"] if not LIST else [f"l {d:x}"] if not k or not RING and kind == "setup" != lau[k - 1][0] else [])), "c 202", f"p {prog[0]:x}", "00 35", f"1a {at_unit:x}", "1b 88", f"15 {at_unit:x}", "18 0", *(f"0c {x:x}" for x in con), "1c 0", f"1d {S.RBASE:x}", "1e c0000", f"1f {S.ABASE:x}", f"17 {clear:x}", "i", "c 0", "01 4", "i", f"01 {(2 * npair << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
+    cmds = ["c 200", *(x for k, (kind, d) in enumerate(lau) for x in ([f"c {201}"] if k and kind == "setup" != lau[k - 1][0] and not RING else []) + ([f"g {d:x}"] if not LIST else [f"l {d:x}"] if not k or not RING and kind == "setup" != lau[k - 1][0] else [])), "c 202", f"p {prog[0]:x}", "00 35", *([f"02 {S.frame_size(W, H, True):x}"] if TILE else []), f"1a {at_unit:x}", "1b 88", f"15 {at_unit:x}", "18 0", *(f"0c {x:x}" for x in con), "1c 0", f"1d {S.RBASE:x}", "1e c0000", f"1f {S.ABASE:x}", f"17 {clear:x}", "i", "c 0", "01 4", "i", f"01 {(2 * npair << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
     open(f"{out}/cmds.txt", "w").write("\n".join(cmds) + "\n")
     c = lambda a: np.stack([(a >> 11) * 255 // 31, (a >> 5 & 63) * 255 // 63, (a & 31) * 255 // 31], -1).astype(np.uint8)
     try:
@@ -167,7 +187,7 @@ def main():
     for x in ("fb.hex", "mem.hex"):
         if os.path.exists(f"{out}/{x}"):
             os.remove(f"{out}/{x}")
-    r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(os.environ, TEST="5", XP="-P tb.DUMP=1 " + env.get("XPX", "-P tb.SIMT=600000000")), capture_output=True, text=True); print("\n".join(l for l in r.stdout.split("\n") if "launch" not in l))
+    r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(os.environ, TILE=str(int(TILE)), TEST="5", XP="-P tb.DUMP=1 " + env.get("XPX", "-P tb.SIMT=600000000")), capture_output=True, text=True); print("\n".join(l for l in r.stdout.split("\n") if "launch" not in l))
     if not os.path.exists(f"{out}/fb.hex"):
         print(r.stderr[-1500:]); return 1
     got = R.dump(f"{out}/mem.hex"); bad = 0
@@ -178,7 +198,7 @@ def main():
         if name == "records":
             ne &= ~np.isin(np.arange(n) % 64, (28, 30, 31, *(word(t, q) for t in (0, 1) for q in range(28) if q not in used)))      # (no number is there: what was in the shared memory before)
         d = np.nonzero(ne)[0]; bad += len(d); print(f"{name}: {n} words, mismatches={len(d)}" + "".join(f"  word {x}: {got[a0 + x]:08x}, model {ram[a0 + x]:08x}" for x in d[:3]))
-    fb = np.array([int(l, 16) if "x" not in l else -1 for l in open(f"{out}/fb.hex").read().split()]).reshape(240, 320); e = (fb != cb) & ~tie; print(f"CHECK pixels={fb.size} drawn={(fb != clear).sum()} colours={len(np.unique(fb))} mismatches={e.sum()} ties={tie.sum()}"); save(fb, "gpu")
+    fb = np.array([int(l, 16) if "x" not in l else -1 for l in open(f"{out}/fb.hex").read().split()]).reshape(H, W); e = (fb != cb) & ~tie; print(f"CHECK pixels={fb.size} drawn={(fb != clear).sum()} colours={len(np.unique(fb))} mismatches={e.sum()} ties={tie.sum()}"); save(fb, "gpu")
     return int(bad > 0 or e.any())
 
 

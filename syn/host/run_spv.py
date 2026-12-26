@@ -18,6 +18,7 @@ import circuit, k138, sim32, spv
 import sched32
 RR, U, F = S.RR, np.uint32, np.float32
 T = 4
+W, H = (640, 480) if os.environ.get("RES") == "640" else (320, 240)       # (sim.sh reads RES too)
 TRI = int(os.environ.get("TRI", "28"))       # a triangle's numbers in the core: 28 (records of 64 words a pair, CTRL bits 4 and 5) or 12 (32 words; the others by LD)
 FARW = 0x140000                       # SDRAM word of the shader's data; its address for the shader is 0x200000 more (sim32.FAR)
 assert sim32.FAR == 0x200000 + FARW
@@ -55,7 +56,7 @@ def scene(rnd, n, size):
     """pairs of triangles all over the frame: [(4 corners in 1/16 pixel, depths 0 .. 1, w, {(location, component): 4 numbers}, flat numbers)]"""
     out = []
     for k in range(n):
-        cx, cy = rnd.uniform(0, 320), rnd.uniform(0, 240); r = size if k % 5 else size * 3; a = rnd.uniform(0, 6.28); q = []
+        cx, cy = rnd.uniform(0, W), rnd.uniform(0, H); r = size if k % 5 else size * 3; a = rnd.uniform(0, 6.28); q = []
         for i in range(4):
             t = a + i * 1.57 + rnd.uniform(-.4, .4); d = r * rnd.uniform(.5, 1); q.append((int(16 * (cx + d * np.cos(t))), int(16 * (cy + d * np.sin(t)))))
         z = [rnd.uniform(.1, .9)] * 4; z = [min(.98, max(.01, x + rnd.uniform(-.05, .05))) for x in z]; f = rnd.uniform
@@ -105,11 +106,11 @@ def dump(path):
 def paint(sh, draws, const, store, unit=None):
     """unit: the raster unit's texture, 256 x 256 (TEX). The model: every quad of the triangles (S.draw_box, org: their first corner, tri: their numbers) through sim32.py, its threads all in one warp (the program sees no difference: a quad's four are together)
     -> depth, colour, where two were equally deep, the constants c[16] .., quads, the background's colour"""
-    zb = np.full((240, 320), 0xFFFF); clear = RR.rgb565(168, 180, 196); cb = np.full((240, 320), clear); tie = np.zeros((240, 320), bool); uni = None; quads = 0
+    zb = np.full((H, W), 0xFFFF); clear = RR.rgb565(168, 180, 196); cb = np.full((H, W), clear); tie = np.zeros((H, W), bool); uni = None; quads = 0
     parts = []
     for k, d in enumerate(draws):
         x0, x1, y0, y1 = d["box"]; X, Y = np.meshgrid(np.arange(x0, (x1 | 1) + 1), np.arange(y0, (y1 | 1) + 1))
-        ins = np.logical_and.reduce([e + a * (X - x0) + b * (Y - y0) >= 0 for e, a, b in d["edges"]]) & (X <= 319) & (Y <= 239)
+        ins = np.logical_and.reduce([e + a * (X - x0) + b * (Y - y0) >= 0 for e, a, b in d["edges"]]) & (X < W) & (Y < H)
         g = lambda a: a.reshape(a.shape[0] // 2, 2, -1, 2).swapaxes(1, 2).reshape(-1, 4); X, Y, ins = g(X), g(Y), g(ins); on = ins.any(1); X, Y, ins = (a[on].ravel() for a in (X, Y, ins)); parts.append((X, Y, ins, np.full(len(X), k)))
     X, Y, ins, K = (np.concatenate(a) for a in zip(*parts)); quads = len(X) // 4; ox, oy = (np.array([d["org"][i] for d in draws]) for i in (0, 1)); tri = np.stack([d["tri"] for d in draws], 1); code = sim32.parse(sh.text)
     for a in range(0, len(X), 4096):
@@ -126,7 +127,7 @@ def paint(sh, draws, const, store, unit=None):
 
 
 def main():
-    env = os.environ; rnd = random.Random(int(env.get("SEED", "1"))); out = os.path.abspath(env.get("OUT", os.path.join(S.ROOT, "syn", "build", "spv"))); os.makedirs(out, exist_ok=True); S.W, S.H = 320, 240; RR.W, RR.H = 320, 240; RR.EW = 28
+    env = os.environ; rnd = random.Random(int(env.get("SEED", "1"))); out = os.path.abspath(env.get("OUT", os.path.join(S.ROOT, "syn", "build", "spv"))); os.makedirs(out, exist_ok=True); S.W, S.H = RR.W, RR.H = W, H; RR.EW = 28
     st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": "rgb565"}
     sh, ws = program("toon.frag.spvasm", st); D = sh.info["descriptors"]; print(f"toon: {len(ws)} instructions, {sh.info['numbers']} numbers a triangle, {sh.info['frame']} bytes a thread")
     # the shader's data in SDRAM: colour texture, shadow map, the threads' own memory, the triangles' numbers
@@ -182,7 +183,7 @@ def main():
     r = subprocess.run([os.path.join(HERE, "sim.sh"), out, out], env=dict(env, TEST="5", XP=env.get("XPX", "")), capture_output=True, text=True); print(r.stdout.strip()); print(r.stderr.strip()[-1500:])
     if not os.path.exists(f"{out}/fb.hex"):
         return 1
-    fb = np.array([int(l, 16) if "x" not in l else -1 for l in open(f"{out}/fb.hex").read().split()]).reshape(240, 320); bad = (fb != cb) & ~tie
+    fb = np.array([int(l, 16) if "x" not in l else -1 for l in open(f"{out}/fb.hex").read().split()]).reshape(H, W); bad = (fb != cb) & ~tie
     print(f"CHECK pixels={fb.size} drawn={(fb != clear).sum()} colours={len(np.unique(fb))} mismatches={bad.sum()} ties={tie.sum()}")
     for y, x in np.argwhere(bad)[:6]:
         print(f"  {x}, {y}: got {fb[y, x]:04x} want {cb[y, x]:04x} z {zb[y, x]:04x}")
