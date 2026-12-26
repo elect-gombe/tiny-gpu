@@ -54,13 +54,24 @@ Gowin EDA, GW2AR-18:
 | | Logic | BSRAM | clk_gpu |
 |---|---|---|---|
 | 28 numbers, 2 KB cache, placed and routed | 16,087 (78%) | 43 of 46 | 73.4 MHz, no violation |
-| with the 8 KB cache, before the reduction below, placed and routed | 16,341 (79%) | 43 of 46 | 67.6 MHz, no violation |
-| made smaller (commit bfe4ca2), placed and routed | 14,463 (70%) | 43 of 46 | 68.9 MHz, no violation |
-| the second round (commit 477f6ad), placed and routed | 13,588 (66%) | 43 of 46 | 65.5 MHz, no violation (one of 11 runs) |
+| (wrong) with the 8 KB cache, before the reduction below, placed and routed | 16,341 (79%) | 43 of 46 | 67.6 MHz, no violation |
+| (wrong) made smaller (commit bfe4ca2), placed and routed | 14,463 (70%) | 43 of 46 | 68.9 MHz, no violation |
+| (wrong) the second round (commit 477f6ad), placed and routed | 13,588 (66%) | 43 of 46 | 65.5 MHz, no violation (one of 11 runs) |
+| corrected: the 8 KB cache whole, the edges right, with the changes from the 138K build and the cache's valid bits, below; placed and routed on a Mac alone (`syn/gw2a/place/README.md`) | 13,655 (66%) | 44 of 46 | 69.9 MHz, no violation (one of four runs; the others miss by 0.3 to 0.5 ns in one or two places) |
 
 63 MHz is needed. CLS 80% (87% before the reduction), registers 7,117. (The logic cells in the table further up are from synthesis alone.) The placement was searched by an annealer outside this repository, every cell held in its place, and routed by Gowin's tool.
-Whether it passes depends on the seed: one of three had no violation (before the reduction one of five). All violations are between the two clocks, from the instruction buffer and the issue logic to the address of the register file that runs at twice the clock
-(slack 0.683 ns in the build that passed, -2.482 and -4.941 in the others); within clk_gpu all had about 1 ns to spare. That path should be shorter before the circuit grows further. Neither the routed netlist nor a board has been run.
+Before the register file was read at the edge between, whether it passed depended on the seed: one of three had no violation (before the reduction one of five). All violations are between the two clocks, from the instruction buffer and the issue logic to the address of the register file that runs at twice the clock
+(slack 0.683 ns in the build that passed, -2.482 and -4.941 in the others); within clk_gpu all had about 1 ns to spare. That path should be shorter before the circuit grows further. 
+
+**The rows marked (wrong)** were built with a data cache whose memory had a quarter of its words: `ram_be2` names one block RAM of 512 words for Gowin's synthesis and cut the 11-bit address of the 8 KB cache to 9 bits, so lines overwrote each other.
+The simulations from the sources have an array there and all passed; the synthesised netlist, simulated for the first time with I32 = 1, stopped or drew a wrong picture. Their logic and clock are about right, their block RAMs are not (46 are needed as they stand, not 43), and they do not work on a board.
+`ram_be2` now builds 1024 and 2048 words too and stops the synthesis beyond that. `NET=cells syn/host/sim.sh` (`k...` in `sim/check.sh`) runs the sources with Gowin's models of the cells they name, which shows such a fault in minutes.
+A second fault was in the netlist alone: Gowin's synthesis (V1.9.12.04) made one RAM of the arrays `h_e0`, `h_edx` and `h_edy`, registers of that, and loaded `edx[1]` from `h_e0[1]`, so one edge of every triangle was wrong. Each edge now has registers of its own (12 LUTs more).
+`syn_ramstyle="registers"` does not help, nor do packed arrays. So the netlist of a new build should be simulated: `NET=net.vg NETVL=1` takes ten minutes for a frame of the toon shader.
+
+The 8 KB stay: with 4 KB a sixteenth of the frame takes 3.8% more cycles, with 2 KB 12.2%. Two block RAMs came back for next to nothing: the two stacks of the branches are read and written at one place, so they share one block RAM (its halves have their own write enables), and the host's buffer of 8 words is in LUT RAM: 44 of 46.
+
+The synthesised netlist of the last row, simulated with Gowin's cell models, has no mismatch in: the toon shader on 24 pairs (76,800 pixels), ten launches of the compute shaders, a sixteenth of the whole frame from vertices to pixels, and the hand-written toon frame with TEX, outline and floor shadow (`toon32`, new in `sim/check.sh`). No board has been run.
 
 ### Made smaller, with every instruction kept
 

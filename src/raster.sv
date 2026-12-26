@@ -171,12 +171,12 @@ module raster #(
     // same cycle it finishes the one before. So the host can write triangle n + 1 while
     // triangle n is scanned; scan_busy (pending) tells it when the shadow set is free again.
     reg [CB-1:0] h_bx0, h_bx1, h_by0, h_by1;
-    reg signed [EW-1:0] h_e0 [0:2];
-    reg signed [EW-1:0] h_edx [0:2];
-    reg signed [EW-1:0] h_edy [0:2];
-    reg [31:0] h_a0 [0:2];
-    reg [31:0] h_adx [0:2];
-    reg [31:0] h_ady [0:2];
+    wire signed [EW-1:0] h_e0 [0:2];
+    wire signed [EW-1:0] h_edx [0:2];
+    wire signed [EW-1:0] h_edy [0:2];
+    wire [31:0] h_a0 [0:2];
+    wire [31:0] h_adx [0:2];
+    wire [31:0] h_ady [0:2];
     reg [CB-1:0] bx0, bx1, by1;        // the scanner's copy
     reg signed [EW-1:0] edx [0:2];
     reg signed [EW-1:0] edy [0:2];
@@ -228,12 +228,6 @@ module raster #(
                 5'd29: r_base <= rw_wdata[20:0];
                 5'd30: b_base <= rw_wdata[20:0];
                 5'd31: a_base <= rw_wdata[20:0];
-                5'd3, 5'd4, 5'd5: if (HTRI) h_e0[rw_addr - 5'd3] <= rw_wdata[EW-1:0];
-                5'd6, 5'd7, 5'd8: if (HTRI) h_edx[rw_addr - 5'd6] <= rw_wdata[EW-1:0];
-                5'd9, 5'd10, 5'd11: if (HTRI) h_edy[rw_addr - 5'd9] <= rw_wdata[EW-1:0];
-                5'd12, 5'd13, 5'd14: h_a0[rw_addr - 5'd12] <= rw_wdata;
-                5'd15, 5'd16, 5'd17: h_adx[rw_addr - 5'd15] <= rw_wdata;
-                5'd18, 5'd19, 5'd20: h_ady[rw_addr - 5'd18] <= rw_wdata;
                 5'd21: begin tex_waddr <= reg_wdata[TEX_AB-1:0]; tex_inval <= 1'b1; end
                 5'd26: begin tex_base <= reg_wdata[20:0]; tex_inval <= 1'b1; end
                 5'd27: begin tex_lw <= reg_wdata[3:0]; tex_lh <= reg_wdata[7:4]; tex_inval <= 1'b1; end
@@ -244,10 +238,24 @@ module raster #(
             endcase
         end
         if (box_we) begin {h_by1, h_by0, h_bx1, h_bx0} <= box; h_org <= bc_org; end
-        if (eg_we) begin
-            h_e0[eg_i] <= eg_e; h_edx[eg_i] <= {{(EW-16){eg_a[15]}}, eg_a}; h_edy[eg_i] <= {{(EW-16){eg_b[15]}}, eg_b};
-        end
     end
+    // Each edge has registers of its own, no arrays: of h_e0, h_edx and h_edy as arrays written at [eg_i] Gowin's synthesis (V1.9.12) made one RAM, then registers
+    // of it, and loaded edx[1] from h_e0[1]: one edge of every triangle wrong, seen only in the simulation of the netlist (syn_ramstyle="registers" does not help)
+    generate for (genvar i = 0; i < 3; i = i + 1) begin : hs
+        reg signed [EW-1:0] e, dx, dy; reg [31:0] a, ax, ay;
+        always @(posedge clk) begin
+            if (!reset && rw_we) begin
+                if (HTRI && rw_addr == 5'(3 + i)) e <= rw_wdata[EW-1:0];
+                if (HTRI && rw_addr == 5'(6 + i)) dx <= rw_wdata[EW-1:0];
+                if (HTRI && rw_addr == 5'(9 + i)) dy <= rw_wdata[EW-1:0];
+                if (rw_addr == 5'(12 + i)) a <= rw_wdata;
+                if (rw_addr == 5'(15 + i)) ax <= rw_wdata;
+                if (rw_addr == 5'(18 + i)) ay <= rw_wdata;
+            end
+            if (eg_we && eg_i == 2'(i)) begin e <= eg_e; dx <= {{(EW-16){eg_a[15]}}, eg_a}; dy <= {{(EW-16){eg_b[15]}}, eg_b}; end
+        end
+        assign h_e0[i] = e; assign h_edx[i] = dx; assign h_edy[i] = dy; assign h_a0[i] = a; assign h_adx[i] = ax; assign h_ady[i] = ay;
+    end endgenerate
 
     // ATTR = 0, BAND: band_ctl's edge unit writes them
     // (the last write wins over the case above; the host does not write while it renders)

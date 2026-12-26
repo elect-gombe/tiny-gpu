@@ -4,7 +4,9 @@
 # TEST=1 syn/host/sim.sh OUTDIR -: compute kernel test (kmatmul.hex, tb_host.v ktest)
 # SIM=vl (default) builds with Verilator, SIM=iv with Icarus (sim/vcc, sim/vrun); SIM_TIMEOUT (s, default 900) stops the run
 # STATS=1 (from the sources only): the raster unit's quad counters (raster.sv TINYGPU_QSTATS), printed as QUAD lines; run_frame.py shows them
-# NET=prj.vo: simulates that netlist instead of the sources (slow: about 800 cycles a second)
+# NET=prj.vo: simulates that netlist instead of the sources (slow: some hundred cycles a second; NETVL=1: faster)
+# NET=cells: the board top from the sources as Gowin's synthesis reads them, so with its models of the cells they name (rf_u2x, ram_be2, frcp_tab ...):
+#   the other runs have arrays in their place and cannot see a cell wired wrongly. As fast as from the sources
 # TEST=2 (run_vtx.py): REFDIR has prog.hex + din.hex; XP passes -P tb.KTHR/KOUT/KOUTN
 H=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$H/../.." && pwd)
 export PATH="$ROOT/.venv/bin:$PATH" YOWASP_CACHE_DIR="$ROOT/.venv/yowasp-cache"
@@ -21,10 +23,21 @@ if [ "${NET:-}" = rtl ]; then   # NET=rtl: the board top from the sources (scan-
     AO=$(cd "$OUT" && pwd); (cd "$ROOT" && python3 syn/gowin/net_tb.py "$AO/top.v" "$AO") || exit 1
     $ROOT/sim/vcc -g2012 -P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-} -o $OUT/sim $OUT/tb_net.v $OUT/net.v $OUT/prims.v $ROOT/sim/sdram/sdram_model.v || exit 1
 elif [ -n "${NET:-}" ]; then    # NET=prj.vo: the netlist of Gowin's place and route (syn/gowin/run.sh) with Gowin's cell models, Icarus
-    export SIM=iv
-    (cd "$ROOT" && python3 syn/gowin/net_tb.py "$NET" "$(cd "$OUT" && pwd)" \
-        "${GOWIN:-/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE}/simlib/gw2a/prim_sim.v") || exit 1
-    iverilog -g2012 -s tb -P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-} -o $OUT/sim $OUT/tb_net.v $OUT/net.v $OUT/prims.v $ROOT/sim/sdram/sdram_model.v 2>&1 | grep -iE "error" | grep . && exit 1
+    export SIM=iv; AO=$(cd "$OUT" && pwd); LIB="${GOWIN:-/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE}/simlib/gw2a/prim_sim.v"
+    if [ "$NET" = cells ]; then
+        NETVL=1; NET=$AO/cells.v; rm -rf "$AO/src"
+        PV=$(for x in $(echo "$G" | sed 's/-G//g'); do grep -qE "parameter ${x%%=*} *=" $H/fpga_band_host.sv && echo "$x"; done)
+        (cd "$ROOT" && python3 syn/gowin/rtl_src.py "$AO/src" $PV > /dev/null) || exit 1
+        { cat "$AO"/src/*.sv; printf '/*\n GSR model\n*/\n'; } > "$NET"
+    fi
+    (cd "$ROOT" && python3 syn/gowin/net_tb.py "$NET" "$AO" "$LIB") || exit 1
+    [ "$NET" = "$AO/cells.v" ] && { sed "s/^    fpga_band_host top (/    GSR GSR (.GSRI(1'b1));\\
+&/" $OUT/tb_net.v > $OUT/tb_net1.v && mv $OUT/tb_net1.v $OUT/tb_net.v; }
+    if [ "${NETVL:-0}" = 1 ]; then      # NETVL=1: Verilator, with the simple cells written shortly (syn/gowin/net_light.py): several times faster
+        export SIM=vl; python3 "$ROOT/syn/gowin/net_light.py" $OUT/prims.v $OUT/pl.v
+        verilator --binary --timing -j 2 --top-module tb --timescale 1ns/1ps -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN --output-split 15000 --output-split-cfuncs 5000 -CFLAGS "${VLOPT:--O1}" \
+            $(echo "-P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-}" | sed 's/-P tb\./-G/g') --Mdir $OUT/sim.vl -o "$(cd "$OUT" && pwd)/sim" $OUT/tb_net.v $OUT/net.v $OUT/pl.v $ROOT/sim/sdram/sdram_model.v > $OUT/vl.log 2>&1 || { grep '%Error' $OUT/vl.log; exit 1; }
+    else iverilog -g2012 -s tb -P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-} -o $OUT/sim $OUT/tb_net.v $OUT/net.v $OUT/prims.v $ROOT/sim/sdram/sdram_model.v 2>&1 | grep -iE "error" | grep . && exit 1; fi
 else
 yowasp-yosys -q -p "read_slang -j 1 -D TINYGPU_STATS ${STATS:+-D TINYGPU_QSTATS} --top band_host_system $G $SRC $H/spi_host.sv ${DMEM:-$H/dmem_sd.sv} $H/band_host_system.sv; hierarchy -top band_host_system; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/sys.v" || exit 1
 $ROOT/sim/vcc -g2012 -P tb.TEST=${TEST:-0} -P tb.HALF=${HALF:-0} ${XP:-} ${XPX:-} -o $OUT/sim $H/tb_host.v $OUT/sys.v $SD/sdram_ctrl.sv $ROOT/sim/sdram/sdram_model.v || exit 1

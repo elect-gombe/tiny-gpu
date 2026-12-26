@@ -53,7 +53,7 @@ module sdram_ctrl #(
     output reg sd_we_n,
     output reg [10:0] sd_addr,
     output reg [1:0] sd_ba,
-    output reg [3:0] sd_dqm,
+    output reg [3:0] sd_dqm /* synthesis syn_preserve = 1 */,       // (all four alike, but a register beside each pad)
     output reg [31:0] sd_dq_out,
     output reg sd_dq_oe,
     output reg [3:0] sd_dq_oen /* synthesis syn_preserve = 1 */,    // its inverse for the pads, a register a byte: they are all around the chip

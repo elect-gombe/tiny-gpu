@@ -947,9 +947,7 @@ module core_pipe_wide #(
     generate if (I32 != 0 && SIMT != 0) begin : dv
         localparam SD = 4;                     // log2 of the levels
         reg [PB:0] cj [WARPS-1:0]; reg [SD-1:0] sp [WARPS-1:0]; reg [WARPS-1:0] cw;
-        (* ram_style = "block", no_rw_check *) reg [T+PB+1:0] fa [0:(WARPS<<SD)-1];
-        (* ram_style = "block", no_rw_check *) reg [T+PB-1:0] fb [0:(WARPS<<SD)-1];
-        reg [T+PB+1:0] qa; reg [T+PB-1:0] qb;
+        wire [T+PB+1:0] qa, qb;                // one block RAM for both: they are read together and written at one place
         wire [31:0] im = imm(s2_ins);
         wire jn = s2_f == I_JOIN, lj = im[10], nj = im[26];
         wire [PB:0] j = {1'b1, jn ? s2_pc : im[16 +: PB]};
@@ -961,10 +959,9 @@ module core_pipe_wide #(
         wire up = jn && same && !cw[s2_w], ot = jn && same && cw[s2_w];     // all are here: back to what was before; the others' turn
         assign dv_tk = jn ? ot || (up && qa[PB:0] == j) : (|t) && !(two && lj);
         assign dv_pc = !jn ? im[PB-1:0] : ot ? qb[PB-1:0] : s2_pc;
+        ram_be2 #(.W(T + PB + 2), .AB(WB + SD)) f (.clk(clk), .we({s2_bi && two && kp, s2_bi && nw}), .wa({s2_w, ns}),
+            .wd({2'b00, n, s2_pc + PB'(1), cw[s2_w], am[s2_w], cj[s2_w]}), .ra({s1_w, sp[s1_w]}), .q({qb, qa}));
         always @(posedge clk) begin
-            qa <= fa[{s1_w, sp[s1_w]}]; qb <= fb[{s1_w, sp[s1_w]}];
-            if (s2_bi && nw) fa[{s2_w, ns}] <= {cw[s2_w], am[s2_w], cj[s2_w]};
-            if (s2_bi && two && kp) fb[{s2_w, ns}] <= {n, s2_pc + PB'(1)};
             for (int w = 0; w < WARPS; w = w + 1)
                 if (reset || !running[w]) begin
                     for (int l = 0; l < T; l = l + 1) am[w][l] <= l < thread_count[w];

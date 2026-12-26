@@ -152,7 +152,7 @@ module band_host_system #(
     assign led_x = 1'b0;
     // host buffer (one BSRAM): MEMWR fills it from SPI and then bursts it to SDRAM, MEMRD bursts
     // SDRAM into it and then SPI sends it (one command at a time, so one 8-word buffer serves both)
-    (* ram_style = "block", no_rw_check *) reg [31:0] hbuf [0:7];
+    (* ram_style = "distributed", no_rw_check *) reg [31:0] hbuf [0:7];
     reg [2:0] hw_k, hr_k;
     reg h_req;
     wire hb_we = wb_we || s_rd_valid[2];

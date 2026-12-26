@@ -22,6 +22,7 @@ small     $HOST SCENE=many NTRI=40 SIZE=12 python3 syn/host/run_setup.py
 spi       $HOST SCENE=many NTRI=40 SIZE=12 XPX=-P,tb.FASTM=0 python3 syn/host/run_setup.py
 small32   $HOST I32=1 RF2X=2 IW=64 SCENE=many NTRI=40 SIZE=12 python3 syn/host/run_setup.py
 spi32     $HOST I32=1 RF2X=2 IW=64 SCENE=many NTRI=40 SIZE=12 SHADER=gtexi XPX=-P,tb.FASTM=0 python3 syn/host/run_setup.py
+toon32    $HOST I32=1 RF2X=2 IW=64 LIT=1 SHADER=gtoon OUTLINE=1.0 SHADOW=1 HANDS=0 python3 syn/host/run_frame.py
 vtx       $HOST N=500 python3 syn/host/run_vtx.py
 quick     $HOST PAIRS=0 ICFILL=1 TESTS=vtxf,setupf,gtexf,gtexcf,vote python3 sim/quick/run_quick.py
 hangs     $HOST python3 sim/hangs/run_hangs.py
@@ -33,11 +34,13 @@ rgen      GEN=1 SHADER=gtex BAND=1 SCENE=many $R
 T
 }
 # rvtx, rsetup, rframe0 ...: the same on the board top from the sources (scan-out running)
+# kvtx, ksmall32 ...: the same with Gowin's models of the cells the sources name (NET=cells): run some after any change to those
 # nvtx, nsetup, nframe0 ...: the same on the netlist NET (default syn/build/gowin_t2); an hour or more, so only when named
 D=$PWD/syn/build/check; mkdir -p "$D"
 if [ "$1" = -one ]; then                                      # (one test, called below)
     n=$2; net=
     case $n in rv*|rs*|rfr*) net=NET=rtl; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#r}" '$1 == n');;
+        k*) net=NET=cells; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#k}" '$1 == n');;
         n*) net="NET=${NET:-$PWD/syn/build/gowin_t2/prj/impl/pnr/prj.vo}"; SIM_TIMEOUT=${SIM_TIMEOUT:-36000}; set -- $(list | awk -v n="${n#n}" '$1 == n');;
         *) set -- $(list | awk -v n="$n" '$1 == n');; esac
     [ $# -gt 1 ] || { echo "BAD $n: no such test"; exit 0; }
