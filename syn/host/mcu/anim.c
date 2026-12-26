@@ -65,7 +65,9 @@ int main(void) {
         reg(1, COUNT); reg(1, 8);
         a = sa; b = sb; n = no; head();                          /* the next frame's vertices and matrices, while this one is drawn */
         IDLE();
+#ifndef NOFIELD          /* (a circuit without bit 31) */
         while (BACK && (int)(status() ^ f0) >= 0);               /* (bit 31 changes with every 1/60 s) every frame stays for two, however fast it was drawn */
+#endif
         SHOW(back);
         if (!sum && !n) put('.');                                /* a point for every round: the speed can be timed from outside */
         if (sum) {

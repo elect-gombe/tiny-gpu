@@ -241,13 +241,22 @@ A dance frame at 640 x 480, `PS=celshadow`, from the sources, 0 mismatches in ma
 
 | | cycles | at 63 MHz |
 |---|---|---|
-| bands of 6 lines, `cel3d` | 3,500,155 | 18.0 frames a second |
-| bands of 6 lines, `celshadow` | 2,885,243 | 21.8 |
-| and no back faces | 2,122,475 | 29.7 |
-| **tiles** | 2,077,211 | 30.3 |
-| and pairs ordered by the way they look | 2,069,291 | 30.4 |
-| and two texture requests at once (`TEXQ = 2`), not taken: 169 LUTs, 129 registers | 2,007,947 | 31.4 |
-| that and a queue of 2 or 4 quads instead of 1 (`QF`), not taken | 2,019,899, 2,012,699 | |
+| bands of 6 lines, `cel3d` | 3,480,960 | 18.1 frames a second |
+| bands of 6 lines, `celshadow` | 2,870,976 | 21.9 |
+| and no back faces | 2,108,208 | 29.9 |
+| **tiles** | 2,062,944 | 30.5 |
+| and pairs ordered by the way they look | 2,055,024 | 30.7 |
+| and two texture requests at once (`TEXQ = 2`), not taken: 169 LUTs, 129 registers | 1,993,680 | 31.6 |
+| that and a queue of 2 or 4 quads instead of 1 (`QF`), not taken | 2,005,632, 1,998,432 | |
+
+Shorter programs from the compiler's side (vulkan-shader c6b28b3, its rules 24 and 25): matrices of 64 bytes instead of 128 (`palette64.comp`, `skinned64.vert`), and a pixel shader that leaves out the shadow's lookup where all four pixels are dark (13 instructions instead of 22, `CMP` and `BR` of the circuit as it is). The same frame, `TEXQ = 1`, 0 mismatches:
+
+| | matrices, vertices, setup | drawing | whole frame | at 63 MHz |
+|---|---|---|---|---|
+| **`celshadow`** | 660,240 | 1,111,344 | **1,773,072** | 35.5 frames a second |
+| `cel3d`, with the division by w | 602,496 | 1,598,352 | 2,202,336 | 28.6 |
+
+Reckoned for the 121 frames from their quads: `celshadow` 1.58M cycles on average, 1.83M at most, all within 1/30 s; `cel3d` 1.92M and 2.29M, some 2 frames in 121 late.
 
 This frame has 55,655 quads of pixels; the 121 frames of the dance have 45,956 on average, 39,191 to 58,673.
 

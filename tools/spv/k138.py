@@ -17,6 +17,7 @@ FMA = {"FMA": 0xC0001800, "FMAC": 0xC0001840, "FMAI": 0xC0001820}      # rd = rs
 NOMULHU = os.environ.get("LEAN") == "1"                       # the core has no IMULHU (core_pipe_wide DSP1): made of products of 16-bit halves
 NREG = (29, 32)                                             # R29: block, R30: threads of a warp, R31: thread
 FMULI = os.environ.get("FMULI") == "1"                       # the core has FMULI: FMUL whose result is cut to a 16-bit integer, as FMAI's is
+SKIP = os.environ.get("SKIPDARK", "1") == "1"               # unneeded()
 SWAP = ("ADD", "AND", "OR", "XOR", "MUL", "MULHU", "CMP.eq", "CMPF.eq", "FADD", "FMUL")
 S31 = 0x80000000
 u32 = lambda x: x & 0xFFFFFFFF
@@ -64,7 +65,7 @@ class Launch:
     """what a launch gives the program: slots (c[16] .. c[31]), registers that are filled at the start, the threads' own memory"""
     def __init__(self, sel, M, V, info):
         self.sel, self.M, self.V, self.info = sel, M, V, info; self.slots = []; self.pins = {}; self.entry = []; self.made = {}; self.quad = None; take = info.pop("take"); more = reserved(sel, V)
-        self.fixed = {k[1] for k in take if k[0] == "c"}; self.spare = info.get("spare", 0); self.most = 16 + info.get("extra", 0) - self.spare; self.room = self.most - len(more) - len(take); self.lits = {k for k in take if k[0] == "num"}
+        self.fixed = {k[1] for k in take if k[0] == "c"}; self.spare = info.get("spare", 0); self.most = 16 + info.get("extra", 0) - self.spare; self.room = self.most - len(more) - len(take); self.hold = set(info.get("launch", ())); self.lits = {k for k in take if k[0] == "num"}
         self.threads = info.get("threads", 16)
 
     def slot(self, *k):
@@ -230,6 +231,27 @@ def ratio(sel, V):
                 m.s[1 - j] = ("f", struct.unpack("<I", struct.pack("<f", val(m.s[1 - j]) / val(q.s[k])))[0], *m.s[1 - j][2:]); m.s[j] = q.s[1 - k]
 
 
+def factors(sel, V):
+    """max(x * a, b) * p with p a power of 2 -> max(x * (a p), b p): the same bits (a 16-bit u, v with its lower end, then the pixel shader's factor)"""
+    one = singles(sel, V); use = collections.Counter(x for _, l in sel.code for m in l for x in m.reads()); val = lambda x: struct.unpack("<f", struct.pack("<I", x[1]))[0] if not isinstance(x, V) and x[0] == "f" else None
+    def split(m):
+        """-> (x, number)"""
+        return next(((m.s[j], val(m.s[1 - j])) for j in (0, 1) if isinstance(m.s[j], V) and val(m.s[1 - j]) is not None), None) if m is not None and len(m.s) == 2 else None
+    for _, l in sel.code:
+        for m in l:
+            if m.op != "FMUL" or not split(m) or m.d not in one:
+                continue
+            x, p = split(m); a = one.get(x); f = math.frexp(p)[0]
+            if f != 0.5 or a is None or a.op not in ("FMAX", "FMIN") or use[x] != 1 or not split(a):
+                continue
+            y, b = split(a); c = one.get(y)
+            if c is None or c.op != "FMUL" or use[y] != 1 or not split(c):
+                continue
+            z, k = split(c); n = lambda v: ("f", struct.unpack("<I", struct.pack("<f", v))[0])
+            if all(v == 0 or 2 ** -100 < abs(v) < 2 ** 100 for v in (b * p, k * p)):
+                c.s = [z, n(k * p)]; a.s = [y, n(b * p)]; m.op, m.s = "MOV.F", [x]
+
+
 def pixels(sel, M, ways):
     """one EMIT, at the end, where all threads have met; what is not to be written gets the depth 0xFFFF (nothing is nearer than that to anything)"""
     kill = [(l, m) for _, l in sel.code for m in l if m.op in ("KILL", "KILLIF")]; first = sel.code[0][1]
@@ -344,7 +366,7 @@ def hoist(sel, M, V, info):
     def parts(x):
         return {x} | (set().union(*map(parts, x[2:])) if x[0] == "expr" else set())
     every = {p for w in need for x in w for p in parts(x) if p[0] in ("c", "m", "expr") and leaves(p)} | {k for n in lits for k in n if k[0] == "num"}; every = sorted(every, key=repr); take = set(); now = cost(take)
-    for _ in range(max(4, 16 + info.get("extra", 0) - info["reserved"] - len(raw))):
+    for _ in range(min(max(4, 16 + info.get("extra", 0) - info["reserved"] - len(raw)), 16 + info.get("extra", 0) - info["reserved"] - len(info.get("launch", ())))):
         best = min(((cost(take | {x}), not any(x in w for w in need), j) for j, x in enumerate(every) if x not in take), default=None)
         if best is None or best[0] > now:                   # (one that saves nothing alone may do so with the next)
             break
@@ -763,7 +785,7 @@ def legal(sel, M, V, info):
         for l in ends:
             l[-1] = M("BR", to=["exit"])
         sel.code.append(("exit", [M("EXIT")]))
-    ratio(sel, V)
+    ratio(sel, V); factors(sel, V)
     if info.get("stage") == "Fragment":
         pixels(sel, M, len(ends) > 1)
     packed(sel, M, V)
@@ -871,8 +893,9 @@ def legal(sel, M, V, info):
                 if x[0] == "i":
                     return ("i", u32(s32(x[1]) >> 1))
                 k = ("half", x[1])
-                if x[0] == "c" and aligned(x[1]) and (k in near or k in L.slots or L.room > 0):
+                if x[0] == "c" and aligned(x[1]) and (k in near or k in L.slots or L.room > (0 if x[1] in L.hold else len(L.hold))):
                     if k not in near:
+                        L.hold.discard(x[1])
                         L.room -= k not in L.slots; near[k] = put("LDK", new(), [L.slot(*k)])
                     return near[k]
                 x = reg(x)                                  # (no slot is left for the half)
@@ -1071,7 +1094,49 @@ def legal(sel, M, V, info):
             else:
                 m.s = [reg(x) for x in s]; out.append(m)
         l[:] = out
-    sel.code[0][1][:0] = L.entry; L.entry = []; fuse(sel, M, V, L); return L if L.used(sel.code) else None
+    sel.code[0][1][:0] = L.entry; L.entry = []; fuse(sel, M, V, L)
+    if info.get("stage") == "Fragment" and info.get("threads", 16) == 4 and SKIP:
+        unneeded(sel, M, V)
+    return L if L.used(sel.code) else None
+
+
+def unneeded(sel, M, V):
+    """a warp of one quad: where a colour is dark for any of several reasons and one of them holds in all four threads, the others are not worked out (a shadow where the light does not reach):
+    a vote and a branch of the whole warp, then the rest of the program twice, so nobody waits for anybody"""
+    name, l = sel.code[-1]; one = singles(sel, V); use = collections.defaultdict(list); at = {m.d: k for k, m in enumerate(l) if m.d in one}
+    if not l or l[-1].op not in ("EMITR", "EMITRZ"):
+        return
+    for _, b in sel.code:
+        for m in b:
+            for x in m.reads():
+                use[x].append(m)
+    best = None
+    for sh in (m for m in l if m.op == "SHADE"):
+        ors = []; leaves = []; todo = [sh.s[1]]
+        while todo:
+            x = todo.pop(); m = one.get(x)
+            if m is not None and m.op == "OR" and x in at and len(use[x]) == 1 and all(isinstance(y, V) for y in m.s):
+                ors.append(m); todo += m.s
+            else:
+                leaves.append(x)
+        for v in leaves if ors else ():
+            gone = {id(m) for m in ors}
+            for m in reversed(l):                           # (what only they need)
+                if m.d in at and use[m.d] and not m.effect() and not m.tied and m.d is not v and all(id(u) in gone for u in use[m.d]):
+                    gone.add(id(m))
+            if best is None or len(gone) > len(best[0]):
+                best = gone, v, sh
+    if best is None or len(best[0]) < 6:
+        return
+    gone, v, sh = best; c = sh.s[1]; late = {c}; tail = []
+    for m in l:
+        if id(m) not in gone and (m is l[-1] or any(x in late for x in m.reads())):
+            tail.append(m); late |= {m.d} - {None}
+    if any(m.effect() and m is not l[-1] or m.d is not None and m.d not in at for m in tail):
+        return
+    new = {m.d: sel.new(m.d.k) for m in tail if m.d is not None}; new[c] = v; t = {id(m) for m in tail}
+    dark = [M(m.op, new.get(m.d), [new.get(x, x) if isinstance(x, V) else x for x in m.s], m.q, m.tied, m.to) for m in tail]
+    sel.code[-1:] = [(name, [m for m in l if id(m) not in gone | t] + [M("BRALL", None, [v], to=["dark", "lit"])]), ("lit", [m for m in l if id(m) in gone] + tail), ("dark", dark)]
 
 
 # ---- words
@@ -1100,6 +1165,10 @@ def encode(line, at=None, pc=None):
         return {"TEX": 0x100, "SHADE": 0xC00, "MIN16": 0xA00, "MAX16": 0xB00}[op] | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
     if op == "TEX.L":
         return 0x1100 | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
+    if op == "VOTE":                                        # CMP rs, R31 (the thread: not the same as a negative number in thread 0)
+        return 2 << 28 | _reg(a[0])[0] << 18 | 31 << 13
+    if op == "BRALL":                                       # BRp
+        return 0x12000000 | (at[a[0]] >> 8) << 12 | at[a[0]] & 255
     if op == "JOIN":
         return 6 << 28 | 1 << 12 | OP[op] << 7
     if op == "BR":
@@ -1136,8 +1205,10 @@ def decode(w, name=None):
         return f"EMITR{'Z' * (w >> 4 & 1)} R{w >> 18 & 31}, R{w >> 13 & 31}"
     if w >> 28 & 15 == 0 and w & 0x1FFF in (0x100, 0x1100, 0xC00, 0xA00, 0xB00):
         return f"{({0x100: 'TEX', 0x1100: 'TEX.L', 0xC00: 'SHADE', 0xA00: 'MIN16', 0xB00: 'MAX16'})[w & 0x1FFF]} R{w >> 23 & 31}, R{w >> 18 & 31}, R{w >> 13 & 31}"
+    if w >> 28 & 15 == 2 and w & 0xF83FFFF == 31 << 13:
+        return f"VOTE R{w >> 18 & 31}"
     if w >> 28 & 15 == 1:
-        return f"BR {name[(w >> 12 & 3) << 8 | w & 255]}"
+        return f"{'BRALL' if w >> 25 & 7 == 1 else 'BR'} {name[(w >> 12 & 3) << 8 | w & 255]}"
     if w == 0xF0000000:
         return "EXIT"
     for op, k in FMA.items():

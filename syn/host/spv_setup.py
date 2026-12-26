@@ -74,7 +74,7 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
     # tile: the y table's word has the pair's columns, too (TILE)
     # cull: triangles that show their back are not drawn: no record where both do, else that one gets no area (its second corner, or v3, is v0)
     # direct: buffer 1 has the places of the vertices' records in buffer 0, in halfwords, not their numbers
-    b = B(); at = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["word"] for o in outputs}
+    b = B(); affine = [(v["location"], v["component"]) for v in varyings if v["kind"] == "perspective" and (v["location"], v["component"]) in affine]; at = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["word"] for o in outputs}
     g = b.op("ps_in", "OpAccessChain", "%gid", b.u(0)); k = b.op("uint", "OpLoad", g); p4 = b.shl(k, 6 if slots else 2); vb = [b.load(1, b.add(p4, i) if i else p4) for i in range(4)]; vb = vb if direct else [b.mul(x, record // 4) for x in vb]; at = {k: x * 2 if direct else x for k, x in at.items()}
     get = lambda i, w: b.load(0, b.add(vb[i], w) if w else vb[i]); flo = lambda i, key: b.loadf(0, b.add(vb[i], at[key]) if at[key] else vb[i])
     early = ("Screen", 0) in at; bias = 0x80008000          # (the vertex shader has done what is the same for all triangles of a vertex: "screen" in its state)
@@ -109,18 +109,18 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
         r = b.op("float", "OpFDiv", b.f(1), b.tofloat(area)); tri.append((p, q, *(b.mul(x, r) for x in (fy[q], fy[p], fx[p], fx[q]))))
     word = lambda t, n: 20 + 16 * t + n if n > 11 else n if t == 0 else 29 if n == 11 else 17 + n
     num = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]; did = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["scaled"] for o in outputs if "scaled" in o}      # (done once a vertex)
-    did_ = {0 if k == ("Screen", 1) else next(v["tri"] for v in varyings if (v["location"], v["component"]) == k) for k in did}; made = ("Position", 2) not in at and ("Screen", 1) not in at; did.update({("Screen", 1): next(((m, s) for k, m, s, *w in scaled if k == 0), (0x3F800000, 0))} if made else {}); did_ |= {0} if made else set(); scale = {k: (num(m), s if isinstance(s, tuple) else num(s), bool(w)) for k, m, s, *w in scaled if k not in did_}
+    did_ = {0 if k == ("Screen", 1) else next(v["tri"] for v in varyings if (v["location"], v["component"]) == k) for k in did}; made = ("Position", 2) not in at and ("Screen", 1) not in at; did.update({("Screen", 1): next(((m, s) for k, m, s, *w in scaled if k == 0), (0x3F800000, 0))} if made else {}); did_ |= {0} if made else set(); scale = {k: (num(m), s if isinstance(s, tuple) else num(s), bool(w)) for k, m, s, *w in scaled if k not in did_}; scale.update({v["tri"]: (None, did[v["location"], v["component"]][2], v["kind"] == "perspective") for v in varyings if len(did.get((v["location"], v["component"]), ())) == 3})      # (times the number already, the summand not)
     def summand(e):
         """a number that the pixel shader's constant memory has, times others: ("expr", "FMUL", ("c", byte), ("f", 32 bits))"""
         return b.mul(summand(e[2]), summand(e[3])) if e[:2] == ("expr", "FMUL") else b.loadf(4, b.u(e[1] // 4)) if e[0] == "c" else b.f(num(e[1])) if e[0] == "f" else {}[e]
-    def plane(n, a):
+    def plane(n, a, need=True):
         """a: at the four vertices -> the first one's value and the steps for 1 / 16 pixel, of both triangles; times a number, plus a number, where the pixel shader wants them so"""
         m, s, w = scale.pop(n, (None, None, False)); s = summand(s) if isinstance(s, tuple) else s; by = lambda x: x if m is None else b.mul(x, m)
         if w:                                               # (a / w * m + s / w: at the four vertices)
             a = [b.add(by(x), b.mul(r, s)) if s else by(x) for x, r in zip(a, rw)]; m = s = None
         d = [None] + [b.sub(a[i], a[0]) for i in (1, 2, 3)]; first = by(a[0]) if not s else b.add(by(a[0]), s)
         step = [(by(b.sub(b.mul(d[p], yq), b.mul(d[q], yp))), by(b.sub(b.mul(d[q], xp), b.mul(d[p], xq)))) for p, q, yq, yp, xp, xq in tri]
-        give(n, first, step); return step
+        need and give(n, first, step); return step
     def give(n, first, step):
         for t, (x, y) in enumerate(step):
             put(word(t, n), first); put(word(t, n + 1), x); put(word(t, n + 2), y)
@@ -128,7 +128,7 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
     zb, za = (pushf(j) for j in (2, 3)) if made else (None, None)
     z = [b.add(b.mul(rw[i], zb), za) if made else flo(i, ("Screen", 1)) if early else b.mul(flo(i, ("Position", 2)), rw[i]) for i in range(1 if made else 4)]; flat = {}
     if made:                                                # (the depth's plane is that of 1 / w times a number)
-        srw = plane(3, rw); give(0, z[0], [(b.mul(x, zb), b.mul(y, zb)) for x, y in srw])
+        srw = plane(3, rw, any(v["kind"] == "perspective" for v in varyings)); give(0, z[0], [(b.mul(x, zb), b.mul(y, zb)) for x, y in srw])
     else:
         plane(0, z); srw = plane(3, rw)
     for v in varyings:
@@ -137,7 +137,7 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
             flat[v["tri"]] = x = get(0, at[key]); put(word(0, v["tri"]), x); put(word(1, v["tri"]), x)
         else:
             if key in affine:
-                assert v["kind"] == "perspective" and early and key not in at; scale.pop(v["tri"], 0); j = 4 + 4 * list(affine).index(key); cx, cy, cw, c = (pushf(j + i) for i in range(4))
+                assert early and key not in at; scale.pop(v["tri"], 0); j = 4 + 4 * list(affine).index(key); cx, cy, cw, c = (pushf(j + i) for i in range(4))
                 give(v["tri"], b.add(b.mul(rw[0], cw), b.add(b.mul(hy[0], cy), b.add(b.mul(hx[0], cx), c))), [(b.add(b.mul(x, cw), cx), b.add(b.mul(y, cw), cy)) for x, y in srw]); continue
             a = [flo(i, key) for i in range(4)]; plane(v["tri"], [b.mul(x, r) for x, r in zip(a, rw)] if v["kind"] == "perspective" and not early else a)
     assert not scale, "a scaled plane that is not a varying's"
