@@ -47,7 +47,7 @@ def numbers(sh, c, p, z, w, attr, off):
             n[v["tri"]] = a
         else:
             put(v["tri"], [x / y for x, y in zip(a, w)] if v["kind"] == "perspective" else a)
-    sim32.scaled(sh.info, n)                                # (planes that the shader wants times a number, plus a number)
+    sim32.scaled(sh.info, n, c)                             # (planes that the shader wants times a number, plus a number)
     for k, e in sh.info.get("derived", ()):
         n[k] = c[sim32.tree(e, c, n) // 4]
     return n
@@ -66,16 +66,22 @@ def scene(rnd, n, size):
     return out
 
 
+def depths(q, tl, mw, mh):
+    """the least depth of the triangles tl over the corners q (0 .. 1 each) at the middle of each of mw x mh texels; 1: none"""
+    zm = np.full((mh, mw), 1.)
+    for idx, _, _ in tl:                                    # the map, at its texels' centres
+        p = q[idx]; xy = p[:, :2] * (mw, mh) - .5; x0, y0 = np.floor(xy.min(0)).astype(int); x1, y1 = np.ceil(xy.max(0)).astype(int); X, Y = np.meshgrid(np.arange(max(x0, 0), min(x1, mw - 1) + 1), np.arange(max(y0, 0), min(y1, mh - 1) + 1)); d = (xy[1] - xy[0])[0] * (xy[2] - xy[0])[1] - (xy[1] - xy[0])[1] * (xy[2] - xy[0])[0]
+        if d and X.size:
+            u = ((X - xy[0, 0]) * (xy[2] - xy[0])[1] - (Y - xy[0, 1]) * (xy[2] - xy[0])[0]) / d; v = ((Y - xy[0, 1]) * (xy[1] - xy[0])[0] - (X - xy[0, 0]) * (xy[1] - xy[0])[1]) / d; k = (u >= 0) & (v >= 0) & (u + v <= 1); z = p[0, 2] + u * (p[1, 2] - p[0, 2]) + v * (p[2, 2] - p[0, 2]); zm[Y[k], X[k]] = np.minimum(zm[Y[k], X[k]], z[k])
+    return zm
+
+
 def mmd(env):
     """the model of run_frame.py with its own textures, a light, and a map of depths seen from the light -> (like scene(), texture 256 x 256 rgba8, map as floats)"""
     verts, tl, tex, _ = S.build_scene(dict(env, SCENE="mmd")); pts, _, _, _, _ = S.mmd_input; M = np.array(S.mmd_eff["cam"], float); nrm = np.array(S.mmd_eff["nrm"], float); P = np.array(pts, float)
     clip = np.c_[P, np.ones(len(P))] @ M.T; w = clip[:, 3]; L = np.array(S.LIGHT) / np.linalg.norm(S.LIGHT); lit = nrm @ L; mw = 128
     a = np.cross(L, [0, 1, 0]); a /= np.linalg.norm(a); q = P @ np.stack([a, np.cross(L, a), -L]).T; lo, hi = q.min(0), q.max(0); q = (q - lo) / (hi - lo) * [.96, .96, .9] + [.02, .02, .05]      # (0 .. 1; z grows away from the light)
-    zm = np.full((mw, mw), 1.)
-    for idx, _, _ in tl:                                    # the map, at its texels' centres
-        p = q[idx]; xy = p[:, :2] * mw - .5; x0, y0 = np.floor(xy.min(0)).astype(int); x1, y1 = np.ceil(xy.max(0)).astype(int); X, Y = np.meshgrid(np.arange(max(x0, 0), min(x1, mw - 1) + 1), np.arange(max(y0, 0), min(y1, mw - 1) + 1)); d = (xy[1] - xy[0])[0] * (xy[2] - xy[0])[1] - (xy[1] - xy[0])[1] * (xy[2] - xy[0])[0]
-        if d and X.size:
-            u = ((X - xy[0, 0]) * (xy[2] - xy[0])[1] - (Y - xy[0, 1]) * (xy[2] - xy[0])[0]) / d; v = ((Y - xy[0, 1]) * (xy[1] - xy[0])[0] - (X - xy[0, 0]) * (xy[1] - xy[0])[1]) / d; k = (u >= 0) & (v >= 0) & (u + v <= 1); z = p[0, 2] + u * (p[1, 2] - p[0, 2]) + v * (p[2, 2] - p[0, 2]); zm[Y[k], X[k]] = np.minimum(zm[Y[k], X[k]], z[k])
+    zm = depths(q, tl, mw, mw)
     s16 = lambda v: (int(v) + 32768 & 0xFFFF) - 32768; d = (1 / w.min() - 1 / w) / (1 / w.min() - 1 / w.max()) * .9 + .05; out = []      # (1 / w is a plane on the screen, so this depth is one too)
     for idx, us, vs in S.make_pairs(tl):
         xy = [(s16(verts[i][0]), s16(verts[i][1])) for i in idx]
@@ -123,7 +129,7 @@ def paint(sh, draws, const, store, unit=None):
 
 def main():
     env = os.environ; rnd = random.Random(int(env.get("SEED", "1"))); out = os.path.abspath(env.get("OUT", os.path.join(S.ROOT, "syn", "build", "spv"))); os.makedirs(out, exist_ok=True); S.W, S.H = 320, 240; RR.W, RR.H = 320, 240; RR.EW = 28
-    st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": "rgb565"}
+    st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f", size=(128, 128) if env.get("SCENE") == "mmd" else (64, 64))}, "color": "rgb565"}
     unit = env.get("UNIT") == "1"               # the colour texture in the raster unit (TEX.L), 5-6-5
     if unit:
         st["images"][1, 0].update(unit=True, format="rgb565", size=(256, 256) if env.get("SCENE") == "mmd" else (64, 64))
@@ -133,7 +139,7 @@ def main():
     tex = np.array([(rnd.getrandbits(24) & 0x1F1F1F) + (0x80 << 8 * (blob(x, y) % 3)) | (0 if blob(x, y) == 4 and x < 32 else 255) << 24 for y in range(th) for x in range(tw)], U)
     dep = np.array([bits(.5 + .3 * np.sin(x / 7) * np.cos(y / 5)) for y in range(mw + 1) for x in range(mw)] + [0], U)
     if env.get("SCENE") == "mmd":
-        ps, tex, zm = mmd(env); tw = th = 256; mw = len(zm); dep = np.concatenate([zm, zm[-1:]]).astype(F).view(U).ravel(); dep = np.append(dep, dep[-1])
+        ps, tex, zm = mmd(env); tw = th = 256; mw = len(zm); assert mw == 128; dep = np.concatenate([zm, zm[-1:]]).astype(F).view(U).ravel(); dep = np.append(dep, dep[-1])
     const = np.zeros(1024, U); const[:8] = [bits(x) for x in ((1, 1, 1, 1) * 2 if env.get("SCENE") == "mmd" else (1, .9, .8, 1, .7, .8, 1, 1))]; const[8] = bits(.4); at_map = len(tex); at_own = -(-(at_map + len(dep)) // 8) * 8; at_num = at_own + 64 * T
     const[D[1, 0] // 4: D[1, 0] // 4 + 3] = far, 4 * len(tex), tw | th << 16; const[D[1, 1] // 4: D[1, 1] // 4 + 3] = far + 4 * at_map, 4 * mw * mw, mw | mw << 16
     t5 = ((tex >> 3 & 31) << 11 | (tex >> 10 & 63) << 5 | tex >> 19 & 31).reshape(th, tw) if unit else None      # (rgba8: r is the lowest byte)

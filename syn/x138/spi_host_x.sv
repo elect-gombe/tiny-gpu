@@ -24,8 +24,9 @@
 //             (up to 1024 words, a multiple of 1024; after reset 0x1BFC00). The instruction cache is
 //             cleared by the GPU reset, so write the program while the GPU is held in reset.
 //             A[2:0] = 7: data word bits 20:3 = launch list: descriptors of 8 SDRAM words, run one after the
-//             other without the host; done (status bit 5) shows after the last one. Words: 0 bit 0: the last one,
-//             1 {entries of the list (0: unknown), thread count}, 2..5 base .. base3, 6 program base, 7 unused. Each one resets the GPU
+//             other without the host; done (status bit 5) shows after the last one. Words: 0 bit 0: the last one, bit 1: 16 words more
+//             (8 .. 23), which go to host register 12, the constants 16 .. 31, before the kernel starts,
+//             1 {bit 30: records of one slot, bit 29: of four (dmem_mb.sv), entries of the list (0: unknown), thread count}, 2..5 base .. base3, 6 program base, 7 unused. Each one resets the GPU
 //             (clears the instruction cache) and starts the kernel. Do not write CTRL 0..6 until it is done.
 // spi_host_x (Tang Console 138K): the launch list is read ahead. While a kernel runs, the next descriptor is already here (nx_*), and the data memory
 // fetches its list; the kernel starts as soon as the last one has finished, while that one's records still go out. Kernels start only through the list.
@@ -57,7 +58,7 @@ module spi_host_x (
     output wire l_busy,
     output reg l_first,                // a list's first launch or one of the host's: the data cache drops its lines (the host may have written)
     output reg l_keep,                 // in reset, the instruction cache keeps its words (not at a list's first launch, nor when another program comes into its half)
-    output wire nx_new, output wire nx_rec, output reg [12:0] nx_ent, output reg [20:0] nx_b1, input wire nx_take,       // the next launch's list, until the data memory has taken it
+    output wire nx_new, output wire nx_rec, output reg [1:0] nx_md, output reg [12:0] nx_ent, output reg [20:0] nx_b1, input wire nx_take,       // the next launch's list, until the data memory has taken it
     output reg l_go,                   // the next launch is the current one from now on
     input wire l_ok, input wire l_ybusy, input wire l_idle, input wire pf_idle    // it may start; everything has been written; no instruction read is on its way
 );
@@ -73,8 +74,9 @@ module spi_host_x (
     reg [7:0] ob;
     reg wdone;                         // a data word is complete in sr
     // launch list
-    localparam L_IDLE = 3'd0, L_RD = 3'd1, L_REL = 3'd2, L_THR = 3'd3, L_GO = 3'd4, L_RUN = 3'd5, L_RST = 3'd6;
+    localparam L_IDLE = 3'd0, L_RD = 3'd1, L_REL = 3'd2, L_THR = 3'd3, L_GO = 3'd4, L_RUN = 3'd5, L_RST = 3'd6, L_CN = 3'd7;
     reg [2:0] ls; reg [2:0] lk; reg l_last;
+    reg [1:0] l_c; reg nx_c;             // l_c: reads of 8 constants left, before the next descriptor's
     reg f_act, f_bsy, nx_v, nx_tk, nx_last; reg [9:0] nx_thr; reg [20:0] nx_b0, nx_b2, nx_b3; reg [12:0] nx_p;
     assign nx_rec = nx_b2 != 21'd0;      // it writes records
     assign nx_new = nx_v && !nx_tk;
@@ -91,7 +93,7 @@ module spi_host_x (
     always @(posedge clk) begin
         reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
-            bc <= 3'd0; n <= 6'd0; l_first <= 1'b1; ic_v <= 2'b00; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0; l_keep <= 1'b0; f_act <= 1'b0; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; nx_last <= 1'b0; l_go <= 1'b0;
+            bc <= 3'd0; n <= 6'd0; l_c <= 2'd0; l_first <= 1'b1; ic_v <= 2'b00; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0; l_keep <= 1'b0; f_act <= 1'b0; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; nx_last <= 1'b0; l_go <= 1'b0;
         end else begin
             if (s_cs[1]) begin bc <= 3'd0; n <= 6'd0; end
             if (rise) begin
@@ -122,17 +124,18 @@ module spi_host_x (
                 3'd4: dbase2 <= {c_d[20:3], 3'b000};
                 3'd5: dbase3 <= {c_d[20:3], 3'b000};
                 3'd6: pbase <= {c_d[20:10], 2'b00};
-                default: begin l_addr <= c_d[20:3]; f_act <= 1'b1; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; ls <= L_RD; l_keep <= 1'b0; l_first <= 1'b1; ic_v <= 2'b00; l_last <= 1'b0; ctl_reset <= 1'b1; ctl_start <= 1'b0; end
+                default: begin l_c <= 2'd0; l_addr <= c_d[20:3]; f_act <= 1'b1; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; ls <= L_RD; l_keep <= 1'b0; l_first <= 1'b1; ic_v <= 2'b00; l_last <= 1'b0; ctl_reset <= 1'b1; ctl_start <= 1'b0; end
             endcase
             // the next descriptor
             l_go <= 1'b0;
             if (l_ack) l_req <= 1'b0;
-            if (f_act && !f_bsy && !nx_v) begin l_req <= 1'b1; f_bsy <= 1'b1; end
-            if (l_we) begin
+            if (!f_bsy && ((f_act && !nx_v && l_c == 2'd0) || (ls == L_CN && l_c != 2'd0))) begin l_req <= 1'b1; f_bsy <= 1'b1; end
+            if (l_we && ls == L_CN) begin reg_we <= 1'b1; reg_addr <= 5'd12; reg_wdata <= l_d; end
+            else if (l_we) begin
                 lk <= lk + 3'd1;
                 case (lk)
-                    3'd0: nx_last <= l_d[0];
-                    3'd1: begin nx_thr <= l_d[9:0]; nx_ent <= l_d[28:16]; end
+                    3'd0: begin nx_last <= l_d[0]; nx_c <= l_d[1]; end
+                    3'd1: begin nx_thr <= l_d[9:0]; nx_ent <= l_d[28:16]; nx_md <= {l_d[29], l_d[30]}; end
                     3'd2: nx_b0 <= {l_d[20:3], 3'b000};
                     3'd3: nx_b1 <= {l_d[20:3], 3'b000};
                     3'd4: nx_b2 <= {l_d[20:3], 3'b000};
@@ -141,16 +144,17 @@ module spi_host_x (
                     default: ;
                 endcase
             end
-            if (l_end) begin f_bsy <= 1'b0; nx_v <= 1'b1; l_addr <= l_addr + 18'd1; if (nx_last) f_act <= 1'b0; end
+            if (l_end) begin f_bsy <= 1'b0; l_addr <= l_addr + 18'd1; if (ls == L_CN) l_c <= l_c - 2'd1; else begin nx_v <= 1'b1; if (nx_last) f_act <= 1'b0; end end
             if (nx_take) nx_tk <= 1'b1;
             case (ls)
                 L_RD: if (nx_v && nx_tk && l_ok && !(nx_rec && l_ybusy)) begin
                     l_last <= nx_last; dcr_d <= nx_thr; n_ent <= nx_ent; dbase <= nx_b0; dbase1 <= nx_b1; dbase2 <= nx_b2; dbase3 <= nx_b3; pbase <= nx_p;
                     l_keep <= ic_v[nx_p[2]] ? ic_p[nx_p[2]] == nx_p[12:3] : |ic_v;
                     ic_p[nx_p[2]] <= nx_p[12:3]; ic_v[nx_p[2]] <= 1'b1; if (ic_v[nx_p[2]] && ic_p[nx_p[2]] != nx_p[12:3]) ic_v[!nx_p[2]] <= 1'b0;
-                    nx_v <= 1'b0; nx_tk <= 1'b0; l_go <= 1'b1; ctl_reset <= 1'b1; ctl_start <= 1'b0; ls <= L_RST;
+                    nx_v <= 1'b0; nx_tk <= 1'b0; l_c <= {nx_c, 1'b0}; l_go <= 1'b1; ctl_reset <= 1'b1; ctl_start <= 1'b0; ls <= L_RST;
                 end
-                L_RST: if (pf_idle && !l_go) begin ctl_reset <= 1'b0; ls <= L_REL; end
+                L_RST: if (pf_idle && !l_go) begin ctl_reset <= 1'b0; ls <= L_CN; end
+                L_CN: if (l_c == 2'd0) ls <= L_REL;
                 L_REL: ls <= L_THR;
                 L_THR: begin dcr_we <= 1'b1; ls <= L_GO; end
                 L_GO: if (!dcr_we) begin ctl_start <= 1'b1; ls <= L_RUN; end

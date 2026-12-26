@@ -33,7 +33,8 @@ class Tile:
     __slots__ = 'lut', 'ff', 'ctl'
     def __init__(s): s.lut = 0; s.ff = 0; s.ctl = [None] * 3
 tiles = collections.defaultdict(Tile)
-ok = lambda y, x: 3 <= y <= 108 and y % 9 != 1 and 3 <= x <= 180
+LEFT = int(os.environ.get('LEFT', 3)); SHR = int(os.environ.get('SHR', 0));      # (columns LEFT .. SHR-1: only slots 4-7, the others are the DDR3 controller's)
+ok = lambda y, x: 3 <= y <= 108 and y % 9 != 1 and LEFT <= x <= 180
 def shapes(m):
     """the ways a group can lie in tiles: lists of (cell, column, slot, takes a LUT, takes a register)"""
     k = kind[m[0]]; ff = [i for i in m if kind[i][:3] == 'DFF']; core = [i for i in m if kind[i][:3] != 'DFF']
@@ -68,7 +69,7 @@ def shapes(m):
 def fits(w, y, x):
     new = {}
     for c, dx, s, l, f in w:
-        if not ok(y, x + dx): return False
+        if not ok(y, x + dx) or s < 4 and x + dx < SHR: return False
         t = tiles.get((y, x + dx))
         if t is None: t = Z
         if l and t.lut >> s & 1 or f and t.ff >> s & 1: return False
@@ -130,9 +131,11 @@ def wire(p):
         if 2 <= len(ps) <= 1500: a = [p[i][0] for i, _ in ps]; b = [p[i][1] for i, _ in ps]; t += max(a) - min(a) + max(b) - min(b)
     return t
 sys.stderr.write('wiring %d, was %d\n' % (wire(real), wire(ask)))
+half = collections.Counter()
 for i, (k, y, x) in enumerate(want):
+    if kind[i] == 'MULT12X12': half[y, x] += 1; assert half[y, x] < 3
     if k == 4: print('INS_LOC "%s" %s;' % (name[i], site(y, (x - 2) // 3)))
-    elif k in (5, 6): print('INS_LOC "%s" DSP_R%d[%d]%s;' % (name[i], y, (x - 2) // 3 - 2 * (y == 55 and x > 88), '[A]' * (kind[i] == 'MULT12X12')))
+    elif k in (5, 6): print('INS_LOC "%s" DSP_R%d[%d]%s;' % (name[i], y, (x - 2) // 3 - 2 * (y == 55 and x > 88), ('', '[A]', '[B]')[half[y, x] if kind[i] == 'MULT12X12' else 0]))
 for m in grp:
     if any(name[i] in free for i in m): free |= {name[i] for i in m}
 heads = {m[0] for m in grp if kind[m[0]] == 'ALU'}

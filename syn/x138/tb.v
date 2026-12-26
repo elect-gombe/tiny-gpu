@@ -40,8 +40,15 @@ module tb;
         .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
         .pclk(clk), .preset(rst), .fb_x(10'd0), .fb_y(10'd0), .row_start(1'b0), .frame_start(1'b0), .fb_d(fb_d),
         .x_req(xq), .x_we(xw), .x_addr(xad), .x_nb(xnb), .x_wdata(xwd), .x_ack(xa), .x_wr_next(xn), .x_rd_valid(xv), .x_done(xd), .x_rdata(xrd));
-    ddr_model #(.XN(XN), .LAT(LAT), .BW(BW), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000))) ddr (.clk(clk), .rst(rst), .req(xq), .we(xw), .addr(xad), .nb(xnb), .wdata(xwd),
+    parameter integer DDRP = 0;        // 1: ddr_ports.sv and a model of the DDR3 controller in place of ddr_model, DL: its wait (cycles of 100 MHz)
+    parameter integer DL = 22;
+    generate if (DDRP) begin : dp
+        ddr_dut #(.XN(XN), .DL(DL), .RD(14'b00001111101111), .WR(14'b00110011010000), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000))) ddr (.clk(clk), .rst(rst), .req(xq), .we(xw), .addr(xad), .nb(xnb), .wdata(xwd),
+            .ack(xa), .wr_next(xn), .rd_valid(xv), .done(xd), .rdata(xrd));
+    end else begin : dm
+        ddr_model #(.XN(XN), .LAT(LAT), .BW(BW), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000))) ddr (.clk(clk), .rst(rst), .req(xq), .we(xw), .addr(xad), .nb(xnb), .wdata(xwd),
         .ack(xa), .wr_next(xn), .rd_valid(xv), .done(xd), .rdata(xrd));
+    end endgenerate
     memarr mem ();
 
     task xfer(input [7:0] o, output [7:0] i);
@@ -328,6 +335,9 @@ module tb;
                     loadprog(0);
                     frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
                 end
+                else if (tok == "l") begin       // a launch list, run to its end
+                    r = $fscanf(f, "%h", d); tex_flush; frame_begin(8'h07, 24'd7); word(d); frame_end; status; while (!st[5]) status;
+                end
                 else if (tok == "g") begin       // a launch: SDRAM words d + 1 .. 6: host registers 1 .. 6 (as in a launch list), 8 .. 23: the constants 16 .. 31 (I32)
                     r = $fscanf(f, "%h", d); tex_flush;
                     frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
@@ -388,6 +398,9 @@ module tb;
     end
     initial begin
         #(SIMT); $display("TIMEOUT");
+`ifdef SBDBG
+        $display("ERROR state: list ls=%0d l_c=%0d, dmem k_md=%b k_p=%0d rq_p=%0d in_p=%0d wq_p=%0d op=%0d o_left=%0d o_lag=%0d wo=%0d n_ent=%0d, dispatch blocks=%0d busy=%b hold=%0d", sys.\host.ls , sys.\host.l_c , sys.\dmem.k_md , sys.\dmem.k_p , sys.\dmem.rq_p , sys.\dmem.in_p , sys.\dmem.wq_p , sys.\dmem.op , sys.\dmem.o_left , sys.\dmem.o_lag , sys.\dmem.wo , sys.n_ent, sys.\gpu_instance.dispatch_instance.blocks_dispatched , sys.\gpu_instance.dispatch_instance.core_busy , sys.\gpu_instance.dispatch_instance.hold );
+`endif
         $finish;
     end
     // when a kernel starts, is done, and is reported done (after the write-back)

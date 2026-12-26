@@ -46,7 +46,7 @@ class M:
 
 class Select:
     def __init__(self, r, fn):
-        self.r, self.blocks = r, self.sorted(r.function(fn)); self.nv = 0; self.val = {}; self.ptr = {}; self.frame = 0; self.out = []; self.code = []; self.words = []; self.at = {}; self.data = None; self.fixed = set()      # fixed: what loads of read-only memory give
+        self.r, self.blocks = r, self.sorted(r.function(fn)); self.nv = 0; self.val = {}; self.ptr = {}; self.frame = 0; self.out = []; self.code = []; self.words = []; self.at = {}; self.data = None; self.shorts = set(); self.fixed = set()      # fixed: what loads of read-only memory give
         self.ir = {i.name: i for _, l in self.blocks for i in l if i.name}; self.ty = {k: i.ty for k, i in self.ir.items()}
         self.preds = {}
         for b, l in self.blocks:
@@ -387,8 +387,12 @@ class Select:
             self.out.append(M("WRAP", d, [self.reg(a[0]), a[1]]))
         elif f == "__tg_place":
             self.out.append(M("PLACE", d, [self.reg(a[0])], a[1]))
+        elif f == "__tg_fix":
+            self.out.append(M("FIX", d, [self.reg(a[0])], (a[1], a[2])))
         elif f == "__tg_texl":
             self.out.append(M("TEX.L", d, [self.reg(a[0]), self.reg(a[1])]))
+        elif f == "__tg_before":                            # (k138.py, signs: the sign of a difference does as well)
+            self.out.append(M("CMP.lt", d, [self.reg(x) for x in a[:2]])); self.shorts.add(d)
         elif f == "__tg_sat" and any(isinstance(x, V) or x[0] != "f" for x in a[1:3]):
             x, y = self.new(F), self.new(F); r = [self.reg(q) for q in a[:3]]; self.out += [M("FMUL", x, r[:2]), M("FADD", y, [x, r[2]]), M("FCVTI", d, [y])]
         elif f == "__tg_sat":
@@ -610,8 +614,15 @@ class Alloc:
             return v
         for _, d, s in sorted(mv, key=lambda x: -x[0]):     # copies: one register for both, if the result is no harder to colour
             d, s = find(d), find(s)
-            if d is s or s in adj[d] or d in self.pins or s in self.pins:
+            if d is s or s in adj[d] or d in self.pins and s in self.pins:
                 continue
+            if d in self.pins or s in self.pins:            # (a register with a place of its own takes the other in, where that leaves its neighbours as easy to colour)
+                p, v = (d, s) if d in self.pins else (s, d)
+                if any(x in self.pins and self.pins[x] == self.pins[p] for x in adj[v]) or not self.eager and any(x not in adj[p] and x not in self.pins and len(adj[x]) >= self.nreg[d.k] for x in adj[v]):
+                    continue
+                for x in adj.pop(v):
+                    adj[x].discard(v); adj[x].add(p); adj[p].add(x)
+                rep[v] = p; continue
             k = self.nreg[d.k]; n = adj[d] | adj[s]
             if not self.eager and sum(1 for v in n if len(adj[v]) >= k) >= k:
                 continue
@@ -874,19 +885,30 @@ def compile_ir(text, fn="sh_main", nreg=(32, 32), info=None, target="full"):
         s = Select(Reader(text), fn)
     if target == "138k":
         import k138
-        for extra in (6, 5, 4, 3, 2, 1, 0):                 # (how many slots turn out to be of no use shows at the end)
-            s = Select(Reader(text), fn); n = {**(info or {}), "extra": extra}
+        for spare in (0, 1):                                # (1: a slot is left for the threads' own memory, if registers do not suffice)
+            for extra in (6, 5, 4, 3, 2, 1, 0):             # (how many slots turn out to be of no use shows at the end)
+                s = Select(Reader(text), fn); n = {**(info or {}), "extra": extra, "spare": spare}
+                try:
+                    launch = k138.legal(s, M, V, n)
+                except AssertionError as e:
+                    if e.args[:1] != ("slots",) or not extra:
+                        raise
+                if launch:
+                    break
+            if launch is None:
+                raise Err("more than 16 numbers for a launch")
             try:
-                launch = k138.legal(s, M, V, n)
+                a = allocate(s, {I: min(nreg[0], k138.NREG[0]), F: min(nreg[1], k138.NREG[1])}, launch)
+                if len(launch.slots) <= 16:
+                    break
             except AssertionError as e:
-                if e.args[:1] != ("slots",) or not extra:
+                if e.args[:1] != ("slots",) or spare:
                     raise
-            if launch:
-                break
-        if launch is None:
-            raise Err("more than 16 numbers for a launch")
-        n.pop("extra"); (info if info is not None else {}).update(n); nreg = (min(nreg[0], k138.NREG[0]), min(nreg[1], k138.NREG[1]))
-    a = allocate(s, {I: nreg[0], F: nreg[1]}, launch); t = a.text()
+            launch = None
+        n.pop("extra"); n.pop("spare"); (info if info is not None else {}).update(n)
+    else:
+        a = allocate(s, {I: nreg[0], F: nreg[1]}, launch)
+    t = a.text()
     if info is not None:
         info.update(instructions=sum(a.count.values()), registers=(a.used[I], a.used[F]), frame=a.frame, spills=a.spills, data=s.words, blocks=len(a.code))
     if launch:

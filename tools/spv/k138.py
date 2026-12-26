@@ -12,10 +12,11 @@ from spirv import Err
 
 OP = {n: k for k, n in enumerate("ADD SUB AND OR XOR SHL SHR MUL MULHU CMP.eq CMP.lt CMP.ltu CMOV MOV CMPF.eq CMPF.lt CMPF.le LD ST LDK BNZ BZ JOIN".split())}
 NAME = {k: n for n, k in OP.items()}
-FP = {"FADD": 0xA0001000, "FSUB": 0xB0001000, "FMUL": 0xC0001000, "FRCP": 0xE0001C00, "FCVTU": 0xE0001200, "FCVTS": 0xE0001000, "FCVTI": 0xE0001400}      # (the words that the core has had: .32)
+FP = {"FADD": 0xA0001000, "FSUB": 0xB0001000, "FMUL": 0xC0001000, "FRCP": 0xE0001C00, "FCVTU": 0xE0001200, "FCVTS": 0xE0001000, "FCVTI": 0xE0001400, "FMULI": 0xC0001020}      # (the words that the core has had: .32)
 FMA = {"FMA": 0xC0001800, "FMAC": 0xC0001840, "FMAI": 0xC0001820}      # rd = rs * C[k] + rt; rs * C[k] + C[k - 1]; the first as a 16-bit integer. C: t[0] .. t[15], c[16] .. c[31]; 32 .. 47: t[16] .. t[31], in a core that has them (info["tri"], its number of t: 28)
 NOMULHU = os.environ.get("LEAN") == "1"                       # the core has no IMULHU (core_pipe_wide DSP1): made of products of 16-bit halves
 NREG = (29, 32)                                             # R29: block, R30: threads of a warp, R31: thread
+FMULI = os.environ.get("FMULI") == "1"                       # the core has FMULI: FMUL whose result is cut to a 16-bit integer, as FMAI's is
 SWAP = ("ADD", "AND", "OR", "XOR", "MUL", "MULHU", "CMP.eq", "CMPF.eq", "FADD", "FMUL")
 S31 = 0x80000000
 u32 = lambda x: x & 0xFFFFFFFF
@@ -63,12 +64,12 @@ class Launch:
     """what a launch gives the program: slots (c[16] .. c[31]), registers that are filled at the start, the threads' own memory"""
     def __init__(self, sel, M, V, info):
         self.sel, self.M, self.V, self.info = sel, M, V, info; self.slots = []; self.pins = {}; self.entry = []; self.made = {}; self.quad = None; take = info.pop("take"); more = reserved(sel, V)
-        self.fixed = {k[1] for k in take if k[0] == "c"}; self.most = 16 + info.get("extra", 0); self.room = self.most - len(more) - len(take); self.lits = {k for k in take if k[0] == "num"}
+        self.fixed = {k[1] for k in take if k[0] == "c"}; self.spare = info.get("spare", 0); self.most = 16 + info.get("extra", 0) - self.spare; self.room = self.most - len(more) - len(take); self.lits = {k for k in take if k[0] == "num"}
         self.threads = info.get("threads", 16)
 
     def slot(self, *k):
         if k not in self.slots:
-            self.slots.append(k); assert len(self.slots) <= self.most, "slots"
+            self.slots.append(k); assert len(self.slots) <= self.most + self.spare * (k == ("private",)), "slots"
         n = self.slots.index(k); return ("i", 16 + n + 1000 * (n > 15))      # (those above 16 get a number in used() or it does not work out)
 
     def used(self, code):
@@ -76,7 +77,7 @@ class Launch:
         l = [m for _, l in code for m in l if m.op in ("LDK", "FMA", "FMAC", "FMAI")]; at = lambda m: m.s[0][1] if m.op == "LDK" else m.q; no = lambda k: k - 16 - 1000 * (k > 1000)
         is_slot = lambda k: 16 <= k < 32 or k > 1000; u = {no(k) for m in l for k in (at(m), at(m) - (m.op == "FMAC")) if is_slot(k)}
         keep = [n for n, k in enumerate(self.slots) if n in u or k == ("private",)]; new = {n: j for j, n in enumerate(keep)}
-        if len(keep) > 16:
+        if len(keep) > 16 - (self.spare and ("private",) not in self.slots):
             return False
         for m in l:
             k = at(m)
@@ -180,6 +181,8 @@ class Range:
             return 0, 32767
         if op in ("SAT", "FCVTI", "TEX.L"):
             return 0, 65535
+        if op == "SAR" and not isinstance(s[1], self.V) and s[1][1] & 31 and not f(0):
+            n = s[1][1] & 31; return -1 << 31 - n, (1 << 31 - n) - 1
         a = f(0) if s else None
         if op in ("FMIN", "FMAX"):
             a, b = a or (-INF, INF), f(1) or (-INF, INF); g = min if op == "FMIN" else max; return g(a[0], b[0]), g(a[1], b[1])
@@ -215,16 +218,32 @@ class Range:
         return None if r[0] != r[0] or r[1] != r[1] else (r[0] - abs(r[0]) * 1e-4, r[1] + abs(r[1]) * 1e-4)      # (rounding)
 
 
+def ratio(sel, V):
+    """x * k < n, both numbers: x < n / k"""
+    one = singles(sel, V); uses = collections.Counter(x for _, l in sel.code for m in l for x in m.reads()); val = lambda x: struct.unpack("<f", struct.pack("<I", x[1]))[0]; lit = lambda x: not isinstance(x, V) and x[0] == "f"
+    for _, l in sel.code:
+        for m in l:
+            if m.op[:5] == "CMPF." and len(m.s) == 2 and sum(map(lit, m.s)) == 1:
+                j = int(lit(m.s[0])); q = one.get(m.s[j]); k = next((i for i in (0, 1) if q and q.op == "FMUL" and lit(q.s[i])), None)
+                if k is None or uses[q.d] > 1 or not isinstance(q.s[1 - k], V) or q.s[1 - k] not in one or not 1e-18 < val(q.s[k]) < 1e18 or not (val(m.s[1 - j]) == 0 or 1e-18 < abs(val(m.s[1 - j])) < 1e18):
+                    continue
+                m.s[1 - j] = ("f", struct.unpack("<I", struct.pack("<f", val(m.s[1 - j]) / val(q.s[k])))[0], *m.s[1 - j][2:]); m.s[j] = q.s[1 - k]
+
+
 def pixels(sel, M, ways):
     """one EMIT, at the end, where all threads have met; what is not to be written gets the depth 0xFFFF (nothing is nearer than that to anything)"""
-    c, z, dead = sel.new("R"), sel.new("R"), None; start = [M("MOV", c, [("i", 0)]), M("MOV", z, [("i", 0xFFFF)])] if ways else []
+    kill = [(l, m) for _, l in sel.code for m in l if m.op in ("KILL", "KILLIF")]; first = sel.code[0][1]
+    known = kill[0][1].s[0] if len(kill) == 1 and kill[0][1].op == "KILLIF" and kill[0][0] is first and kill[0][1].s[0] in singles(sel, type(kill[0][1].s[0])) else None      # (decided in the first block, once: the condition itself)
+    c, z, dead = sel.new("R"), sel.new("R"), known; start = [M("MOV", c, [("i", 0)]), M("MOV", z, [("i", 0xFFFF)])] if ways else []
     for _, l in sel.code:
         for k, m in enumerate(l):
             if m.op.split(".")[0] in ("ST", "ATOM", "CAS") and m.q[1] != "p":
                 raise Err("a pixel shader that writes to memory (138K: pixels outside the triangle would write too)")
             if m.op == "KILL" and not (l[k + 1].op == "EXIT" or l[k + 1].op == "BR" and l[k + 1].to == ["exit"]):
                 dead = dead or sel.new("R"); l[k] = M("MOV", dead, [("i", 1)])
-            if m.op == "KILLIF":
+            if m.op == "KILLIF" and known:
+                l[k] = M("KILL")                            # (goes, below)
+            elif m.op == "KILLIF":
                 dead = dead or sel.new("R"); l[k] = M("CMOV", dead, [m.s[0], ("i", 1)], tied=True)
         l[:] = [m for m in l if m.op != "KILL"]
     for _, l in sel.code:
@@ -233,10 +252,10 @@ def pixels(sel, M, ways):
             l[k: k + 1] = [M("MOV", c, [l[k].s[0]]), M("DEPTH", z, [l[k].s[1]])] + ([M("CMOV", z, [dead, ("i", 0xFFFF)], tied=True)] if dead else [])
         if l[-1].op == "EXIT":
             l[-1] = M("EMITR", None, [c, z])
-    sel.code[0][1][:0] = start + ([M("MOV", dead, [("i", 0)])] if dead else [])
+    sel.code[0][1][:0] = start + ([M("MOV", dead, [("i", 0)])] if dead and not known else [])
 
 
-PURE = {"ADD", "SUB", "MUL", "MULHU", "AND", "OR", "XOR", "SHL", "SHR", "SAR", "MIN", "MAX", "MINU", "MAXU", "FADD", "FSUB", "FMUL", "FMIN", "FMAX", "FABS", "FNEG", "FRCP", "ITOF", "UTOF", "BITS", "BITS.F"}
+PURE = {"MIN16", "MAX16", "ADD", "SUB", "MUL", "MULHU", "AND", "OR", "XOR", "SHL", "SHR", "SAR", "MIN", "MAX", "MINU", "MAXU", "FADD", "FSUB", "FMUL", "FMIN", "FMAX", "FABS", "FNEG", "FRCP", "ITOF", "UTOF", "BITS", "BITS.F"}
 
 
 def singles(sel, V):
@@ -289,6 +308,8 @@ def hoist(sel, M, V, info):
         for x, y in times.items():
             summed[x] = sum(y) + all(y)
         for m in l:
+            if m.op == "FIX":
+                n[m.q[0][1]] += 2
             if m.op == "PLACE":
                 n[struct.unpack("<I", struct.pack("<f", 16 * struct.unpack("<f", struct.pack("<I", m.q[1]))[0]))[0]] += 2
             if m.op == "DEPTH" or m.op == "SAT" and m.q[0]:
@@ -453,7 +474,9 @@ def packed(sel, M, V):
 
 
 def scaled(sel, V, L):
-    """int(plane * number + number), the plane needed for nothing else: the driver gives the plane's three numbers so (info["scaled"]: (its first number, factor, summand), 32 bits each)"""
+    """int(plane * number + number), the plane needed for nothing else: the driver gives the plane's three numbers so (info["scaled"]: (its first number, factor, summand), 32 bits each).
+    int(plane / plane of 1 / w * number + number): the same, the summand times 1 / w: (.., "w"). plane / plane of 1 / w < c: 1 / w is positive, so the sign of plane - c / w says it: no division,
+    and the plane of that difference is the setup's: (.., -2^30 c, "w"), where c may be a number of the constant memory: ("expr", ..), as in info["derived"]"""
     one = singles(sel, V); uses = {}; out = []; made = lambda x, op: one[x] if isinstance(x, V) and x in one and one[x].op == op else None
     for _, l in sel.code:
         for m in l:
@@ -476,32 +499,130 @@ def scaled(sel, V, L):
     def split(x, f):
         """x = y + z, f(z) known -> (y, f(z))"""
         m = made(x, "FADD"); return next(((m.s[1 - j], f(m.s[j])) for j in (0, 1) if f(m.s[j]) is not None), None) if m and alone(x) else None
-    at = lambda k: k if k < 16 else k - 16
+    at = lambda k: k if k < 16 else k - 16; word = lambda x: x[1] if x and x[0] == "f" else None
+    def plane(p, num=number):
+        """-> the first of its three numbers"""
+        y = made(p, "FADD") if num is not number or p is not None and alone(p) else None
+        for j in (0, 1) if y else ():
+            f = lambda x, g: next(((x.s[1 - i], g(x.s[i])) for i in (0, 1) if g(x.s[i]) is not None), None) if x else None; free = num is not number
+            dy = f(made(y.s[j], "FMUL"), num) if free else product(y.s[j], num); r = (f(made(y.s[1 - j], "FADD"), num) if free else split(y.s[1 - j], num)) if dy else None; dx = (f(made(r[0], "FMUL"), num) if free else product(r[0], num)) if r else None
+            if dx and all(pin(q) == n for q, n in ((dx[0], 0), (dy[0], 1))) and at(dx[1]) == at(r[1]) + 1 and at(dy[1]) == at(r[1]) + 2:
+                return at(r[1])
+    def any_(x):
+        m = made(x, "LDK"); return m.s[0][1] if m and (m.s[0][1] < 16 or m.s[0][1] >= 32) else None
+    def over(x):
+        """x = plane / plane of 1 / w -> (the first of its numbers, the plane)"""
+        m = made(x, "FMUL")
+        for j in (0, 1) if m and alone(x) else ():
+            q = made(m.s[j], "FRCP")
+            if q and plane(q.s[0], any_) == 3:
+                k = plane(m.s[1 - j]); return None if k is None else (k, m.s[1 - j])
+    def known(x):
+        """a number that the setup knows: 32 bits, or the constant memory's: ("c", byte) .."""
+        m = made(x, "LDK") if isinstance(x, V) else None
+        if m and 16 <= m.s[0][1] < 32:
+            k = L.slots[m.s[0][1] - 16]; return k[1] if k[0] == "num" else k if k[0] == "c" or k[0] == "expr" and "('m'" not in repr(k) else None
+        return lit(x)
     for _, l in sel.code:
+        n = []
         for m in l:
-            if m.op != "FCVTI" or m.d not in one:
+            n.append(m)
+            if m.op == "CMPF.lt" and m.d in one:            # a < c: the sign of (a - c) * 2^30, which stops at the ends of 16 bits
+                for j in (0, 1):
+                    c = known(m.s[1 - j]); q = (over(m.s[j]) or (plane(m.s[j]), m.s[j], 0)) if c is not None else (None,)
+                    if q[0] is not None and not any(o[0] == q[0] for o in out):
+                        s = ((0xCE800000, 0x4E800000), (0x4E800000, 0xCE800000))[j]; f = lambda x: struct.unpack("<f", struct.pack("<I", x))[0]
+                        k = ("expr", "FMUL", c, ("f", s[0])) if isinstance(c, tuple) else struct.unpack("<I", struct.pack("<f", f(c) * f(s[0])))[0] if abs(f(c)) < 1e18 else None
+                        if k is None:
+                            continue
+                        out.append((q[0], s[1], k) + (("w",) if len(q) == 2 else ())); v = sel.new("R"); n[-1:] = [type(m)("FCVTI", v, [q[1]]), m]; m.op, m.s = "SHR", [v, ("i", 15)]; break
+            if m.op != "FCVTI" or m.d not in one or m is not n[-1]:
                 continue
             a = split(m.s[0], lit); b = product(a[0], lit) if a else None; p = b[0] if b else None
-            y = made(p, "FADD") if p is not None and alone(p) else None
-            if not y:
+            if p is None:
                 continue
-            for j in (0, 1):
-                dy = product(y.s[j], number); r = split(y.s[1 - j], number) if dy else None; dx = product(r[0], number) if r else None
-                if dx and all(pin(q) == n for q, n in ((dx[0], 0), (dy[0], 1))) and at(dx[1]) == at(r[1]) + 1 and at(dy[1]) == at(r[1]) + 2:
-                    m.s = [p]; out.append((at(r[1]), b[1], a[1])); break
+            k = plane(p); q = over(p) if k is None else None
+            if k is not None:
+                m.s = [p]; out.append((k, b[1], a[1]))
+            elif q:
+                m.s = [p]; out.append((q[0], b[1], a[1], "w"))
+        l[:] = n
     L.info["scaled"] = out
 
 
+def signs(sel, M, V):
+    """SHADE looks at bit 15 only: a condition made for it stays the sign of a 16-bit number, through "and", "or" and "not", and never becomes 0 or 1"""
+    one = singles(sel, V); uses = collections.Counter(x for _, l in sel.code for m in l for x in m.reads()); num = lambda x, n: not isinstance(x, V) and x == ("i", n)
+    def look(x, top=False):
+        """-> (new instructions, how to make it) or None where it has to be shifted"""
+        m = one.get(x)
+        if m is None or uses[x] > 1:
+            return None
+        if m.op == "SHR" and num(m.s[1], 15) and isinstance(m.s[0], V) and m.s[0] in one and one[m.s[0]].op == "FCVTI":
+            return 0, lambda put: m.s[0]
+        if m.op == "CMP.lt" and x in sel.shorts and all(isinstance(y, V) and y in one for y in m.s):
+            return 1, lambda put: put("SUB", list(m.s))
+        if m.op in ("AND", "OR") and all(isinstance(y, V) and y in one for y in m.s):
+            q = [look(y) or (1, lambda put, y=y: put("SHL", [y, ("i", 15)])) for y in m.s]; return 1 + q[0][0] + q[1][0], lambda put: put(m.op, [f(put) for _, f in q])
+        if m.op == "XOR" and num(m.s[1], 1):
+            q = look(m.s[0]); return q and (1 + q[0], lambda put: put("XOR", [q[1](put), ("i", 0x8000)]))
+    def cost(x):
+        """what making x as 0 or 1 takes, of the same instructions"""
+        m = one.get(x); return 0 if m is None or uses[x] > 1 else 1 if m.op == "SHR" or m.op == "CMP.lt" and x in sel.shorts else 1 + sum(cost(y) for y in m.s if isinstance(y, V)) if m.op in ("AND", "OR", "XOR") else 0
+    for _, l in sel.code:
+        n = []
+        def put(op, s):
+            d = sel.new("R"); n.append(M(op, d, s)); return d
+        for m in l:
+            c = one.get(m.s[1]) if m.op == "SHADE" else None
+            if c and uses[c.d] == 1 and (c.op == "SHL" and num(c.s[1], 15) or c.op in ("ADD", "SUB") and num(c.s[1], 1 if c.op == "SUB" else 0xFFFFFFFF)):
+                q = look(c.s[0]); no = c.op != "SHL"
+                if q and q[0] + no <= cost(c.s[0]) + 1:
+                    v = q[1](put); m.s[1] = put("XOR", [v, ("i", 0x8000)]) if no else v
+            n.append(m)
+        l[:] = n
+
+
+def dominators(code):
+    """block -> the nearest one before it that every way to it goes through"""
+    names = [b for b, _ in code]; to = {}; flow = {b: [t for m in l for t in m.to or ()] for b, l in code}
+    order = []; seen = set()
+    def go(b):
+        seen.add(b)
+        for t in flow[b]:
+            if t not in seen:
+                go(t)
+        order.append(b)
+    go(names[0]); order.reverse(); at = {b: k for k, b in enumerate(order)}; pred = {b: [p for p in order if b in flow[p]] for b in order}; up = {names[0]: names[0]}; change = True
+    while change:
+        change = False
+        for b in order[1:]:
+            n = None
+            for p in pred[b]:
+                if p in up:
+                    q = p
+                    while n is not None and n != q:
+                        if at[n] > at[q]:
+                            n = up[n]
+                        else:
+                            q = up[q]
+                    n = q
+            if up.get(b) != n:
+                up[b] = n; change = True
+    del up[names[0]]; return up
+
+
 def fuse(sel, M, V, L):
-    """after legal: the same thing once a block, numbers folded into addresses, products and sums in one instruction where a factor is one of C's 32 numbers (it rounds twice too: the same bits)"""
-    pure = {"ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "MUL", "MULHU", "LDK", "FADD", "FSUB", "FMUL", "FCVTU", "FCVTS", "FCVTI", "FRCP", "BITS", "BITS.F"}; num = lambda x: not isinstance(x, V) and x[0] == "i"
+    """after legal: the same thing once (in a block and in those that come after it on every way), numbers folded into addresses, products and sums in one instruction where a factor is one of C's 32 numbers (it rounds twice too: the same bits)"""
+    pure = {"MIN16", "MAX16", "ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "MUL", "MULHU", "LDK", "FADD", "FSUB", "FMUL", "FCVTU", "FCVTS", "FCVTI", "FRCP", "BITS", "BITS.F"}; num = lambda x: not isinstance(x, V) and x[0] == "i"
     def plus(m):
         """x + number -> (x, number)"""
         return (m.s[0], m.s[1][1] if m.op == "ADD" else u32(-m.s[1][1])) if m and m.op in ("ADD", "SUB") and isinstance(m.s[0], V) and num(m.s[1]) else None
+    up = dominators(sel.code)
     while True:
-        change = False; one = singles(sel, V); same = {}
-        for _, l in sel.code:
-            seen = {}; ver = collections.Counter()
+        change = False; one = singles(sel, V); same = {}; had = {}
+        for name, l in sel.code:
+            seen = {k: d for k, d in had.get(up.get(name), {}).items() if all(not isinstance(x[0], V) or x[0] in one for x in k[2:])}; had[name] = seen; ver = collections.Counter()      # (what a block that every way here goes through has already)
             for m in l:
                 m.s = [same.get(x, x) if isinstance(x, V) else x for x in m.s]
                 if m.op in ("MOV", "MOV.F", "BITS") and m.d in one and isinstance(m.s[0], V) and m.s[0] in one and m.s[0].k == m.d.k:
@@ -523,6 +644,8 @@ def fuse(sel, M, V, L):
                     m.op, m.s, change = "ADD", [p[0], ("i", u32(p[1] + plus(m)[1]))], True
                 elif m.op == "SHL" and num(m.s[1]) and p and p[0] in one and one[p[0]].op == "SHR" and one[p[0]].s[0].k == "F" and num(one[p[0]].s[1]) and 0 < m.s[1][1] < one[p[0]].s[1][1] <= 6:      # (the low 6 bits of an F register are 0)
                     s = one[p[0]].s; v = sel.new("R"); n.append(M("SHR", v, [s[0], ("i", s[1][1] - m.s[1][1])])); m.op, m.s, change = "ADD", [v, ("i", u32(p[1] << m.s[1][1]))], True
+                elif m.op in ("SHR", "SHL") and num(m.s[1]) and a and a.op == "SHR" and a.s[0] in one and num(a.s[1]) and (m.op == "SHR" and m.s[1][1] + a.s[1][1] < 32 or a.s[0].k == "F" and m.op == "SHL" and m.s[1][1] < a.s[1][1] <= 6):
+                    n_ = a.s[1][1] + (m.s[1][1] if m.op == "SHR" else -m.s[1][1]); m.op, m.s, change = "SHR", [a.s[0], ("i", n_)], True
                 elif m.op == "FCVTU" and a and a.op == "AND" and a.s[1] == ("i", 0xFFFF) and a.s[0] in one:
                     m.s, change = [a.s[0]], True
                 elif m.op in ("LD", "LD.F", "ST", "ST.F") and m.q[1] == "g" and p and p[0] in one:
@@ -539,11 +662,14 @@ def fuse(sel, M, V, L):
             l[:] = [m for m in l if m.effect() or m.d in used]
         if not change:
             break
-    scaled(sel, V, L); used = {x for _, l in sel.code for m in l for x in m.reads()} | set(L.pins) | set(L.made.values())
-    for _ in range(4):
-        for _, l in sel.code:
-            l[:] = [m for m in l if m.effect() or m.d in used]
-        used = {x for _, l in sel.code for m in l for x in m.reads()} | set(L.pins) | set(L.made.values())
+    def sweep():
+        while True:
+            used = {x for _, l in sel.code for m in l for x in m.reads() if x is not m.d or m.effect()} | set(L.pins) | set(L.made.values()); n = 0      # (a CMOV reads what it writes: no use)
+            for _, l in sel.code:
+                k = [m for m in l if m.effect() or m.d in used]; n += len(l) - len(k); l[:] = k
+            if not n:
+                return
+    sweep(); scaled(sel, V, L); sweep(); signs(sel, M, V); sweep()
     one = singles(sel, V); uses = {}; lit = {}
     for b, l in sel.code:
         for m in l:
@@ -600,10 +726,34 @@ def fuse(sel, M, V, L):
             for q in [m]:
                 l.remove(q)
     one = singles(sel, V); uses = collections.Counter(x for _, l in sel.code for m in l for x in m.reads())
+    for _, l in sel.code if FMULI else ():
+        for m in list(l):
+            p = one.get(m.s[0]) if m.op == "FCVTI" else None
+            if p and p.op == "FMUL" and uses[p.d] == 1 and any(q is p for q in l) and all(isinstance(x, V) and x in one for x in p.s):
+                m.op, m.s = "FMULI", list(p.s); l[:] = [q for q in l if q is not p]
     for _, l in sel.code:                                   # the depth's top bit: EMITRZ turns it
         z = one.get(l[-1].s[1]) if l[-1].op == "EMITR" else None
         if z and z.op == "XOR" and z.s[1] == ("i", 0x8000) and uses[z.d] == 1 and z in l:
-            l[-1].op, l[-1].s[1] = "EMITRZ", z.s[0]; l.remove(z)
+            l[-1].op, l[-1].s[1] = "EMITRZ", z.s[0]; l.remove(z); continue
+        if l[-1].op == "EMITR" and isinstance(l[-1].s[1], V) and uses[l[-1].s[1]] == 1 + sum(m.d is l[-1].s[1] and m.tied for _, q in sel.code for m in q):      # (or a number in its place: turned too)
+            d = [m for _, q in sel.code for m in q if m.d is l[-1].s[1]]; top = lambda x: ("i", x[1] ^ 0x8000)
+            if any(m.op == "XOR" for m in d) and all(m.op == "XOR" and m.s[1] == ("i", 0x8000) or m.op in ("MOV", "CMOV") and not isinstance(m.s[-1], V) and m.s[-1][0] == "i" for m in d):
+                for m in d:
+                    m.op, m.s = ("MOV", m.s[:1]) if m.op == "XOR" else (m.op, m.s[:-1] + [top(m.s[-1])])
+                l[-1].op = "EMITRZ"
+
+
+def apart(sel, M, V, rng):
+    """float(a - b), a and b of 16 bits: 4 instructions, as the difference has 17; float(a) - float(b) is the same number, and a float of each is made once for all differences"""
+    one = singles(sel, V); short = lambda x: isinstance(x, V) and x in one and (lambda r: r and r[0] >= 0 and r[1] < 1 << 16)(rng(x))
+    l = [(m, one[m.s[0]].s) for _, l in sel.code for m in l if m.op == "ITOF" and m.s[0] in one and one[m.s[0]].op == "SUB" and all(map(short, one[m.s[0]].s))]; l = [(m, s) for m, s in l if not (lambda r: r and r[0] >= -32768 and r[1] < 32768)(rng(m.s[0]))]
+    to = {x: sel.new("F") for _, s in l for x in s}
+    if 3 * len(l) <= len(to):
+        return
+    for _, b in sel.code:
+        b[:] = [q for m in b for q in ([m] if m.d not in to else [m, M("UTOF", to[m.d], [m.d])])]
+    for m, s in l:
+        m.op, m.s = "FSUB", [to[x] for x in s]
 
 
 def legal(sel, M, V, info):
@@ -613,6 +763,7 @@ def legal(sel, M, V, info):
         for l in ends:
             l[-1] = M("BR", to=["exit"])
         sel.code.append(("exit", [M("EXIT")]))
+    ratio(sel, V)
     if info.get("stage") == "Fragment":
         pixels(sel, M, len(ends) > 1)
     packed(sel, M, V)
@@ -639,10 +790,16 @@ def legal(sel, M, V, info):
         if not no:
             break
         truth -= no
-    size = {id(m): rng(m.s[0]) for _, l in sel.code for m in l if m.op in ("ITOF", "UTOF", "FTOI", "FTOU", "FLOOR")}
+    apart(sel, M, V, rng)
+    size = {id(m): rng(m.s[0]) for _, l in sel.code for m in l if m.op in ("ITOF", "UTOF", "FTOI", "FTOU", "FLOOR")}; short_ = {id(m): [rng(x) for x in m.s] for _, l in sel.code for m in l if m.op in ("MIN", "MAX") and all(isinstance(x, V) for x in m.s)}
     same = {}                                               # a register that holds what another one has already
+    one_ = lambda x: defs[x][0] if isinstance(x, V) and len(defs.get(x, ())) == 1 else None; by16 = lambda m, op: m is not None and m.op == op and m.s[1] == ("i", 16) and isinstance(m.s[0], V) and len(defs.get(m.s[0], ())) == 1; src = {}
+    for d in defs:                                          # d: the lower or upper 16 bits of another register, with their sign
+        m = one_(d)
+        if by16(m, "SAR"):
+            q = one_(m.s[0]); src[d] = ("low", q.s[0]) if by16(q, "SHL") else ("high", m.s[0])
     for _, l in sel.code:
-        out = []; near = {}; half = {}; whole = {}; stored = None
+        out = []; near = {}; half = {}; whole = {}; stored = None; low16 = {}; upper0 = set()
         def new(k="R"):
             return sel.new(k)
         def put(op, d, s, q=None, tied=False):
@@ -749,7 +906,8 @@ def legal(sel, M, V, info):
             if r and 0 <= r[0] and r[1] < 65536:
                 return put("FCVTU", d, [x])
             if signed and r and -32768 <= r[0] and r[1] < 32768:
-                return put("FCVTS", d, [x])
+                m = src.get(x)                              # (it takes the lower 16 bits: what only spreads the sign of those is of no use)
+                return put("FCVTS", d, [same.get(m[1], m[1]) if m and m[0] == "low" else put("SHR", new(), [same.get(m[1], m[1]), ("i", 16)]) if m else x])
             lo = put("FCVTU", new("F"), [x]); hi = put("FCVTS" if signed else "FCVTU", new("F"), [put("SHR", new(), [x, ("i", 16)])])
             return put("FADD", d, [put("FMUL", new("F"), [hi, reg(("f", 0x47800000))]), lo])
         def ftou(d, x):
@@ -807,6 +965,9 @@ def legal(sel, M, V, info):
                 x = reg(s[0]); cmov(d, put("CMP.lt", new(), [x, ("i", 0)]), two("ADD", new(), x, s[1]), x); continue
             if op == "SAT":
                 put("FCVTI", d, [put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(m.q[0])]) if m.q[0] else reg(s[0]), reg(m.q[1])])]); continue
+            if op == "FIX":                                 # + 3 * 2^16: no bits left for a fraction
+                x = put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(m.q[0])]), reg(("f", struct.unpack("<I", struct.pack("<f", 196608 + struct.unpack("<f", struct.pack("<I", m.q[1][1]))[0]))[0]))])
+                put("SHR", d, [x, ("i", 6)]); continue
             if op == "PLACE":                               # a * 16 k + 3 * 2^16 has no bits left for less than a 16th; the bits above the texture's side do not count
                 x = put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(("f", struct.unpack("<I", struct.pack("<f", 16 * struct.unpack("<f", struct.pack("<I", m.q[1]))[0]))[0]))]), reg(("f", 0x483FFE00))])
                 put("SHR", d, [x, ("i", 2)]); continue
@@ -846,6 +1007,17 @@ def legal(sel, M, V, info):
                 flip(d, two("CMP.eq", new(), *s))
             elif op in ("CMPF.ne", "CMPF.nlt", "CMPF.nle"):
                 flip(d, two("CMPF." + {"ne": "eq", "nlt": "lt", "nle": "le"}[op[5:]], new(), *s))
+            elif id(m) in short_ and all(r and -32768 <= r[0] and r[1] < 32768 for r in short_[id(m)]):      # (one instruction, of the lower 16 bits; the upper ones of the result are those that both have there)
+                def clean(x):
+                    upper0.add(x); return x
+                def low(x):
+                    q = src.get(x)
+                    return low16[x] if x in low16 else same.get(q[1], q[1]) if q and q[0] == "low" else clean(put("SHR", new(), [same.get(q[1], q[1]), ("i", 16)])) if q else x
+                pos = all(r[0] >= 0 for r in short_[id(m)]); y = [low(x) for x in s]; t = put(op + "16", d if pos else new(), y)
+                if not pos:
+                    if any(x in upper0 for x in y):
+                        clean(t)
+                    low16[d] = t; put("SUB", d, [put("XOR", new(), [t if t in upper0 else put("AND", new(), [t, ("i", 0xFFFF)]), ("i", 0x8000)]), ("i", 0x8000)])
             elif op in ("MIN", "MAX", "MINU", "MAXU"):
                 a, b = s if isinstance(s[0], V) else s[::-1]; u = "u" if op[-1] == "U" else ""
                 if num(b):                                  # (a stays where it is, which is often its last use)
@@ -924,8 +1096,8 @@ def encode(line, at=None, pc=None):
         return 0xF0000000
     if op in ("EMITR", "EMITRZ"):
         return 0x1200 | (op[-1] == "Z") << 4 | _reg(a[0])[0] << 18 | _reg(a[1])[0] << 13
-    if op in ("TEX", "SHADE"):
-        return (0x100 if op == "TEX" else 0xC00) | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
+    if op in ("TEX", "SHADE", "MIN16", "MAX16"):
+        return {"TEX": 0x100, "SHADE": 0xC00, "MIN16": 0xA00, "MAX16": 0xB00}[op] | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
     if op == "TEX.L":
         return 0x1100 | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
     if op == "JOIN":
@@ -962,8 +1134,8 @@ def decode(w, name=None):
     """a word -> the line that core32.py would write; name: labels by place"""
     if w >> 28 & 15 == 0 and w & 0x1FEF == 0x1200:
         return f"EMITR{'Z' * (w >> 4 & 1)} R{w >> 18 & 31}, R{w >> 13 & 31}"
-    if w >> 28 & 15 == 0 and w & 0x1FFF in (0x100, 0x1100, 0xC00):
-        return f"{({0x100: 'TEX', 0x1100: 'TEX.L', 0xC00: 'SHADE'})[w & 0x1FFF]} R{w >> 23 & 31}, R{w >> 18 & 31}, R{w >> 13 & 31}"
+    if w >> 28 & 15 == 0 and w & 0x1FFF in (0x100, 0x1100, 0xC00, 0xA00, 0xB00):
+        return f"{({0x100: 'TEX', 0x1100: 'TEX.L', 0xC00: 'SHADE', 0xA00: 'MIN16', 0xB00: 'MAX16'})[w & 0x1FFF]} R{w >> 23 & 31}, R{w >> 18 & 31}, R{w >> 13 & 31}"
     if w >> 28 & 15 == 1:
         return f"BR {name[(w >> 12 & 3) << 8 | w & 255]}"
     if w == 0xF0000000:
@@ -973,7 +1145,7 @@ def decode(w, name=None):
             return f"{op} " + ", ".join(f"{q}{w >> x & 31}" for q, x in zip({"FMAC": "FF", "FMAI": "RFF"}.get(op, "FFF"), (23, 18, 13))) + f", #{w >> 7 & 15 | (w >> 4 & 1) << 4 | w >> 32}"
     for op, k in FP.items():
         if w & 0xF0001FFF == k and w >> 32 == 0:
-            return f"{op} " + ", ".join(f"{q}{w >> x & 31}" for q, x in zip({"FCVTU": "FR", "FCVTS": "FR", "FCVTI": "RF"}.get(op, "FFF"), (23, 18) if k >> 28 == 14 else (23, 18, 13)))
+            return f"{op} " + ", ".join(f"{q}{w >> x & 31}" for q, x in zip({"FCVTU": "FR", "FCVTS": "FR", "FCVTI": "RF", "FMULI": "RFF"}.get(op, "FFF"), (23, 18) if k >> 28 == 14 else (23, 18, 13)))
     if w >> 28 & 15 != 6 or w >> 7 & 31 not in NAME:
         raise Err(f"no word of the first stage: {w:016x}")
     if NAME[w >> 7 & 31] == "JOIN":

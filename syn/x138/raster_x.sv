@@ -329,13 +329,20 @@ module raster_x #(
     reg [31:0] s_org; reg [15:0] s_z; reg [SLB-1:0] s_slot;
     wire [4*WQ-1:0] wcov;
     genvar gl, gi;
+    // The signs of the three edges at the window's pixels, upper row (nu) and lower (nd). A multiplier's 48-bit adder does a pixel of either row at
+    // once: {base of the lower row, ec} + sdx * {column - base's column, column}. The upper row's half is 2^(EW-1) higher, so it never borrows.
+    wire [2*WQ-1:0] nu [2:0], nd [2:0];
+    for (gi = 0; gi < 3; gi = gi + 1) begin : eg
+        wire signed [EW-1:0] dx4 = sdx[gi] <<< 2, dx8 = sdx[gi] <<< 3; wire signed [EW-1:0] b0 = ec[gi] + sdy[gi], b4 = b0 + dx4, b8 = b0 + dx8, b12 = b8 + dx4, u8 = ec[gi] + dx8;
+        assign nu[gi][0] = ec[gi][EW-1]; assign nd[gi][0] = b0[EW-1]; assign nu[gi][8] = u8[EW-1]; assign nd[gi][8] = b8[EW-1];
+        for (gl = 1; gl < 2 * WQ; gl = gl + 1) if (gl != 8) begin : px
+            edge2 #(.K0(gl), .K1(gl < 8 ? gl - 4 : gl - 12)) u (.d(sdx[gi][15:0]), .b0(24'(ec[gi])), .b1(24'(gl < 8 ? b4 : b12)), .n0(nu[gi][gl]), .n1(nd[gi][gl]));
+        end
+    end
+    if (EW > 24 || WQ != 8) begin : bad initial $error("the walker is made for 24 bits and 8 quads"); end
     for (gl = 0; gl < 2 * WQ; gl = gl + 1) begin : wc
         wire [CB:0] px = {1'b0, wx} + gl;
-        wire [2:0] n0, n1;
-        for (gi = 0; gi < 3; gi = gi + 1) begin : e
-            wire signed [EW-1:0] v = ec[gi] + EW'(sdx[gi] * $signed(6'(gl))), v1 = v + sdy[gi];
-            assign n0[gi] = v[EW-1]; assign n1[gi] = v1[EW-1];
-        end
+        wire [2:0] n0 = {nu[2][gl], nu[1][gl], nu[0][gl]}, n1 = {nd[2][gl], nd[1][gl], nd[0][gl]};
         wire in = px <= {1'b0, sx1};
         assign wcov[4*(gl/2) + gl%2] = in && n0 == 3'd0;
         assign wcov[4*(gl/2) + 2 + gl%2] = in && n1 == 3'd0 && wy != sy1;
@@ -890,16 +897,22 @@ module raster_x #(
 endmodule
 
 // 8 words of EB bits written together, one read (a cycle later): a block RAM for every 4 bits, 32 bits wide at its write port
-module eq_ram #(parameter EB = 144, parameter EA = 4) (
+module eq_ram #(parameter EB = 144, parameter EA = 4, parameter NL = 16) (
     input wire clk, input wire we, input wire [EA-1:0] wa, input wire [8*EB-1:0] d, input wire [EA-1:0] ra, input wire [2:0] rq, output wire [EB-1:0] q
 );
 `ifdef TG_GOWIN
     // (16 bits to write, 2 to read: Gowin's P&R makes two block RAMs of one that is 32 wide, and says so only there)
-    localparam N = (EB + 1) / 2; wire [2*N-1:0] o; assign q = o[EB-1:0];
+    // (the top NL bits in LUT RAMs, one for each word, 8 block RAMs less for 16 bits: the DDR3 controller has its own)
+    localparam EM = EB - NL, N = (EM + 1) / 2; wire [2*N-1:0] o; assign q[EM-1:0] = o[EM-1:0];
+    wire [NL-1:0] lo [7:0]; reg [NL-1:0] lq; assign q[EB-1:EM] = lq; always @(posedge clk) lq <= lo[rq];
+    for (genvar w = 0; w < 8; w = w + 1) begin : l
+        (* ram_style = "distributed" *) reg [NL-1:0] m [0:(1<<EA)-1]; assign lo[w] = m[ra];
+        always @(posedge clk) if (we) m[wa] <= d[w*EB + EM +: NL];
+    end
     for (genvar i = 0; i < N; i = i + 1) begin : b
         wire [15:0] di; wire [31:0] dn; assign o[2*i +: 2] = dn[1:0];
         for (genvar w = 0; w < 8; w = w + 1) begin : n
-            for (genvar k = 0; k < 2; k = k + 1) begin : t if (2 * i + k < EB) assign di[2*w+k] = d[w*EB + 2*i + k]; else assign di[2*w+k] = 1'b0; end
+            for (genvar k = 0; k < 2; k = k + 1) begin : t if (2 * i + k < EM) assign di[2*w+k] = d[w*EB + 2*i + k]; else assign di[2*w+k] = 1'b0; end
         end
         SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(16), .BIT_WIDTH_1(2), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
             .DO(dn), .CLKA(clk), .CEA(we), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
@@ -946,5 +959,18 @@ module cm_ram #(parameter AB = 10, parameter G = 8) (
             o <= m[ra[g]];
         end
     end
+`endif
+endmodule
+
+// the signs of b0 + K0 d and b1 + K1 d (24 bits each, K1 -3 .. 3) in one multiplier with its adder
+module edge2 #(parameter integer K0 = 1, parameter integer K1 = 1) (input wire signed [15:0] d, input wire [23:0] b0, input wire [23:0] b1, output wire n0, output wire n1);
+    localparam signed [26:0] K = K1 * (1 << 24) + K0; wire [47:0] v; wire [47:0] c = {b1, ~b0[23], b0[22:0]};
+    assign n0 = !v[23]; assign n1 = v[47];
+`ifdef TG_GW5A
+    MULTALU27X18 #(.C_SEL(1'b1), .ADD_SUB_0(1'b0), .ADD_SUB_1(1'b0), .CASI_SEL(1'b0), .ACC_SEL(1'b0), .A_SEL(1'b0), .P_SEL(1'b0)) m (
+        .DOUT(v), .CASO(), .SOA(), .A(K), .B({{2{d[15]}}, d}), .C(c), .D(26'd0), .SIA(27'd0), .CASI(48'd0),
+        .ACCSEL(1'b0), .PSEL(1'b0), .ASEL(1'b0), .PADDSUB(1'b0), .CSEL(1'b0), .CASISEL(1'b0), .ADDSUB(2'b00), .CLK(2'b00), .CE(2'b11), .RESET(2'b00));
+`else
+    assign v = c + 48'(d * K);
 `endif
 endmodule

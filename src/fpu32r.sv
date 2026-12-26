@@ -14,11 +14,11 @@ module mul18u (input wire [17:0] a, input wire [17:0] b, output wire [35:0] y);
 `endif
 endmodule
 
-// FP32-18 -> int16, toward zero, saturating, NaN -> 0 (core_pipe_wide's f2i16), the shift and the sign in one DSP: 45 LUTs, not 125.
+// FP32-18 -> int16, toward zero, saturating, NaN -> 0 (core_pipe_wide's f2i16; the FP unit makes one NaN only, 7FC00000), the shift and the sign in one DSP: 45 LUTs, not 125.
 // The 16 bits of the significand times 2^k, k = exponent - 126 = 1 .. 15, less than nothing if negative; 2^16 - 1 more then: toward zero.
 module f2i16d (input wire [31:0] f, output wire [15:0] y);
     wire [3:0] k = f[26:23] + 4'd2; wire s = f[31];
-    wire lo = f[30:23] < 8'd127 || (f[30:23] == 8'hFF && f[22:6] != 0), hi = f[30:23] >= 8'd142;
+    wire lo = f[30:23] < 8'd127 || (&f[30:22]), hi = f[30:23] >= 8'd142;
     wire [15:0] b = 16'd1 << k; wire [15:0] p;
 `ifdef TG_GW5A
     wire [47:0] d; assign p = d[31:16];

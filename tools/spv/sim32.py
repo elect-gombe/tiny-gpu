@@ -70,12 +70,13 @@ def tree(x, const, tri=(), word=None):
     return int((r.view(U) if r.dtype == FL else r.astype(U))[0])
 
 
-def scaled(info, n):
+def scaled(info, n, const=()):
     """a triangle's numbers as the shader wants them: the planes in info["scaled"] times a number, plus a number (a driver's setup does that once)"""
     f = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]
-    for k, m, a in info.get("scaled", ()):
+    for k, m, a, *w in info.get("scaled", ()):              # (a: a number, or what makes it of the constant memory; w: the summand is times 1 / w, whose plane is 3 .. 5)
+        a = f(tree(a, const) if isinstance(a, tuple) else a)
         for j in range(3):
-            n[k + j] = struct.unpack("<I", struct.pack("<f", f(n[k + j]) * f(m) + (f(a) if j == 0 else 0)))[0]
+            n[k + j] = struct.unpack("<I", struct.pack("<f", f(n[k + j]) * f(m) + (a * f(n[3 + j]) if w else a if j == 0 else 0)))[0]
     return n
 
 
@@ -230,6 +231,8 @@ class Warp:
             x = self.R[a[1][1]] & U(0xFFFF); r = (x if op == "FCVTU" else I32(x << U(16)) >> 16).astype(FL)
         elif op == "FCVTI":
             r = np.clip(ftoi(self.F[a[1][1]], -2 ** 31, 2 ** 31 - 1).view(np.int32), -32768, 32767).astype(U) & U(0xFFFF)
+        elif op == "FMULI":                                 # FMUL and FCVTI in one
+            r = once(FLT["FMUL"](*(flush(self.F[a[k][1]]).astype(np.float64) for k in (1, 2)))) if m.fp18 else self.F[a[1][1]] * self.F[a[2][1]]; r = np.clip(ftoi(flush(r) if m.fp18 else r, -2 ** 31, 2 ** 31 - 1).view(np.int32), -32768, 32767).astype(U) & U(0xFFFF)
         elif h == "SR":
             n = a[1][1]; v = self.helper.astype(U) if n == "helper" else self.sr[n]; r = v.astype(FL) if op == "SR.F" else v.astype(np.int64).astype(U)
         elif h == "LD":
@@ -244,6 +247,8 @@ class Warp:
             r = sum((sum((c >> k & n) * w for c, w in q) + 128 >> 8) << k for k, n in ((11, 31), (5, 63), (0, 31))).astype(U)
         elif h == "TEX":                                    # m.unit: the raster unit's texture, 256 x 256 texels of 16 bits
             r = m.unit.reshape(-1)[(self.R[a[2][1]] >> U(8) & U(255)) << U(8) | self.R[a[1][1]] >> U(8) & U(255)].astype(U)
+        elif h in ("MIN16", "MAX16"):                       # signed, of the lower halves; the upper one: what both have there (the circuit's)
+            x, y = (self.R[a[k][1]] for k in (1, 2)); r = (np.minimum if h == "MIN16" else np.maximum)(*(q.astype(np.uint16).view(np.int16) for q in (x, y))).view(np.uint16).astype(U) | x & y & U(0xFFFF0000)
         elif h == "SHADE":                                  # where rt < 0 (16 bits): 1/4 less, 1/4 + 1/8 of green and blue
             x = self.R[a[1][1]]; c = x & U(0xFFFF); r = np.where(self.R[a[2][1]] & U(0x8000), x - ((c >> U(2) & U(0x39E7)) + (c >> U(3) & U(0x00E3))), x)
         elif h == "TEXEL":

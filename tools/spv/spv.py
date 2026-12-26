@@ -23,6 +23,7 @@ FLAGS = ["--target=armv7-none-eabi", "-std=c++20", "-O2", "-ffreestanding", "-fn
          "-fno-jump-tables", "-fno-finite-loops", "-mllvm", "-unroll-runtime=false", "-mllvm", "-replexitval=never", "-w"]
 
 UNROLL = ["-mllvm", "-unroll-threshold=300"]              # (138K: a turn's copies, counting and branch cost more there than words of the program do)
+PLUS = ["-fno-signed-zeros"]                                # (x + 0 is x)
 LONG = 900                                                 # instructions; with more than that loops stay loops (the program memory: 1024)
 
 
@@ -45,9 +46,9 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
     if target == "138k":
         if (state or {}).get("color", "rgb565") != "rgb565":
             raise Err("a pixel of 32 bits (138K: rgb565)")
-        state = {**(state or {}), "color": "rgb565", "demote": True}
+        state = {**(state or {}), "color": "rgb565", "demote": True, "TG_138K": True}
     c = tocpp.Cpp(data, state); cpp = "#define TG_138K 1\n" * (target == "138k") + c.text(); base = {**c.info, "stage": c.model, "local": c.local, "threads": threads, "tri": tri}
-    for more in (UNROLL, ()) if target == "138k" else ((),):
+    for more in (UNROLL + PLUS, PLUS) if target == "138k" else ((),):
         ir = to_ir(cpp, more); info = copy.deepcopy(base)
         try:
             t, words = core32.compile_ir(ir, "sh_main", nreg, info, target)
@@ -59,6 +60,18 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
             if not more or info["instructions"] <= LONG:
                 break
     return Shader(t, info, words, cpp, ir)
+
+
+def link(fs, size, depth=False, affine=()):
+    """what a vertex shader's state gets from its pixel shader (Shader): the outputs that are read, and for "screen" what is divided by w, scaled and moved where the pixel shader
+    wants that (numbers known here only; the rest is left to the program that makes the triangles' numbers: outputs of the vertex shader's info with "scaled" are done).
+    depth: z / w = a + b / w for all vertices, as every plain perspective projection has it, and the driver knows a and b: no output for it.
+    affine: outputs (location, component) that are a linear function of the place in the world (a place in a shadow map): no output for them either, the driver gives the function to the setup"""
+    v = fs.info["varyings"]; at = {x["tri"]: (x["location"], x["component"]) for x in v if x["kind"] == "perspective"}; done = {}
+    for k, m, s, *w in fs.info.get("scaled", ()):
+        if not isinstance(s, tuple) and (k == 0 and not any(w) or k in at and any(w)):
+            done["z" if k == 0 else at[k]] = (m, s)
+    return {"reads": [(x["location"], x["component"]) for x in v if (x["location"], x["component"]) not in affine], "screen": {"size": tuple(size), "perspective": [k for k in at.values() if k not in affine], "scaled": {k: x for k, x in done.items() if (k != "z" or not depth) and k not in affine}, "depth": depth}}
 
 
 def load(path):

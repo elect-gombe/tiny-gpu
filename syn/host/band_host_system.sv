@@ -197,7 +197,7 @@ module band_host_system #(
         .data_mem_read_ready(d_rready), .data_mem_read_data(d_rdata), .data_mem_read_data_hi(d_rdata_hi),
         .data_mem_write_valid(d_wvalid), .data_mem_write_address(d_waddr),
         .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wready),
-        .data_mem_write_wide(d_wwide), .data_mem_write_data_hi(d_wdata_hi), .sm_out(sm_out),
+        .data_mem_write_wide(d_wwide), .data_mem_write_data_hi(d_wdata_hi), .sm_out(sm_out), .sm_rec4(1'b0),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
         .fb_clk(clk), .fb_raddr('0), .fb_rdata(), .reg_ready(reg_ready),

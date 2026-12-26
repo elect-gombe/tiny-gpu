@@ -134,23 +134,35 @@ endmodule
 
 // BILINEAR: four texels of 5-6-5 (u0 v0, u1 v0, u0 v1, u1 v1), the place between them in 16ths -> the colour, rounded to the nearest; two cycles.
 // The three channels stay packed in one number: a + (b - a) f is one multiplier for all of them, the half that rounds is in the zeros below 16 a.
+// (b - a) * f + c, a register at the output: one DSP, its pre-adder takes the difference (inferred, Gowin puts that into ALUs)
+module lerp_dsp (input wire clk, input wire signed [25:0] a, input wire signed [25:0] b, input wire [3:0] f, input wire signed [30:0] c, output wire signed [30:0] y);
+`ifdef TG_GW5A
+    wire [47:0] d; assign y = d[30:0];
+    MULTALU27X18 #(.OREG_CLK("CLK0"), .C_SEL(1'b1), .ADD_SUB_0(1'b0), .ADD_SUB_1(1'b0), .CASI_SEL(1'b0), .ACC_SEL(1'b0), .A_SEL(1'b0), .P_SEL(1'b1), .P_ADDSUB(1'b1)) m (
+        .DOUT(d), .CASO(), .SOA(), .A({b[25], b}), .B({14'd0, f}), .C({{17{c[30]}}, c}), .D(a), .SIA(27'd0), .CASI(48'd0),
+        .ACCSEL(1'b0), .PSEL(1'b0), .ASEL(1'b0), .PADDSUB(1'b0), .CSEL(1'b0), .CASISEL(1'b0), .ADDSUB(2'b00), .CLK({1'b0, clk}), .CE(2'b11), .RESET(2'b00));
+`else
+    reg signed [30:0] q; always @(posedge clk) q <= (b - a) * $signed({1'b0, f}) + c; assign y = q;
+`endif
+endmodule
+
 module bilerp (
     input wire clk, input wire [15:0] t [3:0], input wire [3:0] fu, input wire [3:0] fv, output wire [15:0] y
 );
     function automatic signed [25:0] wide(input [15:0] c); wide = {1'b0, c[15:11], 4'd0, c[10:5], 5'd0, c[4:0]}; endfunction       // b: 0, g: 10, r: 20
     localparam signed [30:0] HALF = 31'sd8 | 31'sd8 <<< 10 | 31'sd8 <<< 20;
-    reg signed [30:0] h [1:0]; reg [3:0] f;
+    wire signed [30:0] h [1:0]; reg [3:0] f;
     for (genvar i = 0; i < 2; i = i + 1) begin : row
         wire signed [25:0] a = wide(t[2*i]), b = wide(t[2*i+1]);
         wire signed [30:0] c = {1'b0, a, 4'd0} | HALF;
-        always @(posedge clk) h[i] <= (b - a) * $signed({1'b0, fu}) + c;
+        lerp_dsp u (.clk(clk), .a(a), .b(b), .f(fu), .c(c), .y(h[i]));
     end
     always @(posedge clk) f <= fv;
     wire signed [24:0] rb0 = {2'b0, h[0][28:20], 5'd0, h[0][8:0]}, rb1 = {2'b0, h[1][28:20], 5'd0, h[1][8:0]};     // b: 0, r: 14
     wire signed [10:0] g0 = {1'b0, h[0][19:10]}, g1 = {1'b0, h[1][19:10]};
-    reg signed [29:0] rb; reg signed [15:0] gg;
+    wire signed [30:0] rb; reg signed [15:0] gg;
+    lerp_dsp u_rb (.clk(clk), .a(26'(rb0)), .b(26'(rb1)), .f(f), .c(31'($signed({1'b0, rb0, 4'd0}))), .y(rb));
     always @(posedge clk) begin
-        rb <= (rb1 - rb0) * $signed({1'b0, f}) + $signed({1'b0, rb0, 4'd0});
         gg <= (g1 - g0) * $signed({1'b0, f}) + $signed({1'b0, g0, 4'd0});
     end
     assign y = {rb[26:22], gg[13:8], rb[12:8]};

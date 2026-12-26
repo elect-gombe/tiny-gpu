@@ -43,6 +43,8 @@ LAMBDA = "__attribute__((always_inline))"
 class Cpp:
     """state: what the pipeline knows, all optional: {"entry": name, "spec": {id: number}, "vertex": {location: {"binding", "stride", "offset", "format", "rate"}},
     "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui", "size": (w, h) (optional: a program for images of this size), ...}}, "color": "rgba8" | "rgb565"}
+    138K: "screen": {"size": (w, h), "perspective": [(location, component), ..]}: a vertex's record starts with what the triangles' program would work out for each corner of each triangle:
+    x and y on the screen (12.4, 16 bits each, stopped at +-2048 pixels), z / w, 1 / w (outputs "Screen" 0, 1, 2), and the outputs named are divided by w ("divided"); no gl_Position, no point size
     138K: an image in the raster unit's texture: {"at": (x, y), "size": (w, h), "filter": "nearest", "wrap": "inside", "format": "rgb565" | "d15"}, nearest texels (TEX), or
     {"unit": True, "size": (w, h), "filter": "linear", "wrap": "repeat", "format": "rgb565"}: the whole of it, four texels blended (TEX.L)"""
 
@@ -370,7 +372,10 @@ class Cpp:
                 init.append(f"{x} = {q};")
             elif fr:                                        # tri: 0 .. 2 depth, 3 .. 5 1 / w, then three numbers an input (one if it is flat)
                 flat = D["Flat"] in e or not f; lin = D["NoPerspective"] in e
-                at = 6 + sum(1 if v["kind"] == "flat" else 3 for v in self.info["varyings"])
+                taken = {k for v in self.info["varyings"] for k in range(v["tri"], v["tri"] + (1 if v["kind"] == "flat" else 3))}; at = max(taken, default=5) + 1
+                if flat and 15 not in taken and at > 15:
+                    at = 15
+                at += at == 15 and not flat                 # (a plane does not start at 15: FMAC takes two numbers that are neighbours in C, and 16 is not 15's)
                 self.info["varyings"].append({"location": loc, "component": comp, "kind": "flat" if flat else "linear" if lin else "perspective", "tri": at})
                 init.append(f"{x} = " + (f"__tg_t{'f' if f else ''}({at})" if flat else f"plane({at})" + ("" if lin else " * w")) + ";")
             elif self.model == "Vertex":
@@ -424,11 +429,30 @@ class Cpp:
         """the end of the shader: what leaves it"""
         r = []
         if self.model == "Vertex":
-            o = sorted(self.info["outputs"], key=lambda o: o["key"])
+            o = sorted(self.info["outputs"], key=lambda o: o["key"]); s = self.st.get("screen")
+            if "reads" in self.st:                          # (the locations and components the pixel shader reads: the others are not written)
+                k = {tuple(x) for x in self.st["reads"]}; o = [q for q in o if q["builtin"] is not None and q["builtin"] != "PointSize" or (q["location"], q["component"]) in k]
+            if s and "TG_138K" not in self.st:
+                raise Err("screen: 138K only")
+            if s:                                           # what the triangles' program would do for every corner, once a vertex: the place on the screen, 1 / w, what is divided by w
+                p = {q["component"]: q["x"] for q in o if q["builtin"] == "Position"}; div = {tuple(k) for k in s["perspective"]}; more = dict(s.get("scaled", ())); w, h = s["size"]; one = {"float": True, "location": None}
+                r.append(f"float rw = rcp({p[3]}); uint sx = __tg_sat({p[0]} * rw, {8 * w}.f, {8 * w}.5f), sy = __tg_sat({p[1]} * rw, {8 * h}.f, {8 * h}.5f);")
+                def by(x, k, r):                            # (what the pixel shader wants x / w or the depth times and plus, too: once a vertex, not for every corner)
+                    m, t = (struct.unpack("<f", struct.pack("<I", b & 0xFFFFFFFF))[0] for b in more[k]) if k in more else (1, 0); n = lambda v: f"({v!r}f)"; e = x if m == 1 else f"({x}) * {n(m)}"
+                    return {"x": f"({e if not t else e + ' + ' + n(t)}) * rw" if r else f"({x}) * rw" if k not in more else f"({x}) * rw * {n(m)} + {n(t)}", **({"scaled": more[k]} if k in more else {})}
+                o = [{**one, "x": "(sx | sy << 16)", "float": False, "component": 0, "builtin": "Screen"}, *([{**one, **by(p[2], "z", False), "component": 1, "builtin": "Screen"}] if not s.get("depth") else []), {**one, "x": "rw", "component": 2, "builtin": "Screen"},
+                     *({**q, **by(q["x"], (q["location"], q["component"]), True), "divided": True} if (q["location"], q["component"]) in div and q["float"] else q for q in o if q["builtin"] is None)]
             for n, q in enumerate(o):
-                q["word"] = n; x = q.pop("x"); f = q.pop("float"); q.pop("key")
+                q["word"] = n; x = q.pop("x"); f = q.pop("float"); q.pop("key", None)
                 r.append(f"space<1>::st<{'float' if f else 'uint'}>((space<1>::p)__tg_sr(SR_VOUT) + {4 * n}, {x});")
-            self.info["outputs"] = o; self.info["record"] = 4 * len(o)
+            self.info["outputs"] = o; self.info["record"] = 4 * len(o); k = self.st.get("record")
+            if k:                                           # (records further apart; a word that is written last: the memory it is made in sees by it that the record is finished)
+                j, x = k.get("done", (len(o), 0)); r.append(f"space<1>::st<uint>((space<1>::p)__tg_sr(SR_VOUT) + {4 * j}, {x}u);" if "done" in k else ""); self.info["record"] = k["stride"]
+                if len(o) > j or k["stride"] < 4 * (j + 1) or k["stride"] % 4:
+                    raise Err(f"a vertex's record of {len(o)} words in {k}")
+            k = self.st.get("release")
+            if k:                                           # (binding, byte, value): a word in the vertex's input that is written last: the memory it lies in may take the next vertex there
+                j = next(a["stride"] for a in self.st["vertex"].values() if a["binding"] == k[0]); r.append(f"space<1>::st<uint>((space<1>::p)(__tg_c({VBUF + 4 * k[0]}u) + __tg_sr(SR_VERTEX) * {j}u + {k[1]}u), {k[2]}u);")
         elif self.model == "Fragment":
             c = self.info.pop("color", {}); x = [c.get(j, "1.f" if j == 3 else "0.f") for j in range(4)]; z = self.info.pop("depth", None)
             self.info["late_z"] = z is not None
@@ -740,6 +764,8 @@ class Cpp:
         if "at" in s:                                       # a part of the raster unit's texture: {"at": (x, y), "size": (w, h)}, texels
             if (F, "Dref" in o) not in (("RGB565", False), ("D15", True)) or o not in ("ImageSampleImplicitLod", "ImageSampleExplicitLod", "ImageSampleDrefImplicitLod", "ImageSampleDrefExplicitLod") or linear or W != "INSIDE" or (ox, oy) != ("0", "0"):
                 raise Err(f"image {p.n[:2]}: the raster unit's texture gives the nearest texel of rgb565 images and compares d15 ones; wrap: inside")
+            if any(k % 128 + n > 128 and n != 256 for k, n in zip(s["at"], s["size"])):
+                raise Err(f"image {p.n[:2]}: a place in the raster unit's texture is a number in -128 .. 127: an image lies in one half, or is all of the 256 texels (at 128: coordinates 0 .. 1, at 0: -1/2 .. 1/2)")
             x, y = ((k + 128) % 256 - 128 for k in s["at"]); xy = f"vec<float, 2>{{{{({c}).v[0], ({c}).v[1]}}}}"; q = f"{F}, {256 * x}, {256 * y}, {256 * s['size'][0]}, {256 * s['size'][1]}"
             return f"unitshadow<{q}>({xy}, {v(a[2])})" if "Dref" in o else f"texel<{F}>::of(unit<{q}>({xy}))"
         if o == "ImageRead":

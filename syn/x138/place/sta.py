@@ -20,10 +20,10 @@ for n, ps in nets.items():
         if p in OUTP: drv[n] = i
 clk2 = set()
 for n, ps in nets.items():
-    if 'clk2x' in n: clk2 |= {i for i, p in ps if p.startswith('CLK')}
+    if 'clk2x' in n or n == '/clk_x1i': clk2 |= {i for i, p in ps if p.startswith('CLK')}
 # (a block RAM written on clk_rf and read on clk_gpu counts as clk_gpu's: what it is written with comes from registers on clk_rf, so half a cycle is asked for there anyway)
 for n, ps in nets.items():
-    if 'clk2x' not in n: clk2 -= {i for i, p in ps if p == 'CLKB'}
+    if 'clk2x' not in n and n != '/clk_x1i': clk2 -= {i for i, p in ps if p == 'CLKB'}
 base = lambda p: re.sub(r'\d+$', '', p.split('[')[0]) if p[:2] in ('DO', 'DI', 'AD') else p.split('[')[0]
 def mreg(i, what):
     v = par.get(cells[i][3].replace('\\', '').strip(), {}).get(what, {'BYPASS'}); return 'BYPASS' not in v

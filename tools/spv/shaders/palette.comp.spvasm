@@ -1,0 +1,184 @@
+; #version 450
+; // the matrices of a frame, once a bone (or a pair of bones that vertices share) instead of once a vertex: skinned.vert has them done
+; layout(set = 0, binding = 0) uniform U { mat4 viewproj_world; layout(row_major) mat4x3 shadow_world; vec3 light; float k; };
+; layout(set = 0, binding = 1) readonly buffer Bones { layout(row_major) mat4x3 bones[]; };
+; struct Pair { uint a, b; float wa, wb; };  layout(set = 0, binding = 2) readonly buffer Pairs { Pair pairs[]; };
+; struct M { mat4 clip; layout(row_major) mat4x3 place; vec3 light; };  layout(set = 0, binding = 3) writeonly buffer Palette { M pal[]; };
+; void main() { uint g = gl_GlobalInvocationID.x; mat4x3 m = bones[pairs[g].a] * pairs[g].wa + bones[pairs[g].b] * pairs[g].wb;      // (one bone: wb = 0)
+;   pal[g].clip = viewproj_world * mat4(m); pal[g].place = shadow_world * mat4(m); pal[g].light = light * mat3(m) * k / (|mat3(m)| / sqrt(3)); }      // (n . light' is mat3(m) n . light; the length of mat3(m) n is taken as the same for all n)
+OpCapability Shader
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpMemberDecorate %U 0 ColMajor
+OpMemberDecorate %U 0 Offset 0
+OpMemberDecorate %U 0 MatrixStride 16
+OpMemberDecorate %U 1 RowMajor
+OpMemberDecorate %U 1 Offset 64
+OpMemberDecorate %U 1 MatrixStride 16
+OpMemberDecorate %U 2 Offset 112
+OpMemberDecorate %U 3 Offset 124
+OpDecorate %U Block
+OpDecorate %rtB ArrayStride 48
+OpMemberDecorate %Bones 0 RowMajor
+OpMemberDecorate %Bones 0 NonWritable
+OpMemberDecorate %Bones 0 Offset 0
+OpMemberDecorate %Bones 0 MatrixStride 16
+OpDecorate %Bones Block
+OpMemberDecorate %Pair 0 Offset 0
+OpMemberDecorate %Pair 1 Offset 4
+OpMemberDecorate %Pair 2 Offset 8
+OpMemberDecorate %Pair 3 Offset 12
+OpDecorate %rtP ArrayStride 16
+OpMemberDecorate %Pairs 0 NonWritable
+OpMemberDecorate %Pairs 0 Offset 0
+OpDecorate %Pairs Block
+OpMemberDecorate %M 0 ColMajor
+OpMemberDecorate %M 0 Offset 0
+OpMemberDecorate %M 0 MatrixStride 16
+OpMemberDecorate %M 1 RowMajor
+OpMemberDecorate %M 1 Offset 64
+OpMemberDecorate %M 1 MatrixStride 16
+OpMemberDecorate %M 2 Offset 112
+OpDecorate %rtM ArrayStride 128
+OpMemberDecorate %Pal 0 Offset 0
+OpDecorate %Pal Block
+OpDecorate %u DescriptorSet 0
+OpDecorate %u Binding 0
+OpDecorate %bones DescriptorSet 0
+OpDecorate %bones Binding 1
+OpDecorate %pairs DescriptorSet 0
+OpDecorate %pairs Binding 2
+OpDecorate %pal DescriptorSet 0
+OpDecorate %pal Binding 3
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%v2 = OpTypeVector %float 2
+%v3 = OpTypeVector %float 3
+%v4 = OpTypeVector %float 4
+%uv3 = OpTypeVector %uint 3
+%m4 = OpTypeMatrix %v4 4
+%m34 = OpTypeMatrix %v3 4
+%m3 = OpTypeMatrix %v3 3
+%m43 = OpTypeMatrix %v4 3
+%i0 = OpConstant %int 0
+%i1 = OpConstant %int 1
+%i2 = OpConstant %int 2
+%i3 = OpConstant %int 3
+%u0 = OpConstant %uint 0
+%f0 = OpConstant %float 0.0
+%f1 = OpConstant %float 1.0
+%r3 = OpConstant %float 1.7320508
+%U = OpTypeStruct %m4 %m34 %v3 %float
+%rtB = OpTypeRuntimeArray %m34
+%Bones = OpTypeStruct %rtB
+%Pair = OpTypeStruct %uint %uint %float %float
+%rtP = OpTypeRuntimeArray %Pair
+%Pairs = OpTypeStruct %rtP
+%M = OpTypeStruct %m4 %m34 %v3
+%rtM = OpTypeRuntimeArray %M
+%Pal = OpTypeStruct %rtM
+%pU = OpTypePointer Uniform %U
+%pum = OpTypePointer Uniform %m4
+%pum34 = OpTypePointer Uniform %m34
+%pu3 = OpTypePointer Uniform %v3
+%puf = OpTypePointer Uniform %float
+%pBones = OpTypePointer StorageBuffer %Bones
+%pPairs = OpTypePointer StorageBuffer %Pairs
+%pPal = OpTypePointer StorageBuffer %Pal
+%psu = OpTypePointer StorageBuffer %uint
+%psf = OpTypePointer StorageBuffer %float
+%psm = OpTypePointer StorageBuffer %m34
+%psm4 = OpTypePointer StorageBuffer %m4
+%ps3 = OpTypePointer StorageBuffer %v3
+%pi3 = OpTypePointer Input %uv3
+%piu = OpTypePointer Input %uint
+%u = OpVariable %pU Uniform
+%bones = OpVariable %pBones StorageBuffer
+%pairs = OpVariable %pPairs StorageBuffer
+%pal = OpVariable %pPal StorageBuffer
+%gid = OpVariable %pi3 Input
+%main = OpFunction %void None %fn
+%l0 = OpLabel
+%1 = OpAccessChain %piu %gid %u0
+%2 = OpLoad %uint %1
+%3 = OpAccessChain %psu %pairs %i0 %2 %i0
+%4 = OpLoad %uint %3
+%5 = OpAccessChain %psu %pairs %i0 %2 %i1
+%6 = OpLoad %uint %5
+%7 = OpAccessChain %psf %pairs %i0 %2 %i2
+%8 = OpLoad %float %7
+%9 = OpAccessChain %psf %pairs %i0 %2 %i3
+%10 = OpLoad %float %9
+%11 = OpAccessChain %psm %bones %i0 %4
+%12 = OpLoad %m34 %11
+%13 = OpMatrixTimesScalar %m34 %12 %8
+%14 = OpAccessChain %psm %bones %i0 %6
+%15 = OpLoad %m34 %14
+%16 = OpMatrixTimesScalar %m34 %15 %10
+%17 = OpCompositeExtract %v3 %13 0
+%18 = OpCompositeExtract %v3 %16 0
+%19 = OpFAdd %v3 %17 %18
+%20 = OpCompositeExtract %v3 %13 1
+%21 = OpCompositeExtract %v3 %16 1
+%22 = OpFAdd %v3 %20 %21
+%23 = OpCompositeExtract %v3 %13 2
+%24 = OpCompositeExtract %v3 %16 2
+%25 = OpFAdd %v3 %23 %24
+%26 = OpCompositeExtract %v3 %13 3
+%27 = OpCompositeExtract %v3 %16 3
+%28 = OpFAdd %v3 %26 %27
+%29 = OpCompositeConstruct %m3 %19 %22 %25
+%30 = OpAccessChain %pum %u %i0
+%31 = OpLoad %m4 %30
+%32 = OpCompositeExtract %v4 %31 0
+%33 = OpCompositeExtract %v4 %31 1
+%34 = OpCompositeExtract %v4 %31 2
+%35 = OpCompositeExtract %v4 %31 3
+%36 = OpCompositeConstruct %m43 %32 %33 %34
+%37 = OpMatrixTimesVector %v4 %36 %19
+%38 = OpMatrixTimesVector %v4 %36 %22
+%39 = OpMatrixTimesVector %v4 %36 %25
+%40 = OpMatrixTimesVector %v4 %36 %28
+%41 = OpFAdd %v4 %40 %35
+%42 = OpCompositeConstruct %m4 %37 %38 %39 %41
+%70 = OpAccessChain %psm4 %pal %i0 %2 %i0
+OpStore %70 %42
+%43 = OpAccessChain %pum34 %u %i1
+%44 = OpLoad %m34 %43
+%45 = OpCompositeExtract %v3 %44 0
+%46 = OpCompositeExtract %v3 %44 1
+%47 = OpCompositeExtract %v3 %44 2
+%48 = OpCompositeExtract %v3 %44 3
+%49 = OpCompositeConstruct %m3 %45 %46 %47
+%50 = OpMatrixTimesVector %v3 %49 %19
+%51 = OpMatrixTimesVector %v3 %49 %22
+%52 = OpMatrixTimesVector %v3 %49 %25
+%53 = OpMatrixTimesVector %v3 %49 %28
+%54 = OpFAdd %v3 %53 %48
+%55 = OpCompositeConstruct %m34 %50 %51 %52 %54
+%71 = OpAccessChain %psm %pal %i0 %2 %i1
+OpStore %71 %55
+%56 = OpAccessChain %pu3 %u %i2
+%57 = OpLoad %v3 %56
+%58 = OpAccessChain %puf %u %i3
+%59 = OpLoad %float %58
+%60 = OpDot %float %19 %19
+%61 = OpDot %float %22 %22
+%62 = OpFAdd %float %60 %61
+%63 = OpDot %float %25 %25
+%64 = OpFAdd %float %62 %63
+%65 = OpExtInst %float %glsl InverseSqrt %64
+%66 = OpFMul %float %59 %r3
+%67 = OpFMul %float %65 %66
+%68 = OpVectorTimesMatrix %v3 %57 %29
+%69 = OpVectorTimesScalar %v3 %68 %67
+%72 = OpAccessChain %ps3 %pal %i0 %2 %i2
+OpStore %72 %69
+OpReturn
+OpFunctionEnd

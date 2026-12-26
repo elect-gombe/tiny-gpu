@@ -26,11 +26,11 @@ def fields(w):
             o.append((23, w >> 4 & 1, 1))
         return o, k == 12
     if op in (0xA, 0xB, 0xC):
-        m = op == 0xC and w >> 11 & 1; o = [(18, F, 0)] + ([] if m and w >> 6 & 1 else [(13, F, 0)]); return o + [(23, I if m and w >> 5 & 1 else F, 1)], False
+        m = op == 0xC and w >> 11 & 1; o = [(18, F, 0)] + ([] if m and w >> 6 & 1 else [(13, F, 0)]); return o + [(23, I if op == 0xC and w >> 5 & 1 else F, 1)], False
     if op == 0xE:
         c = w >> 10 & 3; return [(18, I if c == 0 else F, 0), (23, I if c in (1, 2) else F, 1)], False
-    if op == 0 and (w >> 8 & 15) in (1, 2):                 # TEX, EMIT
-        return [(18, I, 0), (13, I, 0)] + [(23, I, 1)] * (w >> 8 & 1), False
+    if op == 0 and (w >> 8 & 15) in (1, 2, 10, 11, 12):     # TEX, EMIT, MIN, MAX, SHADE
+        return [(18, I, 0), (13, I, 0)] + [(23, I, 1)] * (w >> 8 & 15 != 2), False
     if op in (1, 15):
         return [], False
     raise ValueError(f"sched32: {w:x}")
@@ -102,7 +102,8 @@ def block(ws, inn, out, P):
     ms = [(i, m, rd[i][0][1] if rd[i] and rd[i][0][0] == 18 else None) for i, w in enumerate(ws) for m in [mem(w)] if m]
     for j, (i, m, b) in enumerate(ms):
         for i0, m0, b0 in ms[:j]:
-            if (m[0] or m0[0]) and m[1] == m0[1] and not (b == b0 and m[3] != m0[3]):
+            # (the last store of a program stays the last: the shared memory takes it for the end of a record)
+            if (m[0] or m0[0]) and m[1] == m0[1] and (not (b == b0 and m[3] != m0[3]) or m[0] and i == ms[-1][0] and ends(ws[-1]) and i == n - 2):
                 dep(i0, i, 1)
     path = [0] * n
     for i in reversed(range(n)):

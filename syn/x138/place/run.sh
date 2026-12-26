@@ -30,8 +30,8 @@ set_option -route_option ${RO:-0}
 run pnr
 E
 export DYLD_FRAMEWORK_PATH=$IDE/lib DYLD_LIBRARY_PATH=$IDE/lib
-for try in $(seq ${TRIES:-10}); do     # (446, 149, 67, 33 .. shut off; leaving all of the pairs alone at once: 105, and 16 % more wire)
-  { cat "$X/x138.cst"; python3 "$D/slots.py" "$P/net.vg" "$P/n" "$P/n.pl" "$P/free"; } > "$P/x.cst"
+for try in $(seq ${TRIES:-10}); do was=$(sort -u "$P/free" | wc -l)     # (446, 149, 67, 33 .. shut off; leaving all of the pairs alone at once: 105, and 16 % more wire)
+  { cat "$X/${CST:-x138.cst}"; python3 "$D/slots.py" "$P/net.vg" "$P/n" "$P/n.pl" "$P/free"; } > "$P/x.cst"
   rm -rf "$P/prj"; "$IDE/bin/gw_sh" "$P/run.tcl" > "$P/run.log" 2>&1 & p=$!
   t=0; seen=0; again=0
   while kill -0 $p 2>/dev/null; do
@@ -43,5 +43,6 @@ for try in $(seq ${TRIES:-10}); do     # (446, 149, 67, 33 .. shut off; leaving 
   wait $p 2>/dev/null; echo "try $try: not placed as asked $(grep -c CT1094 "$P/run.log"), left alone $(sort -u "$P/free" | grep -c .)"
   grep -q 'License verification failed' "$P/run.log" && { echo 'no answer from the licence server, once more'; sleep 30; continue; }
   [ $again = 1 ] || break
+  [ $(sort -u "$P/free" | wc -l) = $was ] && { echo 'the same registers again: stopped'; break; }
 done
 grep -E 'ERROR|%' "$P/run.log" | cut -c1-200 | tail -5

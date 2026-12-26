@@ -61,7 +61,7 @@ OpDecorate %outp Binding 1
 %outp = OpVariable %pBU StorageBuffer
 %pff = OpTypePointer Function %float
 %pfv = OpTypePointer Function %v4f
-""" + "".join(f"%u{k} = OpConstant %uint {k}\n%i{k} = OpConstant %int {k}\n" for k in range(33)) + "%f0 = OpConstant %float 0.0\n%f1 = OpConstant %float 1.0\n%fh = OpConstant %float 0.5\n%ten = OpConstant %uint 10\n%bigdiv = OpConstant %uint 1000003\n%m7 = OpConstant %int -7\n"
+""" + "".join(f"%u{k} = OpConstant %uint {k}\n%i{k} = OpConstant %int {k}\n" for k in range(33)) + "%i32k = OpConstant %int 32768\n%f0 = OpConstant %float 0.0\n%f1 = OpConstant %float 1.0\n%fh = OpConstant %float 0.5\n%ten = OpConstant %uint 10\n%bigdiv = OpConstant %uint 1000003\n%m7 = OpConstant %int -7\n"
 BODY = """%main = OpFunction %void None %fnt
 %entry = OpLabel
 {vars}
@@ -124,6 +124,9 @@ OPS = [
     ("Any, All", "b", "%q = OpCompositeConstruct %v2b %b0 %b1\n%qa = OpAny %bool %q\n%qb = OpAll %bool %q\n%r = OpLogicalNotEqual %bool %qa %qb", lambda a, b, c, d: (a != 0) != (b > a), "i", 0),
     ("BitFieldInsert", "u", "%r = OpBitFieldInsert %uint %x0 %x1 %x2 %x3", lambda a, b, c, d: a & ~((1 << d) - 1 << c) | (b & (1 << d) - 1) << c, "bf", 0),
     ("BitFieldUExtract", "u", "%r = OpBitFieldUExtract %uint %x0 %x2 %x3", lambda a, b, c, d: a >> c & (1 << d) - 1, "bf", 0),
+    *((f"{n} of halves", "i", "".join(f"%h{j} = OpShiftLeftLogical %int %s{j} %i16\n%q{j} = OpShiftRightArithmetic %int %{'h' if j != 1 else 's'}{j} %i16\n" for j in range(3)) +
+       f"%t0 = OpExtInst %int %glsl {n} %q0 %q1\n%t1 = OpExtInst %int %glsl {n} %q2 %q0\n%t2 = OpExtInst %int %glsl {n} %t1 %t0\n%r = OpIAdd %int %t2 {k}",
+       lambda a, b, c, d, g=g, k=k: g(s32(a << 16 & 0xFFFFFFFF) >> 16, s32(b) >> 16, s32(c << 16 & 0xFFFFFFFF) >> 16) + (0 if k == "%i0" else 32768), "i", 0) for n, g in (("SMin", min), ("SMax", max)) for k in ("%i0", "%i32k")),
     ("BitFieldSExtract", "i", "%r = OpBitFieldSExtract %int %s0 %x2 %x3", lambda a, b, c, d: ((a >> c & (1 << d) - 1) ^ (1 << d >> 1)) - (1 << d >> 1), "bf", 0),
     ("BitReverse", "u", "%r = OpBitReverse %uint %x0", lambda a, b, c, d: rev(a), "i", 0), ("BitCount", "u", "%r = OpBitCount %uint %x0", lambda a, b, c, d: a.bit_count(), "i", 0),
     *[(n, "u", f"%q = Op{n} %s2u {x}\n%q0 = OpCompositeExtract %uint %q 0\n%q1 = OpCompositeExtract %uint %q 1\n%q2 = OpIMul %uint %q1 %u3\n%r = OpBitwiseXor %uint %q0 %q2", f, "i", 0) for n, x, f in (

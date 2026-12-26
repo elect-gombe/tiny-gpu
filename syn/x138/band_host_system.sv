@@ -80,6 +80,7 @@ module band_host_system #(
     reg start_d, done_d; wire dm_busy;
     always @(posedge clk) begin start_d <= ctl_start; done_d <= g_done; end
     wire h_done = done_d && !dm_busy;
+    wire [1:0] nx_md; wire k_rec4;
     wire nx_new, nx_rec, nx_take, l_go, l_ok, l_ybusy; wire [12:0] nx_ent; wire [20:0] nx_b1;
     spi_host_x host (.clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
@@ -87,7 +88,7 @@ module band_host_system #(
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
         .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .k_done(done_d && l_ok), .l_busy(l_busy), .l_keep(l_keep), .l_first(l_first),
-        .nx_new(nx_new), .nx_rec(nx_rec), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .l_idle(!dm_busy), .pf_idle(!(pf_busy && !pf_l)));
+        .nx_new(nx_new), .nx_rec(nx_rec), .nx_md(nx_md), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .l_idle(!dm_busy), .pf_idle(!(pf_busy && !pf_l)));
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
 
@@ -138,7 +139,7 @@ module band_host_system #(
     end
     wire [2:0] sm_out;       // (gpu SMH = SLW + 3 would hold back a warp 513 slots ahead: 8 warps work on 512 of the 1,024 slots at a time, so none gets that far; about 150 LUT)
     dmem_mb #(.CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d && l_first),
-        .flush(g_done && !done_d), .busy(dm_busy), .nx_new(nx_new), .nx_pr(nx_rec), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
+        .flush(g_done && !done_d), .busy(dm_busy), .nx_new(nx_new), .nx_pr(nx_rec), .nx_md(nx_md), .k_rec4(k_rec4), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
         .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_nb(s_nb[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
@@ -163,9 +164,9 @@ module band_host_system #(
     generate if (IW == 64) begin : i64 assign p_ready = s_rd_valid[4] && p_h && !pf_l; assign p_data_a[0] = {m_rdata, p_lo}; end
     else begin : i32 assign p_ready = s_rd_valid[4] && !pf_l; assign p_data_a[0] = m_rdata; end endgenerate
     assign led_x = 1'b0;
-    // host buffer (one BSRAM): MEMWR fills it from SPI and then bursts it to SDRAM, MEMRD bursts
+    // host buffer (LUT RAM: a block RAM of 32 bits is two for Gowin's placement): MEMWR fills it from SPI and then bursts it to SDRAM, MEMRD bursts
     // SDRAM into it and then SPI sends it (one command at a time, so one 8-word buffer serves both)
-    (* ram_style = "block", no_rw_check *) reg [31:0] hbuf [0:7];
+    (* ram_style = "distributed" *) reg [31:0] hbuf [0:7];
     reg [2:0] hw_k, hr_k;
     reg h_req;
     wire hb_we = wb_we || s_rd_valid[2];
@@ -217,7 +218,7 @@ module band_host_system #(
         .data_mem_read_ready(d_rready), .data_mem_read_data(d_rdata), .data_mem_read_data_hi(d_rdata_hi),
         .data_mem_write_valid(d_wvalid), .data_mem_write_address(d_waddr),
         .data_mem_write_data(d_wdata), .data_mem_write_ready(d_wready),
-        .data_mem_write_wide(d_wwide), .data_mem_write_data_hi(d_wdata_hi), .sm_out(sm_out),
+        .data_mem_write_wide(d_wwide), .data_mem_write_data_hi(d_wdata_hi), .sm_out(sm_out), .sm_rec4(k_rec4),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
         .raster_scan_busy(scan_busy), .raster_busy(busy),
         .fb_clk(clk), .fb_raddr('0), .fb_rdata(), .reg_ready(reg_ready),

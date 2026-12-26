@@ -5,12 +5,16 @@ set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); cd "$ROOT"
 IDE=${GOWIN:-/Applications/GowinIDE-Standard.app/Contents/Resources/Gowin_EDA/IDE}
 OUT=$ROOT/syn/build/c138_$1; mkdir -p "$OUT"
-SRC=$(X138=1 GW5A=1 TOP=syn/x138/top_x138.sv python3 syn/gowin/rtl_src.py "$OUT/src" NC=${CORES:-1} T=${T:-8} WARPS_PER_CORE=${WARPS:-8} FP_LANES=${FP_LANES:-${T:-8}} SLW=${SLW:-10} IX=${IX:-9} IW=${IW:-32} RB=${RB:-5} I32=${I32:-0} DUAL=${DUAL:-0} LEAN=${LEAN:-0} CRW=${CRW:-0})
+# DDR=1: top_ddr.sv, with the memory ports and Gowin's DDR3 controller
+TOPM=top_x138; NCP=NC=${CORES:-1}; IPT=
+if [ "${DDR:-0}" = 1 ]; then sh syn/x138/ddr3ip.sh "$OUT/ip" ${DDRBUF:-EBR}; TOPM=top_ddr; NCP=; IPT=$(printf 'add_file -type verilog %s/ip/DDR3_TOP.v\nadd_file -type verilog %s/ip/ddr3_1_4code_hs.v\nset_option -include_path {%s/ip}' "$OUT" "$OUT" "$OUT"); fi
+SRC=$(X138=1 GW5A=1 TOP=syn/x138/$TOPM.sv python3 syn/gowin/rtl_src.py "$OUT/src" $NCP T=${T:-8} WARPS_PER_CORE=${WARPS:-8} FP_LANES=${FP_LANES:-${T:-8}} SLW=${SLW:-10} IX=${IX:-9} IW=${IW:-32} RB=${RB:-5} I32=${I32:-0} DUAL=${DUAL:-0} LEAN=${LEAN:-0} CRW=${CRW:-0})
 cat > "$OUT/run.tcl" <<T
 create_project -name prj -dir $OUT -pn GW5AST-LV138PG484AC1/I0 -device_version ${DEVV:-C} -force
 $(for f in $SRC; do echo "add_file -type verilog $f"; done)
 set_option -verilog_std sysv2017
-set_option -top_module top_x138
+set_option -top_module $TOPM
+$IPT
 add_file -type cst $ROOT/syn/x138/x138.cst
 add_file -type sdc $ROOT/syn/x138/${SDC:-x138.sdc}
 set_option -output_base_name prj

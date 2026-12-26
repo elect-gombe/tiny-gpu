@@ -59,9 +59,17 @@ def go(m,path,pmap):
                 for x in bs:
                     r=res(x)
                     if r: nets[r].append((i,pn))
+        elif ty.startswith('\\~'):                                # Gowin's DDR3 controller, encrypted: one cell that stays where its room is kept (LEFT)
+            i=len(cells); cells.append((0,'IP',path,nm))
+            for pn,net in PIN.findall(con):
+                bs=bits(net); w=wires.get(bs[0]) or (ports.get(bs[0]) or (0,None,None))[1:] if len(bs)==1 else None
+                if w and w[0] is not None: bs=[bs[0]+'[%d]'%i for i in (range(w[0],w[1]-1,-1) if w[0]>=w[1] else range(w[0],w[1]+1))]
+                for x in bs:
+                    r=res(x)
+                    if r: nets[r].append((i,'IP'))
         elif ty=='INV':
             q=dict(PIN.findall(con)); inv[res(q['O'])]=res(q['I'])
-go('top_x138','',{})
+go(next(t for t in ('top_ddr','ddr_alone','top_x138') if t in mods),'',{})
 # an inverter is no cell of the placement: what it drives hangs on its input, by pins with a ~ after the name
 for n in list(inv):
     s=n; k=0
@@ -75,15 +83,45 @@ if prev.endswith('.db'):
     R=[struct.unpack('<HHHHIII',b[4+20*i:24+20*i]) for i in range(1,m+1) if 24+20*i<=len(b)]
     a=[c[0] for c in cells]; seq=[r[0] for r in R]; i=j=0
     while i<len(a) and j<len(seq):
+        if a[i]==0: i+=1; continue                             # (the controller; its own cells are somewhere in Gowin's table)
         if a[i]==seq[j] and (a[i:i+12]==seq[j:j+12] or len(a)-i<12): pos[i]=R[j][1:4]; i+=1; j+=1; continue
         best=next(((d,s-d) for s in range(1,60) for d in range(s+1) if a[i+d:i+d+12]==seq[j+s-d:j+s-d+12]),None)
-        if not best: i+=1; j+=1; continue
+        if not best:
+            k=next((k for k in range(j,min(len(seq),j+20000)) if seq[k]==a[i] and seq[k:k+40]==a[i:i+40]),None) if 0 in a else None
+            if k is None: i+=1; j+=1
+            else: j=k
+            continue
         for k in range(min(best)):
             if a[i+k]==seq[j+k]: pos[i+k]=R[j+k][1:4]
         i+=best[0]; j+=best[1]
+    if len(sys.argv)>5:
+        # the places that were asked for (x.cst beside PL) mark where the netlist and the table meet: the cells between two marks are taken in order, or not
+        # at all if their number is not the same (without the marks a few of Gowin's own cells moved the rest by one, and registers seemed shut off)
+        name={(p+'/'+nm).replace('\\','').strip('/'):i for i,(_,_,p,nm) in enumerate(cells)}; at={r[:4]:j for j,r in enumerate(R)}; mark=[]
+        for l in open(os.path.join(os.path.dirname(sys.argv[5]),'x.cst')):
+            m=re.match(r'INS_LOC "([^"]+)" R(\d+)C(\d+)\[(\d)\]\[([AB])\];',l); i=name.get(m[1]) if m else None
+            if i is not None: j=at.get((a[i],int(m[2]),int(m[3]),2*int(m[4])+(m[5]=='B'))); mark+=[(i,j)] if j is not None else []
+        for i,l in enumerate(open(sys.argv[5])):
+            w=tuple(map(int,l.split()))
+            if w[0] in(4,5): js=[j for s in range(8) for j in [at.get((a[i],)+w[1:]+(s,))] if j is not None]; mark+=[(i,js[0])] if len(js)==1 else []
+        mark.sort(); up=[]; back=[]; best=[]                    # the longest row of marks that rises in both
+        import bisect
+        for k,(i,j) in enumerate(mark):
+            q=bisect.bisect_left(best,j); back.append(up[q-1] if q else None); best[q:q+1]=[j]; up[q:q+1]=[k]
+        k=up[-1] if up else None; row=[]
+        while k is not None: row.append(mark[k]); k=back[k]
+        row=[(-1,-1)]+row[::-1]+[(len(a),len(seq))]; pos=[None]*len(cells); lost=0
+        for (i,j),(i1,j1) in zip(row,row[1:]):
+            if i>=0: pos[i]=R[j][1:4]
+            ca=collections.Counter(a[i+1:i1]); cs=collections.Counter(seq[j+1:j1]); by={}
+            for t in range(j+1,j1): by.setdefault(seq[t],[]).append(t)
+            for t in range(i+1,i1):
+                if a[t] and ca[a[t]]==cs[a[t]]: pos[t]=R[by[a[t]].pop(0)][1:4]
+                else: lost+=1
+        print('marks %d, out of order %d; cells whose place cannot be told %d'%(len(mark),len(mark)-len(row)+2,lost))
 else:
     old=dict(zip((l.split(' ',1)[1] for l in open(prev+'.names').read().split('\n') if l),(tuple(map(int,l.split()[1:])) for l in open(prev+'.pl'))))
-    for i,(ty,tn,p,nm) in enumerate(cells): pos[i]=old.get((p+'/'+nm).replace('\\','').strip('/'))
+    for i,(ty,tn,p,nm) in enumerate(cells): q=(p+'/'+nm).replace('\\','').strip('/'); pos[i]=old.get(q) or old.get('core[0].'+q)       # (top_ddr has no row of cores)
 print('cells',len(cells),'with a place',sum(q is not None for q in pos))
 drv={n:i for n,ps in nets.items() for i,pn in ps if pn in OUTP}
 if sys.argv[2]=='-':
@@ -97,7 +135,7 @@ if sys.argv[2]=='-':
         for i,pn in ps:
             if pn=='D' and cells[i][1][:3]=='DFF' and pos[i] and n in drv:
                 o=[j for j in at[pos[i]] if cells[j][1][:3] in('LUT','ALU','RAM')]; d=drv[n]
-                if o and d not in o and not(cells[d][1][:4]=='MUX2' and pos[d] and pos[d][:2]==pos[i][:2]): shut+=1; free+=[(cells[j][2]+'/'+cells[j][3]).replace('\\','').strip('/') for j in [d]+o]
+                if o and d not in o and pos[d] and not(cells[d][1][:4]=='MUX2' and pos[d] and pos[d][:2]==pos[i][:2]): shut+=1; free+=[(cells[j][2]+'/'+cells[j][3]).replace('\\','').strip('/') for j in [d]+o]
     if len(sys.argv)>5:                                     # are the block RAMs and multipliers on the sites that were asked for?
         off=[(i,p) for i,p in enumerate(tuple(map(int,l.split())) for l in open(sys.argv[5])) if p[0] in(4,5,6) and pos[i] and pos[i][:2]!=p[1:]]
         print('block RAMs and multipliers not on their site: %d'%len(off))
@@ -113,6 +151,8 @@ for _ in range(8):
     for i,js in nb.items():
         q=[pos[j] for j in js if pos[j]]
         if q: pos[i]=(sorted(a for a,b in q)[len(q)//2],sorted(b for a,b in q)[len(q)//2])
+for i,x in enumerate(cells):
+    if x[1]=='IP': pos[i]=(55,int(os.environ.get('SHR') or os.environ.get('LEFT',3))//2)
 K={'LUT':0,'DFF':1,'ALU':2,'RAM':3,'DPB':4,'SDP':4,'MUX':7}
 # a register that alone reads a LUT, ALU or multiplexer shares its slot (kind 1); any other takes a slot of its own (kind 10)
 mate={}
@@ -171,6 +211,10 @@ gr+=[[(i,0)] for i in mate if i not in seen]
 for q in gr:
     q+=[(mate[c],dx) for c,dx in q if c in mate]        # (the chain or tree first, then its registers)
     if len(q)>1: o.write('g %d %s\n'%(len(q),' '.join('%d %d'%c for c in q))); ng+=1
+# the lanes' small multipliers, two and two on a site (one each would need more sites than there are)
+m12=[i for i,x in enumerate(cells) if x[1]=='MULT12X12' and 'core_instance' in x[2]]
+if os.environ.get('LEFT'):
+    for a,b in zip(m12[::2],m12[1::2]): o.write('p %d %d\n'%(a,b))
 print('groups',ng,'registers in a shared slot',len(kept))
 o.close()
 with open(sys.argv[2]+'.names','w') as f:
