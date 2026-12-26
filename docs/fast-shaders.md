@@ -12,7 +12,7 @@ Measured in simulation, no pixel different from the model; the circuits are unch
 |---|---|---|
 | 138K, 32 threads, toon with `TEX.L`, whole MMD frame, pixels | 156 instructions, 411,936 cycles | 120, 328,992 |
 | 20K (`I32=1`, 4 threads), toon from memory, a quarter of the MMD frame's triangles, pixels | 224 instructions, 1,231,152 cycles | 185, 1,052,592 |
-| Vertex shader, instructions a warp of 4 runs (cycles on a whole system not measured) | 605 | 389 |
+| Vertex shader, instructions a warp of 4 runs (20K, the frame's vertices: 2.13M -> 1.57M cycles, measured by the 20K side) | 605 | 389 |
 
 ## Rules
 
@@ -108,6 +108,26 @@ The pictures' sizes in the pipeline's state (`"size"`) take 30 instructions from
 ### 13. Then order them
 
 `sim/sched32.py` (branches `tang-console-138k`, `spirv-20k`) orders each block so that a warp rarely waits for its own results: 369,312 -> 345,408 cycles for the 127 instructions. After that the core issues an instruction in nearly every cycle, so only fewer instructions help.
+
+### 14. A corner's work belongs to the vertex
+
+The program that makes the triangles' numbers reads four corners a pair and works out the same for each: 1 / w, the place on the screen, every output / w. The model has 1.9 vertices a pair, not 4. With `"screen"` in the vertex shader's state (tools/spv/tocpp.py) the vertex's record has them: that program 500 -> 409 instructions, the vertex shader 453 -> 472.
+
+A difference of two 16-bit integers that is wanted as a float: float(a) - float(b), one conversion for each corner, not 4 instructions for each difference (`apart`).
+
+On the 20K this brought only 3% of that stage and 0.7% of the frame: see below.
+
+### 15. Look first at what the stage waits for
+
+20K, busy, per cent of the cycles (`XPX=-DMON`, an eighth of the frame, before rule 14):
+
+| | vertices | triangles' numbers | pixels |
+|---|---|---|---|
+| an instruction is issued | 27 | 22 | 75 |
+| FP lanes | 29 | 19 | 53 |
+| data memory | 56 | 75 | 40 |
+
+Fewer instructions make pixels faster nearly one for one. The triangles' program writes 62 words a pair, each lane to a line of its own, and the memory takes one lane's word at a time: there only fewer accesses help.
 
 ## What did not pay
 

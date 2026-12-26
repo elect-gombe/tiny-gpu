@@ -46,7 +46,7 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
     if target == "138k":
         if (state or {}).get("color", "rgb565") != "rgb565":
             raise Err("a pixel of 32 bits (138K: rgb565)")
-        state = {**(state or {}), "color": "rgb565", "demote": True}
+        state = {**(state or {}), "color": "rgb565", "demote": True, "TG_138K": True}
     c = tocpp.Cpp(data, state); cpp = "#define TG_138K 1\n" * (target == "138k") + c.text(); base = {**c.info, "stage": c.model, "local": c.local, "threads": threads, "tri": tri}
     for more in (UNROLL + PLUS, PLUS) if target == "138k" else ((),):
         ir = to_ir(cpp, more); info = copy.deepcopy(base)

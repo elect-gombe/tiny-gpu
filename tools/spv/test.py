@@ -23,6 +23,7 @@ from test_ops import b_of, f_of
 U, FL = np.uint32, np.float32
 path = lambda n: os.path.join(HERE, "shaders", n + ".spvasm")
 fbits = lambda a: np.asarray(a, FL).ravel().view(U)
+DIV = [(0, 0), (0, 1), (1, 0)]                              # what skin.vert's pixel shader has in perspective
 close = lambda got, want, tol: abs(got - want) <= tol * max(1, abs(want))
 
 
@@ -130,6 +131,8 @@ def skin(rnd, warp, nreg, fp18):
     f = lambda a=-2, b=2: rnd.uniform(a, b); n = 24; stride = 44; r32 = lambda x: np.asarray(x, FL)
     st = {"vertex": {0: dict(binding=0, stride=stride, offset=0, format="rgb32f"), 1: dict(binding=0, stride=stride, offset=12, format="rgb32f"), 2: dict(binding=0, stride=stride, offset=24, format="rg16"), 3: dict(binding=0, stride=stride, offset=28, format="rgba8ui"),
                      4: dict(binding=1, stride=16, offset=0, format="rgba32f")}}
+    if nreg is None and rnd.random() < .5:                  # (the triangles' program's part for a vertex, done here)
+        st["screen"] = {"size": (320, 240), "perspective": DIV}
     sh = compile(spv.load(path("skin.vert")), st, nreg=nreg); B = r32([[[f() for _ in range(4)] for _ in range(4)] for _ in range(8)]); VP, WO = (r32([[f() for _ in range(4)] for _ in range(4)]) for _ in range(2)); L = r32([f() for _ in range(3)]); K = f(.5, 1)
     mem = np.zeros(4096, U); mem[: 36] = np.concatenate([fbits(VP.T), fbits(WO), fbits([*L, K])]); mem[64: 64 + 128] = fbits(np.transpose(B, (0, 2, 1))); V = []
     for v in range(n):
@@ -140,11 +143,15 @@ def skin(rnd, warp, nreg, fp18):
     for v, (p, nn, uv, bo, w) in enumerate(V):
         M = sum(B[b].astype(float) * x for b, x in zip(bo, w)); q = VP.astype(float) @ (WO.astype(float) @ (M @ np.array(p + [1]))); q3 = M[:3, :3] @ np.array(nn); l = max(float(q3 / np.linalg.norm(q3) @ L), 0) * K
         want = {("Position", j): q[j] for j in range(4)} | {(0, j): uv[j] / 65535 for j in range(2)} | {(1, 0): l, (2, 0): 7}
+        if "screen" in st:
+            w_ = q[3]; x = int(mem[(out + v * r) // 4]); g = [(x >> 16 * j & 0xFFFF ^ 0x8000) - 0x8000 for j in (0, 1)]; e = [min(max(8 * n * (q[j] / w_ + 1), -32768), 32767) for j, n in ((0, 320), (1, 240))]; one = tol * 40 * (1 + max(map(abs, q)) / abs(w_)) / abs(w_)
+            bad += [(v, "screen", j, g[j], e[j]) for j in (0, 1) if not abs(g[j] - e[j]) <= 1.01 + one * 1280 + abs(e[j]) * tol]
+            want = {("Screen", 1): q[2] / w_, ("Screen", 2): 1 / w_, (2, 0): 7} | {k: want[k] / w_ for k in DIV}; bad += [(v, "a corner's own", o) for o in sh.info["outputs"] if o["builtin"] in ("Position", "PointSize")]
         for o in sh.info["outputs"]:
             k = (o["builtin"], o["word"]) if o["builtin"] else (o["location"], o["component"])
             if k in want:
                 b = int(mem[(out + v * r) // 4 + o["word"]]); g = b if k == (2, 0) else f_of(b)
-                if not close(g, want[k], tol * 20):
+                if not (close(g, want[k], tol * 20) if "screen" not in st else abs(g - want[k]) <= one * (1 + abs(want[k]))):
                     bad.append((v, k, g, want[k]))
     return sh, bad
 

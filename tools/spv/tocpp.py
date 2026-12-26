@@ -43,6 +43,8 @@ LAMBDA = "__attribute__((always_inline))"
 class Cpp:
     """state: what the pipeline knows, all optional: {"entry": name, "spec": {id: number}, "vertex": {location: {"binding", "stride", "offset", "format", "rate"}},
     "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui", "size": (w, h) (optional: a program for images of this size), ...}}, "color": "rgba8" | "rgb565"}
+    138K: "screen": {"size": (w, h), "perspective": [(location, component), ..]}: a vertex's record starts with what the triangles' program would work out for each corner of each triangle:
+    x and y on the screen (12.4, 16 bits each, stopped at +-2048 pixels), z / w, 1 / w (outputs "Screen" 0, 1, 2), and the outputs named are divided by w ("divided"); no gl_Position, no point size
     138K: an image in the raster unit's texture: {"at": (x, y), "size": (w, h), "filter": "nearest", "wrap": "inside", "format": "rgb565" | "d15"}, nearest texels (TEX), or
     {"unit": True, "size": (w, h), "filter": "linear", "wrap": "repeat", "format": "rgb565"}: the whole of it, four texels blended (TEX.L)"""
 
@@ -424,9 +426,16 @@ class Cpp:
         """the end of the shader: what leaves it"""
         r = []
         if self.model == "Vertex":
-            o = sorted(self.info["outputs"], key=lambda o: o["key"])
+            o = sorted(self.info["outputs"], key=lambda o: o["key"]); s = self.st.get("screen")
+            if s and "TG_138K" not in self.st:
+                raise Err("screen: 138K only")
+            if s:                                           # what the triangles' program would do for every corner, once a vertex: the place on the screen, 1 / w, what is divided by w
+                p = {q["component"]: q["x"] for q in o if q["builtin"] == "Position"}; div = {tuple(k) for k in s["perspective"]}; w, h = s["size"]; one = {"float": True, "location": None}
+                r.append(f"float rw = rcp({p[3]}); uint sx = __tg_sat({p[0]} * rw, {8 * w}.f, {8 * w}.5f), sy = __tg_sat({p[1]} * rw, {8 * h}.f, {8 * h}.5f);")
+                o = [{**one, "x": "(sx | sy << 16)", "float": False, "component": 0, "builtin": "Screen"}, {**one, "x": f"{p[2]} * rw", "component": 1, "builtin": "Screen"}, {**one, "x": "rw", "component": 2, "builtin": "Screen"},
+                     *({**q, "x": f"{q['x']} * rw", "divided": True} if (q["location"], q["component"]) in div and q["float"] else q for q in o if q["builtin"] is None)]
             for n, q in enumerate(o):
-                q["word"] = n; x = q.pop("x"); f = q.pop("float"); q.pop("key")
+                q["word"] = n; x = q.pop("x"); f = q.pop("float"); q.pop("key", None)
                 r.append(f"space<1>::st<{'float' if f else 'uint'}>((space<1>::p)__tg_sr(SR_VOUT) + {4 * n}, {x});")
             self.info["outputs"] = o; self.info["record"] = 4 * len(o)
         elif self.model == "Fragment":
