@@ -372,7 +372,10 @@ class Cpp:
                 init.append(f"{x} = {q};")
             elif fr:                                        # tri: 0 .. 2 depth, 3 .. 5 1 / w, then three numbers an input (one if it is flat)
                 flat = D["Flat"] in e or not f; lin = D["NoPerspective"] in e
-                at = 6 + sum(1 if v["kind"] == "flat" else 3 for v in self.info["varyings"])
+                taken = {k for v in self.info["varyings"] for k in range(v["tri"], v["tri"] + (1 if v["kind"] == "flat" else 3))}; at = max(taken, default=5) + 1
+                if flat and 15 not in taken and at > 15:
+                    at = 15
+                at += at == 15 and not flat                 # (a plane does not start at 15: FMAC takes two numbers that are neighbours in C, and 16 is not 15's)
                 self.info["varyings"].append({"location": loc, "component": comp, "kind": "flat" if flat else "linear" if lin else "perspective", "tri": at})
                 init.append(f"{x} = " + (f"__tg_t{'f' if f else ''}({at})" if flat else f"plane({at})" + ("" if lin else " * w")) + ";")
             elif self.model == "Vertex":
@@ -749,6 +752,8 @@ class Cpp:
         if "at" in s:                                       # a part of the raster unit's texture: {"at": (x, y), "size": (w, h)}, texels
             if (F, "Dref" in o) not in (("RGB565", False), ("D15", True)) or o not in ("ImageSampleImplicitLod", "ImageSampleExplicitLod", "ImageSampleDrefImplicitLod", "ImageSampleDrefExplicitLod") or linear or W != "INSIDE" or (ox, oy) != ("0", "0"):
                 raise Err(f"image {p.n[:2]}: the raster unit's texture gives the nearest texel of rgb565 images and compares d15 ones; wrap: inside")
+            if any(k % 128 + n > 128 and n != 256 for k, n in zip(s["at"], s["size"])):
+                raise Err(f"image {p.n[:2]}: a place in the raster unit's texture is a number in -128 .. 127: an image lies in one half, or is all of the 256 texels (at 128: coordinates 0 .. 1, at 0: -1/2 .. 1/2)")
             x, y = ((k + 128) % 256 - 128 for k in s["at"]); xy = f"vec<float, 2>{{{{({c}).v[0], ({c}).v[1]}}}}"; q = f"{F}, {256 * x}, {256 * y}, {256 * s['size'][0]}, {256 * s['size'][1]}"
             return f"unitshadow<{q}>({xy}, {v(a[2])})" if "Dref" in o else f"texel<{F}>::of(unit<{q}>({xy}))"
         if o == "ImageRead":

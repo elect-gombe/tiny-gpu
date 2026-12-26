@@ -181,7 +181,7 @@ def toon(rnd, warp, nreg, fp18, unit=False):
                 T[v["tri"]] = ident; continue
             s = .3 if steep and k[0] == 0 else 6e-3; pl[k] = [f(-1, 1) if k[0] == 0 else f(.1, .8) if k[0] == 1 else f(.1, .7), f(-s, s) if not steep or k[0] else s, f(-s, s)]; T[v["tri"]: v["tri"] + 3] = fbits(pl[k])
         n = 64; qx = np.array([2 * (k // 4 % 8) + k % 2 for k in range(n)]); qy = np.array([2 * (k // 32) + k // 2 % 2 for k in range(n)]); dx, dy = qx * 3. + .5 * 0, qy * 3.
-        z0 = f_of(int(T[0])); sim32.scaled(sh.info, T)
+        z0 = f_of(int(T[0])); sim32.scaled(sh.info, T, c)
         for k, e in sh.info.get("derived", ()):              # (what the setup looks up)
             T[k] = c[sim32.tree(e, c, T) // 4]
         mem = np.concatenate([store, T]); T138 = T.copy()
@@ -226,33 +226,33 @@ def toon(rnd, warp, nreg, fp18, unit=False):
 
 def cel(rnd, warp, nreg, fp18):
     """the 138K core's own texture unit, a shadow map in the same texture: the reference takes the texels by itself; without that unit (nreg given): the same shader, images in memory"""
-    S = rnd.random() < .5; W, H, mx, my, mw, mh = 256, 256, 130, 60, 40, 48; unit = nreg is None; name = "celshadow.frag" if S else "cel.frag"
-    I = {(1, 0): dict(filter="nearest", wrap="inside", format="rgb565", at=(0, 0), size=(W, H)), (1, 1): dict(filter="nearest", wrap="inside", format="d15", at=(mx, my), size=(mw, mh))} if unit else {(1, 0): dict(filter="nearest", wrap="repeat"), (1, 1): dict(filter="nearest", wrap="clamp", format="r32f")}
+    D3 = rnd.random() < .4; S = D3 or rnd.random() < .5; W, H, mx, my, mw, mh = 256, 256, 130, 60, 40, 48; unit = nreg is None; name = "cel3d.frag" if D3 else "celshadow.frag" if S else "cel.frag"
+    I = {(1, 0): dict(filter="nearest", wrap="inside", format="rgb565", at=(128, 128), size=(W, H)), (1, 1): dict(filter="nearest", wrap="inside", format="d15", at=(mx, my), size=(mw, mh))} if unit else {(1, 0): dict(filter="nearest", wrap="repeat"), (1, 1): dict(filter="nearest", wrap="clamp", format="r32f")}
     sh = compile(spv.load(path(name)), {"images": I, "color": "rgb565"}, nreg=nreg, tri=rnd.choice((12, 28)) if unit else 12); bad = []; seen = dict.fromkeys(("lit", "dark"), 0); f = rnd.uniform
     tex = np.array([rnd.getrandbits(16) for _ in range(W * H)], U).reshape(H, W); dep = np.array([rnd.randrange(32768) for _ in range(mw * mh)], U).reshape(mh, mw); limit = .3; push = [*fbits([1.] * 8), b_of(limit)]
     if unit:
-        tex[my: my + mh, mx: mx + mw] = dep; store = np.zeros(4, U); c = const(sh, {}, push);
+        tex = np.roll(tex, 128, (0, 1)); tex[my: my + mh, mx: mx + mw] = dep; store = np.zeros(4, U); c = const(sh, {}, push);
     else:
         ex = lambda x, k: (x * 255 + k // 2) // k; store = np.concatenate([(ex(tex >> 11, 31) | ex(tex >> 5 & 63, 63) << 8 | ex(tex & 31, 31) << 16 | 255 << 24).ravel(), fbits((dep / 32767).ravel())]).astype(U); at = {(1, 0): (0, 0, W, H), (1, 1): (4 * W * H, 0, mw, mh)}; c = const(sh, {k: v for k, v in at.items() if k in sh.info["descriptors"]}, push)
     for tri in range(6):
-        T = np.zeros(256, U); pl = {}; z0 = f(.2, .8); T[:3] = fbits([z0, 1e-3, -1e-3]); T[3:6] = fbits([1, 0, 0])
+        T = np.zeros(256, U); pl = {}; z0 = f(.2, .8); T[:3] = fbits([z0, 1e-3, -1e-3]); iw = [f(.02, 1), f(-1e-4, 1e-4), f(-1e-4, 1e-4)] if D3 else [1, 0, 0]; T[3:6] = fbits(iw)
         for v in sh.info["varyings"]:
-            k = v["location"], v["component"]; s = 1e-3; pl[k] = [f(.05, .35) if k[0] == 0 else f(.2, .4) if k[0] == 1 else f(.1, .7), f(-s, s), f(-s, s)]; T[v["tri"]: v["tri"] + 3] = fbits(pl[k])
-        n = 64; qx = np.array([2 * (k // 4 % 8) + k % 2 for k in range(n)]); qy = np.array([2 * (k // 32) + k // 2 % 2 for k in range(n)]); dx, dy = qx * 3., qy * 3.; sim32.scaled(sh.info, T)
+            k = v["location"], v["component"]; s = 1e-3; q = v["kind"] == "perspective"; pl[k] = [f(.1, .9) if k[0] == 0 else f(.2, .4) if k[0] == 1 else f(.1, .7), f(-s, s), f(-s, s)]; pl[k] = [x * iw[0] for x in pl[k]] if q else pl[k]; T[v["tri"]: v["tri"] + 3] = fbits(pl[k])
+        n = 64; qx = np.array([2 * (k // 4 % 8) + k % 2 for k in range(n)]); qy = np.array([2 * (k // 32) + k // 2 % 2 for k in range(n)]); dx, dy = qx * 3., qy * 3.; sim32.scaled(sh.info, T, c)
         for k, e in sh.info.get("derived", ()):
             T[k] = c[sim32.tree(e, c, T) // 4]
         mem = np.concatenate([store, T]); T138 = T.copy()
         if sh.info.get("tri_pointer"):
             T138[11] = 2 * len(store); T138[12:16] = 0x7FC00000
         fetch = lambda x, y, d: int(store[(y * W + x) if d == sh.info["descriptors"][1, 0] else W * H + y * mw + x])
-        m = sim32.Machine(sh.text, mem, c, T138, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, fp18=fp18, texel=fetch); m.unit = tex.ravel(); got = m.run(n, dict(dx=dx, dy=dy, px=qx, py=qy), warp=max(warp, 4)); g = lambda k, j: pl[k][0] + pl[k][1] * dx[j] + pl[k][2] * dy[j]
+        m = sim32.Machine(sh.text, mem, c, T138, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, fp18=fp18, texel=fetch); m.unit = tex.ravel(); got = m.run(n, dict(dx=dx, dy=dy, px=qx, py=qy), warp=max(warp, 4)); g = lambda k, j: (pl[k][0] + pl[k][1] * dx[j] + pl[k][2] * dy[j]) / (iw[0] + iw[1] * dx[j] + iw[2] * dy[j]); e = .06 if D3 else .02
         for j in range(n):
-            u, v = g((0, 0), j) * W, g((0, 1), j) * H; l = g((1, 0), j); near = min(abs(x - round(x)) for x in (u, v)) < .02 or abs(l - limit) < 1e-3; dark = l < limit
+            u, v = g((0, 0), j) * W, g((0, 1), j) * H; l = g((1, 0), j); near = min(abs(x - round(x)) for x in (u, v)) < e or abs(l - limit) < 1e-3; dark = l < limit
             if S:
-                a, b, r = g((3, 0), j) * mw, g((3, 1), j) * mh, g((3, 2), j); near |= min(abs(x - round(x)) for x in (a, b)) < .02; t = dep[int(b), int(a)] / 32767; near |= abs(t - r) < 1e-3; dark |= t < r
+                a, b, r = g((3, 0), j) * mw, g((3, 1), j) * mh, g((3, 2), j); near |= min(abs(x - round(x)) for x in (a, b)) < e; t = dep[int(b), int(a)] / 32767; near |= abs(t - r) < 1e-3; dark |= t < r
             if near:
                 continue
-            t = int(tex[int(v), int(u)]); seen["dark" if dark else "lit"] += 1; k = (.75, .625, .625) if dark else (1, 1, 1); w = [(t >> 11) * k[0], (t >> 5 & 63) * k[1], (t & 31) * k[2]]; q = int(got[j][0]) if got[j] else 0; q = (q >> 11, q >> 5 & 63, q & 31)
+            t = int(tex[int(v) + 128 & 255, int(u) + 128 & 255] if unit else tex[int(v), int(u)]); seen["dark" if dark else "lit"] += 1; k = (.75, .625, .625) if dark else (1, 1, 1); w = [(t >> 11) * k[0], (t >> 5 & 63) * k[1], (t & 31) * k[2]]; q = int(got[j][0]) if got[j] else 0; q = (q >> 11, q >> 5 & 63, q & 31)
             if got[j] is None or any(abs(x - y) > ((1.7 if unit else .6) if dark else 0 if unit else .6) for x, y in zip(q, w)) or abs(got[j][1] - (z0 + 1e-3 * dx[j] - 1e-3 * dy[j])) > 1e-4:
                 bad.append((tri, j, got[j], q, w, unit))
     return sh, bad + ([("a way of the shader was not tried", seen)] if min(seen.values()) == 0 else [])

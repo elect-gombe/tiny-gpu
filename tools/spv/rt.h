@@ -31,6 +31,7 @@ PURE int __tg_near(float a, int s);                             // the same as a
 PURE int __tg_wrap(int a, int n);                               // a < 0 ? a + n : a
 PURE int __tg_short(float a);                                   // a number in 0 .. 32767, cut to an integer
 PURE uint __tg_sat(float a, float k, float c);                  // a * k + c, cut to an integer that stops at -32768 and 32767: its low 16 bits
+PURE bool __tg_before(uint a, uint b);                           // a < b, both in 0 .. 32767
 PURE uint __tg_tex(uint u, uint v);                              // the core's TEX: the 16-bit texel at u >> 8, v >> 8 of the raster unit's 256 x 256 texture
 PURE float __tg_chan(uint t, int i);                            // channel i (0: red) of a 5-6-5 texel, 0 .. 1
 PURE uint __tg_pack(float r, float g, float b);                 // a 5-6-5 colour
@@ -354,5 +355,5 @@ template <int F, int W, int L> INL float shadow(uint d, const vec<float, 2>& c, 
 }
 // an image that is a part of the raster unit's texture (138K): X, Y: its place in units of 1 / 256 texel, W, H: its size; the nearest texel, and the coordinate stays inside
 template <int F, int X, int Y, int W, int H> INL uint unit(const vec<float, 2>& c) { return __tg_tex(__tg_sat(c.v[0], (float)W, (float)X), __tg_sat(c.v[1], (float)H, (float)Y)); }
-template <int F, int X, int Y, int W, int H> INL float unitshadow(const vec<float, 2>& c, float ref) { return (int)unit<F, X, Y, W, H>(c) < (int)__tg_sat(ref, 32767.f, 0.f) ? 0.f : 1.f; }      // (D15: depth * 32767)
+template <int F, int X, int Y, int W, int H> INL float unitshadow(const vec<float, 2>& c, float ref) { return __tg_before(unit<F, X, Y, W, H>(c), __tg_sat(ref, 32767.f, 0.f)) ? 0.f : 1.f; }      // (D15: depth * 32767; ref in 0 .. 1)
 template <int F> INL auto fetch(uint d, int x, int y) { return texel<F>::of(texelat(d, x, y)); }

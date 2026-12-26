@@ -13,7 +13,7 @@ Everything here is simulated, from the sources and, for the last build below, on
 |---|---|---|
 | vertices | `skin.vert` (bones, light) with one output more, the place in the shadow map; it also puts the vertex on the screen and divides by w (`"screen"` in the state) | 472, of which a warp runs fewer than of the 378 before (the loop over the bones is written out) |
 | triangles' numbers | `spv_setup.py`, a compute shader written as a driver would make it from the two shaders' interfaces | 428 |
-| pixels | `toon.frag` (texture, shadow map with 4 comparisons, two tints, `fwidth`) | 185 |
+| pixels | `toon.frag` (texture, shadow map with 4 comparisons, two tints, `fwidth`) | 184 |
 
 The bone matrix is one for all vertices, and the shadow map is made by the host.
 
@@ -36,6 +36,21 @@ decides; these are left out.
 
 The hand-written programs of speed.md draw a motion frame of the same model with toon light, outline and a shadow on the floor in about 1.2M cycles (another pose, so only a rough comparison). The difference is the price of ordinary instructions for vertex fetch, texture filtering and the matrices,
 which that build does with units of the circuit or leaves out.
+
+### A pixel shader for the raster unit's own texture
+
+`PS=cel3d` draws with `cel3d.frag` instead, which the compiler (vulkan-shader 6fbd8aa) turns into TEX, SHADE and EMITRZ: 33 instructions. Both frames undivided, so not to be compared with the sum of four parts above:
+
+| | `toon.frag` | `cel3d.frag` |
+|---|---|---|
+| instructions | 184 | 33 |
+| vertices | 1.21M | 1.21M |
+| triangles' numbers | 0.80M | 0.77M |
+| pixels | 3.73M | 1.06M |
+| all | 5.74M: 91 ms | 3.03M: 48 ms, 21 frames a second at 63 MHz |
+
+0 mismatches in the whole frame from the sources, and in a sixteenth of it on the synthesised netlist. The picture is simpler: the nearest texel instead of four blended, a shadow map of 52 x 56 texels with one look-up (steps at the shadow's edge), SHADE's fixed colours for the shade,
+no tints and no discard. Vertices and triangles' numbers are now two thirds of the frame. While it draws, an FP instruction is issued in 46% of the cycles, another in 10%, and the SDRAM is taken in 48%.
 
 ### What is busy
 

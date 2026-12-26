@@ -6,7 +6,7 @@ so no branch changes. A list scheduler: of the instructions whose operands are t
 > A thread that waits in another branch keeps its registers (a write touches only the lanes that run), so what is live on this way is all that counts.
 > Memory: a store keeps its place among all accesses of its space (@g, @s, @p), but for those with the same base register and another offset. Loads pass loads.
 > CMOV keeps the old value of its register: its result stays in the register of what it may keep.
-env: SCHED32=0: leave the program as it is; S32_STEP, S32_LFP, S32_LINT, S32_LMEM."""
+env: SCHED32=0: leave the program as it is; S32_STEP, S32_LFP, S32_LINT, S32_LMEM, S32_LTEX."""
 import os
 import sbann
 
@@ -26,11 +26,11 @@ def fields(w):
             o.append((23, w >> 4 & 1, 1))
         return o, k == 12
     if op in (0xA, 0xB, 0xC):
-        m = op == 0xC and w >> 11 & 1; o = [(18, F, 0)] + ([] if m and w >> 6 & 1 else [(13, F, 0)]); return o + [(23, I if m and w >> 5 & 1 else F, 1)], False
+        m = op == 0xC and w >> 11 & 1; o = [(18, F, 0)] + ([] if m and w >> 6 & 1 else [(13, F, 0)]); return o + [(23, I if op == 0xC and w >> 5 & 1 else F, 1)], False
     if op == 0xE:
         c = w >> 10 & 3; return [(18, I if c == 0 else F, 0), (23, I if c in (1, 2) else F, 1)], False
-    if op == 0 and (w >> 8 & 15) == 2:
-        return [(18, I, 0), (13, I, 0)], False
+    if op == 0 and (w >> 8 & 15) in (1, 2, 12):             # TEX, EMIT, SHADE
+        return [(18, I, 0), (13, I, 0)] + [(23, I, 1)] * (w >> 8 & 15 != 2), False
     if op in (1, 15):
         return [], False
     raise ValueError(f"sched32: {w:x}")
@@ -43,13 +43,13 @@ def names(w):
 
 
 def ends(w):
-    return w >> 28 & 15 in (1, 15) or w >> 28 & 15 == 6 and (w >> 7 & 31) in (20, 21, 22) or w >> 28 & 15 == 0
+    return w >> 28 & 15 in (1, 15) or w >> 28 & 15 == 6 and (w >> 7 & 31) in (20, 21, 22) or w >> 28 & 15 == 0 and w >> 8 & 15 == 2
 
 
 def goes(w, pc):
     """where the program can go on after a last instruction"""
     op, k = w >> 28 & 15, w >> 7 & 31
-    if op == 15 or op == 0:
+    if op == 15 or op == 0 and w >> 8 & 15 == 2:
         return []
     if op == 1:
         return [(w >> 12 & 3) << 8 | w & 255]
@@ -67,7 +67,7 @@ def mem(w):
 
 
 def block(ws, inn, out, P):
-    n = len(ws); last = n - 1 if ends(ws[-1]) else n; lat = lambda w: {"fp": P["LFP"], "mem": P["LMEM"]}.get(sbann._info(w, True)[0], P["LINT"])
+    n = len(ws); last = n - 1 if ends(ws[-1]) else n; lat = lambda w: {"fp": P["LFP"], "mem": P["LMEM"], "tex": P["LTEX"]}.get(sbann._info(w, True)[0], P["LINT"])
     val = {}; home = []; made = []; uses = []; rd = []; wr = []; tie = []      # a value: its register now, who makes it (-1: from before), who reads it
     def value(r, i):
         val[r] = len(home); home.append(r); made.append(i); uses.append(set()); return val[r]
@@ -175,7 +175,7 @@ def block(ws, inn, out, P):
 def schedule(words, env=os.environ, **over):
     if env.get("SCHED32", "1") == "0":
         return list(words)
-    P = {"STEP": 4, "LFP": 9, "LINT": 4, "LMEM": 40, "REGS": 32, "RES": 1}; P.update({k: int(env["S32_" + k]) for k in P if "S32_" + k in env}); P.update(over); n = len(words)
+    P = {"STEP": 4, "LFP": 9, "LINT": 4, "LMEM": 40, "LTEX": 40, "REGS": 32, "RES": 1}; P.update({k: int(env["S32_" + k]) for k in P if "S32_" + k in env}); P.update(over); n = len(words)
     at = {0} | {i + 1 for i, w in enumerate(words) if ends(w)} | {t for i, w in enumerate(words) if ends(w) for t in goes(w, i)}; at = sorted(a for a in at if a < n); B = list(zip(at, at[1:] + [n])); no = {a: k for k, (a, _) in enumerate(B)}
     inn = [set() for _ in B]; out = [set() for _ in B]; ch = True
     while ch:

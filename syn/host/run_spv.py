@@ -44,7 +44,7 @@ def numbers(sh, c, p, z, w, attr, off):
             n[v["tri"]] = a
         else:
             put(v["tri"], [x / y for x, y in zip(a, w)] if v["kind"] == "perspective" else a)
-    sim32.scaled(sh.info, n)
+    sim32.scaled(sh.info, n, c)
     for k, e in sh.info.get("derived", ()):
         n[k] = c[sim32.tree(e, c, n) // 4]
     return n
@@ -63,16 +63,22 @@ def scene(rnd, n, size):
     return out
 
 
+def depths(q, tl, mw, mh):
+    """the least depth of the triangles tl over the corners q (0 .. 1 each) at the middle of each of mw x mh texels; 1: none"""
+    zm = np.full((mh, mw), 1.)
+    for idx, _, _ in tl:                                    # the map, at its texels' centres
+        p = q[idx]; xy = p[:, :2] * (mw, mh) - .5; x0, y0 = np.floor(xy.min(0)).astype(int); x1, y1 = np.ceil(xy.max(0)).astype(int); X, Y = np.meshgrid(np.arange(max(x0, 0), min(x1, mw - 1) + 1), np.arange(max(y0, 0), min(y1, mh - 1) + 1)); d = (xy[1] - xy[0])[0] * (xy[2] - xy[0])[1] - (xy[1] - xy[0])[1] * (xy[2] - xy[0])[0]
+        if d and X.size:
+            u = ((X - xy[0, 0]) * (xy[2] - xy[0])[1] - (Y - xy[0, 1]) * (xy[2] - xy[0])[0]) / d; v = ((Y - xy[0, 1]) * (xy[1] - xy[0])[0] - (X - xy[0, 0]) * (xy[1] - xy[0])[1]) / d; k = (u >= 0) & (v >= 0) & (u + v <= 1); z = p[0, 2] + u * (p[1, 2] - p[0, 2]) + v * (p[2, 2] - p[0, 2]); zm[Y[k], X[k]] = np.minimum(zm[Y[k], X[k]], z[k])
+    return zm
+
+
 def mmd(env):
     """the model of run_frame.py with its own textures, a light, and a map of depths seen from the light -> (like scene(), texture 256 x 256 rgba8, map as floats)"""
     verts, tl, tex, _ = S.build_scene(dict(env, SCENE="mmd")); pts, _, _, _, _ = S.mmd_input; M = np.array(S.mmd_eff["cam"], float); nrm = np.array(S.mmd_eff["nrm"], float); P = np.array(pts, float)
     clip = np.c_[P, np.ones(len(P))] @ M.T; w = clip[:, 3]; L = np.array(S.LIGHT) / np.linalg.norm(S.LIGHT); lit = nrm @ L; mw = 128
     a = np.cross(L, [0, 1, 0]); a /= np.linalg.norm(a); q = P @ np.stack([a, np.cross(L, a), -L]).T; lo, hi = q.min(0), q.max(0); q = (q - lo) / (hi - lo) * [.96, .96, .9] + [.02, .02, .05]      # (0 .. 1; z grows away from the light)
-    zm = np.full((mw, mw), 1.)
-    for idx, _, _ in tl:                                    # the map, at its texels' centres
-        p = q[idx]; xy = p[:, :2] * mw - .5; x0, y0 = np.floor(xy.min(0)).astype(int); x1, y1 = np.ceil(xy.max(0)).astype(int); X, Y = np.meshgrid(np.arange(max(x0, 0), min(x1, mw - 1) + 1), np.arange(max(y0, 0), min(y1, mw - 1) + 1)); d = (xy[1] - xy[0])[0] * (xy[2] - xy[0])[1] - (xy[1] - xy[0])[1] * (xy[2] - xy[0])[0]
-        if d and X.size:
-            u = ((X - xy[0, 0]) * (xy[2] - xy[0])[1] - (Y - xy[0, 1]) * (xy[2] - xy[0])[0]) / d; v = ((Y - xy[0, 1]) * (xy[1] - xy[0])[0] - (X - xy[0, 0]) * (xy[1] - xy[0])[1]) / d; k = (u >= 0) & (v >= 0) & (u + v <= 1); z = p[0, 2] + u * (p[1, 2] - p[0, 2]) + v * (p[2, 2] - p[0, 2]); zm[Y[k], X[k]] = np.minimum(zm[Y[k], X[k]], z[k])
+    zm = depths(q, tl, mw, mw)
     s16 = lambda v: (int(v) + 32768 & 0xFFFF) - 32768; d = (1 / w.min() - 1 / w) / (1 / w.min() - 1 / w.max()) * .9 + .05; out = []      # (1 / w is a plane on the screen, so this depth is one too)
     for idx, us, vs in S.make_pairs(tl):
         xy = [(s16(verts[i][0]), s16(verts[i][1])) for i in idx]
@@ -95,8 +101,8 @@ def dump(path):
     return got
 
 
-def paint(sh, draws, const, store):
-    """the model: every quad of the triangles (S.draw_box, org: their first corner, tri: their numbers) through sim32.py, its threads all in one warp (the program sees no difference: a quad's four are together)
+def paint(sh, draws, const, store, unit=None):
+    """unit: the raster unit's texture, 256 x 256 (TEX). The model: every quad of the triangles (S.draw_box, org: their first corner, tri: their numbers) through sim32.py, its threads all in one warp (the program sees no difference: a quad's four are together)
     -> depth, colour, where two were equally deep, the constants c[16] .., quads, the background's colour"""
     zb = np.full((240, 320), 0xFFFF); clear = RR.rgb565(168, 180, 196); cb = np.full((240, 320), clear); tie = np.zeros((240, 320), bool); uni = None; quads = 0
     parts = []
@@ -106,7 +112,7 @@ def paint(sh, draws, const, store):
         g = lambda a: a.reshape(a.shape[0] // 2, 2, -1, 2).swapaxes(1, 2).reshape(-1, 4); X, Y, ins = g(X), g(Y), g(ins); on = ins.any(1); X, Y, ins = (a[on].ravel() for a in (X, Y, ins)); parts.append((X, Y, ins, np.full(len(X), k)))
     X, Y, ins, K = (np.concatenate(a) for a in zip(*parts)); quads = len(X) // 4; ox, oy = (np.array([d["org"][i] for d in draws]) for i in (0, 1)); tri = np.stack([d["tri"] for d in draws], 1); code = sim32.parse(sh.text)
     for a in range(0, len(X), 4096):
-        c = slice(a, a + 4096); x, y, k = X[c], Y[c], K[c]; m = sim32.Machine(code, np.zeros(131072, U), const, (), frame=sh.info["frame"], fp18=True, k138=sh.info); m.far = store; m.tri = tri[:, k]      # (numbers of its own for each thread)
+        c = slice(a, a + 4096); x, y, k = X[c], Y[c], K[c]; m = sim32.Machine(code, np.zeros(131072, U), const, (), frame=sh.info["frame"], fp18=True, k138=sh.info); m.far = store; m.unit = unit; m.tri = tri[:, k]      # (numbers of its own for each thread)
         got = m.run(len(x), dict(dx=(16 * x + 8 - ox[k]).astype(F), dy=(16 * y + 8 - oy[k]).astype(F), px=x, py=y), warp=len(x)); uni = m.uni
         for j in np.nonzero(ins[c])[0]:
             if got[j] is not None:

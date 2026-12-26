@@ -97,10 +97,15 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
     for p, q in ((1, 2), (2, 3)):
         area = b.sub(b.mul(X[p], Y[q]), b.mul(Y[p], X[q])); sign.append(area); r = b.op("float", "OpFDiv", b.f(1), b.tofloat(area)); tri.append((p, q, *(b.mul(x, r) for x in (fy[q], fy[p], fx[p], fx[q]))))
     word = lambda t, n: 20 + 16 * t + n if n > 11 else n if t == 0 else 29 if n == 11 else 17 + n
-    num = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]; scale = {k: (num(m), num(s)) for k, m, s in scaled}
+    num = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]; scale = {k: (num(m), s if isinstance(s, tuple) else num(s), bool(w)) for k, m, s, *w in scaled}
+    def summand(e):
+        """a number that the pixel shader's constant memory has, times others: ("expr", "FMUL", ("c", byte), ("f", 32 bits))"""
+        return b.mul(summand(e[2]), summand(e[3])) if e[:2] == ("expr", "FMUL") else b.loadf(4, b.u(e[1] // 4)) if e[0] == "c" else b.f(num(e[1])) if e[0] == "f" else {}[e]
     def plane(n, a):
         """a: at the four vertices -> the first one's value and the steps for 1 / 16 pixel, of both triangles; times a number, plus a number, where the pixel shader wants them so"""
-        m, s = scale.pop(n, (None, None)); by = lambda x: x if m is None else b.mul(x, m)
+        m, s, w = scale.pop(n, (None, None, False)); s = summand(s) if isinstance(s, tuple) else s; by = lambda x: x if m is None else b.mul(x, m)
+        if w:                                               # (a / w * m + s / w: at the four vertices)
+            a = [b.add(by(x), b.mul(r, s)) if s else by(x) for x, r in zip(a, rw)]; m = s = None
         d = [None] + [b.sub(a[i], a[0]) for i in (1, 2, 3)]; first = by(a[0]) if not s else b.add(by(a[0]), s)
         for t, (p, q, yq, yp, xp, xq) in enumerate(tri):
             put(word(t, n), first); put(word(t, n + 1), by(b.sub(b.mul(d[p], yq), b.mul(d[q], yp)))); put(word(t, n + 2), by(b.sub(b.mul(d[q], xp), b.mul(d[p], xq))))
@@ -126,7 +131,7 @@ def program(outputs, record, varyings, derived, scaled=(), count=28, slots=False
     zc, zs = (b.op("int", "OpLoad", b.op("pp", "OpAccessChain", "%push", b.i(j))) for j in (0, 1)); cl = b.shr(b.cast("uint", b.and_(b.op("int", "OpShiftLeftLogical", b.sub(lo, zc), zs), 0xFFFF)), 12)
     b.store(3, b.shl(k, 1), b.or_(b.and_(b.cast("uint", b.sub(y0, 32768) if early else y0), 0xFFFF), b.shl(b.or_(b.and_(b.cast("uint", b.sub(y1, 32776 if early else 8)), 0xFFF0), cl), 16)))
     slots and b.store(5, first_half, b.or_(w12, 1 << 16)); nb = 6 if slots else 5
-    bufs = "\n".join(f"OpDecorate %b{j} DescriptorSet 0\nOpDecorate %b{j} Binding {j}" for j in range(nb)) + "".join(f"\nOpDecorate %f{j} DescriptorSet 0\nOpDecorate %f{j} Binding {j}" for j in (0, 2)); vars_ = "\n".join(f"%b{j} = OpVariable %pB StorageBuffer" for j in range(nb)) + "".join(f"\n%f{j} = OpVariable %pBf StorageBuffer" for j in (0, 2))
+    bufs = "\n".join(f"OpDecorate %b{j} DescriptorSet 0\nOpDecorate %b{j} Binding {j}" for j in range(nb)) + "".join(f"\nOpDecorate %f{j} DescriptorSet 0\nOpDecorate %f{j} Binding {j}" for j in (0, 2, 4)); vars_ = "\n".join(f"%b{j} = OpVariable %pB StorageBuffer" for j in range(nb)) + "".join(f"\n%f{j} = OpVariable %pBf StorageBuffer" for j in (0, 2, 4))
     return f"""OpCapability Shader
 %glsl = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
