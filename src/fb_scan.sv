@@ -14,7 +14,8 @@ module fb_scan #(
 ) (
     input wire clk,                    // GPU / SDRAM clock
     input wire reset,
-    input wire [20:0] base,            // SDRAM word address of the frame
+    input wire [20:0] base,            // SDRAM word address of the frame, taken when row 0 is read (in the vertical blanking)
+    output reg [20:0] shown,           // the one on the screen
     // SDRAM client port
     output reg m_req,
     output wire m_we,
@@ -60,12 +61,12 @@ module fb_scan #(
     reg [7:0] k;
     always @(posedge clk) begin
         if (reset) begin
-            ts <= 3'd0; m_req <= 1'b0;
+            ts <= 3'd0; m_req <= 1'b0; shown <= base;
         end else begin
             ts <= {ts[1:0], tgl};
             if (ts[2] != ts[1]) begin
                 row <= want;               // stable: it changed two pclk edges before the toggle
-                m_req <= 1'b1;
+                m_req <= 1'b1; if (want == 10'd0) shown <= base;
                 lb_wa <= {want[0], 8'd0};
             end
             if (m_ack) m_req <= 1'b0;
@@ -73,6 +74,6 @@ module fb_scan #(
         end
     end
     assign m_we = 1'b0;
-    assign m_addr = base + {row, 8'd0};
+    assign m_addr = shown + {row, 8'd0};
     assign m_nb = FB_W / 16;
 endmodule

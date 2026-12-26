@@ -1,6 +1,6 @@
 # The 20K without a host: a small RISC-V gives the commands
 
-`syn/host/mcu/`, parameter `MCU = 1` (default 0: nothing changes). Question: can a CPU of about 1000 LUTs on the chip send what the SPI host sends? For the commands of a frame, yes. It also loads them from the board's flash (below). On the board: the last section but one.
+`syn/host/mcu/`, parameter `MCU = 1` (default 0: nothing changes). Question: can a CPU of about 1000 LUTs on the chip send what the SPI host sends? For the commands of a frame, yes. It also loads them from the board's flash (below). What it did on the board: "What the board showed" and "A motion".
 
 ## The core, `rv_min.sv`
 
@@ -81,19 +81,42 @@ Words 35 and 51 of a record are used by nobody and hold what was in the shared m
 |---|---|
 | circuit | 12,294 LUTs, 1937 ALUs, 46 BSRAMs; 70.8 MHz for 63, no violation |
 | `probe.py`, 12 frames, two placements | matrices, records (but words 35 and 51) and pictures as simulated |
-| `standalone.c`, a minute and a half | 2128 frames, 0 wrong; 1.636M cycles each: 26 ms, 38 frames a second |
+| `standalone.c`, a minute and a half | 2128 frames, 0 wrong (63,744 when it was left running); the GPU's part is 1.636M cycles, 26 ms; with the sum of every picture 19.7 frames a second |
 | `fetch.py` | 0 pixels differ |
 
-Not tried yet: a screen on the HDMI socket, and starting from the flash.
+The flash is read right: its first MByte 65 times by the CPU, the same sum as of its dump each time, 2.7 MB/s. Not tried yet: a screen on the HDMI socket, and starting from the flash (nothing usable is in it).
 
 `programmer_cli --run 32` (external flash, C binary) ignored `--spiaddr` and wrote to byte 0, over the board's own circuit: `prog.sh data` is switched off. `flashdump.sv` with `flashdump.py` reads the flash back.
+
+## A motion
+
+`load.c` brings everything into the SDRAM (from the flash, or `-DSERIAL`), looks at every burst again, then fetches the second program, `anim.c`, from the SDRAM into the CPU's memory: both together do not fit into 448 words. `anim.py` makes the data from consecutive poses. From one frame to the next only some 3000 words change (the bones' matrices, the shadow's map, the face's vertices, a few constants of the camera), so a frame's record is a list of bursts of 8 words with their addresses, 3855 words on average with the lists; the last frame's goes back to the first. The CPU copies them without looking at them: a read fills the host port's buffer, and the buffer's eighth word written with itself starts the write.
+
+Two frames (`fb_scan.sv`, `band_host_system.sv`): the GPU draws at word 0 or 0x10000 in turn (`fb_base` was a register already), a store to word 134 chooses the one for the screen, taken in the blanking; bit 6 of the status is the one that is shown. A few LUTs and one register (the build has 12,205 LUTs, the one before had 12,294). The next frame starts when the last one is on the screen: it takes more than one field and less than two, so the motion runs at exactly 30 frames a second without a clock.
+
+```
+COUNT=121 syn/host/pose.sh POSES 25                                                                      # 4 s of the dance
+for k in ..; do PS=cel3d POSE=POSES/s25_$k.txt NOSIM=1 OUT=$D/m$k python3 syn/host/run_spvf.py; done     # 18 s each, side by side
+python3 $M/anim.py $D 121 $D/x; $M/mk.sh $M/anim.c $D/an.hex -I DIR_OF_frame.h; $M/mk.sh $M/load.c $D/lo.hex; $M/mk.sh $M/load.c $D/lo_ser.hex -DSERIAL
+python3 $M/anim.py $D 121 $D/x $D/lo $D/an          # x.bin for the flash (2.4 MB), x.ser for the serial line (227 s)
+$M/runanim.sh NET.fs PORT $D 121 $D/out 14          # or all of it over the serial line: data, programs, the circuit into the volatile memory, what the board tells
+python3 $M/anim_speed.py PORT 121 20; python3 $M/anim_rounds.py PORT 60; python3 $M/anim_fetch.py PORT $D 5 11          # all pictures summed up, round after round; single pictures, pixel by pixel
+```
+
+The simulation of three small frames (loader, change of programs, the frames on the screen in turn, scan-out running): 0 mismatches. `sim/video/run_scan.sh FB.hex`: the TMDS symbols of the scan-out decoded again, 640 x 480 at 60 Hz, all pixels right, the change of frames between two fields.
+
+On the board (2026-12-26, 72.8 MHz build, data over the serial line, volatile memory only): 121 whole frames, 4 s of the dance, round after round at 30.0 frames a second, timed on the points it sends once a round (39.5 when it did not wait for the screen). Loading: 0 bursts wrong. 8 rounds with every picture summed up: 102 of the 121 pictures have the model's sum each time, the other 19 the same other sum each time. Those 19 were fetched and compared pixel by pixel: 28 pixels differ, all of them ties, 0 others. Not seen yet: the picture on a screen, and a start from the flash.
+
+A sum that is not the model's need not be an error: where two triangles are equally deep the circuit may show the other one, and at a few pixels which one depends on the moment (frame 11 gave one of two sums in turn). `anim_fetch.py` tells such pixels from wrong ones.
+
+**No violation is not enough.** One build with 0 violations and 1.17 ns to spare within `clk_gpu` (68.0 MHz) drew wrong pixels in some frames, with right records; and a longer motion stopped half way; the same placement, routed again for 45 MHz, ran the self-test of one still frame 464 times without a wrong one. That points to timing, it does not prove it. The builds that were right on the board had 1.75, 2.13 and 2.85 ns to spare (70.8, 72.8, 76.8 MHz). One board, few builds: take the placement with the most to spare, and compare whole frames on the board.
 
 ## What a board alone still lacks
 
 | | size | on the board alone |
 |---|---|---|
 | vertices, indices, textures, shaders, launch lists | some hundred KB, once | from the flash, as above |
-| the bones | 125 matrices of 12 words: 6 KB a frame | computed before and kept in the flash (10 s at 30 frames a second: 1.8 MB), copied each frame. Blending them is the GPU's work already |
-| the shadow map | once a frame | has to be drawn by the GPU, or left out |
+| the bones | 125 matrices of 12 words: 6 KB a frame | computed before, 15 KB a frame with the shadow's map and the face (see A motion): 8 MB of flash hold about 14 s at 30 frames a second |
+| the shadow map | once a frame | computed before, too; drawn by the GPU it would leave the flash to the bones |
 
 The core has no multiplier and no floating point: computing the motion (interpolation, IK) on it is not realistic.

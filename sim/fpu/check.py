@@ -7,7 +7,7 @@ The reference rounds the exact result once. Subnormals are flushed (inputs and r
 unless denorm is on; a result is flushed when its exact value is below the smallest normal.
 For FP16 with subnormals and RNE, results are also compared with numpy.float16 (IEEE).
 """
-import os, random, subprocess, sys
+import functools, os, random, subprocess, sys
 from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -86,6 +86,7 @@ def to_int16(x):
     return x - 0x10000 if x & 0x8000 else x
 
 
+@functools.lru_cache(1 << 20)
 def ref(op, f, sub, rs, rt, rne, denorm):
     """returns (kind, value): kind 'f' float bits in format, 'i' 16-bit int, 'nzp' 3-bit, 'fo' float in other fmt"""
     w = FMT[f]['width']

@@ -70,6 +70,7 @@ module band_host_system #(
     wire mcu_run; wire x_we; wire [7:0] x_a; wire [31:0] x_d;
     wire reg_we, reg_ready, reg_pend; wire [4:0] reg_addr; wire [31:0] reg_wdata;
     wire scan_busy, busy;
+    wire flip; wire [20:0] shown;       // (MCU: the frame at word 0 or at 0x10000 goes to the screen)
     wire [12:0] pbase;
     wire wb_we; wire [2:0] wb_a, rb_a; wire [31:0] wb_d; wire [31:0] rb_q;
     wire hm_go, hm_we; wire [20:0] hm_addr;
@@ -89,20 +90,20 @@ module band_host_system #(
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
         .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .rec4(rec4), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .mcu_run(mcu_run), .x_we(x_we), .x_a(x_a), .x_d(x_d), .k_done(h_done), .l_busy(l_busy));
-    generate if (MCU != 0) begin : mc           // stores: the commands of spi_host.sv, word addresses; a load: the status byte (bit 7: uart_rx), from 128 on the word of the flash, from 136 on the buffer's words; stores to 132, 133: uart_tx, the lamps
-        wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s;
+    generate if (MCU != 0) begin : mc           // stores: the commands of spi_host.sv, word addresses; a load: the status byte (bit 7: uart_rx, bit 6: the frame on the screen), from 128 on the word of the flash, from 136 on the buffer's words; stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on
+        wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg fl; assign flip = fl;
         wire io_ready = x_b == 4'd0 && !reg_we && !reg_pend && !hm_busy && !f_busy;
         rv_min #(.INIT(MCU_INIT), .START(MCU == 2 ? 9'd480 : 9'd32)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(x_d),
-            .io_q(io_a[9] ? (io_a[5] ? rb_q : f_q) : {24'd0, rx_s[1], 1'b0, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}), .io_ready(io_ready));
+            .io_q(io_a[9] ? (io_a[5] ? rb_q : f_q) : {24'd0, rx_s[1], shown[16], h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}), .io_ready(io_ready));
         always @(posedge clk) x_b <= {x_b[2:0], x_we || reg_we || hm_busy};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
         assign mb_a = io_a[4:2], mb_s = io_a[9];
         always @(posedge clk) begin
             rx_s <= {rx_s[0], uart_rx};
-            if (btn_reset) begin uart_tx <= 1'b1; mcu_led <= 2'd0; end
-            else if (x_we && x_a[7:6] == 2'b10 && x_a[2]) begin if (x_a[0]) mcu_led <= x_d[1:0]; else uart_tx <= x_d[0]; end
+            if (btn_reset) begin uart_tx <= 1'b1; mcu_led <= 2'd0; fl <= 1'b0; end
+            else if (x_we && x_a[7:6] == 2'b10 && x_a[2]) begin if (x_a[1]) fl <= x_d[0]; else if (x_a[0]) mcu_led <= x_d[1:0]; else uart_tx <= x_d[0]; end
         end
         assign x_we = io_we && io_ready; assign x_a = io_a[9:2];
-    end else begin : nmc assign mb_a = 3'd0, mb_s = 1'b0; always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 2'd0; end assign x_we = 1'b0; assign x_a = 8'd0; assign x_d = 32'd0; end endgenerate
+    end else begin : nmc assign flip = 1'b0; assign mb_a = 3'd0, mb_s = 1'b0; always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 2'd0; end assign x_we = 1'b0; assign x_a = 8'd0; assign x_d = 32'd0; end endgenerate
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
 
@@ -205,7 +206,7 @@ module band_host_system #(
     wire sc_req;
     assign s_req[0] = sc_req;
     assign s_wdata[0] = 32'd0;
-    fb_scan #(.FB_W(FB_W), .FB_H(FB_H)) scan (.clk(clk), .reset(btn_reset), .base(21'd0),
+    fb_scan #(.FB_W(FB_W), .FB_H(FB_H)) scan (.clk(clk), .reset(btn_reset), .base({4'd0, flip, 16'd0}), .shown(shown),
         .m_req(sc_req), .m_we(s_we[0]), .m_addr(s_addr[0]), .m_nb(s_nb[0]), .m_ack(s_ack[0]),
         .m_rd_valid(s_rd_valid[0]), .m_rdata(m_rdata), .m_done(s_done[0]),
         .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),

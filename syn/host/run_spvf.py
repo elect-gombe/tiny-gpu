@@ -162,6 +162,7 @@ def main():
         save = lambda a, n: np.save(f"{out}/{n}.npy", c(a))
     save(cb, "model")
     if env.get("NOSIM"):
+        np.savez(f"{out}/model.npz", cb=cb.astype(np.uint16), tie=tie)
         return 0
     for x in ("fb.hex", "mem.hex"):
         if os.path.exists(f"{out}/{x}"):
