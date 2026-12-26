@@ -10,7 +10,8 @@ RV32I without byte and halfword loads and stores, CSRs and traps. One block RAM 
 |---|---|
 | Gowin synthesis (Education edition), the core | 472 LUTs, 64 ALUs, 143 registers, 1 BSRAM |
 | the port into `spi_host.sv` | 70 LUTs |
-| whole circuit, against the build without it | 11,587 -> 12,035 LUTs, 1873 -> 1937 ALUs, 45 -> 46 of 46 BSRAMs (the build without: Standard edition) |
+| whole circuit, against the build without it (both Standard edition) | 11,587 -> 12,063 LUTs, 1873 -> 1938 ALUs, 45 -> 46 of 46 BSRAMs |
+| placed and routed on the Mac | Logic 14,439 (70%; 67% without), CLS 80%, 74.9 MHz, no violation at 63 MHz |
 | speed | 6.7 cycles an instruction in random programs: about 9 million a second at 63 MHz |
 | `test.py` | 120 random programs, 36,798 instructions against a model: registers, memory and outside, 0 mismatches |
 
@@ -23,6 +24,7 @@ A store to 0x8000_0000 + 4 A goes where an SPI frame would: A = 0 to 31 a regist
 `mk.sh` compiles C with the RISC-V GCC of ESP-IDF and refuses programs with instructions that the core does not have. `frame.c` is a whole frame: the launch list, the program, ten registers, clear, bin, draw. 77 words of 480.
 
 Simulated: a sixteenth of the dance frame (`run_spvf.py`, `PART=3/16`), every command from the CPU. 0 mismatches in matrices, records, y table and pixels, the same picture as over SPI, 283,080 cycles instead of 293,088 (no SPI in between).
+The same on Gowin's synthesised netlist (`NET=... NETVL=1`, `tb.MCU=300000`: so many cycles, since a netlist does not show the CPU's last store): 0 mismatches, the same picture.
 
 ```
 python3 syn/host/mcu/frame_h.py DIR/cmds.txt > DIR/frame.h; syn/host/mcu/mk.sh syn/host/mcu/frame.c DIR/frame.hex -I DIR
