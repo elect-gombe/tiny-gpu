@@ -46,7 +46,7 @@ class M:
 
 class Select:
     def __init__(self, r, fn):
-        self.r, self.blocks = r, self.sorted(r.function(fn)); self.nv = 0; self.val = {}; self.ptr = {}; self.frame = 0; self.out = []; self.code = []; self.words = []; self.at = {}; self.data = None
+        self.r, self.blocks = r, self.sorted(r.function(fn)); self.nv = 0; self.val = {}; self.ptr = {}; self.frame = 0; self.out = []; self.code = []; self.words = []; self.at = {}; self.data = None; self.fixed = set()      # fixed: what loads of read-only memory give
         self.ir = {i.name: i for _, l in self.blocks for i in l if i.name}; self.ty = {k: i.ty for k, i in self.ir.items()}
         self.preds = {}
         for b, l in self.blocks:
@@ -368,7 +368,7 @@ class Select:
         elif f in ("__tg_c", "__tg_cf"):
             p, o = self.address(i.a[0], None); self.out.append(M("LDC.F" if f[-1] == "f" else "LDC", d, [self.reg(p)], (o, "c")))
         elif f in ("__tg_u", "__tg_uf"):
-            p, o = self.split(i.a[0]); self.out.append(M("LD.F" if f[-1] == "f" else "LD", d, [] if p is None else [self.reg(p)], (o, "g")))
+            p, o = self.split(i.a[0]); self.out.append(M("LD.F" if f[-1] == "f" else "LD", d, [] if p is None else [self.reg(p)], (o, "g"))); self.fixed.add(d)
         elif f in ("__tg_mulhu", "__tg_mulhs"):
             e("MULHU" if f[-1] == "u" else "MULHS", a, d=d)
         elif f == "__tg_floors":
@@ -513,8 +513,9 @@ class Select:
 
 # ---- registers
 class Alloc:
-    def __init__(self, code, nreg, frame, nv, launch=None):
-        self.launch = launch; self.pins = launch.pins if launch else {}      # (138K: registers with a place of their own, where the threads' own memory is)
+    def __init__(self, code, nreg, frame, nv, launch=None, eager=False):
+        """eager: a copy's two sides get one register even where that may make the result harder to colour"""
+        self.eager = eager; self.launch = launch; self.pins = launch.pins if launch else {}      # (138K: registers with a place of their own, where the threads' own memory is)
         self.code = [(b, l) for b, l in code]; self.nreg = nreg; self.frame = frame; self.nv = nv; self.spills = 0
         self.dce(); self.order(); self.col = None
         while self.col is None:
@@ -604,7 +605,7 @@ class Alloc:
             if d is s or s in adj[d] or d in self.pins or s in self.pins:
                 continue
             k = self.nreg[d.k]; n = adj[d] | adj[s]
-            if sum(1 for v in n if len(adj[v]) >= k) >= k:
+            if not self.eager and sum(1 for v in n if len(adj[v]) >= k) >= k:
                 continue
             for v in adj.pop(s):
                 adj[v].discard(s); adj[v].add(d); adj[d].add(v)
@@ -638,6 +639,10 @@ class Alloc:
             raise Err(f"not enough registers ({self.nreg})")
         self.spill([v for v in bad if not v.temp], find)
         return None
+
+    def weight(self):
+        """about how many instructions run: 8 turns a loop"""
+        c = lambda v: (v.k, self.col[self.find(v)]); return sum(8 ** min(self.depth[b], 5) for b, l in self.code for m in l if not (m.op in ("MOV", "MOV.F") and isinstance(m.s[0], V) and c(m.s[0]) == c(m.d)))
 
     def verify(self):
         """nothing is written to a register whose value is still needed"""
@@ -767,13 +772,109 @@ class Alloc:
         return "\n".join(t) + "\n"
 
 
+def early(code, nreg, pins, depth_out):
+    """each block in an order that needs fewer registers: as it is while there is room, then first what sets one free (loads wait until what is there has been used)"""
+    out = []
+    for b, l in code:
+        n = len(l); need = [set() for _ in l]; defs, reads, last, seen = {}, {}, {}, {}; wall = None      # wall: what nothing passes
+        for i, m in enumerate(l):
+            for v in m.reads():
+                if v in defs:
+                    need[i].add(defs[v])
+            if m.d:
+                need[i] |= reads.get(m.d, set()) | ({defs[m.d]} if m.d in defs else set()); defs[m.d] = i; reads[m.d] = set()
+            for v in m.reads():
+                reads.setdefault(v, set()).add(i)
+            h = m.op.split(".")[0]
+            if h == "LD":
+                need[i] |= {x for x in (last.get(m.q[1]), wall) if x is not None}; seen.setdefault(m.q[1], set()).add(i)
+            elif h == "ST":
+                need[i] |= seen.pop(m.q[1], set()) | {x for x in (last.get(m.q[1]), wall) if x is not None}; last[m.q[1]] = i
+            elif m.effect():
+                need[i] |= set(range(i)); wall = i
+            elif wall is not None:
+                need[i].add(wall)
+            need[i].discard(i)
+        users = [[] for _ in l]
+        for i, x in enumerate(need):
+            for j in x:
+                users[j].append(i)
+        left = {}
+        for m in l:
+            for v in set(m.reads()):
+                left[v] = left.get(v, 0) + 1
+        end = depth_out[b]; live = {v for v in end if v not in defs}; first = set()
+        for m in l:
+            live |= {v for v in m.reads() if v not in first}
+            if m.d:
+                first.add(m.d)
+        live = {v for v in live if v not in pins}; wait = [len(x) for x in need]; ready = [i for i in range(n) if not wait[i]]; new = []
+        while ready:
+            def gain(i, k):
+                m = l[i]; return sum(v.k == k and v in live and left[v] == 1 and v not in end and v is not m.d for v in set(m.reads())) - (m.d is not None and m.d.k == k and m.d not in live)
+            full = next((k for k in nreg if sum(v.k == k for v in live) >= nreg[k] - 1), None); ready.sort(); i = ready[0] if full is None else max(ready, key=lambda i: (min(gain(i, full), 1), -i)); ready.remove(i); m = l[i]; new.append(m)
+            for v in set(m.reads()):
+                left[v] -= 1
+                if not left[v] and v not in end:
+                    live.discard(v)
+            if m.d and m.d not in pins and (left.get(m.d) or m.d in end):
+                live.add(m.d)
+            for j in users[i]:
+                wait[j] -= 1
+                if not wait[j]:
+                    ready.append(j)
+        assert len(new) == n; out.append((b, new))
+    return out
+
+
+def allocate(s, nreg, launch):
+    """the best of a few: the blocks' order as it is or with fewer registers at once, copies joined carefully or all"""
+    nv, keep = s.nv, launch and (list(launch.slots), dict(launch.made)); best = None; temp = {v: v.temp for _, l in s.code for m in l for v in (*m.reads(), m.d) if v is not None}
+    for order in (False, True):
+        for eager in (False, True):
+            code = [(b, [M(m.op, m.d, m.s, m.q, m.tied, m.to and list(m.to)) for m in l]) for b, l in s.code]
+            for v, x in temp.items():
+                v.temp = x
+            if launch:
+                launch.slots[:] = keep[0]; launch.made = dict(keep[1])
+            try:
+                if order:
+                    a = Alloc.__new__(Alloc); a.code = code; code = early(code, nreg, launch.pins if launch else {}, a.live())
+                a = Alloc(code, nreg, s.frame, nv, launch, eager)
+            except Err as e:
+                err = e; continue
+            w = a.weight()
+            if best is None or w < best[0]:
+                best = w, a, launch and (list(launch.slots), dict(launch.made))
+            if not order and not eager and not a.spills and not any(m.op in ("MOV", "MOV.F") and isinstance(m.s[0], V) and a.depth[b] for b, l in a.code for m in l):
+                break
+    if best is None:
+        raise err
+    if launch:
+        launch.slots[:], launch.made = best[2]
+    return best[1]
+
+
 def compile_ir(text, fn="sh_main", nreg=(32, 32), info=None, target="full"):
     """-> (assembly, the constant arrays' words). target: "full": every instruction of docs/vulkan-shaders.md; "138k": only what k138.py leaves"""
-    s = Select(Reader(text), fn); launch = None
+    launch = None
+    if target != "138k":
+        s = Select(Reader(text), fn)
     if target == "138k":
         import k138
-        launch = k138.legal(s, M, V, info or {}); nreg = (min(nreg[0], k138.NREG[0]), min(nreg[1], k138.NREG[1]))
-    a = Alloc(s.code, {I: nreg[0], F: nreg[1]}, s.frame, s.nv, launch); t = a.text()
+        for extra in (6, 5, 4, 3, 2, 1, 0):                 # (how many slots turn out to be of no use shows at the end)
+            s = Select(Reader(text), fn); n = {**(info or {}), "extra": extra}
+            try:
+                launch = k138.legal(s, M, V, n)
+            except AssertionError as e:
+                if e.args[:1] != ("slots",) or not extra:
+                    raise
+            if launch:
+                break
+        if launch is None:
+            raise Err("more than 16 numbers for a launch")
+        n.pop("extra"); (info if info is not None else {}).update(n); nreg = (min(nreg[0], k138.NREG[0]), min(nreg[1], k138.NREG[1]))
+    a = allocate(s, {I: nreg[0], F: nreg[1]}, launch); t = a.text()
     if info is not None:
         info.update(instructions=sum(a.count.values()), registers=(a.used[I], a.used[F]), frame=a.frame, spills=a.spills, data=s.words, blocks=len(a.code))
     if launch:

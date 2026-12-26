@@ -61,13 +61,28 @@ class Launch:
     """what a launch gives the program: slots (c[16] .. c[31]), registers that are filled at the start, the threads' own memory"""
     def __init__(self, sel, M, V, info):
         self.sel, self.M, self.V, self.info = sel, M, V, info; self.slots = []; self.pins = {}; self.entry = []; self.made = {}; self.quad = None; take = info.pop("take"); more = reserved(sel, V)
-        self.fixed = {k[1] for k in take if k[0] == "c"}; self.room = 16 - len(more) - len(take); self.lits = {k for k in take if k[0] == "num"}
+        self.fixed = {k[1] for k in take if k[0] == "c"}; self.most = 16 + info.get("extra", 0); self.room = self.most - len(more) - len(take); self.lits = {k for k in take if k[0] == "num"}
         self.threads = info.get("threads", 16)
 
     def slot(self, *k):
         if k not in self.slots:
-            self.slots.append(k); assert len(self.slots) <= 16
-        return ("i", 16 + self.slots.index(k))
+            self.slots.append(k); assert len(self.slots) <= self.most, "slots"
+        n = self.slots.index(k); return ("i", 16 + n + 1000 * (n > 15))      # (those above 16 get a number in used() or it does not work out)
+
+    def used(self, code):
+        """slots that nothing reads any more are given up -> do the others fit?"""
+        l = [m for _, l in code for m in l if m.op in ("LDK", "FMA", "FMAC", "FMAI")]; at = lambda m: m.s[0][1] if m.op == "LDK" else m.q; no = lambda k: k - 16 - 1000 * (k > 1000)
+        is_slot = lambda k: 16 <= k < 32 or k > 1000; u = {no(k) for m in l for k in (at(m), at(m) - (m.op == "FMAC")) if is_slot(k)}
+        keep = [n for n, k in enumerate(self.slots) if n in u or k == ("private",)]; new = {n: j for j, n in enumerate(keep)}
+        if len(keep) > 16:
+            return False
+        for m in l:
+            k = at(m)
+            if is_slot(k) and m.op == "LDK":
+                m.s[0] = ("i", 16 + new[no(k)])
+            elif is_slot(k):
+                m.q = 16 + new[no(k)]
+        self.slots = [self.slots[n] for n in keep]; return True
 
     def pin(self, k, n):
         """the register n, filled before the program starts"""
@@ -243,13 +258,15 @@ def hoist(sel, M, V, info):
             memo[x] = None; m = defs.get(x)
             if m and m.op in ("MOV", "MOV.F"):
                 memo[x] = tree(m.s[0])
+            elif m and m.op in ("LD", "LD.F") and m.d in sel.fixed and m.s:      # (a uniform buffer's word at a place that is known: the driver reads it)
+                q = tree(m.s[0]); memo[x] = (("m", q[0][1], m.q[0]), 0) if q and q[0][0] == "c" and aligned(q[0][1]) else None
             elif m and (m.op in PURE or m.op[:3] == "CMP"):
                 s = [tree(y) for y in m.s]
                 if None not in s and sum(n for _, n in s) < 12:
                     memo[x] = ("expr", m.op, *(t for t, _ in s)), sum(n for _, n in s) + 1
         return memo[x]
     def leaves(t):
-        return {t} if t[0] == "c" else set() if t[0] != "expr" else set().union(*map(leaves, t[2:]))
+        return {t} if t[0] in "cm" else set() if t[0] != "expr" else set().union(*map(leaves, t[2:]))
     for _, l in sel.code:
         for m in l:
             if isinstance(m.d, V):
@@ -257,12 +274,21 @@ def hoist(sel, M, V, info):
     val = {}; need = []; raw = set(); lits = []             # need: what each block takes from outside; lits: what a factor in C saves there
     for _, l in sel.code:
         w = set(); n = collections.Counter(); mul = {m.d: m.s[k][1] for m in l if m.op == "FMUL" and m.d in defs for k in (0, 1) if not isinstance(m.s[k], V) and m.s[k][0] == "f"}
+        times = {}; summed = collections.Counter(); k = {m.s[0] for m in l if m.op in ("FADD", "FSUB")} | {m.s[1] for m in l if m.op == "FADD"}      # words that a register is multiplied by, the product a summand: a place in C saves the sum
+        for m in l:
+            for x in m.s:
+                q = tree(x) if isinstance(x, V) else None if x[0] != "c" else (x[:2], 0)
+                if q and q[0][0] in "cm" and not (q[0][0] == "c" and aligned(q[0][1])):
+                    times.setdefault(q[0], []).append(m.op == "FMUL" and m.d in k)
+        for x, y in times.items():
+            summed[x] = sum(y) + all(y)
         for m in l:
             if m.op in ("SAT", "DEPTH"):
                 n[m.q[0][1] if m.op == "SAT" else 0x477FFF00] += 2
             if m.op in ("FADD", "FSUB") and isinstance(m.s[0], V) and m.s[0] in mul:
                 n[mul[m.s[0]]] += 1
             if isinstance(m.d, V) and memo.get(m.d):
+                raw |= {memo[m.d][0][1]} if memo[m.d][0][0] == "m" else set()      # (not all of its words will find a place)
                 continue
             for x in m.s:
                 q = tree(x) if isinstance(x, V) else None
@@ -272,7 +298,7 @@ def hoist(sel, M, V, info):
                     w.add(q[0]); val[q[0]] = rng(x)
                 elif not isinstance(x, V) and x[0] == "c":
                     w.add(x[:2]) if not aligned(x[1]) else raw.add(x[1])
-        need.append(w); lits.append({k: v + 1 for k, v in n.items()})
+        need.append(w); lits.append({**{("num", k): v + 1 for k, v in n.items()}, **summed})
     def cost(take):
         c = 0
         for w, n in zip(need, lits):
@@ -281,13 +307,13 @@ def hoist(sel, M, V, info):
                 x = todo.pop()
                 if x in seen or x[0] in "if":
                     continue
-                seen.add(x); c += 1 if x in take else 2 if x[0] == "c" else 5 if x[1] in ("ITOF", "UTOF") and x[2][:2] not in (("expr", "AND"), ("expr", "SHR")) else 1; todo += [] if x in take or x[0] == "c" else x[2:]
-            c -= sum(v for k, v in n.items() if ("num", k) in take)
+                seen.add(x); c += 1 if x in take else 2 if x[0] == "c" else 1 if x[0] == "m" else 5 if x[1] in ("ITOF", "UTOF") and x[2][:2] not in (("expr", "AND"), ("expr", "SHR")) else 1; todo += [] if x in take or x[0] in "cm" else x[2:]
+            c -= sum(v for k, v in n.items() if k in take)
         return c
     def parts(x):
         return {x} | (set().union(*map(parts, x[2:])) if x[0] == "expr" else set())
-    every = {p for w in need for x in w for p in parts(x) if p[0] in ("c", "expr") and leaves(p)} | {("num", k) for n in lits for k in n}; every = sorted(every, key=repr); take = set(); now = cost(take)
-    for _ in range(max(4, 16 - info["reserved"] - len(raw))):
+    every = {p for w in need for x in w for p in parts(x) if p[0] in ("c", "m", "expr") and leaves(p)} | {k for n in lits for k in n if k[0] == "num"}; every = sorted(every, key=repr); take = set(); now = cost(take)
+    for _ in range(max(4, 16 + info.get("extra", 0) - info["reserved"] - len(raw))):
         best = min(((cost(take | {x}), not any(x in w for w in need), j) for j, x in enumerate(every) if x not in take), default=None)
         if best is None or best[0] > now:                   # (one that saves nothing alone may do so with the next)
             break
@@ -504,7 +530,7 @@ def fuse(sel, M, V, L):
         m = one.get(x)
         if m and m.op == "LDK":
             return m.s[0][1]
-        if m and m.op == "MOV.F" and not isinstance(m.s[0], V) and m.s[0][0] == "f" and (room and (("num", m.s[0][1]) in L.lits or len(L.slots) + len(L.lits - set(L.slots)) < 16) or ("num", m.s[0][1]) in L.slots):
+        if m and m.op == "MOV.F" and not isinstance(m.s[0], V) and m.s[0][0] == "f" and (room and (("num", m.s[0][1]) in L.lits or len(L.slots) + len(L.lits - set(L.slots)) < L.most) or ("num", m.s[0][1]) in L.slots):
             return ("num", m.s[0][1])
     index = lambda k: L.slot(*k)[1] if isinstance(k, tuple) else k
     for b, l in sel.code:
@@ -651,7 +677,9 @@ def legal(sel, M, V, info):
                     if k not in near:
                         L.room -= k not in L.slots; near[k] = put("LDK", new(), [L.slot(*k)])
                     return near[k]
-                x = reg(x)
+                x = reg(x)                                  # (no slot is left for the half)
+                if x not in half:
+                    half[x] = put("SHR", new(), [x, ("i", 1)])
             if x in half:
                 return half[x]
             m = look(x); s = [same.get(y, y) if isinstance(y, V) else y for y in m.s] if m else (); k = s[1][1] if len(s) == 2 and not isinstance(s[1], V) and s[1][0] == "i" else None; r = None
@@ -825,7 +853,7 @@ def legal(sel, M, V, info):
             else:
                 m.s = [reg(x) for x in s]; out.append(m)
         l[:] = out
-    sel.code[0][1][:0] = L.entry; L.entry = []; fuse(sel, M, V, L); return L
+    sel.code[0][1][:0] = L.entry; L.entry = []; fuse(sel, M, V, L); return L if L.used(sel.code) else None
 
 
 # ---- words

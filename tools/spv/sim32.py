@@ -59,11 +59,13 @@ FLT = {"FADD": lambda a, b: a + b, "FSUB": lambda a, b: a - b, "FMUL": lambda a,
 CMPF = {"eq": lambda a, b: a == b, "ne": lambda a, b: a != b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b, "nlt": lambda a, b: ~(a < b), "nle": lambda a, b: ~(a <= b)}
 
 
-def tree(x, const, tri=()):
-    """a number that the driver works out for a launch: ("expr", operation, operands ..) of ("c", byte), ("i" or "f", 32 bits); a triangle's setup: ("t", number) too"""
+def tree(x, const, tri=(), word=None):
+    """a number that the driver works out for a launch: ("expr", operation, operands ..) of ("c", byte), ("i" or "f", 32 bits); a triangle's setup: ("t", number) too; ("m", byte, offset): the word of the memory at the address in that word of const, plus the offset: word(byte)"""
+    if x[0] == "m":
+        return int(word(int(const[x[1] // 4]) + x[2]))
     if x[0] != "expr":
         return int(tri[x[1]]) if x[0] == "t" else int(const[x[1] // 4]) if x[0] == "c" else x[1]
-    op = x[1]; h = op.split(".")[0]; s = [np.array([tree(y, const, tri)], U) for y in x[2:]]; f = [y.view(FL) for y in s]
+    op = x[1]; h = op.split(".")[0]; s = [np.array([tree(y, const, tri, word)], U) for y in x[2:]]; f = [y.view(FL) for y in s]
     r = INT[op](*s) if op in INT else FLT[op](*f) if op in FLT else CMPF[op[5:]](*f) if h == "CMPF" else (I32(s[0]) if h == "ITOF" else s[0]).astype(FL) if h in ("ITOF", "UTOF") else s[0]
     return int((r.view(U) if r.dtype == FL else r.astype(U))[0])
 
@@ -118,7 +120,11 @@ class Machine:
         k = self.k138; self.uni = np.zeros(16, U); groups = n // math.prod(k.get("local") or (1,)) + 1; at = {"const": 0, "shared": 1024}; at["private"] = 1024 + groups * (k["shared"] + 3 & ~3) // 4; self.own = at["private"]; end = at["private"] + n * self.frame // 4; assert end <= 32768, "region 1 is too small"
         self.r1 = np.random.default_rng(n).integers(0, 2 ** 32, 32768, U); self.r1[:1024] = self.const; self.r1[1024: at["private"]] = 0
         for j, (w, *a) in enumerate(k["slots"]):
-            self.uni[j] = a[0] if w == "num" else tree((w, *a), self.const) if w == "expr" else self.const[a[0] // 4] >> int(w == "half") if w in ("c", "half") else int(np.broadcast_to(np.asarray(sr[a[0]]), (n,))[0]) >> int(w == "srhalf") if w in ("sr", "srhalf") else 0x10000 + 2 * at[w]
+            self.uni[j] = a[0] if w == "num" else tree((w, *a), self.const, (), self.word) if w in ("expr", "m") else self.const[a[0] // 4] >> int(w == "half") if w in ("c", "half") else int(np.broadcast_to(np.asarray(sr[a[0]]), (n,))[0]) >> int(w == "srhalf") if w in ("sr", "srhalf") else 0x10000 + 2 * at[w]
+
+    def word(self, b):
+        """what the driver reads at a byte address when the launch starts"""
+        return self.far[(b >> 2) - FAR] if b >> 2 >= FAR else self.mem[b >> 2]
 
     def run(self, n, sr, warp=4):
         """n threads that share the shared memory and meet at barriers, `warp` together -> what they emitted: [(colour, depth, alive)]"""

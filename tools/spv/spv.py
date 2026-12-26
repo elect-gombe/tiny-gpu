@@ -4,6 +4,7 @@
   python3 tools/spv/spv.py FILE.spv | FILE.spvasm [-e ENTRY] [-s STATE.json] [-o out.s] [--cpp | --ir] [-v]
   compile(module's bytes, state) -> Shader: text, info (descriptors, varyings, outputs, work group ...: what a driver needs), data (the constant arrays' words)"""
 import argparse
+import copy
 import json
 import os
 import subprocess
@@ -21,16 +22,19 @@ CLANG = os.environ.get("SHC_CLANG", "clang")
 FLAGS = ["--target=armv7-none-eabi", "-std=c++20", "-O2", "-ffreestanding", "-fno-exceptions", "-fno-rtti", "-fwrapv", "-ffp-contract=off", "-fno-math-errno", "-fno-vectorize", "-fno-slp-vectorize", "-fno-strict-aliasing",
          "-fno-jump-tables", "-fno-finite-loops", "-mllvm", "-unroll-runtime=false", "-mllvm", "-replexitval=never", "-w"]
 
+UNROLL = ["-mllvm", "-unroll-threshold=300"]              # (138K: a turn's copies, counting and branch cost more there than words of the program do)
+LONG = 900                                                 # instructions; with more than that loops stay loops (the program memory: 1024)
+
 
 class Shader:
     def __init__(self, text, info, data, cpp, ir):
         self.text, self.info, self.data, self.cpp, self.ir = text, info, data, cpp, ir
 
 
-def to_ir(cpp):
+def to_ir(cpp, more=()):
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "shader.cpp"); open(p, "w").write(cpp)
-        r = subprocess.run([CLANG, *FLAGS, "-I", HERE, "-S", "-emit-llvm", "-o", "-", p], capture_output=True, text=True)
+        r = subprocess.run([CLANG, *FLAGS, *more, "-I", HERE, "-S", "-emit-llvm", "-o", "-", p], capture_output=True, text=True)
     if r.returncode:
         raise Err("clang: " + r.stderr[:3000])
     return r.stdout
@@ -42,11 +46,18 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
         if (state or {}).get("color", "rgb565") != "rgb565":
             raise Err("a pixel of 32 bits (138K: rgb565)")
         state = {**(state or {}), "color": "rgb565", "demote": True}
-    c = tocpp.Cpp(data, state); cpp = "#define TG_138K 1\n" * (target == "138k") + c.text(); ir = to_ir(cpp); info = {**c.info, "stage": c.model, "local": c.local, "threads": threads, "tri": tri}
-    try:
-        t, words = core32.compile_ir(ir, "sh_main", nreg, info, target)
-    except Err as e:
-        e.cpp, e.ir = cpp, ir; raise
+    c = tocpp.Cpp(data, state); cpp = "#define TG_138K 1\n" * (target == "138k") + c.text(); base = {**c.info, "stage": c.model, "local": c.local, "threads": threads, "tri": tri}
+    for more in (UNROLL, ()) if target == "138k" else ((),):
+        ir = to_ir(cpp, more); info = copy.deepcopy(base)
+        try:
+            t, words = core32.compile_ir(ir, "sh_main", nreg, info, target)
+        except Err as e:
+            e.cpp, e.ir = cpp, ir
+            if not more:
+                raise
+        else:
+            if not more or info["instructions"] <= LONG:
+                break
     return Shader(t, info, words, cpp, ir)
 
 

@@ -91,7 +91,7 @@ def groups(rnd, warp, nreg, fp18):
 
 def blur(rnd, warp, nreg, fp18):
     sh = compile(spv.load(path("blur.comp")), nreg=nreg); w, h = 12, 8; src = np.array([rnd.getrandbits(32) for _ in range(w * h)], U); W = [.0625, .25, .375, .25, .0625]; n = w * h
-    mem = np.concatenate([src, np.zeros(n + 8, U)]); mem[2 * n: 2 * n + 5] = sh.data; c = const(sh, {(0, 0): (0, 4 * n, w, h), (0, 1): (4 * n, 4 * n, w, h)}, b148=8 * n); dispatch(sh, mem, c, (3, 2, 1), warp, fp18=fp18); bad = []
+    mem = np.concatenate([src, np.zeros(n + 8, U)]); mem[2 * n: 2 * n + len(sh.data)] = sh.data; c = const(sh, {(0, 0): (0, 4 * n, w, h), (0, 1): (4 * n, 4 * n, w, h)}, b148=8 * n); dispatch(sh, mem, c, (3, 2, 1), warp, fp18=fp18); bad = []
     for k in range(n):
         x, y = k % w, k // w
         for j in range(4):

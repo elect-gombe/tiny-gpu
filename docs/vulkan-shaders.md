@@ -94,9 +94,12 @@ The circuit is built in the branch `tang-console-138k`, in stages. This target w
 - Addresses are made in 16-bit words from the start where they are multiples and addresses that the driver gives (a slot can hold one halved); else a SHR.
 - Memory: LD and ST say in two bits (rt of LD, rd of ST) which kind it is: 0 global, 1 shared, 2 the thread's own. The core takes no notice yet, all are plain memory: region 1.
 
+- Registers: where a block needs more than there are, loads wait until what is there has been used (`core32.early`); of several allocations the one that runs the fewest instructions is taken. Loops with a small fixed number of turns are written out, unless the program gets longer than 900 instructions.
+- What that is worth, instructions that a warp of 16 runs: `skin.vert` 424 (631 before), `blur` 319 (410), `toon` 241 (246).
+
 What a driver does for a launch (`info["slots"]`, `Machine.launch`):
 
-- c[16] .. c[31] = the slots in their order: `("c", byte)` that number of the constant memory; `("num", bits)` this number; `("expr", operation, operands ..)` what is the same for all threads, worked out by the driver (`sim32.tree` does it); `("sr", name)` the first thread's `wgx` (of the row's first work group), `wgy`, `wgz`, `vertex`, `instance`, `vout`; `("half", byte)`, `("srhalf", "vout")` the same divided by 2; `("const",)`, `("shared",)`, `("private",)` the addresses, in 16-bit words, of a copy of the constant memory, the shared memory (`info["shared"]` bytes a work group), the threads' own memory (`info["frame"]` bytes for each thread that can run at a time: its number is R30 >> 16, plus R31).
+- c[16] .. c[31] = the slots in their order: `("c", byte)` that number of the constant memory; `("num", bits)` this number; `("expr", operation, operands ..)` what is the same for all threads, worked out by the driver (`sim32.tree` does it); `("m", byte, offset)` the word of the memory at the address in that word of the constant memory, plus the offset (a uniform buffer's, read when the launch starts; `Machine.word`); `("sr", name)` the first thread's `wgx` (of the row's first work group), `wgy`, `wgz`, `vertex`, `instance`, `vout`; `("half", byte)`, `("srhalf", "vout")` the same divided by 2; `("const",)`, `("shared",)`, `("private",)` the addresses, in 16-bit words, of a copy of the constant memory, the shared memory (`info["shared"]` bytes a work group), the threads' own memory (`info["frame"]` bytes for each thread that can run at a time: its number is R30 >> 16, plus R31).
 - A buffer or texture anywhere in the 8 MB: its descriptor's address is 0x800000 + the byte address (halved: 0x400000 + half of it), t[11] likewise.
 - One launch is one row of work groups (`wgy`, `wgz` are the same for all) or one instance, at most 256 blocks. A thread's number is R29 * threads of a warp (`threads`, known when compiling) + R31; the program makes its work group, `lidx`, `vertex` and `vout` from it. A work group that is not a power of two: at most 256 threads, 4096 threads a launch.
 - Pixels: started with 3 registers, so that R2, R3 are x, y; F0, F1 are what the triangle's planes are made for.
@@ -105,7 +108,7 @@ What a driver does for a launch (`info["slots"]`, `Machine.launch`):
 |---|---|---|
 | collatz | 29 | 40 |
 | groups | 64 | 86 |
-| blur | 92 | 101 |
+| blur | 92 | 215 (loops written out) |
 | layout | 84 | 68 |
 | triangle | 23 | 28 |
 | skin | 374 | 360 |
@@ -137,5 +140,5 @@ The triangle's constants `t`: 0 .. 2 depth at the reference point, its steps in 
 ## Not done
 
 - Order of the instructions: clang's. An order for the pipeline (as `sim/sched.py` and `order.cpp` do for today's core) needs the new core's latencies.
-- Uniform buffers go through global memory; small ones could be put into the constant memory by the driver.
+- Uniform buffers: the words that are worth it are among a launch's 16 numbers, the others go through global memory.
 - A driver, commands, and everything outside the shaders: clipping, blending, depth formats.
