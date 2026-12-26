@@ -385,10 +385,16 @@ class Select:
             self.out.append(M("NEAR" + ".F" * (f[-1] == "f"), d, [self.reg(a[0])], a[1][1] if f[-1] == "r" else 0))
         elif f == "__tg_wrap":
             self.out.append(M("WRAP", d, [self.reg(a[0]), a[1]]))
+        elif f == "__tg_place":
+            self.out.append(M("PLACE", d, [self.reg(a[0])], a[1]))
+        elif f == "__tg_texl":
+            self.out.append(M("TEX.L", d, [self.reg(a[0]), self.reg(a[1])]))
         elif f == "__tg_sat":
             self.out.append(M("SAT", d, [self.reg(a[0])], (a[1], a[2])))
         elif f in ("__tg_short", "__tg_tx"):
             self.out.append(M("SHORT" if f[-1] == "t" else "TX", d, [self.reg(a[0])]))
+        elif f == "__tg_killif" and a[0] == ("i", 0):       # (never)
+            pass
         elif f == "__tg_killif":
             self.out.append(M("KILLIF", None, [self.reg(a[0])]))
         elif f in ("__tg_barrier", "__tg_kill"):

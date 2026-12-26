@@ -163,7 +163,7 @@ class Range:
             return (0, min(q[1] for q in r if q[0] >= 0)) if op == "MINU" and any(q[0] >= 0 for q in r) else (min(a[0], b[0]), min(a[1], b[1])) if a and b else None
         if op == "SHORT":
             return 0, 32767
-        if op == "SAT":
+        if op in ("SAT", "TEX.L"):
             return 0, 65535
         a = f(0) if s else None
         if op in ("FMIN", "FMAX"):
@@ -260,6 +260,8 @@ def hoist(sel, M, V, info):
     for _, l in sel.code:
         w = set(); n = collections.Counter(); mul = {m.d: m.s[k][1] for m in l if m.op == "FMUL" and m.d in defs for k in (0, 1) if not isinstance(m.s[k], V) and m.s[k][0] == "f"}
         for m in l:
+            if m.op == "PLACE":
+                n[struct.unpack("<I", struct.pack("<f", 16 * struct.unpack("<f", struct.pack("<I", m.q[1]))[0]))[0]] += 2
             if m.op in ("SAT", "DEPTH"):
                 n[m.q[0][1] if m.op == "SAT" else 0x477FFF00] += 2
             if m.op in ("FADD", "FSUB") and isinstance(m.s[0], V) and m.s[0] in mul:
@@ -609,6 +611,9 @@ def legal(sel, M, V, info):
                 x = reg(s[0]); cmov(d, put("CMP.lt", new(), [x, ("i", 0)]), two("ADD", new(), x, s[1]), x); continue
             if op == "SAT":
                 put("FCVTI", d, [put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(m.q[0])]), reg(m.q[1])])]); continue
+            if op == "PLACE":                               # a * 16 k + 3 * 2^16 has no bits left for less than a 16th; the bits above the texture's side do not count
+                x = put("FADD", new("F"), [put("FMUL", new("F"), [reg(s[0]), reg(("f", struct.unpack("<I", struct.pack("<f", 16 * struct.unpack("<f", struct.pack("<I", m.q[1]))[0]))[0]))]), reg(("f", 0x483FFE00))])
+                put("SHR", d, [x, ("i", 2)]); continue
             if op == "SHORT":
                 put("FCVTI", d, [reg(s[0])]); continue
             if op == "TX":
@@ -719,6 +724,8 @@ def encode(line, at=None, pc=None):
         k = int(a[-1][1:]); return FMA[op] | (k & 15) << 7 | (k >> 4 & 1) << 4 | (k >> 5) << 37 | sum(_reg(x)[0] << k for x, k in zip(a[:-1], (23, 18, 13)))
     if op == "EXIT":
         return 0xF0000000
+    if op == "TEX.L":
+        return 0x1100 | _reg(a[0])[0] << 23 | _reg(a[1])[0] << 18 | _reg(a[2])[0] << 13
     if op == "EMITR":
         return 0x0010B200 & 0x1FFF | _reg(a[0])[0] << 18 | _reg(a[1])[0] << 13
     if op == "JOIN":
@@ -755,6 +762,8 @@ def decode(w, name=None):
     """a word -> the line that core32.py would write; name: labels by place"""
     if w >> 28 & 15 == 0 and w & 0x1FFF == 0x1200:
         return f"EMITR R{w >> 18 & 31}, R{w >> 13 & 31}"
+    if w >> 28 & 15 == 0 and w & 0x1FFF == 0x1100:
+        return f"TEX.L R{w >> 23 & 31}, R{w >> 18 & 31}, R{w >> 13 & 31}"
     if w >> 28 & 15 == 1:
         return f"BR {name[(w >> 12 & 3) << 8 | w & 255]}"
     if w == 0xF0000000:

@@ -223,6 +223,10 @@ class Warp:
                 r[k] = self.space(s, w[k], k)[0][self.space(s, w[k], k)[1]]
         elif h == "LDC":
             r = m.const[(self.addr(a[1]) >> 2) % 1024]
+        elif op == "TEX.L":                                 # m.unit: the raster unit's texture (h x w of 5-6-5); places in 1/256 texel, of which 16ths count
+            t = m.unit; u, v = (self.R[a[k][1]].astype(np.int64) & 0xFFFF for k in (1, 2)); x, y, fx, fy = u >> 8, v >> 8, u >> 4 & 15, v >> 4 & 15; H, W = t.shape
+            q = [(t[(y + j) % H, (x + i) % W].astype(np.int64), (fx if i else 16 - fx) * (fy if j else 16 - fy)) for j in (0, 1) for i in (0, 1)]
+            r = sum((sum((c >> k & n) * w for c, w in q) + 128 >> 8) << k for k, n in ((11, 31), (5, 63), (0, 31))).astype(U)
         elif h == "TEXEL":
             x, y = self.get(a[1]), self.get(a[2]); r = np.array([m.texel(int(I32(x)[k]), int(I32(y)[k]), a[3][1]) if on[k] else 0 for k in range(self.n)], U)
         elif h == "QUAD":

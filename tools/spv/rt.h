@@ -31,6 +31,8 @@ PURE int __tg_near(float a, int s);                             // the same as a
 PURE int __tg_wrap(int a, int n);                               // a < 0 ? a + n : a
 PURE int __tg_short(float a);                                   // a number in 0 .. 32767, cut to an integer
 PURE uint __tg_sat(float a, float k, float c);                  // a * k + c, cut to an integer that stops at -32768 and 32767: its low 16 bits
+PURE uint __tg_place(float a, float k);                          // a * k texels, less half a one, as TEX.L wants it: 16ths of a texel << 4, any |a * k| below 4096 texels
+PURE uint __tg_texl(uint u, uint v);                             // the core's TEX.L: four 16-bit texels of the raster unit's texture around the place, blended: 5-6-5
 PURE uint __tg_tx(uint a);                                      // the texel at an address in 16-bit words
 }
 enum { SR_WGX, SR_WGY, SR_WGZ, SR_LIDX, SR_VERTEX, SR_INSTANCE, SR_VOUT, SR_PX, SR_PY, SR_FRONT, SR_HELPER, SR_DX, SR_DY, SR_PCX, SR_PCY };
@@ -261,11 +263,12 @@ struct isize { int w, h; };
 #endif
 INL isize size_of(uint d) { TG_SIZES uint s = __tg_c(d + 8); return {(int)(s & 0xffff), (int)(s >> 16)}; }
 enum { REPEAT, CLAMP, MIRROR };
-enum { RGBA8, R32F, R32UI };
+enum { RGBA8, R32F, R32UI, RGB565 };
 template <int F> struct texel;
 template <> struct texel<RGBA8> { static INL vec<float, 4> of(uint t) { return unpacku<4>(t); } };
 template <> struct texel<R32F> { static INL vec<float, 4> of(uint t) { return {{cast<float>(t), 0.f, 0.f, 1.f}}; } };
 template <> struct texel<R32UI> { static INL vec<uint, 4> of(uint t) { return {{t, 0u, 0u, 1u}}; } };
+template <> struct texel<RGB565> { static INL vec<float, 4> of(uint t) { return {{(float)(t >> 11 & 31) * (1.f / 31.f), (float)(t >> 5 & 63) * (1.f / 63.f), (float)(t & 31) * (1.f / 31.f), 1.f}}; } };
 template <int W> INL float wrapf(float u) { return W == REPEAT ? u - (float)ifloors(u) : W == MIRROR ? 1.f - fabs(fract(u * .5f) * 2.f - 1.f) : clamp(u, 0.f, 1.f); }
 INL int imin(int a, int b) { return a < b ? a : b; }
 INL int imax(int a, int b) { return a > b ? a : b; }
@@ -324,6 +327,8 @@ template <int F, int W> INL vec<float, 4> linear(uint d, const vec<float, 2>& c,
     FOR(i, 4) r.v[i] = mix(mix(t[0].v[i], t[1].v[i], q.a), mix(t[2].v[i], t[3].v[i], q.a), q.b);
     return r;
 }
+// the image that is the raster unit's texture (138K, 5-6-5, w x h: powers of 2 up to 256, repeated)
+INL vec<float, 4> unitlinear(const vec<float, 2>& c, float w, float h) { return texel<RGB565>::of(__tg_texl(__tg_place(c.v[0], w), __tg_place(c.v[1], h))); }
 // depth comparison (sampler2DShadow): 1 where ref <= the texel; linear: the part of the four texels where it holds
 template <int F, int W, int L> INL float shadow(uint d, const vec<float, 2>& c, float ref, int ox, int oy) {
     if (!L) return ref <= nearest<F, W>(d, c, ox, oy).v[0] ? 1.f : 0.f;

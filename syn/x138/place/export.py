@@ -138,7 +138,8 @@ for n,ps in nets.items():
         if tn=='ALU' and pn=='CIN': cin[i]=n
         if tn=='ALU' and pn=='COUT': cout[n]=i
         if tn.startswith('MUX2') and pn in('I0','I1'): inp[i].append((pn,n))
-prev={i:cout[n] for i,n in cin.items() if n in cout}; nxt={p:i for i,p in prev.items()}; gr=[]; ng=0
+# (a carry that something else reads too leaves the chain there, and Gowin begins a new one behind it)
+prev={i:cout[n] for i,n in cin.items() if n in cout and all(pn in('CIN','COUT') for _,pn in nets[n])}; nxt={p:i for i,p in prev.items()}; gr=[]; ng=0
 for i,x in enumerate(cells):
     if x[1]=='ALU' and i not in prev:
         q=[i]

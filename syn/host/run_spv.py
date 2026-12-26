@@ -97,7 +97,7 @@ def dump(path):
     return got
 
 
-def paint(sh, draws, const, store):
+def paint(sh, draws, const, store, unit=None):
     """the model: every quad of the triangles (S.draw_box, org: their first corner, tri: their numbers) through sim32.py, its threads all in one warp (the program sees no difference: a quad's four are together)
     -> depth, colour, where two were equally deep, the constants c[16] .., quads, the background's colour"""
     zb = np.full((240, 320), 0xFFFF); clear = RR.rgb565(168, 180, 196); cb = np.full((240, 320), clear); tie = np.zeros((240, 320), bool); uni = None; quads = 0
@@ -108,7 +108,7 @@ def paint(sh, draws, const, store):
         g = lambda a: a.reshape(a.shape[0] // 2, 2, -1, 2).swapaxes(1, 2).reshape(-1, 4); X, Y, ins = g(X), g(Y), g(ins); on = ins.any(1); X, Y, ins = (a[on].ravel() for a in (X, Y, ins)); parts.append((X, Y, ins, np.full(len(X), k)))
     X, Y, ins, K = (np.concatenate(a) for a in zip(*parts)); quads = len(X) // 4; ox, oy = (np.array([d["org"][i] for d in draws]) for i in (0, 1)); tri = np.stack([d["tri"] for d in draws], 1); code = sim32.parse(sh.text)
     for a in range(0, len(X), 4096):
-        c = slice(a, a + 4096); x, y, k = X[c], Y[c], K[c]; m = sim32.Machine(code, np.zeros(131072, U), const, (), frame=sh.info["frame"], fp18=True, k138=sh.info); m.far = store; m.tri = tri[:, k]      # (numbers of its own for each thread)
+        c = slice(a, a + 4096); x, y, k = X[c], Y[c], K[c]; m = sim32.Machine(code, np.zeros(131072, U), const, (), frame=sh.info["frame"], fp18=True, k138=sh.info); m.far = store; m.unit = unit; m.tri = tri[:, k]      # (numbers of its own for each thread)
         got = m.run(len(x), dict(dx=(16 * x + 8 - ox[k]).astype(F), dy=(16 * y + 8 - oy[k]).astype(F), px=x, py=y), warp=len(x)); uni = m.uni
         for j in np.nonzero(ins[c])[0]:
             if got[j] is not None:
@@ -123,6 +123,9 @@ def paint(sh, draws, const, store):
 def main():
     env = os.environ; rnd = random.Random(int(env.get("SEED", "1"))); out = os.path.abspath(env.get("OUT", os.path.join(S.ROOT, "syn", "build", "spv"))); os.makedirs(out, exist_ok=True); S.W, S.H = 320, 240; RR.W, RR.H = 320, 240; RR.EW = 28
     st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": "rgb565"}
+    unit = env.get("UNIT") == "1"               # the colour texture in the raster unit (TEX.L), 5-6-5
+    if unit:
+        st["images"][1, 0].update(unit=True, format="rgb565", size=(256, 256) if env.get("SCENE") == "mmd" else (64, 64))
     sh, ws = program("toon.frag.spvasm", st); D = sh.info["descriptors"]; print(f"toon: {len(ws)} instructions, {sh.info['numbers']} numbers a triangle, {sh.info['frame']} bytes a thread")
     # the shader's data in SDRAM: colour texture, shadow map, the threads' own memory, the triangles' numbers
     tw, th, mw = 64, 64, 64; far = 4 * sim32.FAR; blob = lambda x, y: ((x >> 3) + (y >> 3)) % 5
@@ -132,6 +135,7 @@ def main():
         ps, tex, zm = mmd(env); tw = th = 256; mw = len(zm); dep = np.concatenate([zm, zm[-1:]]).astype(F).view(U).ravel(); dep = np.append(dep, dep[-1])
     const = np.zeros(1024, U); const[:8] = [bits(x) for x in ((1, 1, 1, 1) * 2 if env.get("SCENE") == "mmd" else (1, .9, .8, 1, .7, .8, 1, 1))]; const[8] = bits(.4); at_map = len(tex); at_own = -(-(at_map + len(dep)) // 8) * 8; at_num = at_own + 64 * T
     const[D[1, 0] // 4: D[1, 0] // 4 + 3] = far, 4 * len(tex), tw | th << 16; const[D[1, 1] // 4: D[1, 1] // 4 + 3] = far + 4 * at_map, 4 * mw * mw, mw | mw << 16
+    t5 = ((tex >> 3 & 31) << 11 | (tex >> 10 & 63) << 5 | tex >> 19 & 31).reshape(th, tw) if unit else None      # (rgba8: r is the lowest byte)
     ps = ps if env.get("SCENE") == "mmd" else scene(rnd, int(env.get("N", "24")), float(env.get("SIZE", "40")))
     if env.get("PART"):                         # PART=k/n: the k-th (from 0) of n parts of the pairs (32 at a time), a frame of its own (to run side by side)
         k, m = map(int, env["PART"].split("/")); ps = [p for j, p in enumerate(ps) if j // 32 % m == k]
@@ -166,9 +170,14 @@ def main():
         for a in sorted(mem):
             f.write((f"@{a:x}\n" if a != (last or -2) + 1 else "") + f"{mem[a]:08x}\n"); last = a
     open(f"{out}/prog.hex", "w").write("".join(f"{w & 0xFFFFFFFF:08x}\n{w >> 32:08x}\n" for w in ws))
-    zb, cb, tie, uni, quads, clear = paint(sh, draws, const, store)
+    if unit:                                    # tiles of 8 x 8 texels
+        Y, X = np.mgrid[0:th, 0:tw]; q = np.zeros(tw * th, U); q[((Y >> 3) * (tw >> 3) + (X >> 3)) * 64 + (Y & 7) * 8 + (X & 7)] = t5
+        with open(f"{out}/frame.hex", "a") as f:
+            f.write("@180000\n" + "".join(f"{b << 16 | a:08x}\n" for a, b in q.reshape(-1, 2)))
+        assert FARW + len(store) <= 0x180000 or FARW >= 0x188000
+    zb, cb, tie, uni, quads, clear = paint(sh, draws, const, store, t5)
     cs = [2 * (sim32.FAR + at_own) if x[0] == "private" else int(u) for x, u in zip(sh.info["slots"], uni)]; n = len(ps)
-    cmds = [f"00 {0x35 if RW == 64 else 5:x}", "1a 180000", "1b 88", "15 180000", "18 0", *(f"0c {x:x}" for x in cs), "1c 0", f"1d {S.RBASE:x}", "1e c0000", f"1f {S.ABASE:x}", f"17 {clear:x}", "i", "c 0", "01 4", "i", f"01 {(RW // 32 * n << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
+    cmds = [f"00 {0x35 if RW == 64 else 5:x}", "1a 180000", f"1b {int(np.log2(th)) << 4 | int(np.log2(tw)):x}" if unit else "1b 88", "15 180000", "18 0", *(f"0c {x:x}" for x in cs), "1c 0", f"1d {S.RBASE:x}", "1e c0000", f"1f {S.ABASE:x}", f"17 {clear:x}", "i", "c 0", "01 4", "i", f"01 {(RW // 32 * n << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
     open(f"{out}/cmds.txt", "w").write("\n".join(cmds) + "\n"); print(f"{n} pairs, {quads} quads, {(cb != clear).sum()} pixels drawn")
     if env.get("NOSIM"):
         return 0

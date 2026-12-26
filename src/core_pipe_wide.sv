@@ -161,6 +161,8 @@ module core_pipe_wide #(
     output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tq_w,
     output wire [RB-1:0] tq_rd,
     output wire [15:0] tq_a [THREADS_PER_BLOCK-1:0],       // {v[15:8], u[15:8]}
+    output wire tq_l,                                      // TEX.L (ins[12]): bilinear; where between the texels, 16ths: {v, u}
+    output wire [7:0] tq_f [THREADS_PER_BLOCK-1:0],
     input wire tq_pop,                                     // the cache took a request off its queue
     input wire tr_valid,                                   // the texels of a TEX, any order
     input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tr_w,
@@ -1298,10 +1300,10 @@ module core_pipe_wide #(
     wire tex_now = s2_valid && s2_is_tex;
     assign tq_valid = TEXC && tex_now;
     assign tq_w = s2_w;
-    assign tq_rd = fd(s2_ins);
+    assign tq_rd = fd(s2_ins); assign tq_l = s2_ins[12];
     genvar gq;
     for (gq = 0; gq < T; gq = gq + 1) begin : tqa
-        assign tq_a[gq] = {s2_rt[gq][15:8], s2_rs[gq][15:8]};
+        assign tq_a[gq] = {s2_rt[gq][15:8], s2_rs[gq][15:8]}; assign tq_f[gq] = {s2_rt[gq][7:4], s2_rs[gq][7:4]};
     end
     assign emit_pre = s2_valid && s2_is_emit;
     assign emit_pre_w = s2_w;

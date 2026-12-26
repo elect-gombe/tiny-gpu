@@ -60,13 +60,13 @@ fan = [[] for _ in range(N)]; fin = [[] for _ in range(N)]; end = []
 for n, ps in nets.items():
     d = drv.get(n); far = n.replace('\\', '').strip('/') in long_
     if d is None or kind[d] == 'PLL' or kind[d] == 'IBUF': continue
-    many = sum(len(ps) - 1 >= f for f in (10, 50, 200))
+    many = sum(len(ps) - 1 >= f for f in (10, 50, 200)); cut = kind[d] == 'ALU' and any(p not in ('CIN', 'COUT') for _, p in ps)      # cut: a carry that leaves its chain (export.py)
     for i, p in ps:
         q = p.split('[')[0]                         # (~: through an inverter, a LUT more)
         if i == d and p in OUTP or q in CTL or q in OUTP: continue
-        t, su = inp(i, p.rstrip('~')); w = .3 * (p[-1] == '~') + (0.0 if q in ('CIN', 'SIA', 'CASI') and kind[d] == kind[i] or kind[i][:4] == 'MUX2' else .02 if q == 'D' and kind[i][:3] == 'DFF' and pl[d] == pl[i] and kind[d][:3] != 'DFF' else 4.5 if far else wire(d, i, SLOW[many]))
+        t, su = inp(i, p.rstrip('~')); w = .3 * (p[-1] == '~') + (0.0 if q in ('CIN', 'SIA', 'CASI') and kind[d] == kind[i] and not cut or kind[i][:4] == 'MUX2' else .02 if q == 'D' and kind[i][:3] == 'DFF' and pl[d] == pl[i] and kind[d][:3] != 'DFF' else 4.5 if far else wire(d, i, SLOW[many]))
         if TG:                                      # the same for anneal.cpp: wire delay fixed, or by the distance (-1, -3 .. -5: many ends; -2: none in the same slot, -13 .. -15: that with many ends) + what an inverter adds
-            fix = 0.0 if q in ('CIN', 'SIA', 'CASI') and kind[d] == kind[i] or kind[i][:4] == 'MUX2' else (-2, -13, -14, -15)[many] if q == 'D' and kind[i][:3] == 'DFF' and kind[d][:3] != 'DFF' else 4.5 if far else (-1, -3, -4, -5)[many]
+            fix = 0.0 if q in ('CIN', 'SIA', 'CASI') and kind[d] == kind[i] and not cut or kind[i][:4] == 'MUX2' else (-2, -13, -14, -15)[many] if q == 'D' and kind[i][:3] == 'DFF' and kind[d][:3] != 'DFF' else 4.5 if far else (-1, -3, -4, -5)[many]
             ex = .3 * (p[-1] == '~'); TG.write('%s %d %d %.1f %.3f\n' % ('a' if t is not None else 'e', d, i, fix, ex + (t if t is not None else su)))
         if t is None: end.append((d, i, w, su, p))
         else: fan[d].append((i, w, t)); fin[i].append((d, w, t))

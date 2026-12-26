@@ -68,6 +68,8 @@ module raster_x #(
     input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tq_w,
     input wire [RNB-1:0] tq_rd,
     input wire [15:0] tq_a [T-1:0],
+    input wire tq_l,                           // TEX.L: between the four texels around the place
+    input wire [7:0] tq_f [T-1:0],             // where between them, 16ths: {v, u}
     output wire tq_pop,
     output wire tr_valid,
     output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tr_w,
@@ -205,72 +207,93 @@ module raster_x #(
     wire tex_we = reg_we && reg_addr == 5'd22;
     wire tc_busy;
 
-    // ---- textures: a cache for each quad of the warp; the warp gets its texels when both have answered
-    localparam G = T / 4;
-    localparam KQ = (G + 1) / 2, KB = 3;        // two caches, each looks up its half of the warp's quads one after the other
+    // ---- textures: two caches, each looks up its half of the warp's lanes: a quad a cycle, or (TEX.L) the four texels around one lane's place, blended.
+    // One TEX waits in registers (in LUT RAMs, eight of them were 770 LUTs); the warp gets its texels when both caches have sent their last.
+    localparam G = T / 4, KQ = (G + 1) / 2;     // quads; of them in one cache
     (* ram_style = "distributed" *) reg [T-1:0] wt_mask [WARPS-1:0];
-    localparam TQE = WB + RNB + T + 16 * T;
-    (* ram_style = "distributed" *) reg [TQE-1:0] tf [0:7];
-    reg [3:0] tf_w, tf_r; reg [2:0] tk;
-    wire [16*T-1:0] tq_f; for (genvar l = 0; l < T; l = l + 1) begin : tqf assign tq_f[16*l +: 16] = tq_a[l]; end
-    wire tf_any = tf_w != tf_r;
-    wire [TQE-1:0] th = tf[tf_r[2:0]];
-    wire [WB-1:0] th_w = th[TQE-1 -: WB]; wire [RNB-1:0] th_rd = th[17*T +: RNB]; wire [T-1:0] th_m = th[16*T +: T];
-    wire [1:0] c_busy, c_rv, c_free; wire [WB+KB-1:0] c_rw [1:0]; wire [RNB-1:0] c_rrd [1:0]; wire [15:0] c_rd [1:0][3:0];
-    wire tk_go = tf_any && (&c_free);
-    wire tk_last = tk == 3'(KQ - 1);
+    reg sg_v, sg_l, sg_pl; reg [WB-1:0] sg_w; reg [T-1:0] sg_m; reg [15:0] sg_a [T-1:0]; reg [7:0] sg_f [T-1:0]; reg [3:0] tk;     // sg_pl: the kind of the last ones
+    wire [1:0] c_busy, c_free, c_dv, c_dl; wire [WB-1:0] c_dw [1:0]; wire [1:0] c_dq [1:0]; wire [3:0] c_de [1:0]; wire [15:0] c_dd [1:0][3:0];    // answers: last one, warp, quad, lanes, texels
+    wire tk_go = sg_v && (&c_free) && (sg_l == sg_pl || !(|c_busy));                     // (the two kinds take turns: they come out at different times)
+    wire tk_last = tk == (sg_l ? 4'(4 * KQ - 1) : 4'(KQ - 1));
+    wire [1:0] tk_q = sg_l ? tk[3:2] : tk[1:0];
     assign x_we[1:0] = 2'b00; assign x_we[5] = 1'b1; assign x_nb[5] = FB_W / 16;
+    assign tq_pop = tk_go && tk_last;
     always @(posedge clk) begin
-        if (tq_valid) tf[tf_w[2:0]] <= {tq_w, tq_rd, wt_mask[tq_w], tq_f};
-        if (reset) begin tf_w <= '0; tf_r <= '0; tk <= '0; end
+        if (tq_valid) begin
+            sg_w <= tq_w; sg_m <= wt_mask[tq_w]; sg_l <= tq_l;
+            for (int l = 0; l < T; l = l + 1) begin sg_a[l] <= tq_a[l]; sg_f[l] <= tq_f[l]; end
+        end
+        if (tk_go) sg_pl <= sg_l;
+        if (reset) begin sg_v <= 1'b0; tk <= '0; sg_pl <= 1'b0; end
         else begin
-            if (tq_valid) tf_w <= tf_w + 4'd1;
-            if (tk_go) tk <= tk_last ? 3'd0 : tk + 3'd1;
-            if (tk_go && tk_last) tf_r <= tf_r + 4'd1;
+            if (tq_pop) sg_v <= 1'b0;
+            if (tq_valid) sg_v <= 1'b1;
+            if (tk_go) tk <= tk_last ? 4'd0 : tk + 4'd1;
         end
     end
     for (genvar c = 0; c < 2; c = c + 1) begin : tc
         if (c < G) begin : on
             (* keep *) wire [31:0] n_look, n_fill;
-            wire [2:0] qi = 3'(c * KQ) + tk;
-            wire [15:0] qa [3:0]; for (genvar l = 0; l < 4; l = l + 1) begin : la assign qa[l] = th[16 * (4 * qi + l) +: 16]; end
-            wire [3:0] qe = th_m[4 * qi +: 4];
-            tex_cache_w #(.RB(RNB), .WB(WB + KB), .NS(8)) cache (.clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval), .busy(c_busy[c]), .q_free(c_free[c]),
-                .q_valid(tk_go), .q_w({qi, th_w}), .q_rd(th_rd), .q_a(qa), .q_en(qe), .r_valid(c_rv[c]), .r_w(c_rw[c]), .r_rd(c_rrd[c]), .r_d(c_rd[c]),
+            wire [23:0] qa [3:0]; wire [3:0] qm;                     // the quad: {fractions, v, u}, lanes that count
+            for (genvar l = 0; l < 4; l = l + 1) begin : la
+                wire [23:0] m [0:3]; wire [3:0] n;
+                for (genvar q = 0; q < 4; q = q + 1) begin : qu localparam I = 4 * (c * KQ + q % KQ) + l; assign m[q] = {sg_f[I], sg_a[I]}; assign n[q] = sg_m[I]; end
+                assign qa[l] = m[tk_q]; assign qm[l] = n[tk_q];
+            end
+            wire [23:0] ln = qa[tk[1:0]]; wire [7:0] u1 = ln[7:0] + 8'd1, v1 = ln[15:8] + 8'd1;
+            wire [15:0] ca [3:0]; for (genvar l = 0; l < 4; l = l + 1) begin : cc assign ca[l] = !sg_l ? qa[l][15:0] : {(l >= 2) ? v1 : ln[15:8], (l % 2 == 1) ? u1 : ln[7:0]}; end
+            localparam TB = 14 + WB;                                // {last, kind, quad, lane, warp, fractions}
+            wire rv, cb; wire [TB-1:0] rt; wire [15:0] rd [3:0];
+            tex_cache_w #(.TB(TB), .NS(8)) cache (.clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval), .busy(cb), .q_free(c_free[c]),
+                .q_valid(tk_go), .q_t({tk_last, sg_l, tk_q, tk[1:0], sg_w, ln[23:16]}), .q_a(ca), .q_en(sg_l ? {4{qm[tk[1:0]]}} : qm), .r_valid(rv), .r_t(rt), .r_d(rd),
                 .m_req(x_req[c]), .m_addr(x_addr[c]), .m_nb(x_nb[c]), .m_ack(x_ack[c]), .m_rd_valid(x_rd_valid[c]), .m_rdata(x_rdata[c]), .n_look(n_look), .n_fill(n_fill));
+            // the blend and what goes with it
+            wire [15:0] by; bilerp mix (.clk(clk), .t(rd), .fu(rt[3:0]), .fv(rt[7:4]), .y(by));
+            reg [1:0] bv; reg [WB+4:0] b0, b1;                      // {last, quad, lane, warp}
+            always @(posedge clk) begin bv <= reset ? 2'b00 : {bv[0], rv && rt[TB-2]}; b0 <= {rt[TB-1], rt[8 +: WB + 4]}; b1 <= b0; end
+            wire kv = rv && !rt[TB-2];
+            assign c_dv[c] = bv[1] || kv;
+            wire [WB+4:0] o = bv[1] ? b1 : {rt[TB-1], rt[8 +: WB + 4]};
+            assign c_dl[c] = o[WB+4]; assign c_dw[c] = o[WB-1:0]; assign c_dq[c] = o[WB+2 +: 2];
+            for (genvar l = 0; l < 4; l = l + 1) begin : dd assign c_dd[c][l] = bv[1] ? by : rd[l]; assign c_de[c][l] = bv[1] ? o[WB +: 2] == 2'(l) : kv; end
+            assign c_busy[c] = cb || rv || (|bv);
         end else begin : off
-            assign c_busy[c] = 1'b0; assign c_free[c] = 1'b1; assign c_rv[c] = 1'b0; assign c_rw[c] = '0; assign c_rrd[c] = '0;
-            for (genvar l = 0; l < 4; l = l + 1) begin : z assign c_rd[c][l] = 16'd0; end
+            assign c_busy[c] = 1'b0; assign c_free[c] = 1'b1; assign c_dv[c] = 1'b0; assign c_dl[c] = 1'b0; assign c_dw[c] = '0; assign c_dq[c] = '0; assign c_de[c] = '0;
+            for (genvar l = 0; l < 4; l = l + 1) begin : z assign c_dd[c][l] = 16'd0; end
             assign x_req[c] = 1'b0; assign x_addr[c] = 21'd0; assign x_nb[c] = 6'd1;
         end
     end
-    reg [G-1:0] jv [WARPS-1:0]; reg [RNB-1:0] jrd [WARPS-1:0];
-    reg jo; reg [WB-1:0] jw;
+    reg [1:0] jv [WARPS-1:0]; (* ram_style = "distributed" *) reg [RNB-1:0] jrd [WARPS-1:0];
+    localparam [1:0] JA = (G > 1) ? 2'b11 : 2'b01;
+    reg jo; reg [WB-1:0] jw; wire jp = jo && tr_ready;
     always @(posedge clk) begin              // (a register: from here it goes through the write port's choice to every lane; timing)
+        if (tq_valid) jrd[tq_w] <= tq_rd;
         jo <= 1'b0;
-        for (int w = WARPS - 1; w >= 0; w = w - 1) if (&jv[w] && !(tq_pop && jw == WB'(w)) && !reset) begin jo <= 1'b1; jw <= WB'(w); end
+        for (int w = WARPS - 1; w >= 0; w = w - 1) if (jv[w] == JA && !(jp && jw == WB'(w)) && !reset) begin jo <= 1'b1; jw <= WB'(w); end
     end
-    assign tr_valid = jo; assign tr_w = jw; assign tr_rd = jrd[jw]; assign tq_pop = jo && tr_ready;
-    // (a quad is always looked up by the same cache: one small RAM a quad, one write port)
-    for (genvar q = 0; q < G; q = q + 1) begin : jl
-        localparam C = q / KQ;
-        (* ram_style = "distributed" *) reg [63:0] jd [0:WARPS-1];
-        wire [63:0] jq = jd[jw];
-        always @(posedge clk) if (c_rv[C] && c_rw[C][WB +: KB] == 3'(q)) jd[c_rw[C][WB-1:0]] <= {c_rd[C][3], c_rd[C][2], c_rd[C][1], c_rd[C][0]};
-        for (genvar l = 0; l < 4; l = l + 1) begin : jj assign tr_d[4*q+l] = jq[16*l +: 16]; end
+    assign tr_valid = jo; assign tr_w = jw; assign tr_rd = jrd[jw];
+    // (a lane is always looked up by the same cache: one small RAM a lane, one write port)
+    for (genvar l = 0; l < T; l = l + 1) begin : jl
+        localparam C = l / 4 / KQ;
+        (* ram_style = "distributed" *) reg [15:0] jd [0:WARPS-1];
+        always @(posedge clk) if (c_de[C][l % 4] && c_dq[C] == 2'(l / 4 - C * KQ)) jd[c_dw[C]] <= c_dd[C][l % 4];
+        assign tr_d[l] = jd[jw];
     end
     always @(posedge clk) begin
-        if (tq_pop) jv[jw] <= '0;
-        for (int c = 0; c < 2; c = c + 1) if (c_rv[c]) begin
-            jrd[c_rw[c][WB-1:0]] <= c_rrd[c];
-            for (int q = 0; q < G; q = q + 1) if (c_rw[c][WB +: KB] == 3'(q)) begin
-                jv[c_rw[c][WB-1:0]][q] <= 1'b1;
-            end
-        end
+        if (jp) jv[jw] <= '0;
+        for (int c = 0; c < 2; c = c + 1) if (c_dv[c] && c_dl[c]) jv[c_dw[c]][c] <= 1'b1;
         if (reset) for (int w = 0; w < WARPS; w = w + 1) jv[w] <= '0;
     end
+`ifdef TINYGPU_STATS
+    reg [WARPS-1:0] jt;
+    always @(posedge clk) if (reset) jt <= '0;
+    else begin
+        if (jp) jt[jw] <= 1'b0;
+        if (tq_valid) begin jt[tq_w] <= 1'b1; if (jt[tq_w] || (sg_v && !tq_pop)) $display("ERROR raster_x: a TEX too many, t=%0t warp %0d waits %b held %b of %0d, step %0d", $time, tq_w, jt, sg_v, sg_w, tk); end
+    end
+`endif
     assign reg_ready = 1'b1;
-    assign tc_busy = (|c_busy) || tf_any;
+    assign tc_busy = (|c_busy) || sg_v;
     always @(*) begin tex_rdata_a = '0; tex_rdata_b = '0; end
 
     // ------------------------------------------------------------------
