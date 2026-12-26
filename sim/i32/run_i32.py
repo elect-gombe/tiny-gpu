@@ -33,6 +33,9 @@ def f18(v):                                          # an integer as FP32-18, to
     return (v < 0) << 31 | 127 + e << 23 | (q & 0x1FFFF) << 6
 
 
+K = os.environ.get("LDC", "1") == "1"; KS = [k for k in range(1, 16) if (k * 0x9E3779B1 >> 23 & 255) not in (0, 255)]
+
+
 def program(rnd, cut=0):
     val = lambda: rnd.choice((rnd.getrandbits(32), rnd.getrandbits(32), rnd.getrandbits(rnd.randrange(1, 33)), rnd.choice((0, 1, 2, 31, 32, 0x7FFFFFFF, 0x80000000, M, 0xFFFF, 0x10000))))
     def fval():
@@ -44,7 +47,7 @@ def program(rnd, cut=0):
         for k in range(32): mem[t * 64 + k] = val()
         for k in range(32): mem[t * 64 + 32 + k] = fval()
     P = [f"IMUL R1, %blockIdx, #{T}", "IADD R1, R1, %threadIdx", "ISHL R1, R1, #7"]          # 64 words a thread, in 16-bit words
-    P += [f"LD R{k}, R1, #{2 * k}" for k in range(2, 2 + NI)] + [f"LD F{k}, R1, #{64 + 2 * k}" for k in range(NF)] + ["IOR R28, R1, #65536", f"IADD F24, R1, #{0x680000}", f"IADD F25, R1, #{0x690000}"]
+    P += [f"LD R{k}, R1, #{2 * k}" for k in range(2, 2 + NI)] + [f"LD F{k}, R1, #{64 + 2 * k}" for k in range(NF)] + ["IOR R28, R1, #65536", f"IADD F24, R1, #{0x680000}", f"IADD F25, R1, #{0x690000}", "MOV F30, #0"]
     # memory of a thread's own: by R30's upper half (the warp's place), at 0x3000 words; what it finds there of another thread shows in R27
     P += ["ISHR R27, %blockDim, #16", "IADD R27, %threadIdx, R27", "ISHL R27, R27, #1", "IOR R27, R27, #196608", "ST R27, R1", "NOP", "NOP", "LD R27, R27, #0", "ISUB R27, R27, R1", "IEQ R26, %blockDim, #0"]
     r = lambda: f"R{rnd.randrange(2, 2 + NI)}"
@@ -64,6 +67,11 @@ def program(rnd, cut=0):
             P.append(f"CMOV {rnd.choice((r(), r(), f()))}, {r()}, {rnd.choice((r(), f(), '#' + str(val())))}")
         elif x < .78:
             P.append(f"MOV {rnd.choice((r(), f()))}, {rnd.choice((r(), f(), '#' + str(val())))}")
+        elif x < .79 and K:                                        # a constant by a register's address, and FMAs (0 * constant + a small integer) that want the constants' port about then
+            a, c, d = r(), rnd.randrange(NF), rnd.randrange(NF)
+            fma = lambda: P.extend((f"FCVTU.32 F{d}, %threadIdx", f"FMA.32 F{d}, F30, F{d}, #{rnd.choice(KS)}")) if rnd.random() < .6 else None
+            fma(); P.append(f"IMUL {a}, %blockIdx, #{rnd.randrange(60)}"); fma()
+            P.append(f"LDC {r()}, {a}, #{rnd.randrange(32)}" if rnd.random() < .6 else f"LDC.F F{c}, {a}, #{rnd.randrange(16)}"); fma()
         elif x < .80:
             P.append(f"LDK {rnd.choice((r(), f()))}, #{rnd.randrange(16, 32)}")
         elif x < .83:                                              # a whole 32-bit integer to floating point, signed or not
@@ -97,6 +105,9 @@ def program(rnd, cut=0):
             elif o == "FADD.32": put(a[0], fadd(get(a[1]), get(a[2])))
             elif o == "LD": put(a[0], exp[at(get(a[1]) + get(a[2]))])
             elif o == "ST": exp[at(get(a[0]) + get(a[2]))] = get(a[1])
+            elif o == "LDC": put(a[0], ((get(a[1]) + (get(a[2]) >> 1) & 1023) * 0x9E3779B1 & M) >> 16 * (get(a[2]) & 1) & 0xFFFF)
+            elif o == "LDC.F": put(a[0], (get(a[1]) + get(a[2]) & 1023) * 0x9E3779B1)
+            elif o == "FMA.32": put(a[0], get(a[2]))
             elif o == "LDK": put(a[0], (1024 + get(a[1]) - 16) * 0x9E3779B1)
             elif o == "MOV": put(a[0], get(a[1]))
             elif o == "CMOV":

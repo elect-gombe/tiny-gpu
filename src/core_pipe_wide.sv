@@ -418,14 +418,18 @@ module core_pipe_wide #(
     reg issue_fire;
     reg [WARPS-1:0] iss_rdy, iss_oh;   // iss_oh: the warp that issues, one bit a warp
     // what the issue decision needs to know of an instruction, decoded as it enters ibuf (timing): ibd goes with ibuf
+    // RF2X = 2: the register file is read half a cycle after the issue's end, from addresses in registers (rf_u2x), so the choice of the warp and the way to the block RAMs are
+    // in two cycles. LDC, whose constant's address comes from a register, then is in READ for two cycles (s1_l1: the first)
+    localparam SWAP = RF2X == 2;
+    reg s1_l1; wire [WARPS-1:0] ib_ldc;
     localparam DW = 24 + 2 * RSVN;
     function automatic [DW-1:0] pdec(input [IW-1:0] ins);
         pdec = {is_mem(ins), is_fp(ins), is_fmul(ins), is_tex(ins), is_emit(ins), is_last(ins), is_br(ins),
                 w_int(ins) && (wb_f(ins) || !spr(fd(ins))), wb_f(ins), ins[31:28] == OP_CMP,
-                r_rs(ins), r_rt(ins), s_f(ins), t_f(ins), f_src32(ins) && !FR, (ins[31:28] == OP_BR) || w_nzp(ins), 2'd0, is_ld(ins), is_i32b(ins),
+                r_rs(ins), r_rt(ins), s_f(ins), t_f(ins), f_src32(ins) && !FR, (ins[31:28] == OP_BR) || w_nzp(ins), 1'b0, is_ldc_f(ins), is_ld(ins), is_i32b(ins),
                 (ins[31:28] == OP_CONST) ? ins[19:16] : (ins[31:28] == OP_BR) ? ins[11:8] : ins[3:0],        // the wait field
                 // the write port it takes: bit k - 1 for k cycles from its issue (FMA: 2 late)
-                (w_int(ins) && (UW || !wb_f(ins))) ? RSVN'(1) << (L_INT - 1) : (fp_i(ins) && !fp_b(ins)) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0),
+                (w_int(ins) && (UW || !wb_f(ins))) ? RSVN'(1) << (L_INT - 1 + 32'(SWAP && is_ldc_f(ins))) : (fp_i(ins) && !fp_b(ins)) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0),
                 (wb_f(ins) && !UW) ? RSVN'(1) << (L_INT - 1) : (w_fp(ins) && !fp_i(ins)) ? RSVN'(1) << (l_fpf(ins) - 4'd1) : fp_b(ins) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0)};
     endfunction
     reg [DW-1:0] ibd [WARPS-1:0], nbd [WARPS-1:0];      // (nbd goes with nbuf)
@@ -435,7 +439,7 @@ module core_pipe_wide #(
     wire [WARPS-1:0] ib_mem, ib_fp, ib_fmul, ib_tex, ib_emit, ib_last, ib_br, ib_hw, ib_hf, ib_cmp, ib_rs, ib_rt, ib_sf, ib_tf, ib_s32, ib_nz;
     wire [3:0] ib_wf [WARPS-1:0]; wire [RSVN-1:0] ib_ri [WARPS-1:0], ib_rf [WARPS-1:0];
     generate for (gw = 0; gw < WARPS; gw = gw + 1) begin : ibcls
-        wire [3:0] z; assign ib_syn[gw] = z[0]; assign ib_ld[gw] = z[1];
+        wire [3:0] z; assign ib_syn[gw] = z[0]; assign ib_ld[gw] = z[1]; assign ib_ldc[gw] = z[2];
         assign {ib_mem[gw], ib_fp[gw], ib_fmul[gw], ib_tex[gw], ib_emit[gw], ib_last[gw], ib_br[gw], ib_hw[gw], ib_hf[gw], ib_cmp[gw],
                 ib_rs[gw], ib_rt[gw], ib_sf[gw], ib_tf[gw], ib_s32[gw], ib_nz[gw], z, ib_wf[gw], ib_ri[gw], ib_rf[gw]} = ibd[gw];
     end endgenerate
@@ -453,7 +457,7 @@ module core_pipe_wide #(
     reg [WARPS-1:0] iss_hi;            // the ready warps from iss_first on
     always @(*) begin
         for (int w = 0; w < WARPS; w = w + 1) begin
-            iss_rdy[w] = can_issue[w] && !(ib_fp[w] && fp_recent) && !(ib_fp[w] && !ib_fmul[w] && mul_recent) &&
+            iss_rdy[w] = can_issue[w] && !(SWAP && s1_l1) && !(ib_fp[w] && fp_recent) && !(ib_fp[w] && !ib_fmul[w] && mul_recent) &&
                 !(ib_tex[w] && (tex_pending || (TEXC && tex_credit == 4'd0))) && !(ib_emit[w] && !emit_ok) &&
                 !(SHLSU && ib_mem[w] && (mem_claim || (SMH != 0 && sm_far[w])));
             iss_hi[w] = iss_rdy[w] && WB'(w) >= iss_first;
@@ -474,6 +478,8 @@ module core_pipe_wide #(
             iss_f2 = iss_f2 | (ib_tf[w] && iss_oh[w]);
         end
     end
+    reg [WB+RB:0] rq_a1, rq_a2;        // SWAP: the read addresses, in READ
+    always @(posedge clk) begin rq_a1 <= {iss_f1, iss_a1}; rq_a2 <= {iss_f2, iss_a2}; end
     reg [RSVN-1:0] iss_ri, iss_rf;     // the write ports taken now
     always @(*) begin
         iss_ri = '0; iss_rf = '0;
@@ -553,8 +559,12 @@ module core_pipe_wide #(
                     function automatic hit(input [RB-1:0] r, input pr, input v, input [RB-1:0] d);
                         hit = v && (pr ? (r[RB-1:1] == d[RB-1:1]) : (r == d));
                     endfunction
-                    assign hz_rs = ib_rs[gw] && (hit(rs, p, w1 && (f1 == rsf), d1) || hit(rs, p, w2 && (f2 == rsf), d2) || hit(rs, p, w3 && (f3 == rsf), d3));
-                    assign hz_rt = ib_rt[gw] && (hit(rt, p, w1 && (f1 == rtf), d1) || hit(rt, p, w2 && (f2 == rtf), d2) || hit(rt, p, w3 && (f3 == rtf), d3));
+                    wire [2:0] qs, qt; wire [RB-1:0] dd [2:0]; assign dd[0] = d1; assign dd[1] = d2; assign dd[2] = d3;
+                    for (genvar k = 0; k < 3; k = k + 1) begin : eq
+                        eq_l #(.N(RB)) s (.a(rs), .b(dd[k]), .y(qs[k])), t (.a(rt), .b(dd[k]), .y(qt[k]));
+                    end
+                    assign hz_rs = FR ? ib_rs[gw] && ((w1 && (f1 == rsf) && qs[0]) || (w2 && (f2 == rsf) && qs[1]) || (w3 && (f3 == rsf) && qs[2])) : ib_rs[gw] && (hit(rs, p, w1 && (f1 == rsf), d1) || hit(rs, p, w2 && (f2 == rsf), d2) || hit(rs, p, w3 && (f3 == rsf), d3));
+                    assign hz_rt = FR ? ib_rt[gw] && ((w1 && (f1 == rtf) && qt[0]) || (w2 && (f2 == rtf) && qt[1]) || (w3 && (f3 == rtf) && qt[2])) : ib_rt[gw] && (hit(rt, p, w1 && (f1 == rtf), d1) || hit(rt, p, w2 && (f2 == rtf), d2) || hit(rt, p, w3 && (f3 == rtf), d3));
                     assign hz_rd = ((wf[1:0] != 2'd3) && (sb_fpq[gw] > {1'b0, wf[1:0]})) || (!wf[2] && sb_ld[gw]) || (!wf[3] && sb_tex[gw]);
                     assign st_op[gw] = hz_rs || hz_rt;
                     assign st_fpw[gw] = (wf[1:0] != 2'd3) && (sb_fpq[gw] > {1'b0, wf[1:0]});
@@ -844,8 +854,10 @@ module core_pipe_wide #(
     wire s1_fma = (FMA != 0) && (s1_ins[31:28] == OP_FMUL) && s1_ins[11];
     assign c_t16 = (I32 != 0) && (s1_ldk || s1_fma) && s1_ins[IW-27];
     for (genvar q = 0; q < TG; q = q + 1) begin : cra
+        wire [9:0] ldc_a = rf_rs[s1_w * T + 4 * q][9:0] + {4'b0000, fkh(s1_ins), s1_ins[17:14]};
+        reg [9:0] ldc_ix; always @(posedge clk) ldc_ix <= ldc_a;
         assign c_raddr[q] = !RASTER ? 11'd0 : s1_ldk ? {s1_ins[IW-28], wt_base[s1_w][q] | {6'd0, s1_ins[IW-29 -: 4]}} : s1_fma ? {s1_ins[4], wt_base[s1_w][q] | {6'd0, s1_ins[10:7]}} :
-                            {1'b0, rf_rs[s1_w * T + 4 * q][9:0] + {4'b0000, fkh(s1_ins), s1_ins[17:14]}};
+                            {1'b0, SWAP ? ldc_ix : ldc_a};
     end
     wire s2_ldc = RASTER && (s2_op == OP_NOP) && (s2_ins[11:8] == SUB_LDC);
     // The integer result, per lane: the adder, the product's low / high half, AND / OR, or a word all
@@ -988,12 +1000,12 @@ module core_pipe_wide #(
             rsv_i <= '0; rsv_f <= '0;
             fp_hist <= '0;
             mul_hist <= '0;
-            s1_valid <= 1'b0;
+            s1_valid <= 1'b0; s1_l1 <= 1'b0;
             s2_valid <= 1'b0; s2_mv <= 1'b0; s2_fpv <= 1'b0;
             s3_valid <= 1'b0;
         end else begin
             // ---- ISSUE -> READ
-            s1_valid <= issue_fire;
+            s1_valid <= issue_fire || (SWAP && s1_l1); s1_l1 <= SWAP && (|(iss_oh & ib_ldc));
             if (FR) begin
                 rsv_i <= (rsv_i >> 1) | iss_ri;
                 rsv_f <= (rsv_f >> 1) | iss_rf;
@@ -1009,7 +1021,7 @@ module core_pipe_wide #(
             end
 
             // ---- READ -> EXEC
-            s2_valid <= s1_valid;
+            s2_valid <= s1_valid && !(SWAP && s1_l1);
             s2_mv <= s1_valid && is_mem(s1_ins); s2_ldq <= is_ld(s1_ins); s2_i <= is_i32(s1_ins); s2_fpv <= s1_valid && is_fp(s1_ins);
             s2_w <= s1_w;
             for (int l = 0; l < T; l = l + 1) s2_ten[l] <= am[s1_w][l];
@@ -1455,7 +1467,7 @@ module core_pipe_wide #(
                     .wdi({a_wb ? s3_val_hi[gl] : lsu_out_hi[gl] & {16{a_ld && (ld_f || shlsu.r_two)}},
                           (a_wb ? s3_val[gl] : xi_v ? xi_d[gl] : tx_go ? tex_res[gl] : a_ld ? lsu_out[mw * T + gl] : preload_d[gl]) & (a_wa[AB] ? FMSK : 16'hFFFF)}),
                     .wef(b_any && (pl_f || b_am[gl])), .waf(b_wa), .wdf((b_fp ? fp_res[gl] : preload_fd[gl]) & {fp_iw ? 16'h0000 : 16'hFFFF, fp_iw ? 16'hFFFF : FMSK}),
-                    .ra1_early({iss_f1, iss_a1}), .ra2_early({iss_f2, iss_a2}), .rd1(uq1), .rd2(uq2));
+                    .ra1_early({iss_f1, iss_a1}), .ra2_early({iss_f2, iss_a2}), .ra1_q(rq_a1), .ra2_q(rq_a2), .rd1(uq1), .rd2(uq2));
                 assign i_rs[gl] = uq1[D-1:0]; assign i_rt[gl] = uq2[D-1:0]; assign i_rs_hi[gl] = uq1[31:16]; assign i_rt_hi[gl] = uq2[31:16];
             end else begin : nurf assign uq1 = '0; assign uq2 = '0; end
             if (RF2X == 2) begin : irfu
@@ -1803,4 +1815,11 @@ module core_pipe_wide #(
         end
     end
 `endif
+endmodule
+
+// a == b from LUTs, two bits each (from == the synthesis makes a carry chain: more cells, and all of them in one row)
+module eq_l #(parameter N = 5) (input wire [N-1:0] a, input wire [N-1:0] b, output wire y);
+    localparam H = (N + 1) / 2; wire [2*H-1:0] x = (2*H)'(a), z = (2*H)'(b); wire [H-1:0] ne /* synthesis syn_keep=1 */;
+    for (genvar i = 0; i < H; i = i + 1) begin : p assign ne[i] = x[2*i] != z[2*i] || x[2*i+1] != z[2*i+1]; end
+    assign y = ~|ne;
 endmodule

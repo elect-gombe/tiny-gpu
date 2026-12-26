@@ -61,7 +61,7 @@ module band_host_system #(
     // SDRAM pins
     output wire sd_clk, output wire sd_cke, output wire sd_cs_n, output wire sd_ras_n, output wire sd_cas_n, output wire sd_we_n,
     output wire [10:0] sd_addr, output wire [1:0] sd_ba, output wire [3:0] sd_dqm,
-    output wire [31:0] sd_dq_out, output wire sd_dq_oe, input wire [31:0] sd_dq_in
+    output wire [31:0] sd_dq_out, output wire sd_dq_oe, output wire [3:0] sd_dq_oen, input wire [31:0] sd_dq_in
 );
     // host port
     wire reg_we, reg_ready, reg_pend; wire [4:0] reg_addr; wire [31:0] reg_wdata;
@@ -114,7 +114,7 @@ module band_host_system #(
     wire [5:0] s_nb [5:0];
     wire [31:0] s_wdata [5:0];
     wire m_req, m_we, m_ack, m_wr_next, m_rd_valid, m_done;
-    wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata;
+    wire dm_skip; wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata;
     sd_arb #(.N(6)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
         .c_wdata(s_wdata), .c_ack(s_ack), .c_wr_next(s_wr_next), .c_rd_valid(s_rd_valid), .c_done(s_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
@@ -125,7 +125,7 @@ module band_host_system #(
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
         .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
-        .m_wdata(s_wdata[3]), .m_rd_valid(s_rd_valid[3]), .m_rdata(m_rdata), .m_done(s_done[3]),
+        .m_wdata(s_wdata[3]), .m_wskip(dm_skip), .m_rd_valid(s_rd_valid[3]), .m_rdata(m_rdata), .m_done(s_done[3]),
         // its shared memory's DMA (region 2: setup records), last in line
         .n_req(s_req[5]), .n_we(s_we[5]), .n_addr(s_addr[5]), .n_nb(s_nb[5]), .n_ack(s_ack[5]),
         .n_wr_next(s_wr_next[5]), .n_wdata(s_wdata[5]), .n_rd_valid(s_rd_valid[5]), .n_done(s_done[5]),
@@ -180,9 +180,9 @@ module band_host_system #(
     assign s_req[2] = h_req; assign s_we[2] = hm_we_r; assign s_addr[2] = {hm_addr_r[20:3], 3'b000};
     assign s_nb[2] = 6'd1; assign s_wdata[2] = h_wd;
     sdram_ctrl #(.INIT_CYC(SD_INIT), .HALF(HALF)) sdc (.clk(clk), .reset(btn_reset), .req(m_req), .we(m_we), .addr(m_addr), .nb(m_nb),
-        .ack(m_ack), .wr_next(m_wr_next), .wdata(m_wdata), .rd_valid(m_rd_valid), .rdata(m_rdata), .done(m_done), .ready(),
+        .ack(m_ack), .wr_next(m_wr_next), .wdata(m_wdata), .wskip(dm_skip), .rd_valid(m_rd_valid), .rdata(m_rdata), .done(m_done), .ready(),
         .sd_clk(sd_clk), .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
-        .sd_addr(sd_addr), .sd_ba(sd_ba), .sd_dqm(sd_dqm), .sd_dq_out(sd_dq_out), .sd_dq_oe(sd_dq_oe), .sd_dq_in(sd_dq_in));
+        .sd_addr(sd_addr), .sd_ba(sd_ba), .sd_dqm(sd_dqm), .sd_dq_out(sd_dq_out), .sd_dq_oe(sd_dq_oe), .sd_dq_oen(sd_dq_oen), .sd_dq_in(sd_dq_in));
     wire sc_req;
     assign s_req[0] = sc_req;
     assign s_wdata[0] = 32'd0;

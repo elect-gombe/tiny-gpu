@@ -21,18 +21,20 @@ else
 fi
 # RTL=1: the block RAMs and multipliers at the sites of syn/gowin/place/run.sh (SITES=0: where the tool puts them)
 { cat "${CST:-$G/band_host.cst}"; [ "${RTL:-0}${SITES:-1}" = 11 ] && [ -f "$G/sites.cst" ] && cat "$G/sites.cst"; true; } > "$OUT/x.cst"
+# RF2X=2 reads the register files at the edge between (rf_u2x.sv): half a cycle from one clock to the other, no exceptions
+case " ${PARX:-} " in *" RF2X=2 "*) grep -v '^set_multicycle_path' "$G/band_host.sdc";; *) cat "$G/band_host.sdc";; esac > "$OUT/x.sdc"
 cat > "$OUT/run.tcl" <<T
 create_project -name prj -dir $OUT -pn GW2AR-LV18QN88C8/I7 -device_version C -force
 $(for f in $SRC; do echo "add_file -type $TYPE $f"; done)
 $([ $TYPE = netlist ] || echo "set_option -verilog_std sysv2017")
 add_file -type cst $OUT/x.cst
-add_file -type sdc $G/band_host.sdc
+add_file -type sdc $OUT/x.sdc
 $([ $TYPE = netlist ] || echo "set_option -top_module fpga_band_host")
 set_option -output_base_name prj
 set_option -timing_driven 1
 set_option -place_option ${PLACE:-1}
 set_option -route_option ${ROUTE:-1}
-set_option -gen_text_timing_rpt 1
+$(echo "$IDE" | grep -q Standard || echo "set_option -gen_text_timing_rpt 1")
 set_option -gen_verilog_sim_netlist 1
 set_option -use_sspi_as_gpio 1
 set_option -use_mspi_as_gpio 1

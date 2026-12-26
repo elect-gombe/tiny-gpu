@@ -101,8 +101,8 @@ module fpga_band_host #(
     wire [9:0] fx, fy;
     wire row_start, frame_start;
     wire [15:0] fb_d;
-    wire [31:0] dq_o; wire dq_oe;
-    assign IO_sdram_dq = dq_oe ? dq_o : 32'hzzzzzzzz;
+    wire [31:0] dq_o; wire [3:0] dq_oen;
+    for (genvar i = 0; i < 32; i = i + 1) begin : pad assign IO_sdram_dq[i] = dq_oen[i / 8] ? 1'bz : dq_o[i]; end
     band_host_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
         .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .I32(I32), .RF2X(RF2X), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
@@ -112,7 +112,7 @@ module fpga_band_host #(
         .frame_start(frame_start), .fb_d(fb_d),
         .sd_clk(sd_clk_h), .sd_cke(O_sdram_cke), .sd_cs_n(O_sdram_cs_n), .sd_ras_n(O_sdram_ras_n), .sd_cas_n(O_sdram_cas_n),
         .sd_we_n(O_sdram_wen_n), .sd_addr(O_sdram_addr), .sd_ba(O_sdram_ba), .sd_dqm(O_sdram_dqm),
-        .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(IO_sdram_dq));
+        .sd_dq_out(dq_o), .sd_dq_oe(), .sd_dq_oen(dq_oen), .sd_dq_in(IO_sdram_dq));
     assign led_done_n = !done;
     assign led_lock_n = !lock;
 

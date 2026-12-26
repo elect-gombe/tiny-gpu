@@ -38,6 +38,7 @@ module sdram_ctrl #(
     output wire ack,
     output wire wr_next,
     input wire [31:0] wdata,
+    input wire wskip,                // beside wdata: this word stays as it is in the SDRAM
     output wire rd_valid,
     output reg [31:0] rdata,
     output wire done,
@@ -55,6 +56,7 @@ module sdram_ctrl #(
     output reg [3:0] sd_dqm,
     output reg [31:0] sd_dq_out,
     output reg sd_dq_oe,
+    output reg [3:0] sd_dq_oen /* synthesis syn_preserve = 1 */,    // its inverse for the pads, a register a byte: they are all around the chip
     input wire [31:0] sd_dq_in
 );
     localparam CL = 2;
@@ -69,8 +71,8 @@ module sdram_ctrl #(
     assign ack = ack_q && first; assign wr_next = wr_next_q && first;
     assign rd_valid = rd_valid_q && first; assign done = done_q && first;
     // HALF: the client gives a word in the cycle after wr_next only
-    reg [31:0] wdata_h;
-    always @(posedge clk) if (ce) wdata_h <= wdata;
+    reg [31:0] wdata_h; reg wskip_h;
+    always @(posedge clk) if (ce) begin wdata_h <= wdata; wskip_h <= wskip; end
     wire [31:0] wd = HALF ? wdata_h : wdata;
     // command {ras_n, cas_n, we_n}
     localparam C_NOP = 3'b111, C_ACT = 3'b011, C_RD = 3'b101, C_WR = 3'b100, C_PRE = 3'b010,
@@ -106,7 +108,7 @@ module sdram_ctrl #(
         wr_next_q <= 1'b0;
         {sd_ras_n, sd_cas_n, sd_we_n} <= C_NOP;
         sd_cs_n <= 1'b0;
-        sd_dq_oe <= 1'b0;
+        sd_dq_oe <= 1'b0; sd_dq_oen <= 4'hF;
         sd_dqm <= 4'b0000;
         // read capture
         rd_valid_q <= rd_pipe[0];
@@ -187,8 +189,8 @@ module sdram_ctrl #(
                     if (!r_we) rd_pipe[CL] <= 1'b1;
                     if (!r_we && bw == 3'd7 && r_left == 6'd0) last_pipe[CL] <= 1'b1;
                     if (r_we) begin
-                        sd_dq_oe <= 1'b1;
-                        sd_dq_out <= wd;
+                        sd_dq_oe <= 1'b1; sd_dq_oen <= 4'h0;
+                        sd_dq_out <= wd; sd_dqm <= {4{HALF ? wskip_h : wskip}};
                         if (wreq_left != 0) begin wr_next_q <= 1'b1; wreq_left <= wreq_left - 1'b1; end
                     end
                     bw <= bw + 3'd1;

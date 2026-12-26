@@ -21,10 +21,10 @@ Cycles, the frame in four parts (a vertex that two parts share counts twice, so 
 
 | | before | now |
 |---|---|---|
-| vertices | | 2.36M |
-| triangles' numbers | | 1.72M |
-| pixels | 6.71M | 5.09M |
-| all | | 9.17M: 146 ms, 6.9 frames a second at 63 MHz |
+| vertices | | 2.13M |
+| triangles' numbers | | 1.36M |
+| pixels | 6.71M | 5.14M |
+| all | | 8.63M: 137 ms, 7.3 frames a second at 63 MHz |
 
 ("before": the pixel shader alone, with the host's numbers; its parts were split differently.)
 The vertex records, the triangles' records, the y table and the colours are compared with `tools/spv/sim32.py`: 0 mismatches. Where two triangles have the same depth in a pixel (about 3,000 of 42,000 drawn), the order of drawing
@@ -56,6 +56,7 @@ Gowin EDA, GW2AR-18:
 | 28 numbers, 2 KB cache, placed and routed | 16,087 (78%) | 43 of 46 | 73.4 MHz, no violation |
 | with the 8 KB cache, before the reduction below, placed and routed | 16,341 (79%) | 43 of 46 | 67.6 MHz, no violation |
 | made smaller (commit bfe4ca2), placed and routed | 14,463 (70%) | 43 of 46 | 68.9 MHz, no violation |
+| the second round (commit 477f6ad), placed and routed | 13,588 (66%) | 43 of 46 | 65.5 MHz, no violation (one of 11 runs) |
 
 63 MHz is needed. CLS 80% (87% before the reduction), registers 7,117. (The logic cells in the table further up are from synthesis alone.) The placement was searched by an annealer outside this repository, every cell held in its place, and routed by Gowin's tool.
 Whether it passes depends on the seed: one of three had no violation (before the reduction one of five). All violations are between the two clocks, from the instruction buffer and the issue logic to the address of the register file that runs at twice the clock
@@ -74,7 +75,7 @@ the 16-bit instructions, the shared memory and its DMA are all there. Each step 
 | one reciprocal unit for the four lanes, a thread a cycle (`RCP1`) | -251 | +0.8% for pixels |
 | the quad queue one entry deep (`QF`), box ends found by comparing (`BOXEQ`), the y table read whole for every band (`SKIP = 0`, a BSRAM less), the host's buffer in a block RAM | about -190 | 0 |
 
-A second round, from what was found on the 138K build (Logic 14,406 -> 13,763, registers 6,877 -> 6,918, BSRAM 43; the whole frame 0.1% faster; not placed yet):
+A second round, from what was found on the 138K build (Logic 14,406 -> 13,763, registers 6,877 -> 6,918, BSRAM 43; the whole frame 0.1% faster):
 
 | | Logic |
 |---|---|
@@ -83,6 +84,23 @@ A second round, from what was found on the 138K build (Logic 14,406 -> 13,763, r
 | the register file's two write ports by where a result comes from (WB, TEX, loads, preload / the FP unit), not by integer and F (`UW`) | -272 |
 
 Tried and left out: one register write port for integers and F together (pixels 6.5% slower for almost no cells), a hit queue of 16 instead of 32 (3% slower).
+
+### From the 138K build, and what the free space is good for
+
+Simulated on a quarter of the frame (2,525,867 cycles), cells from synthesis alone:
+
+| | Logic | BSRAM | cycles | |
+|---|---|---|---|---|
+| the register file is read half a cycle after the issue, from addresses in registers (`rf_u2x.sv`); LDC takes a cycle more; comparisons of register numbers and tags from LUTs (`eq_l`) | +104 | 0 | 0 | in: no path from the issue logic to the register file any more, the one all violations came from |
+| a valid bit for each word of a cache line, in the unused half of the tags' block RAM: a store that misses does not read the line | -65 | 0 | the whole frame in four parts: vertices -10%, triangles' numbers -21%, all -6.5% | in |
+| dual issue: an FP instruction beside another warp's, if the two read two registers at most | 600 or more (estimate) | 0 | -1.9% | out |
+| dual issue with four register reads | 600 or more (estimate) | +8 | -6.8% (pixels -13%) | out for now: the block RAMs would have to come from small memories moved to LUTs |
+| 8 warps | +1,399 | 0 | -2.9%; with kernels on all 8 only -0.4%, vertices 5% slower | out |
+| 6 warps | +714 | 0 | -1.1% | out |
+
+Of the cache's misses in the vertex and triangle stages two thirds were stores, and half of those lines were written in full afterwards. More warps do not help there: the stages are limited by what the memory delivers, not by its latency.
+
+Block RAMs that hold little: the host's buffer (8 words), the quad queue (2 x 64 words), the texture cache's tags (2 x 64), the reciprocal table (128). About 700 LUTs would free six.
 
 ## What does not run
 

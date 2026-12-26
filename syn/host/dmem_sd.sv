@@ -21,6 +21,8 @@
 // > Region 3's upper half (A[17:15] = 7) is for arrays a kernel writes in full: a store that misses takes the line
 //   without reading it from SDRAM. Every word of such a line must be written before it is replaced or flushed (no
 //   other address the kernel uses may have the same A[9:4]).
+// > TAGM = 1: a line's tag also says which of its 8 words (32 bits) it has. A whole-word store that misses takes the line without reading it from SDRAM; the
+//   rest is read when a load (or a 16-bit store) wants a word the line does not have, and never if the line is written in full or goes back before: what it does not have is masked.
 // > SM = 1: region 2 is a shared memory (4K words, no cache, no misses) of 128 slots of 32 words
 //   for a stream of records (the setup kernel): a DMA fills slot j % 128 with the 16 words of
 //   SDRAM base1 + 8 + 8 j (triangle-list entry j: words 0..15), the kernel reads them, writes its
@@ -82,6 +84,7 @@ module dmem_sd #(
     input wire m_ack,
     input wire m_wr_next,
     output wire [31:0] m_wdata,
+    output reg m_wskip,                     // beside m_wdata: the line does not have this word, SDRAM keeps its own
     input wire m_rd_valid,
     input wire [31:0] m_rdata,
     input wire m_done,
@@ -129,7 +132,13 @@ module dmem_sd #(
     wire [TW+1:0] te;                           // the line's tag: {dirty, valid, A's bits from 10 on}
     wire vm_sel = VM && !far && A[17:15] == 3'd1;    // the vertex memory (below): always a hit
     wire nofill = op_w && !far && (A[17:15] == 3'd7) && !(te[TW] && te[TW+1]);     // a store that takes the line without reading it
-    wire hit = vm_sel || nofill || (te[TW] && (te[TW-1:0] == tg(A)));
+    // TAGM: the words the line has (tm); a whole-word store takes a line that need not be written back first (evd: it was, just now)
+    wire [7:0] tm; reg evd;
+    wire te_eq; eq_l #(.N(TW)) u_te (.a(te[TW-1:0]), .b(tg(A)), .y(te_eq));
+    wire same = te[TW] && te_eq;
+    wire alloc = (TAGM != 0) && op_w && op_ww && !same && (evd || !(te[TW] && te[TW+1]));
+    wire hit = vm_sel || nofill || alloc || (same && (tm[A[3:1]] || (op_w && op_ww)));
+    wire [7:0] tm_w = nofill ? 8'hff : (same ? tm : 8'd0) | (8'd1 << A[3:1]);        // after this store
     wire sm_sel = SM && !far && A[17:16] == 2'd2;      // region 2: the shared memory (below)
     reg qv;                                     // q / sq / vm_q hold A's word already (below)
     wire go_new, early, fast_go, pick_w;        // ERD (below)
@@ -147,28 +156,30 @@ module dmem_sd #(
     assign nA = (ERD && nsel) ? (rv[pc_w] ? ra[pc_w] : wa[pc_w]) : A;
     assign nA2 = (ERD && nsel) ? (rv[pc2_w] ? ra[pc2_w] : wa[pc2_w]) : A2;
     wire [IX+2:0] raddr = (st == S_WB) ? {idx, k} : {nA[4 +: IX], nA[3:1]};
-    wire fill_we = (st == S_FILL) && m_rd_valid;
+    wire fill_we = (st == S_FILL) && m_rd_valid && !(same && tm[k]);         // (words the line has already stay)
     wire hw_we = (st == S_LOOK) && hit && op_w && !sm_sel && !vm_sel;
     // one tag write port, always line idx: a fill, a store hit, the sweep (S_FL, after its write-back too)
     wire t_fill = (st == S_FILL) && m_done;
     wire t_clr = (st == S_FL) && fl_v && !(te[TW+1] && te[TW] && !drop && !drop1);
     generate if (TAGM) begin : tgm
-        (* ram_style = "block", no_rw_check *) reg [TW+1:0] tag [0:(1<<IX)-1];
-        reg [TW+1:0] tq; reg tf;                // tf: the line was filled in the last cycle (its tag was written while it was read)
+        (* ram_style = "block", no_rw_check *) reg [TW+9:0] tag [0:(1<<IX)-1];
+        reg [TW+9:0] tq; reg tf, tfd;           // tfd: and is dirty still; tf: the line was filled in the last cycle (its tag was written while it was read)
         // the address A will have in the next cycle: of the request that is picked (a store to the cache goes on in S_ACK), of the next line of the sweep
         wire tsel = (st == S_IDLE && !fbusy) || (st == S_RD) || (st == S_ACK) || (st == S_LOOK && (sm_sel || vm_sel));
         wire [AB-1:0] pA = rv[pc_w] ? ra[pc_w] : wa[pc_w];
         wire [IX-1:0] ta = tsel ? pA[4 +: IX] : (st == S_FL && t_clr) ? idx + 1'b1 : idx;
         always @(posedge clk) begin
-            if (t_fill || hw_we || t_clr) tag[idx] <= {hw_we, !t_clr, tg(A)};
+            if (t_fill || hw_we || t_clr) tag[idx] <= {hw_we ? tm_w : 8'hff, hw_we || (t_fill && same && te[TW+1]), !t_clr, tg(A)};
+            tfd <= same && te[TW+1];
             tq <= tag[ta];
             tf <= t_fill; fl_v <= (st == S_FL) || (st == S_WB);
         end
-        assign te = {tq[TW+1] && !tf, tq[TW] || tf, tf ? tg(A) : tq[TW-1:0]};
+        assign tm = tq[TW+2 +: 8] | {8{tf}};
+        assign te = {tf ? tfd : tq[TW+1], tq[TW] || tf, tf ? tg(A) : tq[TW-1:0]};
     end else begin : tgl
         (* ram_style = "distributed" *) reg [TW+1:0] tag [0:(1<<IX)-1];
         always @(posedge clk) if (t_fill || hw_we || t_clr) tag[idx] <= {hw_we, !t_clr, tg(A)};
-        assign te = tag[idx];
+        assign te = tag[idx]; assign tm = 8'hff;
         always @(*) fl_v = 1'b1;
     end endgenerate
     ram_be2 #(.W(16), .AB(IX + 3)) m (.clk(clk), .we({fill_we || (hw_we && (A[0] || op_ww)), fill_we || (hw_we && !A[0])}),
@@ -182,6 +193,7 @@ module dmem_sd #(
         default: rbase = base3;
     endcase
     assign m_addr = far ? {A[AB-2 : 4], 3'b000} : rbase + {6'd0, (A[17:16] != 2'd0) & A[15], A[14:4], 3'b000};
+    always @(posedge clk) m_wskip <= m_wr_next && !tm[k];
     assign m_wdata = q;                         // wr_next cycle reads word k, taken the next cycle
     genvar g;
     generate for (g = 0; g < CH; g = g + 1) begin : rdo
@@ -430,7 +442,7 @@ module dmem_sd #(
     always @(posedge clk) begin
         if (reset) begin
             st <= S_IDLE; m_req <= 1'b0; m_we <= 1'b0;
-            fbusy <= 1'b1; drop <= 1'b1; used <= 1'b0; evict <= 1'b0; drop1 <= 1'b0;     // the tags are cleared first (64 cycles)
+            fbusy <= 1'b1; drop <= 1'b1; used <= 1'b0; evict <= 1'b0; drop1 <= 1'b0; evd <= 1'b0;     // the tags are cleared first (64 cycles)
         end else begin
             // (nothing to drop at inv if the last kernel's flush ran: it leaves no valid line)
             if (inv && used) begin fbusy <= 1'b1; drop <= 1'b1; end
@@ -446,13 +458,13 @@ module dmem_sd #(
                     st <= S_LOOK;
                 end
                 S_LOOK: begin
-                    k <= 3'd0;
+                    k <= 3'd0; evd <= 1'b0;
                     if (early) st <= S_IDLE;     // answered now (rr above)
                     else if (sm_sel) begin
                         // shared memory: a store is done now, a load once its slot is filled
                         if (op_w) st <= S_IDLE;
                         else if (sm_ready && !qv) st <= S_RD;       // (qv: the bank read the next pick's word in this cycle, not A's: look again)
-                    end else if (!hit && te[TW] && te[TW+1]) begin
+                    end else if (!hit && te[TW] && te[TW+1] && !same) begin
                         // write the old line back first
                         A_save <= A; A <= {te[TW-1:IX-6], A[4+IX-1:0]}; evict <= 1'b1;
                         m_req <= 1'b1; m_we <= 1'b1; st <= S_WB;
@@ -482,8 +494,9 @@ module dmem_sd #(
                     if (m_wr_next) k <= k + 3'd1;
                     if (m_done) begin
                         if (evict) begin
-                            evict <= 1'b0; A <= A_save; k <= 3'd0;
-                            m_req <= 1'b1; m_we <= 1'b0; st <= S_FILL;
+                            evict <= 1'b0; A <= A_save; k <= 3'd0; m_we <= 1'b0;
+                            if ((TAGM != 0) && op_w && op_ww) begin evd <= 1'b1; st <= S_LOOK; end
+                            else begin m_req <= 1'b1; st <= S_FILL; end
                         end else begin drop1 <= 1'b1; st <= S_FL; end
                     end
                 end
