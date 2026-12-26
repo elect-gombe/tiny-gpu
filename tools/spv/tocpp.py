@@ -42,8 +42,9 @@ LAMBDA = "__attribute__((always_inline))"
 
 class Cpp:
     """state: what the pipeline knows, all optional: {"entry": name, "spec": {id: number}, "vertex": {location: {"binding", "stride", "offset", "format", "rate"}},
-    "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui"}}, "color": "rgba8" | "rgb565"}
-    138K: an image in the raster unit's texture: {"at": (x, y), "size": (w, h), "filter": "nearest", "wrap": "inside", "format": "rgb565" | "d15"}"""
+    "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui", "size": (w, h) (optional: a program for images of this size), ...}}, "color": "rgba8" | "rgb565"}
+    138K: an image in the raster unit's texture: {"at": (x, y), "size": (w, h), "filter": "nearest", "wrap": "inside", "format": "rgb565" | "d15"}, nearest texels (TEX), or
+    {"unit": True, "size": (w, h), "filter": "linear", "wrap": "repeat", "format": "rgb565"}: the whole of it, four texels blended (TEX.L)"""
 
     def __init__(self, data, state=None):
         self.st = state or {}; self.mod = spirv.read(data) if isinstance(data, (bytes, bytearray)) else data
@@ -437,7 +438,7 @@ class Cpp:
 
     # ---- functions
     def text(self):
-        mem, init, fini = self.globals(); o = ['#include "rt.h"', *self.types, "struct G { " + " ".join(f"{a}& {b};" for a, b in mem) + " };"]      # (variables of their own, so that an index into one leaves the others in registers)
+        mem, init, fini = self.globals(); z = [(self.info["descriptors"][k], x["size"]) for k, x in self.st.get("images", {}).items() if "size" in x and k in self.info["descriptors"]]; o = [*(["#define TG_SIZES " + " ".join(f"if (d == {a}u) return {{{w}, {h}}};" for a, (w, h) in z)] if z else []), '#include "rt.h"', *self.types, "struct G { " + " ".join(f"{a}& {b};" for a, b in mem) + " };"]      # (variables of their own, so that an index into one leaves the others in registers)
         self.vt = {}; order, seen = [], set()
         def visit(f):
             if f in seen:
@@ -756,6 +757,13 @@ class Cpp:
             k = self.num(a[2]); return f"[&]() {LAMBDA} {{ bil q = four<{W}>({p.d}, {xy}, {ox}, {oy}); return {self.ct(i.ty)}{{{{" + ", ".join(f"texel<{F}>::of(q.t[{j}]).v[{k}]" for j in (2, 3, 1, 0)) + "}}; }()"
         if "Proj" in o:
             xy = f"[&]() {LAMBDA} {{ float r = rcp(({c}).v[{self.ty[self.tyof(a[1])][2] - 1}]); return vec<float, 2>{{{{({c}).v[0] * r, ({c}).v[1] * r}}}}; }}()"
+        if s.get("unit"):                                   # the raster unit's texture: {"unit": True, "size": (w, h), "format": "rgb565", "filter": "linear", "wrap": "repeat"}
+            z = s.get("size", (0, 0))
+            if F != "RGB565" or W != "REPEAT" or not linear or "Dref" in o or (ox, oy) != ("0", "0") or any(x not in (8, 16, 32, 64, 128, 256) for x in z):
+                raise Err(f"image {p.n[:2]}: the raster unit's texture is linear, repeated, rgb565, its sides powers of 2 from 8 to 256")
+            return f"unitlinear({xy}, {z[0]}.f, {z[1]}.f)"
+        if F == "RGB565":
+            raise Err(f"image {p.n[:2]}: rgb565 only in the raster unit's texture")
         if "Dref" in o:
             return f"shadow<{F}, {W}, {int(linear)}>({p.d}, {xy}, {v(a[2])}, {ox}, {oy})"
         return f"{'linear' if linear else 'nearest'}<{F}, {W}>({p.d}, {xy}, {ox}, {oy})"

@@ -149,10 +149,19 @@ def skin(rnd, warp, nreg, fp18):
     return sh, bad
 
 
-def toon(rnd, warp, nreg, fp18):
+def texl(rnd, warp, nreg, fp18):
+    """the toon shader, its colour texture in the raster unit's (TEX.L: 5-6-5, so nothing is discarded)"""
+    return toon(rnd, warp, nreg, fp18, unit=nreg is None)
+
+
+def toon(rnd, warp, nreg, fp18, unit=False):
     """quads at places all over a triangle; the reference samples and filters by itself"""
-    st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": rnd.choice(("rgba8", "rgb565")) if nreg else "rgb565"}; sh = compile(spv.load(path("toon.frag")), st, nreg=nreg, tri=12 if warp == 4 else 28)      # (138k: a core with 12 numbers a triangle, and one with 28)
+    st = {"images": {(1, 0): dict(filter="linear", wrap="repeat"), (1, 1): dict(filter="linear", wrap="clamp", format="r32f")}, "color": rnd.choice(("rgba8", "rgb565")) if nreg else "rgb565"}
+    if unit:
+        st["images"][1, 0].update(unit=True, format="rgb565", size=(16, 8))
+    sh = compile(spv.load(path("toon.frag")), st, nreg=nreg, tri=12 if warp == 4 else 28)      # (138k: a core with 12 numbers a triangle, and one with 28)
     w, h, sw = 16, 8, 32; tex = [rnd.getrandbits(24) | rnd.choice((255, 255, 255, 40)) << 24 for _ in range(w * h)]; dep = [rnd.uniform(0, 1) for _ in range(sw * sw)]; D = sh.info["descriptors"]
+    t5 = np.array([rnd.getrandbits(16) for _ in range(w * h)], U).reshape(h, w)      # (unit)
     fetch = lambda x, y, d: tex[y * w + x] if d == D[1, 0] else b_of(dep[y * sw + x])
     tint = [[rnd.uniform(0, 1) for _ in range(4)] for _ in range(2)]; limit = .4; push = [*fbits(tint), b_of(limit)]; c = const(sh, {(1, 0): (0, 0, w, h), (1, 1): (512, 0, sw, sw)}, push); store = np.array(tex + [b_of(x) for x in dep], U); bad = []; seen = dict(kill=0, pink=0, dark=0, lit=0)
     for tri in range(6):
@@ -169,7 +178,7 @@ def toon(rnd, warp, nreg, fp18):
         mem = np.concatenate([store, T]); T138 = T.copy()
         if sh.info.get("tri_pointer"):
             T138[11] = 2 * len(store); T138[12:16] = 0x7FC00000      # (the rasterizer has 12 words a triangle)
-        m = sim32.Machine(sh.text, mem, c, T138, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, texel=fetch, fp18=fp18); got = m.run(n, dict(dx=dx, dy=dy, px=qx, py=qy), warp=max(warp, 4))
+        m = sim32.Machine(sh.text, mem, c, T138, frame=sh.info["frame"], k138=sh.info if "words" in sh.info else None, texel=fetch, fp18=fp18); m.unit = t5; got = m.run(n, dict(dx=dx, dy=dy, px=qx, py=qy), warp=max(warp, 4))
         def at(k, j):
             p = pl[k]; return (p[0] + p[1] * dx[j] + p[2] * dy[j]) / (iw[0] + iw[1] * dx[j] + iw[2] * dy[j])
         def lin(u, v, W, H, wrap, g):
@@ -177,6 +186,11 @@ def toon(rnd, warp, nreg, fp18):
             return (t[0] * (1 - a) + t[1] * a) * (1 - b) + (t[2] * (1 - a) + t[3] * a) * b
         for j in range(n):
             u, v = at((0, 0), j), at((0, 1), j); q = j & ~3; col = [lin(u, v, w, h, True, lambda x, y: (tex[y * w + x] >> 8 * i & 255) / 255) for i in range(4)]
+            if unit:                                        # places are whole 16ths of a texel, the blend a whole number
+                p = u * w * 16 - 8, v * h * 16 - 8
+                if min(abs(x % 1 - .5) for x in p) < .04:
+                    continue
+                col = [lin((round(p[0]) + 8) / 16 / w, (round(p[1]) + 8) / 16 / h, w, h, True, lambda x, y: int(t5[y, x]) >> a & k) for a, k in ((11, 31), (5, 63), (0, 31))]; col = [math.floor(x + .5) / k for x, k in zip(col, (31, 63, 31))] + [1.]
             if abs(col[3] - .5) < (6e-3 if fp18 else 1e-3):
                 continue
             if col[3] < .5:
@@ -196,7 +210,7 @@ def toon(rnd, warp, nreg, fp18):
             g = [(got[j][0] >> s & k) / k for s, k in (((11, 31), (5, 63), (0, 31)) if st["color"] == "rgb565" else ((0, 255), (8, 255), (16, 255), (24, 255)))]; s = [31, 63, 31] if st["color"] == "rgb565" else [255] * 4
             if any(abs(x - y) * k > .5 + (.6 if fp18 else .02) for x, y, k in zip(g, col, s)) or abs(got[j][1] - (z0 + 1e-3 * dx[j] - 1e-3 * dy[j])) > 1e-4:
                 bad.append((tri, j, g, col))
-    if min(seen.values()) == 0:
+    if min(v for k, v in seen.items() if k != "kill" or not unit) == 0:
         bad.append(("a way of the shader was not tried", seen))
     return sh, bad
 
@@ -347,7 +361,7 @@ def randoms(rnd, warp, nreg, fp18):
     return sh, bad
 
 
-SHADERS = [collatz, groups, blur, layout, triangle, skin, toon, cel]
+SHADERS = [collatz, groups, blur, layout, triangle, skin, toon, texl, cel]
 
 
 def whole(job):

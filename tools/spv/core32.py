@@ -385,6 +385,12 @@ class Select:
             self.out.append(M("NEAR" + ".F" * (f[-1] == "f"), d, [self.reg(a[0])], a[1][1] if f[-1] == "r" else 0))
         elif f == "__tg_wrap":
             self.out.append(M("WRAP", d, [self.reg(a[0]), a[1]]))
+        elif f == "__tg_place":
+            self.out.append(M("PLACE", d, [self.reg(a[0])], a[1]))
+        elif f == "__tg_texl":
+            self.out.append(M("TEX.L", d, [self.reg(a[0]), self.reg(a[1])]))
+        elif f == "__tg_sat" and any(isinstance(x, V) or x[0] != "f" for x in a[1:3]):
+            x, y = self.new(F), self.new(F); r = [self.reg(q) for q in a[:3]]; self.out += [M("FMUL", x, r[:2]), M("FADD", y, [x, r[2]]), M("FCVTI", d, [y])]
         elif f == "__tg_sat":
             self.out.append(M("SAT", d, [self.reg(a[0])], (a[1], a[2])))
         elif f in ("__tg_short", "__tg_tx"):
@@ -393,6 +399,8 @@ class Select:
             self.out.append(M("TEX" if f[-1] == "x" else "PACK", d, [self.reg(x) if f[-1] == "x" else x for x in a]))
         elif f == "__tg_chan":
             self.out.append(M("CHAN", d, [self.reg(a[0])], a[1][1]))
+        elif f == "__tg_killif" and a[0] == ("i", 0):       # (never)
+            pass
         elif f == "__tg_killif":
             self.out.append(M("KILLIF", None, [self.reg(a[0])]))
         elif f in ("__tg_barrier", "__tg_kill"):
@@ -717,10 +725,14 @@ class Alloc:
     def text(self):
         if self.launch:
             self.skip()
+        if any(("quad", 0) in m.s for _, l in self.code for m in l):      # (four threads' memories are found by a mask)
+            self.frame = 1 << (self.frame - 1).bit_length()
         meet = self.meet(); idx = {b: k for k, (b, _) in enumerate(self.code)}; lab = lambda b: f"L{idx[b]}"; reg = lambda v: f"{v.k}{self.col[self.find(v)]}"; out = []; used = set(); n = {}; joins = set()
         def o(x):
             if isinstance(x, V):
                 return reg(x)
+            if x[0] == "quad":
+                return f"#{-2 * self.frame}"
             if x[0] == "stride":
                 return f"#{self.frame // 2}"
             if x[0] == "f":

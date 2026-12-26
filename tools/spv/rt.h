@@ -34,6 +34,8 @@ PURE uint __tg_sat(float a, float k, float c);                  // a * k + c, cu
 PURE uint __tg_tex(uint u, uint v);                              // the core's TEX: the 16-bit texel at u >> 8, v >> 8 of the raster unit's 256 x 256 texture
 PURE float __tg_chan(uint t, int i);                            // channel i (0: red) of a 5-6-5 texel, 0 .. 1
 PURE uint __tg_pack(float r, float g, float b);                 // a 5-6-5 colour
+PURE uint __tg_place(float a, float k);                          // a * k texels, less half a one, as TEX.L wants it: 16ths of a texel << 4, any |a * k| below 4096 texels
+PURE uint __tg_texl(uint u, uint v);                             // the core's TEX.L: four 16-bit texels of the raster unit's texture around the place, blended: 5-6-5
 PURE uint __tg_tx(uint a);                                      // the texel at an address in 16-bit words
 }
 enum { SR_WGX, SR_WGY, SR_WGZ, SR_LIDX, SR_VERTEX, SR_INSTANCE, SR_VOUT, SR_PX, SR_PY, SR_FRONT, SR_HELPER, SR_DX, SR_DY, SR_PCX, SR_PCY };
@@ -260,7 +262,10 @@ INL float fwidth(float a) { return fabs(ddx(a)) + fabs(ddy(a)); }
 
 // ---- images: one level, 2D. d: the descriptor's place in the constant memory: address, bytes, width | height << 16
 struct isize { int w, h; };
-INL isize size_of(uint d) { uint s = __tg_c(d + 8); return {(int)(s & 0xffff), (int)(s >> 16)}; }
+#ifndef TG_SIZES
+#define TG_SIZES                                                // images whose size the state gives (tocpp.py): no words of their descriptor, a repeat by AND
+#endif
+INL isize size_of(uint d) { TG_SIZES uint s = __tg_c(d + 8); return {(int)(s & 0xffff), (int)(s >> 16)}; }
 enum { REPEAT, CLAMP, MIRROR };
 enum { RGBA8, R32F, R32UI, RGB565, D15 };
 template <int F> struct texel;
@@ -285,13 +290,19 @@ template <int F, int W> INL auto nearest(uint d, const vec<float, 2>& c, int ox,
 }
 struct bil { uint t[4]; float a, b; };                          // a, b: how far from the first texel to the second, less .5
 #ifdef TG_138K
+#define HALF(W) (W == CLAMP ? 0.f : .5f)                         // (clamped: a, b are the whole way)
 struct axis { int i, j; float a; };                             // two neighbours (times m), and where between them
-// The nearest whole number instead of the one below: at a tie the second texel's part is 1 or 0, which is the same picture. Clamped: the coordinate is, not the two numbers:
-// at the far edge the texel after the last may be read, its part is 0 (so a texture is followed by a row and a texel of anything)
+// The nearest whole number instead of the one below: at a tie the second texel's part is 1 or 0, which is the same picture. (A clamped image of one row or column: what follows it is read, its part is 0.)
 template <int W> INL axis two(float u, int n, int m, int o) {
-    if (W == CLAMP) { float x = clamp(u * (float)n + ((float)o - 1.f), -.5f, (float)n - 1.5f); int r = __tg_near(x, m - 1); return {r, r + m, x - __tg_nearf(x)}; }
-    float x = (u - __tg_nearf(u)) * (float)n; int j = __tg_wrap(__tg_near(x, m - 1), n * m); return {j == 0 ? n * m - m : j - m, j, x - __tg_nearf(x)};
+    if (W == CLAMP) {                                           // 0 .. 65535 from the first texel's middle to the last one's: where __tg_sat stops is where the place is clamped; times n - 1: the texel, and 16 bits between it and the next
+        float k = 65536.f * rcp((float)(n - 1)); uint p = (__tg_sat(u, k * (float)n, k * ((float)o - .5f) - 32768.f) ^ 0x8000) * (uint)(n - 1); int i = (int)(p >> 16) * m; return {i, i + m, (float)(p & 0xffff) * (1.f / 65536.f)};
+    }
+    float x = (u - __tg_nearf(u)) * (float)n;
+    if (__builtin_constant_p(n) && (n & (n - 1)) == 0) { int j = __tg_near(x, m - 1) & (n * m - 1); return {(j - m) & (n * m - 1), j, x - __tg_nearf(x)}; }
+    int j = __tg_wrap(__tg_near(x, m - 1), n * m); return {j == 0 ? n * m - m : j - m, j, x - __tg_nearf(x)};
 }
+#else
+#define HALF(W) .5f
 #endif
 template <int W> INL bil four(uint d, const vec<float, 2>& c, int ox, int oy) {
     isize s = size_of(d);
@@ -310,12 +321,12 @@ template <int F, int W> INL vec<float, 4> linear(uint d, const vec<float, 2>& c,
     bil q = four<W>(d, c, ox, oy); vec<float, 4> r;
 #ifdef TG_138K
     if (F == RGBA8) {                                           // two channels at a time in 32 bits; the parts of the four texels: 8 bits, together 256
-        uint a = (uint)__tg_short(q.a * 256.f + 128.5f), b = (uint)__tg_short(q.b * 256.f + 128.5f), w3 = a * b >> 8, w2 = b - w3, w[4] = {256 - a - w2, a - w3, w2, w3}, e = 0, o = 0;
+        uint a = (uint)__tg_short(q.a * 256.f + (HALF(W) * 256.f + .5f)), b = (uint)__tg_short(q.b * 256.f + (HALF(W) * 256.f + .5f)), w3 = a * b >> 8, w2 = b - w3, w[4] = {256 - a - w2, a - w3, w2, w3}, e = 0, o = 0;
         FOR(k, 4) { e += (q.t[k] & 0xff00ff) * w[k]; o += (q.t[k] >> 8 & 0xff00ff) * w[k]; }
         const float s = 1.f / 65280.f; return {{(float)(e & 0xffff) * s, (float)(o & 0xffff) * s, (float)(e >> 16) * s, (float)(o >> 16) * s}};
     }
 #endif
-    q.a += .5f; q.b += .5f;
+    if (HALF(W) != 0.f) { q.a += .5f; q.b += .5f; }
     if (F == RGBA8) {                                           // the factor 1 / 255 comes last
         FOR(i, 4) { float t[4]; FOR(k, 4) t[k] = (float)(q.t[k] >> 8 * i & 255); r.v[i] = mix(mix(t[0], t[1], q.a), mix(t[2], t[3], q.a), q.b) * (1.f / 255.f); }
         return r;
@@ -324,10 +335,12 @@ template <int F, int W> INL vec<float, 4> linear(uint d, const vec<float, 2>& c,
     FOR(i, 4) r.v[i] = mix(mix(t[0].v[i], t[1].v[i], q.a), mix(t[2].v[i], t[3].v[i], q.a), q.b);
     return r;
 }
+// the image that is the raster unit's texture (138K, 5-6-5, w x h: powers of 2 up to 256, repeated)
+INL vec<float, 4> unitlinear(const vec<float, 2>& c, float w, float h) { return texel<RGB565>::of(__tg_texl(__tg_place(c.v[0], w), __tg_place(c.v[1], h))); }
 // depth comparison (sampler2DShadow): 1 where ref <= the texel; linear: the part of the four texels where it holds
 template <int F, int W, int L> INL float shadow(uint d, const vec<float, 2>& c, float ref, int ox, int oy) {
     if (!L) return ref <= nearest<F, W>(d, c, ox, oy).v[0] ? 1.f : 0.f;
-    bil q = four<W>(d, c, ox, oy); q.a += .5f; q.b += .5f; float t[4]; FOR(k, 4) t[k] = ref <= texel<F>::of(q.t[k]).v[0] ? 1.f : 0.f;
+    bil q = four<W>(d, c, ox, oy); if (HALF(W) != 0.f) { q.a += .5f; q.b += .5f; } float t[4]; FOR(k, 4) t[k] = ref <= texel<F>::of(q.t[k]).v[0] ? 1.f : 0.f;
     return mix(mix(t[0], t[1], q.a), mix(t[2], t[3], q.a), q.b);
 }
 // an image that is a part of the raster unit's texture (138K): X, Y: its place in units of 1 / 256 texel, W, H: its size; the nearest texel, and the coordinate stays inside
