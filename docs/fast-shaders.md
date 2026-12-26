@@ -12,6 +12,7 @@ Measured in simulation, no pixel different from the model; the circuits are unch
 |---|---|---|
 | 138K, 32 threads, toon with `TEX.L`, whole MMD frame, pixels | 156 instructions, 411,936 cycles | 120, 328,992 |
 | 20K (`I32=1`, 4 threads), toon from memory, a quarter of the MMD frame's triangles, pixels | 224 instructions, 1,231,152 cycles | 185, 1,052,592 |
+| 20K, the undivided MMD frame, pixels: toon from memory against `cel3d` (`TEX`, `SHADE`; nearest texels, a map of 52 x 56, a fixed tint) | 184 instructions, 3,727,824 cycles | 33, 1,056,624 |
 | Vertex shader, instructions a warp of 4 runs (20K, the frame's vertices: 2.13M -> 1.57M cycles, measured by the 20K side) | 605 | 389 |
 
 ## Rules
