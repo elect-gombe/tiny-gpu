@@ -83,6 +83,7 @@ like the triangles' records. Circuit: `dmem_sd.sv` also takes a 32-bit store at 
 | triangles' numbers | 0.58M | 0.57M | 0.60M |
 | pixels | 0.88M | 0.88M | 0.98M |
 | all | 2.34M: 37 ms | 1.69M: 27 ms, 37 frames a second at 63 MHz | 2.02M: 32 ms, 31 frames a second |
+| all, the y table's walk skipping chunks (`SKIP = 1`) | | 1.65M: 26 ms, 38 frames a second | 1.97M: 31 ms, 32 frames a second |
 
 Not in these numbers: sending a frame's bones to the board, and the shadow map, which the host makes.
 
@@ -101,6 +102,18 @@ So bandwidth is not what holds this frame up, though 60 frames a second drawn th
 
 What the triangles' numbers wait for (`KERNEL DS`, an eighth of the dance frame): lines read into the data cache 33% of the cycles, reads that hit 26%, stores to the shared memory 12%. The vertices' records lie 64 bytes apart and use 32, so only every other line of the cache serves them; but an index that uses them all
 would read 5,623 lines instead of 5,795 (computed from the triangles' order), as each of the 5,036 vertices has to be read once. Left as it is.
+
+While the pixels are drawn no warp runs in 13% of the cycles (`KERNEL RS`: the raster unit's band control by state). Half of that was the walk through the y table: for each band of 12 lines all of the 2,656 pairs' words were read. With `SKIP = 1` the first band's walk notes
+the first and last band of every 32 pairs, and the later ones leave out what does not reach them. A dance frame:
+
+| | pixels | whole frame | cost |
+|---|---|---|---|
+| before | 976,128 | 2,017,051 | |
+| `SKIP = 1`, taken | 925,008 | 1,965,931 (-2.5%) | 4 LUTs, 20 ALUs, 31 registers, a BSRAM (45 of 46) |
+| and two quads waiting (`QF = 2`), not taken | 919,968 | 1,960,891 | |
+| two quads waiting alone, not taken | 973,680 | 2,014,603 | |
+
+The hand-written toon frame (`toon32`) gains more, as its pixels take less: drawing 565,728 -> 485,232 cycles (-14%), the whole frame -6.6%. The netlist (Gowin's synthesis) has no mismatch in a sixteenth of the dance frame and in `toon32`; placed and routed on the Mac: 72.7 MHz, no violation.
 
 ## What was changed
 
@@ -159,7 +172,7 @@ the 16-bit instructions, the shared memory and its DMA are all there. Each step 
 | the data cache's tags in a block RAM, read with the address being picked (`TAGM`) | -473 | 0 |
 | one way through the LSU: every op by its first register (`STQ`), and the instructions' words in a LUT RAM, two places a warp (`iram`); not measured apart | about -640 | 0 for pixels, +0.5% for vertices |
 | one reciprocal unit for the four lanes, a thread a cycle (`RCP1`) | -251 | +0.8% for pixels |
-| the quad queue one entry deep (`QF`), box ends found by comparing (`BOXEQ`), the y table read whole for every band (`SKIP = 0`, a BSRAM less), the host's buffer in a block RAM | about -190 | 0 |
+| the quad queue one entry deep (`QF`), box ends found by comparing (`BOXEQ`), the y table read whole for every band (`SKIP = 0`, a BSRAM less; back since, see above), the host's buffer in a block RAM | about -190 | 0 |
 
 A second round, from what was found on the 138K build (Logic 14,406 -> 13,763, registers 6,877 -> 6,918, BSRAM 43; the whole frame 0.1% faster):
 

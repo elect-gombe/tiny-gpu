@@ -38,7 +38,7 @@ module band_host_system #(
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
     parameter I32 = 0,              // 1: 32-bit integer registers, 64-bit instructions (core_pipe_wide.sv), data addresses of the whole memory (dmem_sd AB)
-    parameter PF1 = 1, parameter QF = 1, parameter HQB = 5, parameter SKIP = 0,     // raster, band_ctl
+    parameter PF1 = 1, parameter QF = 1, parameter HQB = 5, parameter SKIP = 1,     // raster, band_ctl
     parameter RF2X = 0,             // I32: how the register files are built (clk2: twice clk, or clk itself for the model of rf_u2x.sv)
     parameter RCP1 = 1, parameter STQ = 1,                         // core_pipe_wide
     parameter FMA = 0               // with ATTR = 0: FMA with a triangle constant

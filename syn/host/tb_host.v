@@ -542,7 +542,7 @@ module tb;
     // XPX=-DBW (run_spvf.py): the SDRAM port in the phases between the marks 200 (vertices), 201 (setup), 100 (drawing), else 0: a line for each:
     // (US: cycles, instructions issued: FP, LDR / STR (I32's LD / ST are among the others), others; cycles of the data memory at work; warp-cycles by state, core_pipe_wide.sv tc_st 0 .. 11)
     // cycles, cycles with a request of anyone, then for each client of sd_arb (scan-out, raster unit, host, data cache, instructions, slot DMA): words read, words written, cycles it has the port
-    integer bwp = 0; integer bc[0:3][0:19]; integer bx, by; integer us[0:3][0:20]; integer bz, bzq = 4; integer ds[0:3][0:31]; reg [3:0] uo;
+    integer bwp = 0; integer bc[0:3][0:19]; integer bx, by; integer us[0:3][0:20]; integer bz, bzq = 4; integer ds[0:3][0:31]; integer rh[0:1][0:19]; initial for (by = 0; by < 20; by = by + 1) begin rh[0][by] = 0; rh[1][by] = 0; end reg [3:0] uo;
     initial for (bx = 0; bx < 4; bx = bx + 1) begin for (by = 0; by < 20; by = by + 1) bc[bx][by] = 0; for (by = 0; by < 21; by = by + 1) us[bx][by] = 0; for (by = 0; by < 32; by = by + 1) ds[bx][by] = 0; end
     always @(posedge clk) begin
         us[bwp][0] = us[bwp][0] + 1;
@@ -556,11 +556,14 @@ module tb;
         bx = bz == 4 ? 17 : sys.\gpu_instance.dispatch_instance.all_out ? 18 : 19; us[bwp][bx] = us[bwp][bx] + bz;
         us[bwp][20] = us[bwp][20] + (bz != 4 && bzq == 4); bzq = bz;
         for (by = 0; by < 4; by = by + 1) begin bx = 5 + (sys.\gpu_instance.cores[0].wide.core_instance.tc_st >> (4 * by) & 15); us[bwp][bx] = us[bwp][bx] + 1; end
+        // drawing: cycles by band_ctl's state (rs), all and those without a warp; 16 .. : by {a hit is chosen, the write-out is busy}, without a warp
+        if (bwp == 3) begin by = sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.rs ; rh[0][by] = rh[0][by] + 1; if (bz == 4) begin rh[1][by] = rh[1][by] + 1; by = 16 + {sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.sel_v , sys.\gpu_instance.cores[0].rast.raster_instance.bandc.ctl.fl_busy }; rh[1][by] = rh[1][by] + 1; end end
         bc[bwp][0] = bc[bwp][0] + 1; bc[bwp][1] = bc[bwp][1] + sys.\arb.busy ;
         if (sys.\arb.busy ) for (bx = 0; bx < 6; bx = bx + 1) if (sys.\arb.oh [bx]) begin
             bc[bwp][2 + 3 * bx] = bc[bwp][2 + 3 * bx] + sys.m_rd_valid ; bc[bwp][3 + 3 * bx] = bc[bwp][3 + 3 * bx] + sys.m_wr_next ; bc[bwp][4 + 3 * bx] = bc[bwp][4 + 3 * bx] + 1;
         end
     end
     final for (bx = 0; bx < 4; bx = bx + 1) begin $write("KERNEL BW %0d", bx); for (by = 0; by < 20; by = by + 1) $write(" %0d", bc[bx][by]); $write("\nKERNEL US %0d", bx); for (by = 0; by < 21; by = by + 1) $write(" %0d", us[bx][by]); $write("\nKERNEL DS %0d", bx); for (by = 0; by < 32; by = by + 1) $write(" %0d", ds[bx][by]); $write("\n"); end
+    final for (bx = 0; bx < 2; bx = bx + 1) begin $write("KERNEL RS %0d", bx); for (by = 0; by < 20; by = by + 1) $write(" %0d", rh[bx][by]); $write("\n"); end
 `endif
 endmodule
