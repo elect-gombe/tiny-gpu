@@ -5,6 +5,8 @@ Buffers: 0 vertex records, 1 four indices a pair (v0 v1 v2 + v0 v2 v3; one trian
 4 the pixel shader's constant memory (a derived number of a triangle is the word at an address made of its flat inputs).
 A pair without a pixel's centre in its box gets no record, only a line of the table that says so.
 Push constants: 0 first class of depth (int), 4 its scale: class = (depth - first) << scale >> 12 (run_setup.py, depth_class)."""
+import struct
+
 W, H, NOLINES = 320, 240, 0x80007FFF
 
 
@@ -56,8 +58,8 @@ class B:
         p = self.op("ps", "OpAccessChain", f"%b{buf}", self.i(0), at); self.body.append(f"OpStore {p[0]} {self.cast('uint', v)[0]}")
 
 
-def program(outputs, record, varyings, derived, count=28):
-    """outputs, record: the vertex shader's (Shader.info); varyings, derived: the pixel shader's -> SPIR-V assembly"""
+def program(outputs, record, varyings, derived, scaled=(), count=28):
+    """outputs, record: the vertex shader's (Shader.info); varyings, derived, scaled: the pixel shader's -> SPIR-V assembly"""
     b = B(); at = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["word"] for o in outputs}
     g = b.op("ps_in", "OpAccessChain", "%gid", b.u(0)); k = b.op("uint", "OpLoad", g); p4 = b.shl(k, 2); vb = [b.mul(b.load(1, b.add(p4, i) if i else p4), record // 4) for i in range(4)]
     get = lambda i, w: b.load(0, b.add(vb[i], w) if w else vb[i]); flo = lambda i, key: b.cast("float", get(i, at[key]))
@@ -78,11 +80,13 @@ def program(outputs, record, varyings, derived, count=28):
     for p, q in ((1, 2), (2, 3)):
         area = b.sub(b.mul(X[p], Y[q]), b.mul(Y[p], X[q])); sign.append(area); r = b.op("float", "OpFDiv", b.f(1), b.tofloat(area)); tri.append((p, q, *(b.mul(x, r) for x in (fy[q], fy[p], fx[p], fx[q]))))
     word = lambda t, n: 20 + 16 * t + n if n > 11 else n if t == 0 else 29 if n == 11 else 17 + n
+    num = lambda x: struct.unpack("<f", struct.pack("<I", int(x)))[0]; scale = {k: (num(m), num(s)) for k, m, s in scaled}
     def plane(n, a):
-        """a: at the four vertices -> the first one's value and the steps for 1 / 16 pixel, of both triangles"""
-        d = [None] + [b.sub(a[i], a[0]) for i in (1, 2, 3)]
+        """a: at the four vertices -> the first one's value and the steps for 1 / 16 pixel, of both triangles; times a number, plus a number, where the pixel shader wants them so"""
+        m, s = scale.pop(n, (None, None)); by = lambda x: x if m is None else b.mul(x, m)
+        d = [None] + [b.sub(a[i], a[0]) for i in (1, 2, 3)]; first = by(a[0]) if not s else b.add(by(a[0]), s)
         for t, (p, q, yq, yp, xp, xq) in enumerate(tri):
-            put(word(t, n), a[0]); put(word(t, n + 1), b.sub(b.mul(d[p], yq), b.mul(d[q], yp))); put(word(t, n + 2), b.sub(b.mul(d[q], xp), b.mul(d[p], xq)))
+            put(word(t, n), first); put(word(t, n + 1), by(b.sub(b.mul(d[p], yq), b.mul(d[q], yp)))); put(word(t, n + 2), by(b.sub(b.mul(d[q], xp), b.mul(d[p], xq))))
     z = [b.mul(flo(i, ("Position", 2)), rw[i]) for i in range(4)]; plane(0, z); plane(3, rw); flat = {}
     for v in varyings:
         key = v["location"], v["component"]
@@ -90,6 +94,7 @@ def program(outputs, record, varyings, derived, count=28):
             flat[v["tri"]] = x = get(0, at[key]); put(word(0, v["tri"]), x); put(word(1, v["tri"]), x)
         else:
             a = [flo(i, key) for i in range(4)]; plane(v["tri"], [b.mul(x, r) for x, r in zip(a, rw)] if v["kind"] == "perspective" else a)
+    assert not scale, "a scaled plane that is not a varying's"
     OPS = {"ADD": b.add, "SUB": b.sub, "AND": b.and_, "OR": b.or_, "SHL": b.shl, "SHR": b.shr, "MUL": b.mul}
     def tree(e):
         if e[0] == "expr":

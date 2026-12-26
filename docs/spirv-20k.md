@@ -1,7 +1,7 @@
 # SPIR-V shaders on the 20K board (I32 = 1)
 
 The Tang Nano 20K build with 32-bit integer registers and 64-bit instructions runs Vulkan shaders compiled by `tools/spv` ([vulkan-shaders.md](vulkan-shaders.md)): vertex, compute and pixel shaders.
-Everything here is simulated from the sources; nothing has been tried on the board, and the placed netlist has not been simulated.
+Everything here is simulated, from the sources and, for the last build below, on the synthesised netlist; nothing has been tried on the board.
 
 `I32=0`, the default, is the build of [speed.md](speed.md): its tests give the same cycles as before. Its placement has not been repeated with these sources.
 
@@ -11,22 +11,22 @@ Everything here is simulated from the sources; nothing has been tried on the boa
 
 | step | program | instructions |
 |---|---|---|
-| vertices | `skin.vert` (bones, light) with one output more, the place in the shadow map | 378 |
-| triangles' numbers | `spv_setup.py`, a compute shader written as a driver would make it from the two shaders' interfaces | 494 |
-| pixels | `toon.frag` (texture, shadow map with 4 comparisons, two tints, `fwidth`) | 224 |
+| vertices | `skin.vert` (bones, light) with one output more, the place in the shadow map | 454, of which a warp runs fewer than of the 378 before (the loop over the bones is written out) |
+| triangles' numbers | `spv_setup.py`, a compute shader written as a driver would make it from the two shaders' interfaces | 501 |
+| pixels | `toon.frag` (texture, shadow map with 4 comparisons, two tints, `fwidth`) | 185 |
 
 The bone matrix is one for all vertices, and the shadow map is made by the host.
 
 Cycles, the frame in four parts (a vertex that two parts share counts twice, so the sum is a little too high):
 
-| | before | now |
-|---|---|---|
-| vertices | | 2.13M |
-| triangles' numbers | | 1.36M |
-| pixels | 6.71M | 5.14M |
-| all | | 8.63M: 137 ms, 7.3 frames a second at 63 MHz |
+| | first | compiler of be374f3 | now, compiler of 37ba44b |
+|---|---|---|---|
+| vertices | | 2.13M | 1.57M |
+| triangles' numbers | | 1.36M | 1.36M |
+| pixels | 6.71M | 5.14M | 4.41M |
+| all | | 8.63M: 137 ms | 7.34M: 117 ms, 8.6 frames a second at 63 MHz |
 
-("before": the pixel shader alone, with the host's numbers; its parts were split differently.)
+("first": the pixel shader alone, with the host's numbers; its parts were split differently.)
 The vertex records, the triangles' records, the y table and the colours are compared with `tools/spv/sim32.py`: 0 mismatches. Where two triangles have the same depth in a pixel (about 3,000 of 42,000 drawn), the order of drawing
 decides; these are left out.
 
@@ -38,7 +38,7 @@ which that build does with units of the circuit or leaves out.
 | | logic cells | effect |
 |---|---|---|
 | 28 numbers a triangle are constants of the pixel shader (CTRL bit 5) instead of 12 | +257 | toon: 275 -> 250 instructions, 951k -> 762k cycles in a scene of 8 pairs |
-| data cache 8 KB instead of 2 KB (`IX = 8`, no more block RAMs) | +142 | whole frame of a sixteenth of the model 1,024k -> 885k |
+| data cache 8 KB instead of 2 KB (`IX = 8`; three more block RAMs once it was built right, see below) | +142 | whole frame of a sixteenth of the model 1,024k -> 885k |
 | `sim/sched32.py`: order of the instructions in a block | 0 | pixels 11% fewer cycles |
 | texture sizes known when the program is made (`"size"` in the state) | 0 | toon: 250 -> 224 instructions |
 | pairs without a pixel's centre in their box get no record (648 of 2,656) | 0 | the numbers: 2.12M -> 1.72M |
@@ -53,7 +53,7 @@ Gowin EDA, GW2AR-18:
 
 | | Logic | BSRAM | clk_gpu |
 |---|---|---|---|
-| 28 numbers, 2 KB cache, placed and routed | 16,087 (78%) | 43 of 46 | 73.4 MHz, no violation |
+| 28 numbers, 2 KB cache, placed and routed (its netlist was not simulated, so its edges may be wrong too) | 16,087 (78%) | 43 of 46 | 73.4 MHz, no violation |
 | (wrong) with the 8 KB cache, before the reduction below, placed and routed | 16,341 (79%) | 43 of 46 | 67.6 MHz, no violation |
 | (wrong) made smaller (commit bfe4ca2), placed and routed | 14,463 (70%) | 43 of 46 | 68.9 MHz, no violation |
 | (wrong) the second round (commit 477f6ad), placed and routed | 13,588 (66%) | 43 of 46 | 65.5 MHz, no violation (one of 11 runs) |
@@ -71,7 +71,7 @@ A second fault was in the netlist alone: Gowin's synthesis (V1.9.12.04) made one
 
 The 8 KB stay: with 4 KB a sixteenth of the frame takes 3.8% more cycles, with 2 KB 12.2%. Two block RAMs came back for next to nothing: the two stacks of the branches are read and written at one place, so they share one block RAM (its halves have their own write enables), and the host's buffer of 8 words is in LUT RAM: 44 of 46.
 
-The synthesised netlist of the last row, simulated with Gowin's cell models, has no mismatch in: the toon shader on 24 pairs (76,800 pixels), ten launches of the compute shaders, a sixteenth of the whole frame from vertices to pixels, and the hand-written toon frame with TEX, outline and floor shadow (`toon32`, new in `sim/check.sh`). No board has been run.
+The synthesised netlist of the last row, simulated with Gowin's cell models, has no mismatch in: the toon shader on 24 pairs (76,800 pixels), ten launches of the compute shaders, a sixteenth of the whole frame from vertices to pixels (with the programs of both compilers), and the hand-written toon frame with TEX, outline and floor shadow (`toon32`, new in `sim/check.sh`). No board has been run.
 
 ### Made smaller, with every instruction kept
 

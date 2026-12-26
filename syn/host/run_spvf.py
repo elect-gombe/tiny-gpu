@@ -18,7 +18,7 @@ def words(sh):
 def main():
     env = dict(os.environ, SCENE="mmd"); out = os.path.abspath(env.get("OUT", os.path.join(S.ROOT, "syn", "build", "spvf"))); os.makedirs(out, exist_ok=True); S.W, S.H = 320, 240; RR.W, RR.H = 320, 240; RR.EW = 28
     fs, fw = R.program("toon.frag.spvasm", {"images": {(1, 0): dict(filter="linear", wrap="repeat", size=(256, 256)), (1, 1): dict(filter="linear", wrap="clamp", format="r32f", size=(128, 128))}, "color": "rgb565"})
-    vs = spv.compile(spirv.assemble(spv_setup.skin_place(open(f"{R.SPV}/shaders/skin.vert.spvasm").read())), VST, target="138k", threads=T, tri=28); ss = spv.compile(spirv.assemble(spv_setup.program(vs.info["outputs"], vs.info["record"], fs.info["varyings"], fs.info["derived"])), target="138k", threads=T, tri=28)
+    vs = spv.compile(spirv.assemble(spv_setup.skin_place(open(f"{R.SPV}/shaders/skin.vert.spvasm").read())), VST, target="138k", threads=T, tri=28); ss = spv.compile(spirv.assemble(spv_setup.program(vs.info["outputs"], vs.info["record"], fs.info["varyings"], fs.info["derived"], fs.info.get("scaled", ()))), target="138k", threads=T, tri=28)
     vw, sw = words(vs), words(ss); print(f"instructions: vertex {len(vw)}, setup {len(sw)}, pixel {len(fw)}")
     # the scene: run_spv.mmd's textures; the vertices as a model file has them
     _, tl, _, _ = S.build_scene(env); pts, _, _, _, _ = S.mmd_input; M = np.array(S.mmd_eff["cam"], float); nrm = np.array(S.mmd_eff["nrm"], float); P = np.array(pts, float); ps, tex, zm = R.mmd(env)
@@ -40,7 +40,7 @@ def main():
     def place(x, align=8):
         x = np.asarray(x); x = x.view(U) if x.dtype == F else x.astype(U); top[0] = -(-top[0] // align) * align; at = top[0]; store.append((at, x.ravel())); top[0] += x.size; return at
     mw = len(zm); assert mw == 128 and tex.size == 65536; at_tex = place(tex); at_map = place(np.append(np.concatenate([zm, zm[-1:]]).astype(F).view(U).ravel(), 0x3F800000)); at_vb, at_wb, at_ix = place(vb), place(wb), place(index); at_bone = place(np.eye(4, dtype=F)); at_u = place(np.concatenate([A.T.ravel(), np.eye(4).ravel(), L, [1.], LM.ravel()]).astype(F))
-    rec = vs.info["record"] // 4; pad = -(-nv // T) * T; at_vo = place(np.zeros(pad * rec, U)); at_own = place(np.zeros(1024 * T // 4, U)); prog = [place(x, 2048) for x in ([y for w in ws for y in (w & 0xFFFFFFFF, w >> 32)] for ws in (fw, vw, sw))]; regs = [place(np.zeros(32768, U), 32768) for _ in range(2)] + [place(np.zeros(1024, U))]; launch = place(np.zeros(24 * 64, U)); assert top[0] <= 0x1F0000, hex(top[0])
+    rec = vs.info["record"] // 4; pad = -(-nv // T) * T; at_vo = place(np.zeros(pad * rec, U)); at_own = place(np.zeros(1024 * T // 4, U), 1024); prog = [place(x, 2048) for x in ([y for w in ws for y in (w & 0xFFFFFFFF, w >> 32)] for ws in (fw, vw, sw))]; regs = [place(np.zeros(32768, U), 32768) for _ in range(2)] + [place(np.zeros(1024, U))]; launch = place(np.zeros(24 * 64, U)); assert top[0] <= 0x1F0000, hex(top[0])
     P2 = -(-npair // T) * T; ytab = np.full(2 * P2, S.NOLINES, U); cv, cs, cf = (np.zeros(1024, U) for _ in range(3)); D = vs.info["descriptors"]; cv[D[0, 0] // 4: D[0, 0] // 4 + 2] = far(at_u), 208; cv[D[0, 1] // 4: D[0, 1] // 4 + 2] = far(at_bone), 64; cv[160 // 4], cv[164 // 4] = far(at_vb), far(at_wb)
     # (the driver knows how deep the scene is)
     dz = [int(65535 * (a_ + b_ / x)) for x in (lo, hi)]; S.set_depth_classes([max(0, dz[0] - 3), min(65535, dz[1] + 3)]); D = ss.info["descriptors"]
