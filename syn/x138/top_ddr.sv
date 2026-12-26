@@ -45,9 +45,12 @@ module top_ddr #(
     video_dvi #(.FB_W(320), .FB_H(240), .SCALE(2)) vid (.clk(clk_pix), .reset(rp), .fb_raddr(), .fb_rdata(fb), .tmds0(sym[0]), .tmds1(sym[1]), .tmds2(sym[2]),
         .frame_start(frame_start), .fb_x(fx), .fb_y(fy), .row_start(row_start));
     assign sym[3] = 10'b0000011111;                                // the pixel clock on the clock pair
+    // the reset of each serializer from a register of its own beside its pads: it has to be there within half a cycle of clk_ser (3.8 ns), and one for all four was up to 2.2 ns late
+    (* syn_preserve = 1 *) reg [3:0] rvo;
+    always @(posedge clk_pix) rvo <= {4{rv_[1]}};
     for (genvar i = 0; i < 4; i = i + 1) begin : hd
         OSER10 s (.Q(ser[i]), .D0(sym[i][0]), .D1(sym[i][1]), .D2(sym[i][2]), .D3(sym[i][3]), .D4(sym[i][4]), .D5(sym[i][5]), .D6(sym[i][6]), .D7(sym[i][7]), .D8(sym[i][8]), .D9(sym[i][9]),
-            .PCLK(clk_pix), .FCLK(clk_ser), .RESET(rp));
+            .PCLK(clk_pix), .FCLK(clk_ser), .RESET(rvo[i]));
     end
     ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
     band_host_system #(.T(T), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(0), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (

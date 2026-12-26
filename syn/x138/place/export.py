@@ -11,11 +11,11 @@ def parse(p):
         name,body=m.groups(); d={}
         for q in re.finditer(r'^\s*(input|output|inout)\s*(?:\[(\d+):(\d+)\])?\s*([^;]+);',body,re.M):
             for z in q[4].split(','): d[z.strip()]=(q[1],int(q[2]) if q[2] else None,int(q[3]) if q[3] else None)
-        inst=re.findall(r'^\s{2}(\\?[A-Za-z_]\S*)\s+(\\?\S+)\s*\(\s*\n(.*?)\n\);',body,re.S|re.M)
+        inst=re.findall(r'^\s{2}(\\?[A-Za-z_~]\S*)\s+(\\?\S+)\s*\(\s*\n(.*?)\n\);',body,re.S|re.M)
         wires={}
         for q in re.finditer(r'^\s*wire\s*(?:\[(\d+):(\d+)\])\s*([^;]+);',body,re.M):
             for z in q[3].split(','): wires[z.strip()]=(int(q[1]),int(q[2]))
-        mods[name]=(d,inst,wires)
+        mods[name]=(d,inst,wires)          # (~: the encrypted controller's type is \\~GW_..; without it no placement knew of the controller)
     return mods
 mods=parse(sys.argv[1])
 def bits(s):
@@ -67,6 +67,11 @@ def go(m,path,pmap):
                 for x in bs:
                     r=res(x)
                     if r: nets[r].append((i,'IP'))
+        elif ty=='OSER10':                                       # the HDMI serializers, at their pads
+            i=len(cells); cells.append((0,ty,path,nm))
+            for pn,net in PIN.findall(con):
+                r=res(bits(net)[0]) if pn not in('PCLK','FCLK') and bits(net) else None
+                if r: nets[r].append((i,pn))
         elif ty=='INV':
             q=dict(PIN.findall(con)); inv[res(q['O'])]=res(q['I'])
 go(next(t for t in ('top_ddr','ddr_alone','top_x138') if t in mods),'',{})
@@ -140,6 +145,11 @@ if sys.argv[2]=='-':
         off=[(i,p) for i,p in enumerate(tuple(map(int,l.split())) for l in open(sys.argv[5])) if p[0] in(4,5,6) and pos[i] and pos[i][:2]!=p[1:]]
         print('block RAMs and multipliers not on their site: %d'%len(off))
         for i,p in off[:12]: print('  ',cells[i][1],cells[i][3][-50:],'asked',p[1:],'is at',pos[i][:2])
+    # registers of the encrypted controller behind LUTs of ours are shut off too (3,851 of them once: such a build does not route, and Gowin does not say why)
+    if any(c[0]==0 for c in cells):
+        ff={q for i,q in enumerate(pos) if q and cells[i][1][:3]=='DFF'}; lu={q for i,q in enumerate(pos) if q and cells[i][1][:3] in('LUT','ALU','RAM')}
+        q=sum(r[0] in(54,60,64,68) and r[1:4] in lu and r[1:4] not in ff for r in R); x=collections.Counter(r[2]//10 for r in R if r[0] in(54,60)); print("controller's registers behind LUTs of ours: %d"%q,'; its registers with a clear by 10 columns',[x[i] for i in range(19)])
+        if q>int(os.environ.get('CSHUT',0)): sys.exit(4)
     print('registers shut off: %d; wiring %d tiles, %.1f a net'%(shut,wl,wl/ns)); open(sys.argv[4],'a').write(''.join(f+'\n' for f in free)); sys.exit(3 if shut else 0)
 pos=[q and tuple(q[:2]) for q in pos]
 nb=collections.defaultdict(list)
@@ -152,6 +162,7 @@ for _ in range(8):
         q=[pos[j] for j in js if pos[j]]
         if q: pos[i]=(sorted(a for a,b in q)[len(q)//2],sorted(b for a,b in q)[len(q)//2])
 for i,x in enumerate(cells):
+    if x[1]=='OSER10': pos[i]=((103,101,58,105)[int(re.search(r'\d',x[3])[0])],180)        # (IOR103, 101, 58, 105: tmds_d_p[0 .. 2], tmds_clk_p of x138_ddr.cst)
     if x[1]=='IP': pos[i]=(55,int(os.environ.get('SHR') or os.environ.get('LEFT',3))//2)
 K={'LUT':0,'DFF':1,'ALU':2,'RAM':3,'DPB':4,'SDP':4,'MUX':7}
 # a register that alone reads a LUT, ALU or multiplexer shares its slot (kind 1); any other takes a slot of its own (kind 10)

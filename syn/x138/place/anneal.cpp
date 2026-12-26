@@ -104,7 +104,7 @@ int main(int a,char**v){
   for(int pass=6;pass>=4;pass--) for(size_t i=0;i<c.size();i++) if(c[i].k==pass&&!inch[i]){ // the nearest free site
     int bd=1e9,by=0,bk=0,m=pass==6?2:1; for(int y=0;y<H;y++)for(int k=0;k<60;k++){bool ok=true;for(int j=0;j<m;j++)ok=ok&&k+j<60&&(pass==4?bs(y,k):ds(y,k+j))&&own[y][k+j]<0; int d=abs(y-c[i].y)+abs(3*k+2-c[i].x); if(ok&&d<bd){bd=d;by=y;bk=k;}}
     if(bd==1e9){puts("no site");return 1;} for(int j=0;j<m;j++)own[by][bk+j]=i; c[i].y=by;c[i].x=3*bk+2; hard.push_back(i);}
-  for(auto&g:G){int w=0;for(int i:g.m){w+=wt(c[i].k);g.big|=c[i].k==2||c[i].k==3;}g.big|=g.w>0||w>16;}      // (what does not go into slots 4-7)
+  for(auto&g:G){int w=0;for(int i:g.m){w+=wt(c[i].k);g.big|=c[i].k==2||c[i].k==3||c[i].k==7;}g.big|=g.w>0||w>16;}      // (what does not go into slots 4-7)
   auto okg=[&](Grp&g,int y,int x){return clb(y,x)&&clb(y,x+g.w)&&(x>=SHR||!g.big);};
   auto base=[&](){for(int y=0;y<H;y++)for(int x=0;x<Wd;x++)lo[y][x]=fo[y][x]=x>=LEFT&&x<SHR?12:0;}; base();
   for(auto&g:G){ long sy=0,sx=0; for(int i:g.m){sy+=c[i].y;sx+=c[i].x;} int y=sy/(long)g.m.size(),x=sx/(long)g.m.size()-g.w/2; y=max(3,min(108,y));x=max(g.big?max(LEFT,SHR):LEFT,min(180-g.w,x)); if(y%9==1)y++;

@@ -413,6 +413,10 @@ module core_pipe_wide #(
 
     reg tex_pending;                   // a TEX issued in the last cycle (TEX issues every 2 cycles at most)
     reg [3:0] tex_credit;              // TEXC: free request slots in the cache (TEXQ)
+    // A TEX is taken off one cycle after its issue: tex_pending keeps the next one back in that cycle anyway. So the count, which sits beside the cache, and "none left", beside the
+    // issue logic, both come from registers only (timing: it was issue > count > issue through the whole chip in one cycle)
+    wire [3:0] tex_credit_n = tex_credit - ((TEXC && tex_pending) ? 4'd1 : 4'd0) + ((TEXC && tq_pop) ? 4'd1 : 4'd0);
+    reg tex_none;
     wire mem_claim;                    // SHLSU: the LSU pipeline takes no further memory op
     function automatic is_mem(input [IW-1:0] ins);
         is_mem = is_ld(ins) || is_st(ins);
@@ -468,7 +472,7 @@ module core_pipe_wide #(
     always @(*) begin
         for (int w = 0; w < WARPS; w = w + 1) begin
             iss_rdy[w] = can_issue[w] && !(SWAP && s1_l1) && !(ib_fp[w] && fp_recent) && !(ib_fp[w] && !ib_fmul[w] && mul_recent) &&
-                !(ib_tex[w] && (tex_pending || (TEXC && tex_credit == 4'd0))) && !(ib_emit[w] && !emit_ok) &&
+                !(ib_tex[w] && (tex_pending || (TEXC && tex_none))) && !(ib_emit[w] && !emit_ok) &&
                 !(SHLSU && ib_mem[w] && (mem_claim || (SMH != 0 && sm_far[w])));
             iss_hi[w] = iss_rdy[w] && WB'(w) >= iss_first;
         end
@@ -1311,11 +1315,10 @@ module core_pipe_wide #(
         if (reset || !RASTER) begin
             t2_valid <= 1'b0; tex_done_b <= 1'b0;
             tex_pending <= 1'b0; emit_valid <= 1'b0;
-            tex_credit <= 4'(TEXQ);
+            tex_credit <= 4'(TEXQ); tex_none <= 1'b0;
         end else begin
             t2_valid <= tex_now && !TEXC;
-            tex_credit <= tex_credit - ((TEXC && iss_tex) ? 4'd1 : 4'd0)
-                                     + ((TEXC && tq_pop) ? 4'd1 : 4'd0);
+            tex_credit <= tex_credit_n; tex_none <= tex_credit_n == 4'd0;
             t2_w <= s2_w;
             t2_rd <= fd(s2_ins);
             t2_addr[0] <= {s2_rt[2][8+TH-1:8], s2_rs[2][8+TH-1:8]};

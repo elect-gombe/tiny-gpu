@@ -69,7 +69,7 @@ def shapes(m):
 def fits(w, y, x):
     new = {}
     for c, dx, s, l, f in w:
-        if not ok(y, x + dx) or s < 4 and x + dx < SHR: return False
+        if not ok(y, x + dx) or x + dx < SHR and (s < 4 or c is not None and kind[c][:4] == 'MUX2'): return False        # (a multiplexer's slot cannot be closed to the controller, see below)
         t = tiles.get((y, x + dx))
         if t is None: t = Z
         if l and t.lut >> s & 1 or f and t.ff >> s & 1: return False
@@ -79,7 +79,7 @@ def fits(w, y, x):
             new[z] = q
     return True
 Z = Tile(); put = {}; far = collections.Counter(); out = []
-ring = sorted(((abs(a) * 1.4 + abs(b), a, b) for a in range(-14, 15) for b in range(-20, 21)))
+ring = sorted(((abs(a) * 1.4 + abs(b), a, b) for a in range(-40, 41) for b in range(-60, 61)))
 def size(m):
     k = kind[m[0]]
     if k == 'ALU': return (0, -len(m))
@@ -109,6 +109,23 @@ while k < len(todo):
         if f: t.ff |= 1 << s; t.ctl[zone(s)] = ctl(c)
         if c is not None: put[c] = (y + a, x + b + dx, s)
         if c is not None and kind[c][:3] == 'RAM': t.ff = 255
+if SHR:
+    # Slots 6 and 7 of a tile that is asked for as a whole (a chain's head, a LUT RAM) cannot be closed (Gowin's reader crashes, see below), and what is open takes the controller's
+    # cells: 430 of its registers and 180 of its LUTs went there, up to 165 columns from the rest, and its clock came down to 28 MHz. So a LUT of ours from nearby goes in.
+    whole = {put[m[0]][:2] for m in grp if m[0] in put and kind[m[0]][:3] in ('ALU', 'RAM')}; lone = collections.defaultdict(list); fill = collections.Counter()
+    for m in grp:
+        if len(m) == 1 and m[0] in put and kind[m[0]][:3] == 'LUT' and put[m[0]][:2] not in whole and put[m[0]][1] >= SHR: lone[put[m[0]][:2]].append(m[0])
+    for y, x in sorted(whole):
+        for s in (6, 7):
+            t = tiles[y, x]
+            if x < SHR or (t.lut | (0 if t.ff == 255 else t.ff)) >> s & 1: continue
+            for d, a, b in ring:
+                c = lone.get((y + a, x + b))
+                if c:
+                    i = c.pop(); o = put[i]; tiles[o[:2]].lut &= ~(1 << o[2]); t.lut |= 1 << s; put[i] = (y, x, s); fill[int(d)] += 1
+                    break
+            else: fill['left open'] += 1
+    sys.stderr.write("slots beside chains and RAMs filled, by distance: %s\n" % sorted(fill.items(), key=str)[:14])
 sys.stderr.write('placed %d, no room for %d groups; groups by distance %s\n' % (len(put), len(out), sorted(far.items())[:12]))
 # multipliers wired to one another directly (SOA > SIA, CASO > CASI): the next one has to be the next site to the right
 nxt = {}; cas = {n: i for n, ps in nets.items() for i, p in ps if p in ('SOA', 'CASO')}
@@ -143,3 +160,41 @@ for i, (y, x, s) in sorted(put.items(), key=lambda q: kind[q[0]][:3] not in ('AL
     if name[i] in free: continue
     if kind[i][:3] == 'RAM' or i in heads: print('INS_LOC "%s" R%dC%d;' % (name[i], y, x))
     elif kind[i] != 'ALU': print('INS_LOC "%s" R%dC%d[%d][%s];' % (name[i], y, x, s // 2, 'AB'[s % 2]))
+if SHR:
+    # What the GPU leaves empty is closed to the controller, so that its cells take the left columns (and slots 0-3 of LEFT .. SHR-1); and everywhere the registers behind the
+    # GPU's own LUTs are closed (-REG): Gowin put 3,851 of the controller's there, where nothing reaches them, and such a build never routes.  Where a register of the GPU is in the
+    # same part of the tile its clock keeps the controller's out by itself.
+    # A GROUP with GRP_LOC did the same on paper, but with one Gowin's router fails (DesRoute failed) even for the controller alone and the whole chip as its area.
+    # Gowin's reader crashes when a pair or a tile with a cell of ours in it is closed, even with -REG: slot by slot it goes (20 to 30 ms a line).  In the tile that a
+    # chain's head is asked for only registers are closed.
+    # Two more it does not take: a slot asked for by two cells (LUT and multiplexer) crashes it when closed, and without the multiplexer's own place 5,790 LUTs of such trees
+    # went elsewhere; and with -REG on a LUT RAM's tile the RAM is not placed as asked.  These stay open.
+    n = collections.Counter(); chain = {put[i][:2] for i in heads if i in put and name[i] not in free}; ram = {put[i][:2] for i in put if kind[i][:3] == 'RAM' and name[i] not in free}
+    own_ff = collections.defaultdict(list)
+    for i in put:
+        if kind[i][:3] == 'DFF': own_ff[put[i][:2]].append(i)
+    mux = {put[i] for i in put if kind[i][:4] == 'MUX2'}
+    def shut(w, k): n[k] += 1; print('LOC_RESERVE %s;' % w)
+    for w in ('R2C[%d:182]' % SHR, 'R109C[%d:180]' % SHR, 'R[3:108]C181'): shut(w, 'edges')      # (the rim, that the GPU has no use for: 1,800 of the controller's registers went there; row 110 has the pins and must stay open)
+    for y in range(3, 109):
+        x = LEFT
+        while y % 9 != 1 and x <= 180:
+            t = tiles.get((y, x)); used = 0 if t is None else t.lut | t.ff; at = 'R%dC%d' % (y, x)
+            if not used:
+                e = x
+                while e < 180 and ((y, e + 1) not in tiles or not (tiles[y, e + 1].lut | tiles[y, e + 1].ff)): e += 1
+                if x >= SHR: shut('R%dC%s' % (y, x if e == x else '[%d:%d]' % (x, e)), 'tiles')
+                x = e + 1; continue
+            if (y, x) in ram:
+                x += 1; continue
+            for k in range(4):
+                a = [used >> 2 * k + j & 1 for j in (0, 1)]; f = t.ff & (3 << 2 * k if k < 2 else 0xf0)
+                if x >= SHR and (y, x) not in chain:
+                    if a == [0, 0]: shut(at + '[%d]' % k, 'slots'); continue
+                    if a != [1, 1]: shut(at + '[%d][%s]' % (k, 'AB'[a[0]]), 'slots')
+                if not f:
+                    for j in (0, 1):
+                        if a[j] and (y, x, 2 * k + j) in mux: n['multiplexers, left open' + (' in the shared columns' if x < SHR else '')] += 1
+                        elif a[j]: shut(at + '[%d][%s]-REG' % (k, 'AB'[j]), 'registers')
+            x += 1
+    sys.stderr.write('closed to the controller: %s\n' % dict(n))
