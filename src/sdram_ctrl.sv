@@ -94,9 +94,10 @@ module sdram_ctrl #(
     reg [5:0] r_left;                // bursts still to start
     reg [2:0] bw;                    // word within the current burst
     reg in_burst;
-    // read data shift: rd_pipe[k] = a word of the burst arrives k cycles from now
-    reg [CL:0] rd_pipe;
-    reg [CL:0] last_pipe;
+    // read data shift: rd_pipe[k] = a word of the burst arrives k cycles from now. The SDRAM samples the READ half a cycle after it leaves here, sends the first
+    // word after its next edge (CL - 1), and the clk edge after that takes it
+    reg [CL-1:0] rd_pipe;
+    reg [CL-1:0] last_pipe;
     reg [8:0] wreq_left;             // write words still to ask the client for
     wire take = init_done && req && !ref_due && (st == S_IDLE || (st == S_TAIL && addr[9:8] != r_bank && !(|last_pipe)));
 
@@ -167,6 +168,9 @@ module sdram_ctrl #(
                 end
                 S_REF: if (wait_c == 0) st <= S_IDLE;
                 S_ACT: begin
+                    // the pads drive from here on, before the first word: turned on together with it, some bits of the first word were not there in time
+                    // (measured on a Tang Nano 20K; the bus is free: a request is taken after the last word read)
+                    if (r_we) sd_dq_oe <= 1'b1;
                     // ask for the first two write words (word k is sampled 2 cycles after its wr_next)
                     if (r_we && wait_c <= 1) begin wr_next_q <= 1'b1; wreq_left <= wreq_left - 1'b1; end
                     if (wait_c == 0) begin
@@ -184,8 +188,8 @@ module sdram_ctrl #(
                         r_col <= r_col + 8'd8;
                         r_left <= r_left - 1'b1;
                     end
-                    if (!r_we) rd_pipe[CL] <= 1'b1;
-                    if (!r_we && bw == 3'd7 && r_left == 6'd0) last_pipe[CL] <= 1'b1;
+                    if (!r_we) rd_pipe[CL-1] <= 1'b1;
+                    if (!r_we && bw == 3'd7 && r_left == 6'd0) last_pipe[CL-1] <= 1'b1;
                     if (r_we) begin
                         sd_dq_oe <= 1'b1;
                         sd_dq_out <= wd;
@@ -195,7 +199,7 @@ module sdram_ctrl #(
                     if (bw == 3'd7 && r_left == 6'd0) begin
                         st <= S_TAIL;
                         // read: data still coming (CL), then precharge; write: write recovery + precharge
-                        wait_c <= r_we ? (T_WR + T_RP) : (CL + 1 + T_RP);
+                        wait_c <= r_we ? (T_WR + T_RP) : (CL + T_RP);
                         if (r_we) done_q <= 1'b1;
                     end
                 end

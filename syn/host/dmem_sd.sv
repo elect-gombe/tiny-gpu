@@ -207,7 +207,7 @@ module dmem_sd #(
             v2 <= (PAR != 0) && pick2; cur2 <= pc2; A2 <= rv[pc2] ? ra[pc2] : wa[pc2]; D2 <= wd[pc2]; D2h <= wd_hi[pc2]; op_ww2 <= !rv[pc2] && ww[pc2];
         end
     end
-    assign ok2 = v2 && (st == S_LOOK) && ((vm_sel && A2[17:15] == 3'd1) ||
+    assign ok2 = v2 && (st == S_LOOK) && ((vm_sel && A2[17:15] == 3'd1 && !(op_w && A2[0] == A[0])) ||
                  (PAR >= 2 && sm_sel && A2[17:16] == 2'd2 && A2[BK] != A[BK] && (op_w || pa_ready2)));
 
 
