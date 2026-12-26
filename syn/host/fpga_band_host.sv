@@ -38,6 +38,7 @@ module fpga_band_host #(
     parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
     parameter I32 = 0,                       // 1: 32-bit integers, 64-bit instructions (band_host_system); needs RF2X = 2
     parameter RF2X = 0,                      // 2: the register files read and write on both edges of clk_ser (rf_u2x.sv)
+    parameter MCU = 0, parameter MCU_INIT = "",   // 1: a small RISC-V gives the commands (mcu/)
     parameter FMA = 0
 ) (
     input wire clk,               // 27 MHz
@@ -104,7 +105,7 @@ module fpga_band_host #(
     wire [31:0] dq_o; wire [3:0] dq_oen;
     for (genvar i = 0; i < 32; i = i + 1) begin : pad assign IO_sdram_dq[i] = dq_oen[i / 8] ? 1'bz : dq_o[i]; end
     band_host_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
-        .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
+        .MCU(MCU), .MCU_INIT(MCU_INIT), .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
         .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .I32(I32), .RF2X(RF2X), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
         .clk(clk_gpu), .clk2(clk_ser), .btn_reset(reset), .led_done(done), .led_x(unused_x),
         .spi_sclk(spi_sclk), .spi_mosi(spi_mosi), .spi_cs_n(spi_cs_n), .spi_miso(spi_miso),

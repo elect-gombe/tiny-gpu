@@ -27,6 +27,7 @@ module tb;
     localparam [20:0] DBASE1 = 21'h100000;  // region 1 (data words 0x8000..), CTRL A = 3; 2^14-aligned for dmem_sd's DMA
     localparam [31:0] UNSET = 32'hDEADBEEF;   // unused program words (Verilator has no x)
     localparam [20:0] PBASE = 21'h0BF000;   // program (up to 1024 words, 1024-aligned), CTRL A = 6
+    parameter integer MCU = 0;         // 1: the CPU on the chip gives the commands (mcu/frame.c) instead of cmds.txt over SPI, until it writes to its word 192 (above 1, for a netlist: for so many cycles)
     reg clk = 0; reg rst = 1;
     parameter integer HALF = 0;        // 1: clk 8 ns (126 MHz), SDRAM 16 ns; 0: 10 ns, the SDRAM too
     localparam HP = HALF ? 4 : 5;
@@ -342,8 +343,14 @@ module tb;
         frame_begin(8'h07, 24'd0); word(32'd0); frame_end;
         $display("PROG words=%0d", np);
         tn = 0; taddr = 0; nreg = 0; nmem = 0;
+        if (MCU != 0) begin
+            $display("MARK cycle=%0d tag=200", cycles); frame_begin(8'h07, 24'd0); word(32'd4); frame_end;
+            if (MCU > 1) repeat (MCU) @(posedge clk);
+            else while (!(sys.x_we && sys.x_a == 8'd192)) @(posedge clk);
+            $display("MARK cycle=%0d tag=1", cycles);
+        end
         f = $fopen("cmds.txt", "r");
-        while (!$feof(f)) begin
+        while (MCU == 0 && !$feof(f)) begin
             r = $fscanf(f, "%s", tok);
             if (r == 1) begin
                 if (tok == "w") begin tex_flush; status; while (st[0]) status; end

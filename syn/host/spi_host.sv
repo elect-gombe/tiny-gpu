@@ -54,6 +54,10 @@ module spi_host (
     // launch list: a read of 8 words at l_addr (l_req until l_ack); words on l_we / l_d
     output reg l_req, output reg [17:0] l_addr, input wire l_ack,
     input wire l_we, input wire [31:0] l_d, input wire l_end,
+    // commands of the CPU on the chip (mcu/rv_min.sv), in the place of an SPI frame (the SPI is idle then): 0 .. 31 a raster register, 32 .. 39 CTRL 0 .. 7,
+    // 64 .. 71 a word of the buffer, the last one writes it to the SDRAM, at the address that 128 has set
+    output reg mcu_run,                // set by CTRL 0 bit 2 (from then on the SPI is to be left alone)
+    input wire x_we, input wire [7:0] x_a, input wire [31:0] x_d,
     input wire k_done,                 // the kernel (and its write-back) is done
     output wire l_busy
 );
@@ -84,9 +88,9 @@ module spi_host (
     always @(posedge clk) begin
         reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
-            bc <= 3'd0; n <= 6'd0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; rec4 <= 1'b0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0;
+            bc <= 3'd0; n <= 6'd0; mcu_run <= 1'b0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; rec4 <= 1'b0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0;
         end else begin
-            if (s_cs[1]) begin bc <= 3'd0; n <= 6'd0; end
+            if (s_cs[1]) begin bc <= 3'd0; if (!wdone && !wb_we) n <= 6'd0; end
             if (rise) begin
                 sr <= sr_n;
                 bc <= bc + 3'd1;
@@ -100,6 +104,11 @@ module spi_host (
                     if (n[1:0] == 2'd3 && n != 6'd3) wdone <= 1'b1;
                 end
             end
+            if (x_we) begin
+                sr <= x_d; wdone <= !x_a[7]; cmd <= x_a[6] ? 3'd3 : x_a[5] ? 3'd7 : 3'd1; n <= {{1'b0, x_a[2:0]} + 4'd2, 2'b00};
+                if (!x_a[6]) reg_addr <= x_a[4:0];
+                if (x_a[7]) m_addr <= x_d[20:0];
+            end
             if (wdone) begin
                 case (cmd)
                     3'd1: begin reg_wdata <= c_d; reg_pend <= 1'b1; end
@@ -108,7 +117,7 @@ module spi_host (
                 endcase
             end
             if (c_we) case (c_a)
-                3'd0: if (l_we) begin l_last <= c_d[0]; l_c <= {c_d[1], 1'b0}; end else begin ctl_reset <= c_d[0]; ctl_start <= c_d[1]; end
+                3'd0: if (l_we) begin l_last <= c_d[0]; l_c <= {c_d[1], 1'b0}; end else begin ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (c_d[2]) mcu_run <= 1'b1; end
                 3'd1: begin dcr_we <= !l_we; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; rec4 <= c_d[29]; end        // (a list's: written after the reset)
                 3'd2: dbase <= {c_d[20:3], 3'b000};
                 3'd3: dbase1 <= {c_d[20:3], 3'b000};

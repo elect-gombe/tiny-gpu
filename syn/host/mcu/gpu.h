@@ -1,0 +1,13 @@
+/* The GPU's commands from the CPU on the chip (band_host_system.sv, MCU = 1). Words only: the memory has no byte writes. */
+typedef unsigned u32;
+#define IO ((volatile u32 *)0x80000000u)
+static inline void reg(int r, u32 v) { IO[r] = v; }              /* a register of the raster unit */
+static inline void ctrl(int r, u32 v) { IO[32 + r] = v; }        /* CTRL r of spi_host.sv */
+#define SCAN 1
+#define BUSY 2
+#define DONE 32
+static inline u32 status(void) { return IO[0]; }
+static inline void wait_idle(void) { while (status() & (BUSY | 16)); }
+static inline void run_list(u32 at) { ctrl(7, at); while (!(status() & DONE)); }        /* launches, one after the other */
+static inline void program(u32 at) { ctrl(0, 1); ctrl(6, at); ctrl(0, 0); }
+static inline void burst(u32 at, const u32 *w) { IO[128] = at; for (int i = 0; i < 8; i++) IO[64 + i] = w[i]; }     /* 8 words into the SDRAM */

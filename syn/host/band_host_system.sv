@@ -40,6 +40,7 @@ module band_host_system #(
     parameter I32 = 0,              // 1: 32-bit integer registers, 64-bit instructions (core_pipe_wide.sv), data addresses of the whole memory (dmem_sd AB)
     parameter PF1 = 1, parameter QF = 1, parameter HQB = 5, parameter SKIP = 1,     // raster, band_ctl
     parameter RF2X = 0,             // I32: how the register files are built (clk2: twice clk, or clk itself for the model of rf_u2x.sv)
+    parameter MCU = 0, parameter MCU_INIT = "",                   // 1: a small RISC-V gives the commands (mcu/rv_min.sv), its program from this file
     parameter RCP1 = 1, parameter STQ = 1,                         // core_pipe_wide
     parameter FMA = 0               // with ATTR = 0: FMA with a triangle constant
 ) (
@@ -64,6 +65,7 @@ module band_host_system #(
     output wire [31:0] sd_dq_out, output wire sd_dq_oe, output wire [3:0] sd_dq_oen, input wire [31:0] sd_dq_in
 );
     // host port
+    wire mcu_run; wire x_we; wire [7:0] x_a; wire [31:0] x_d;
     wire reg_we, reg_ready, reg_pend; wire [4:0] reg_addr; wire [31:0] reg_wdata;
     wire scan_busy, busy;
     wire [12:0] pbase;
@@ -83,7 +85,15 @@ module band_host_system #(
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
         .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .rec4(rec4), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
-        .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .k_done(h_done), .l_busy(l_busy));
+        .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .mcu_run(mcu_run), .x_we(x_we), .x_a(x_a), .x_d(x_d), .k_done(h_done), .l_busy(l_busy));
+    generate if (MCU != 0) begin : mc           // stores: the commands of spi_host.sv, word addresses; every load: the status byte
+        wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b;
+        wire io_ready = x_b == 4'd0 && !reg_we && !reg_pend && !hm_busy;
+        rv_min #(.INIT(MCU_INIT)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(x_d),
+            .io_q({24'd0, 2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}), .io_ready(io_ready));
+        always @(posedge clk) x_b <= {x_b[2:0], x_we || reg_we};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
+        assign x_we = io_we && io_ready; assign x_a = io_a[9:2];
+    end else begin : nmc assign x_we = 1'b0; assign x_a = 8'd0; assign x_d = 32'd0; end endgenerate
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
 

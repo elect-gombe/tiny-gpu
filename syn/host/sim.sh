@@ -17,9 +17,10 @@ elif [ "${TEST:-0}" = 2 ]; then [ "$REF" = "$OUT" ] || cp $REF/prog.hex $REF/din
 elif [ "$REF" != "$OUT" ]; then cp $REF/cmds.txt $REF/prog.hex $OUT/; fi
 SRC="$(ls $SD/*.sv | tr '\n' ' ')"
 G="-G WARPS_PER_CORE=${WARPS:-3} -G FP_LANES=${FP_LANES:-2} -G LOGIC=1 -G HAS_DIV=0 -G RCP=1 -G DCH=4 -G BHB=3 -G PP=1 -G TCTS=3 -G TCWAYS=1 -G SD_INIT=20 -G RF_BRAM_RS=1 -G RF_BRAM_RT=1 -G ATTR=${ATTR:-1} -G FMA=${FMA:-0} -G SUBMIT=${SUBMIT:-1} -G FP_IREG=${FP_IREG:-1} -G FP_FPIPE=${FP_FPIPE:-2} -G SB=${SB:-0} -G FP16=${FP16:-1} -G FPRF=${FPRF:-0} -G WRD=${WRD:-1} -G VM=${VM:-1} -G HALF=${HALF:-0}${PAR:+ -G PAR=$PAR} -G STQ=${STQ:-1} -G RCP1=${RCP1:-1} -G QF=${QF:-1} -G HQB=${HQB:-5} -G SKIP=${SKIP:-1} -G I32=${I32:-0} -G RF2X=${RF2X:-0} -G HASCMP=${HASCMP:-1} -G PAIRS=${PAIRS:-0} -G LIT=${LIT:-$([ "${SHADER:-}" = gtoon ] && echo 1 || echo 0)}"
+[ -z "${MCU_INIT:-}" ] || G="$G -G MCU=1 -G MCU_INIT=\"$MCU_INIT\""      # MCU_INIT=file.hex (mcu/mk.sh): the CPU on the chip gives the commands; with XPX="-P tb.MCU=1"
 if [ "${NET:-}" = rtl ]; then   # NET=rtl: the board top from the sources (scan-out running, real SDRAM start), to compare the netlist's cycles with
     GT=$(echo "$G" | sed 's/-G SD_INIT=20//; s/-G RF_BRAM_R[ST]=1//g; s/-G WRD=1//')
-    yowasp-yosys -q -p "read_slang -j 1 --top fpga_band_host $GT $SRC $ROOT/syn/gowin_prims.sv $H/spi_host.sv $H/dmem_sd.sv $H/band_host_system.sv $H/fpga_band_host.sv; hierarchy -top fpga_band_host; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/top.v" || exit 1
+    yowasp-yosys -q -p "read_slang -j 1 --top fpga_band_host $GT $SRC $ROOT/syn/gowin_prims.sv $H/spi_host.sv $H/mcu/rv_min.sv $H/dmem_sd.sv $H/band_host_system.sv $H/fpga_band_host.sv; hierarchy -top fpga_band_host; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/top.v" || exit 1
     AO=$(cd "$OUT" && pwd); (cd "$ROOT" && python3 syn/gowin/net_tb.py "$AO/top.v" "$AO") || exit 1
     $ROOT/sim/vcc -g2012 -P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-} -o $OUT/sim $OUT/tb_net.v $OUT/net.v $OUT/prims.v $ROOT/sim/sdram/sdram_model.v || exit 1
 elif [ -n "${NET:-}" ]; then    # NET=prj.vo: the netlist of Gowin's place and route (syn/gowin/run.sh) with Gowin's cell models, Icarus
@@ -39,7 +40,7 @@ elif [ -n "${NET:-}" ]; then    # NET=prj.vo: the netlist of Gowin's place and r
             $(echo "-P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-}" | sed 's/-P tb\./-G/g') --Mdir $OUT/sim.vl -o "$(cd "$OUT" && pwd)/sim" $OUT/tb_net.v $OUT/net.v $OUT/pl.v $ROOT/sim/sdram/sdram_model.v > $OUT/vl.log 2>&1 || { grep '%Error' $OUT/vl.log; exit 1; }
     else iverilog -g2012 -s tb -P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-} -o $OUT/sim $OUT/tb_net.v $OUT/net.v $OUT/prims.v $ROOT/sim/sdram/sdram_model.v 2>&1 | grep -iE "error" | grep . && exit 1; fi
 else
-yowasp-yosys -q -p "read_slang -j 1 -D TINYGPU_STATS ${STATS:+-D TINYGPU_QSTATS} --top band_host_system $G $SRC $H/spi_host.sv ${DMEM:-$H/dmem_sd.sv} $H/band_host_system.sv; hierarchy -top band_host_system; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/sys.v" || exit 1
+yowasp-yosys -q -p "read_slang -j 1 -D TINYGPU_STATS ${STATS:+-D TINYGPU_QSTATS} --top band_host_system $G $SRC $H/spi_host.sv $H/mcu/rv_min.sv ${DMEM:-$H/dmem_sd.sv} $H/band_host_system.sv; hierarchy -top band_host_system; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/sys.v" || exit 1
 $ROOT/sim/vcc -g2012 -P tb.TEST=${TEST:-0} -P tb.HALF=${HALF:-0} ${XP:-} ${XPX:-} -o $OUT/sim $H/tb_host.v $OUT/sys.v $SD/sdram_ctrl.sv $ROOT/sim/sdram/sdram_model.v || exit 1
 fi
 cd $OUT && { $ROOT/sim/vrun ./sim || echo "TIMEOUT/error: sim rc=$?"; } | grep -E "PROG|MARK|^QUAD|RESULT|RDBUF|TIMEOUT|rror|ERROR|KERNEL|KTEST|^C|^DBG"
