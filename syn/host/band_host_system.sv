@@ -21,6 +21,7 @@ module band_host_system #(
     parameter TCTS = 3,
     parameter TCWAYS = 1,
     parameter TEXQ = 1,             // texture requests at once (tex_cache.sv)
+    parameter RVP = 0,              // 1: the CPU is rv_pipe.sv: it runs from the SDRAM through a cache of 2 KB (0: rv_min.sv, 512 words)
     parameter TILE = 0,             // 1: 64 x 64 tiles, a picture of any size (raster.sv), shown as 320 x 240 or 640 x 480 (FB_W: which one without the CPU)
     parameter FB_W = 320,
     parameter FB_H = 240,
@@ -85,6 +86,7 @@ module band_host_system #(
     reg start_d, done_d; wire dm_busy;
     always @(posedge clk) begin start_d <= ctl_start; done_d <= g_done; end
     wire h_done = done_d && !dm_busy;
+    wire cp_req, cp_we, cp_ack, cp_wn, cp_rv, cp_done; wire [20:0] cp_addr; wire [31:0] cp_wd;      // (RVP: the CPU's lines)
     wire f_busy; wire [31:0] f_q; wire [2:0] mb_a; wire mb_s;       // (mb: the CPU looks at a word of the buffer)
     spi_host #(.MCU(MCU)) host (.f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .f_busy(f_busy), .f_q(f_q), .clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
@@ -95,8 +97,15 @@ module band_host_system #(
     generate if (MCU != 0) begin : mc           // stores: the commands of spi_host.sv, word addresses; a load: the status byte (bit 7: uart_rx, bit 6: the frame on the screen), from 128 on the word of the flash, from 136 on the buffer's words; stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on
         wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [5:0] fl; assign flip = TILE ? fl[4:0] : {4'd0, fl[0]}; assign wide = fl[5];
         wire io_ready = x_b == 4'd0 && !reg_we && !reg_pend && !hm_busy && !f_busy;
-        rv_min #(.INIT(MCU_INIT), .START(MCU == 2 ? 9'd480 : 9'd32)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(x_d),
-            .io_q(io_a[9] ? (io_a[5] ? rb_q : f_q) : {field, 23'd0, rx_s[1], |shown[20:16], h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}), .io_ready(io_ready));
+        wire [31:0] io_q = io_a[9] ? (io_a[5] ? rb_q : f_q) : {field, 23'd0, rx_s[1], |shown[20:16], h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
+        if (RVP != 0) begin : p
+            rv_pipe #(.INIT(MCU_INIT)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(x_d), .io_q(io_q), .io_ready(io_ready),
+                .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(m_rdata), .m_done(cp_done));
+        end else begin : m
+            rv_min #(.INIT(MCU_INIT), .START(MCU == 2 ? 9'd480 : 9'd32)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(x_d),
+            .io_q(io_q), .io_ready(io_ready));
+            assign cp_req = 1'b0, cp_we = 1'b0, cp_addr = 21'd0, cp_wd = 32'd0;
+        end
         always @(posedge clk) x_b <= {x_b[2:0], x_we || reg_we || hm_busy};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
         assign mb_a = io_a[4:2], mb_s = io_a[9];
         always @(posedge clk) begin
@@ -137,8 +146,22 @@ module band_host_system #(
     wire [31:0] s_wdata [5:0];
     wire m_req, m_we, m_ack, m_wr_next, m_rd_valid, m_done;
     wire dm_skip; wire [20:0] m_addr; wire [5:0] m_nb; wire [31:0] m_wdata;
-    sd_arb #(.N(6)) arb (.clk(clk), .reset(btn_reset), .c_req(s_req), .c_we(s_we), .c_addr(s_addr), .c_nb(s_nb),
-        .c_wdata(s_wdata), .c_ack(s_ack), .c_wr_next(s_wr_next), .c_rd_valid(s_rd_valid), .c_done(s_done),
+    // the arbiter's clients: these six, RVP: and the CPU's lines, right behind the scan-out (they are short and few)
+    localparam NA = RVP != 0 ? 7 : 6;
+    wire [NA-1:0] a_req, a_we, a_ack, a_wr_next, a_rd_valid, a_done; wire [20:0] a_addr [NA-1:0]; wire [5:0] a_nb [NA-1:0]; wire [31:0] a_wdata [NA-1:0];
+    generate for (genvar i = 0; i < NA; i = i + 1) begin : cl
+        if (RVP != 0 && i == 1) begin : c
+            assign a_req[i] = cp_req, a_we[i] = cp_we, a_addr[i] = cp_addr, a_nb[i] = 6'd1, a_wdata[i] = cp_wd;
+            assign cp_ack = a_ack[i], cp_wn = a_wr_next[i], cp_rv = a_rd_valid[i], cp_done = a_done[i];
+        end else begin : o
+            localparam K = (RVP != 0 && i > 1) ? i - 1 : i;
+            assign a_req[i] = s_req[K], a_we[i] = s_we[K], a_addr[i] = s_addr[K], a_nb[i] = s_nb[K], a_wdata[i] = s_wdata[K];
+            assign s_ack[K] = a_ack[i], s_wr_next[K] = a_wr_next[i], s_rd_valid[K] = a_rd_valid[i], s_done[K] = a_done[i];
+        end
+    end
+    if (RVP == 0) begin : nc assign cp_ack = 1'b0, cp_wn = 1'b0, cp_rv = 1'b0, cp_done = 1'b0; end endgenerate
+    sd_arb #(.N(NA)) arb (.clk(clk), .reset(btn_reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
+        .c_wdata(a_wdata), .c_ack(a_ack), .c_wr_next(a_wr_next), .c_rd_valid(a_rd_valid), .c_done(a_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
     wire vm_we, vm_we2; wire [11:0] vm_a, vm_a2; wire [15:0] vm_d, vm_q, vm_d2, vm_q2;

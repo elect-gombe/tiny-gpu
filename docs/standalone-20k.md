@@ -142,3 +142,22 @@ Which of the two paths was too slow is not known. Builds that were right before 
 | the shadow map | once a frame | computed before, too; drawn by the GPU it would leave the flash to the bones |
 
 The core has no multiplier and no floating point: computing the motion (interpolation, IK) on it is not realistic.
+
+## A pipelined CPU that runs from the SDRAM (RVP = 1, not on the board yet)
+
+`syn/host/mcu/rv_pipe.sv` takes the place of `rv_min.sv`: rv32i with the multiplications, four stages, code and data in the SDRAM behind one cache of 2 KB
+(one block RAM, 64 lines of 32 bytes, direct mapped, write-back). A load or a store takes two cycles, a taken branch or a jump three, everything else one.
+
+| | rv_min | rv_pipe |
+|---|---|---|
+| program and data | 448 words | SDRAM |
+| cycles an instruction | 6.7 | 2.1 (bones.c, 14 cycles to the SDRAM's first word), 3.5 (60 cycles: a busy SDRAM) |
+| whole circuit, Gowin synthesis: Logic | 14,545 (71%) | 15,511 (75%) |
+| block RAMs | 46 | 46 |
+| alone, placed for 91 MHz | 76.1 MHz | 71.5 MHz |
+
+- `test_pipe.py`: random programs whose data shares the cache's lines with the code, against a model; every line goes back to the SDRAM at the end, which is compared.
+- `test_bones.py`: 125 bones: two keys mixed, the parents' chain, 3 x 4 matrices of floats: 181,000 cycles with a quiet SDRAM, 297,000 with a busy one (9% and 14% of 1/30 s at 63 MHz);
+  the largest error against double precision: 0.00005 in the rotation. The first version, with its float conversion inlined twelve times, missed the cache 43 times a bone instead of 15: code and data share 2 KB.
+- Missing for the board: the loader in the cache's block RAM at power-up (the Gowin cell is made without its contents so far), programs linked for the SDRAM, place and route of the whole
+  (alone the slowest path is 14.0 ns of 15.9: the cache's hit to the pipeline's stop).

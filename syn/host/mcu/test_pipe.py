@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""rv_pipe.sv against a model: random programs (rv32i_zmmul, jumps go forward) whose data shares the cache's lines with the code; at the end the program itself stores its registers and
+sends every line back, then the SDRAM is compared. The SDRAM and the outside answer after random times. python3 syn/host/mcu/test_pipe.py [N programs, default 300]"""
+import os, random, subprocess, sys
+H = os.path.dirname(os.path.abspath(__file__)); W = os.path.join(H, "../../build/mcu/p" + (sys.argv[2] if len(sys.argv) > 2 else "1")); os.makedirs(W, exist_ok=True); M = 0xFFFFFFFF; s = lambda x: x - (1 << 32) if x >> 31 else x
+START = 0x1000; NW = 8192; DATA = [0x0000, 0x0800, 0x4000, 0x4800]; REGS = 0x5000; END = 0x6000
+TB = """`timescale 1ns/1ns
+module tb; reg clk = 0; always #5 clk = !clk; reg rst = 1; wire iw, ir; wire [9:0] ia; wire [31:0] id; reg [31:0] io [0:255]; reg [31:0] mem [0:8191]; reg [3:0] r = 1; integer i, n, p, f; reg [255:0] nm;
+always @(posedge clk) r <= {r[2:0], r[3] ^ r[2]}; wire rdy = r[0] & r[1];
+wire rq, we; wire [20:0] ad; reg ack = 0, wn = 0, wn1 = 0, rv = 0, dn = 0; wire [31:0] wd; reg [31:0] rd; reg [12:0] b, wb; reg bw; reg [5:0] c = 0; reg go = 0; reg fin = 0; integer fills = 0, wbs = 0;
+rv_pipe #(.START(23'h1000), .BOOT(64)) u (.clk(clk), .reset(rst), .io_we(iw), .io_re(ir), .io_a(ia), .io_d(id), .io_q(io[ia[9:2]]), .io_ready(rdy),
+  .m_req(rq), .m_we(we), .m_addr(ad), .m_ack(ack), .m_wr_next(wn), .m_wdata(wd), .m_rd_valid(rv), .m_rdata(rd), .m_done(dn));
+always @(posedge clk) if (iw && rdy) begin if (ia == 10'h3FC) fin <= 1; else io[ia[9:2]] <= id; end
+always @(posedge clk) begin ack <= 0; wn <= 0; rv <= 0; dn <= 0; rd <= 32'hx; wn1 <= wn; if (wn1) begin mem[wb] <= wd; wb <= wb + 1; end
+  if (!go) begin if (rq && !ack && !rst && $urandom % 4 == 0) begin ack <= 1; go <= 1; b <= ad[12:0]; wb <= ad[12:0]; bw <= we; c <= 0; if (we) wbs = wbs + 1; else fills = fills + 1; if (ad[20:13] != 0 || ad[2:0] != 0) begin if (!fin) $display("program %0d: address %x at cycle %0d", p, ad, n); fin <= 1; end end end
+  else if (c == 8) begin if ($urandom % 2 == 0 && !wn && !wn1) begin dn <= 1; go <= 0; end end
+  else if ($urandom % 4 != 0) begin if (bw) wn <= 1; else begin rv <= 1; rd <= mem[b + c]; end c <= c + 1; end end
+initial begin f = $fopen("outp.txt", "w"); for (p = 0; p < `N; p = p + 1) begin rst = 1; $sformat(nm, "q%0d.hex", p); $readmemh(nm, mem); for (i = 0; i < 256; i = i + 1) io[i] = i * 32'h01010101; for (i = 0; i < 64; i = i + 1) u.tag[i] = 0; go = 0; repeat (3) @(posedge clk); fills = 0; wbs = 0; #1 rst = 0; fin = 0; n = 0;
+while (!fin && n < 200000) begin @(posedge clk); #1 n = n + 1; end repeat (3) @(posedge clk); for (i = 0; i < 8192; i = i + 1) $fwrite(f, "%08x ", mem[i]); for (i = 0; i < 255; i = i + 1) $fwrite(f, "%08x ", io[i]); $fwrite(f, "%0d %0d %0d\\n", n, fills, wbs); end $finish; end endmodule"""
+def program(rng):
+    c = []; R = lambda: rng.randrange(5, 32); D = lambda: rng.choice([0, *range(5, 32)]); LAST = [5]
+    lui = lambda rd, v: c.append(v & 0xFFFFF000 | rd << 7 | 0x37); addi = lambda rd, rs, v: c.append((v & 0xFFF) << 20 | rs << 15 | rd << 7 | 0x13)
+    st = lambda rs, base, i, f=2: c.append((i >> 5 & 127) << 25 | rs << 20 | base << 15 | f << 12 | (i & 31) << 7 | 0x23)
+    br = lambda a, b, f, o: c.append((o >> 12 & 1) << 31 | (o >> 5 & 63) << 25 | b << 20 | a << 15 | f << 12 | (o >> 1 & 15) << 8 | (o >> 11 & 1) << 7 | 0x63)
+    d1, d2 = rng.sample(DATA, 2); lui(1, d1 + 0x800); addi(1, 1, (d1 & 0xFFF) - (0x1000 if d1 & 0x800 else 0)); lui(3, d2 + 0x800); addi(3, 3, (d2 & 0xFFF) - (0x1000 if d2 & 0x800 else 0)); lui(2, 0x80000000); lui(4, 0x40000000)
+    c.append(1 << 20 | 4 << 15 | 4 << 7 | 0x33)      # x4 = x1 with bit 30: stores there send lines back
+    for r in range(5, 32):
+        v = rng.choice([0, 1, M, 1 << 31, rng.getrandbits(32), rng.getrandbits(5)]); lui(r, v + 0x800 & M); addi(r, r, v)
+    n = rng.choice([100, 400, 900]); J = []; JR = []; SEC = set()       # jumps still to be written: none may land between an AUIPC and its JALR
+    while len(c) < n:
+        k = rng.randrange(14); a, b, d = [LAST[0] if rng.random() < .4 else R() for _ in range(2)] + [D()]; LAST[0] = d or a
+        if k < 4:
+            f = rng.randrange(8); m = rng.random() < .3 and f < 4
+            c.append((1 if m else rng.choice([0, 32]) if f in (0, 5) else 0) << 25 | b << 20 | a << 15 | f << 12 | d << 7 | 0x33)
+        elif k < 7:
+            f = rng.randrange(8); i = rng.getrandbits(12); i = i & 31 | (rng.choice([0, 1024]) if f == 5 else 0) if f in (1, 5) else i; c.append(i << 20 | a << 15 | f << 12 | d << 7 | 0x13)
+        elif k == 7: c.append(rng.getrandbits(20) << 12 | d << 7 | rng.choice([0x37, 0x17]))
+        elif k in (8, 9):
+            B = rng.choice([1, 1, 3, 3, 2]); f = 2 if B == 2 else rng.choice([0, 1, 2, 2, 4, 5]); i = rng.randrange(200) << 2 if B == 2 else rng.choice([rng.randrange(64), rng.randrange(2044)]); i &= ~((1 << (f & 3)) - 1); c.append(i << 20 | B << 15 | f << 12 | d << 7 | 3)
+        elif k in (10, 11):
+            B = rng.choice([1, 1, 3, 3, 2, 4] if rng.random() < .5 else [1, 3]); f = 2 if B in (2, 4) else rng.choice([0, 1, 2, 2]); i = rng.randrange(200) << 2 if B == 2 else rng.choice([rng.randrange(64), rng.randrange(2044)]); st(b, B, i & ~((1 << f) - 1), f)
+        elif k == 12: J.append((len(c), 0, a, b, rng.choice([0, 1, 4, 5, 6, 7]), rng.randrange(1, 12))); c.append(0)
+        elif rng.random() < .5: J.append((len(c), 1, d, 0, 0, rng.randrange(1, 12))); c.append(0)
+        else: c.append(0x17 | d << 7 if d else 0x17 | 5 << 7); q = d or 5; SEC.add(len(c)); i = 4 * rng.randrange(2, 12); JR.append((len(c), i)); c.append(i << 20 | q << 15 | D() << 7 | 0x67)                # AUIPC, JALR
+    c += [0x13] * 12
+    for at, i in JR:
+        if at - 1 + i // 4 in SEC: c[at] += 4 << 20
+    for at, k, a, b, f, o in J:
+        i = 4 * (o + (at + o in SEC))
+        if k: c[at] = (i >> 1 & 1023) << 21 | a << 7 | 0x6F
+        else: e = c[at + 1:]; del c[at:]; br(a, b, f, i); c += e
+    lui(3, REGS)
+    for r in [1, 2, *range(4, 32)]: st(r, 3, 4 * r)
+    lui(1, 0x40000000); lui(3, 0x40000000 + END); st(0, 1, 0); addi(1, 1, 32); br(1, 3, 1, -8); st(0, 2, 0x3FC); c.append(0x6F)
+    m = [0] * NW; m[START // 4:START // 4 + len(c)] = c
+    for x in DATA:
+        for i in range(512): m[x // 4 + i] = rng.getrandbits(32)
+    return m
+def run(m):
+    m = list(m); x = [0] * 32; io = [i * 0x01010101 & M for i in range(255)]; pc = START; n = 0
+    while 1:
+        w = m[pc >> 2]; op, rd, f, a, b = w & 127, w >> 7 & 31, w >> 12 & 7, x[w >> 15 & 31], x[w >> 20 & 31]; I = (w >> 20) - (w >> 31 << 12); v = None; nx = pc + 4; n += 1
+        if op == 0x33 and w >> 25 == 1: v = [a * b, s(a) * s(b) >> 32, s(a) * b >> 32, a * b >> 32][f]
+        elif op in (0x33, 0x13):
+            y = b if op == 0x33 else I & M; alt = w >> 30 & 1
+            v = [a - y if alt and op == 0x33 else a + y, a << (y & 31), s(a) < s(y), a < y, a ^ y, (s(a) if alt else a) >> (y & 31), a | y, a & y][f]
+        elif op == 0x37: v = w & 0xFFFFF000
+        elif op == 0x17: v = (w & 0xFFFFF000) + pc
+        elif op == 3:
+            A = a + I & M; v = io[A >> 2 & 255] if A >> 31 else m[(A & 0x7FFFFF) >> 2]; v = v >> 8 * (A & 3) if f & 3 < 2 else v
+            if f & 3 == 0: v = (v & 255) - (0 if f & 4 else (v & 128) << 1)
+            elif f & 3 == 1: v = (v & 65535) - (0 if f & 4 else (v & 32768) << 1)
+        elif op == 0x23:
+            A = a + ((w >> 25) - (w >> 31 << 7) << 5 | w >> 7 & 31) & M
+            if A >> 31:
+                if A & 1023 == 0x3FC: return m, io, n
+                io[A >> 2 & 255] = b
+            elif not A >> 30: k = [255, 65535, M][f] << 8 * (A & 3); m[A >> 2] = m[A >> 2] & ~k | b << 8 * (A & 3) & k
+        elif op == 0x63:
+            o = (w >> 25 & 63) << 5 | (w >> 8 & 15) << 1 | (w >> 7 & 1) << 11; o -= (w >> 31) << 12
+            if [a == b, a != b, 0, 0, s(a) < s(b), s(a) >= s(b), a < b, a >= b][f]: nx = pc + o
+        elif op == 0x6F: v = pc + 4; o = (w >> 31) << 20 | (w >> 12 & 255) << 12 | (w >> 20 & 1) << 11 | (w >> 21 & 1023) << 1; nx = pc + o - (o >> 20 << 21)
+        elif op == 0x67: v = pc + 4; nx = a + I & 0x7FFFFC
+        if v is not None and rd: x[rd] = int(v) & M
+        pc = nx; assert n < 20000
+if __name__ == "__main__":
+    N = int(sys.argv[1]) if len(sys.argv) > 1 else 300; rng = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1); ps = [program(rng) for _ in range(N)]
+    for i, p in enumerate(ps): open(f"{W}/q{i}.hex", "w").write("\n".join(f"{x:08x}" for x in p))
+    open(f"{W}/tbp.v", "w").write(TB); subprocess.run(["iverilog", "-g2012", f"-DN={N}", "-o", f"{W}/tp.vvp", f"{W}/tbp.v", f"{H}/rv_pipe.sv"], check=True); subprocess.run(["vvp", "tp.vvp"], cwd=W, check=True, timeout=900)
+    bad = cyc = ins = fi = wb = 0
+    for i, (p, l) in enumerate(zip(ps, open(f"{W}/outp.txt"))):
+        l = l.split(); g = [int(x, 16) if "x" not in x else -1 for x in l[:NW + 255]]; m, io, n = run(p); cyc += int(l[-3]); fi += int(l[-2]); wb += int(l[-1]); ins += n; d = [(k, x, y) for k, (x, y) in enumerate(zip(g, m + io)) if x != y]
+        if d or len(l) != NW + 258: bad += 1; bad < 4 and print("program", i, "cycles", l[-3], "wrong", len(d), "byte address, circuit, model", [(hex(4 * k), hex(x), hex(y)) for k, x, y in d[:6]])
+    for i in range(N): os.remove(f"{W}/q{i}.hex")
+    print(f"{'PASS' if not bad else 'FAIL'}: {N} programs, {ins} instructions, {cyc / ins:.2f} cycles each (slow memory), {fi} lines read, {wb} written, mismatches={bad}"); sys.exit(bad > 0)

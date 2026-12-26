@@ -12,6 +12,7 @@
 // Pins in syn/tangnano20k_hdmi.cst (Sipeed's HDMI example). LEDs are active low.
 module fpga_band_host #(
     parameter TEXQ = 1,                              // texture requests at once (tex_cache.sv)
+    parameter RVP = 0,                               // 1: a pipelined CPU that runs from the SDRAM (mcu/rv_pipe.sv)
     parameter TILE = 0,                              // 1: 64 x 64 tiles, a picture of any size (register 2), shown as 320 x 240 or 640 x 480 (mcu/anim.c)
     parameter FB_W = 320, parameter FB_H = 240,      // TILE: the size after a reset
     parameter WARPS_PER_CORE = 4,
@@ -109,7 +110,7 @@ module fpga_band_host #(
     wire [15:0] fb_d;
     wire [31:0] dq_o; wire [3:0] dq_oen;
     for (genvar i = 0; i < 32; i = i + 1) begin : pad assign IO_sdram_dq[i] = dq_oen[i / 8] ? 1'bz : dq_o[i]; end
-    band_host_system #(.TEXQ(TEXQ), .TILE(TILE), .FB_W(FB_W), .FB_H(FB_H), .WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
+    band_host_system #(.TEXQ(TEXQ), .RVP(RVP), .TILE(TILE), .FB_W(FB_W), .FB_H(FB_H), .WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .MCU(MCU), .MCU_INIT(MCU_INIT), .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
         .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .I32(I32), .RF2X(RF2X), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
         .clk(clk_gpu), .clk2(clk_ser), .btn_reset(reset), .led_done(done), .led_x(unused_x),
