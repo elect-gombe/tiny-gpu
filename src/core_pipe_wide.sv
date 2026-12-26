@@ -292,8 +292,8 @@ module core_pipe_wide #(
     localparam RSVN = L_FPX + 1;
     localparam RCS = RCP1 && (RCP != 0) && FPRF != 0 && FP16 == 0 && FMA != 0 && FPP == 1 && FP_FPIPE == 3;     // the lanes share one reciprocal unit: a thread a cycle
     localparam XF2I = (FMA != 0) && (FPRF != 0) && (FP16 == 0);      // FCVT kind 1 uses the converter behind the FP unit too
-    function automatic is_fmai(input [IW-1:0] ins);  // rd (integer) = int(rs * C[k] + ..)
-        is_fmai = (FMA != 0) && (FPRF != 0) && (ins[31:28] == OP_FMUL) && ins[11] && ins[5];
+    function automatic is_fmai(input [IW-1:0] ins);  // rd (integer) = int(rs * C[k] + ..), or FMUL.I: int(rs * rt)
+        is_fmai = (FMA != 0) && (FPRF != 0) && (ins[31:28] == OP_FMUL) && ins[5];
     endfunction
     function automatic [3:0] l_fpf(input [IW-1:0] ins);     // ... to an F register
         l_fpf = 4'(is_fmul(ins) ? L_FPM : (RCS && ins[31:28] == OP_FCVT && ins[11:10] == 2'd3) ? L_FP + 4 : L_FP);

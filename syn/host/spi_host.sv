@@ -25,7 +25,8 @@
 //             (up to 1024 words, a multiple of 1024; after reset 0x1BFC00). The instruction cache is
 //             cleared by the GPU reset, so write the program while the GPU is held in reset.
 //             A[2:0] = 7: data word bits 20:3 = launch list: descriptors of 8 SDRAM words, run one after the
-//             other without the host; done (status bit 5) shows after the last one. Words: 0 bit 0: the last one,
+//             other without the host; done (status bit 5) shows after the last one. Words: 0 bit 0: the last one, bit 1: 16 words more
+//             (8 .. 23), which go to host register 12, the constants 16 .. 31, before the kernel starts,
 //             1 {entries of the list (0: unknown), thread count}, 2..5 base .. base3, 6 program base, 7 unused. Each one resets the GPU
 //             (clears the instruction cache) and starts the kernel. Do not write CTRL 0..6 until it is done.
 module spi_host (
@@ -67,10 +68,11 @@ module spi_host (
     reg [7:0] ob;
     reg wdone;                         // a data word is complete in sr
     // launch list
-    localparam L_IDLE = 3'd0, L_RD = 3'd1, L_REL = 3'd2, L_THR = 3'd3, L_GO = 3'd4, L_RUN = 3'd5;
-    reg [2:0] ls; reg [2:0] lk; reg l_last;
+    localparam L_IDLE = 3'd0, L_RD = 3'd1, L_REL = 3'd2, L_THR = 3'd3, L_GO = 3'd4, L_RUN = 3'd5, L_CN = 3'd6;
+    reg [2:0] ls; reg [2:0] lk; reg l_last; reg [1:0] l_c;      // (l_c: reads of 8 constants left)
     assign l_busy = (ls != L_IDLE);
-    wire c_we = l_we || (wdone && cmd == 3'd7);           // a control register is written
+    wire l_k = l_we && ls == L_CN;                        // a constant
+    wire c_we = (l_we && !l_k) || (wdone && cmd == 3'd7);           // a control register is written
     wire [2:0] c_a = l_we ? lk : reg_addr[2:0];
     wire [31:0] c_d = l_we ? l_d : sr;
     wire [31:0] sr_n = {sr[30:0], s_mo[1]};
@@ -100,13 +102,13 @@ module spi_host (
             end
             if (wdone) begin
                 case (cmd)
-                    3'd1: begin reg_wdata <= sr; reg_pend <= 1'b1; end
+                    3'd1: begin reg_wdata <= c_d; reg_pend <= 1'b1; end
                     3'd3: begin wb_we <= 1'b1; if (n == 6'd36) begin m_go <= 1'b1; m_we <= 1'b1; end end
                     default: ;
                 endcase
             end
             if (c_we) case (c_a)
-                3'd0: if (l_we) l_last <= c_d[0]; else begin ctl_reset <= c_d[0]; ctl_start <= c_d[1]; end
+                3'd0: if (l_we) begin l_last <= c_d[0]; l_c <= {c_d[1], 1'b0}; end else begin ctl_reset <= c_d[0]; ctl_start <= c_d[1]; end
                 3'd1: begin dcr_we <= !l_we; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; rec4 <= c_d[29]; end        // (a list's: written after the reset)
                 3'd2: dbase <= {c_d[20:3], 3'b000};
                 3'd3: dbase1 <= {c_d[20:3], 3'b000};
@@ -119,7 +121,8 @@ module spi_host (
             if (l_we) lk <= lk + 3'd1;
             case (ls)
                 L_RD: if (l_end) begin ls <= L_REL; ctl_reset <= 1'b0; end
-                L_REL: ls <= L_THR;
+                L_REL: if (l_c != 2'd0) begin l_c <= l_c - 2'd1; l_addr <= l_addr + 18'd1; l_req <= 1'b1; ls <= L_CN; end else ls <= L_THR;
+                L_CN: if (l_end) ls <= L_REL;
                 L_THR: begin dcr_we <= 1'b1; ls <= L_GO; end
                 L_GO: begin if (dcr_we) ls <= L_GO; else begin ctl_start <= 1'b1; ls <= L_RUN; end end
                 L_RUN: if (k_done) begin
@@ -129,6 +132,7 @@ module spi_host (
                 default: ;
             endcase
             if (reg_pend && reg_ready && !reg_we) begin reg_we <= 1'b1; reg_pend <= 1'b0; end
+            if (l_k) begin reg_we <= 1'b1; reg_addr <= 5'd12; reg_wdata <= c_d; end
             // MISO: a new byte at the falling edge after a byte's last bit
             if (fall) begin
                 if (bc == 3'd0) begin

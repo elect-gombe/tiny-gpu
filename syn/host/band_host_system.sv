@@ -69,7 +69,7 @@ module band_host_system #(
     wire [12:0] pbase;
     wire wb_we; wire [2:0] wb_a, rb_a; wire [31:0] wb_d; wire [31:0] rb_q;
     wire hm_go, hm_we; wire [20:0] hm_addr;
-    wire ctl_reset, ctl_start, dcr_we, g_done; wire [7:0] dcr_d; wire [20:0] dbase, dbase1, dbase2, dbase3;
+    wire ctl_reset, ctl_start, dcr_we, g_done; wire [9:0] dcr_d; wire [20:0] dbase, dbase1, dbase2, dbase3;
     reg hm_busy;
     wire [12:0] n_ent; wire rec4;
     wire l_req, l_ack, l_we, l_end, l_busy; wire [17:0] l_addr; wire [31:0] m_rdata;

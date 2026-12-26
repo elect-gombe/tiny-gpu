@@ -231,6 +231,8 @@ class Warp:
             x = self.R[a[1][1]] & U(0xFFFF); r = (x if op == "FCVTU" else I32(x << U(16)) >> 16).astype(FL)
         elif op == "FCVTI":
             r = np.clip(ftoi(self.F[a[1][1]], -2 ** 31, 2 ** 31 - 1).view(np.int32), -32768, 32767).astype(U) & U(0xFFFF)
+        elif op == "FMULI":                                 # FMUL and FCVTI in one
+            r = once(FLT["FMUL"](*(flush(self.F[a[k][1]]).astype(np.float64) for k in (1, 2)))) if m.fp18 else self.F[a[1][1]] * self.F[a[2][1]]; r = np.clip(ftoi(flush(r) if m.fp18 else r, -2 ** 31, 2 ** 31 - 1).view(np.int32), -32768, 32767).astype(U) & U(0xFFFF)
         elif h == "SR":
             n = a[1][1]; v = self.helper.astype(U) if n == "helper" else self.sr[n]; r = v.astype(FL) if op == "SR.F" else v.astype(np.int64).astype(U)
         elif h == "LD":

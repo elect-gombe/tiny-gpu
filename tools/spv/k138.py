@@ -12,10 +12,11 @@ from spirv import Err
 
 OP = {n: k for k, n in enumerate("ADD SUB AND OR XOR SHL SHR MUL MULHU CMP.eq CMP.lt CMP.ltu CMOV MOV CMPF.eq CMPF.lt CMPF.le LD ST LDK BNZ BZ JOIN".split())}
 NAME = {k: n for n, k in OP.items()}
-FP = {"FADD": 0xA0001000, "FSUB": 0xB0001000, "FMUL": 0xC0001000, "FRCP": 0xE0001C00, "FCVTU": 0xE0001200, "FCVTS": 0xE0001000, "FCVTI": 0xE0001400}      # (the words that the core has had: .32)
+FP = {"FADD": 0xA0001000, "FSUB": 0xB0001000, "FMUL": 0xC0001000, "FRCP": 0xE0001C00, "FCVTU": 0xE0001200, "FCVTS": 0xE0001000, "FCVTI": 0xE0001400, "FMULI": 0xC0001020}      # (the words that the core has had: .32)
 FMA = {"FMA": 0xC0001800, "FMAC": 0xC0001840, "FMAI": 0xC0001820}      # rd = rs * C[k] + rt; rs * C[k] + C[k - 1]; the first as a 16-bit integer. C: t[0] .. t[15], c[16] .. c[31]; 32 .. 47: t[16] .. t[31], in a core that has them (info["tri"], its number of t: 28)
 NOMULHU = os.environ.get("LEAN") == "1"                       # the core has no IMULHU (core_pipe_wide DSP1): made of products of 16-bit halves
 NREG = (29, 32)                                             # R29: block, R30: threads of a warp, R31: thread
+FMULI = os.environ.get("FMULI") == "1"                       # the core has FMULI: FMUL whose result is cut to a 16-bit integer, as FMAI's is
 SWAP = ("ADD", "AND", "OR", "XOR", "MUL", "MULHU", "CMP.eq", "CMPF.eq", "FADD", "FMUL")
 S31 = 0x80000000
 u32 = lambda x: x & 0xFFFFFFFF
@@ -723,6 +724,11 @@ def fuse(sel, M, V, L):
             for q in [m]:
                 l.remove(q)
     one = singles(sel, V); uses = collections.Counter(x for _, l in sel.code for m in l for x in m.reads())
+    for _, l in sel.code if FMULI else ():
+        for m in list(l):
+            p = one.get(m.s[0]) if m.op == "FCVTI" else None
+            if p and p.op == "FMUL" and uses[p.d] == 1 and any(q is p for q in l) and all(isinstance(x, V) and x in one for x in p.s):
+                m.op, m.s = "FMULI", list(p.s); l[:] = [q for q in l if q is not p]
     for _, l in sel.code:                                   # the depth's top bit: EMITRZ turns it
         z = one.get(l[-1].s[1]) if l[-1].op == "EMITR" else None
         if z and z.op == "XOR" and z.s[1] == ("i", 0x8000) and uses[z.d] == 1 and z in l:
@@ -1120,7 +1126,7 @@ def decode(w, name=None):
             return f"{op} " + ", ".join(f"{q}{w >> x & 31}" for q, x in zip({"FMAC": "FF", "FMAI": "RFF"}.get(op, "FFF"), (23, 18, 13))) + f", #{w >> 7 & 15 | (w >> 4 & 1) << 4 | w >> 32}"
     for op, k in FP.items():
         if w & 0xF0001FFF == k and w >> 32 == 0:
-            return f"{op} " + ", ".join(f"{q}{w >> x & 31}" for q, x in zip({"FCVTU": "FR", "FCVTS": "FR", "FCVTI": "RF"}.get(op, "FFF"), (23, 18) if k >> 28 == 14 else (23, 18, 13)))
+            return f"{op} " + ", ".join(f"{q}{w >> x & 31}" for q, x in zip({"FCVTU": "FR", "FCVTS": "FR", "FCVTI": "RF", "FMULI": "RFF"}.get(op, "FFF"), (23, 18) if k >> 28 == 14 else (23, 18, 13)))
     if w >> 28 & 15 != 6 or w >> 7 & 31 not in NAME:
         raise Err(f"no word of the first stage: {w:016x}")
     if NAME[w >> 7 & 31] == "JOIN":

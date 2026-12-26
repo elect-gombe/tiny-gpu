@@ -7,6 +7,7 @@ t[11] is the address of all of a triangle's numbers in SDRAM.
 
 Usage: python3 syn/host/run_spv.py [N=24 pairs] [SEED=1] [SIZE=60] [OUT=dir] [NOSIM=1] [SCENE=mmd [PART=0/4]]"""
 import os, random, struct, subprocess, sys
+os.environ.setdefault("FMULI", "1")                         # (this core has it: k138.py)
 for k, v in dict(SUBMIT="0", HASCMP="0", WARPS="4", FP_LANES="4", FP_FPIPE="3", LFP="10", FMA="1", FPRF="1", SB="2", FP16="0", FP_IREG="0", PAIRS="1", LIT="1", SHADER="gtoon", ATTR="0", I32="1", RF2X="2").items():
     os.environ.setdefault(k, v)
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)

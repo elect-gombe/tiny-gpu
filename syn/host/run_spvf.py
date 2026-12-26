@@ -7,7 +7,7 @@ import os, subprocess, sys
 import run_spv as R
 from run_spv import S, RR, U, F, T, sim32, spv, k138, bits, np
 import spirv, spv_setup
-HERE = R.HERE; SLOTS = os.environ.get("SLOTS", "1") == "1"; TMAX = 252; FAR = 0x140000; far = lambda w: 4 * (0x200000 + w)
+HERE = R.HERE; SLOTS = os.environ.get("SLOTS", "1") == "1"; LIST = os.environ.get("LIST", "1") == "1"; TMAX, TSET = (int(x) for x in os.environ.get("TMAX", "1008,512").split(",")); FAR = 0x140000; far = lambda w: 4 * (0x200000 + w)
 STRIDE = 44; VST = {"vertex": {0: dict(binding=0, stride=STRIDE, offset=0, format="rgb32f"), 1: dict(binding=0, stride=STRIDE, offset=12, format="rgb32f"), 2: dict(binding=0, stride=STRIDE, offset=24, format="rg32f"), 3: dict(binding=0, stride=STRIDE, offset=32, format="rgba8ui"), 4: dict(binding=1, stride=16, offset=0, format="rgba32f")}}
 
 
@@ -57,7 +57,7 @@ def main():
     # circuit a launch's list has 32 words a pair (8 .. 11 of them the indices), region 1, and the programs' constants give the addresses of region 2
     if SLOTS:
         assert "LDC" not in ss.text and not ss.info["frame"], "the setup program needs region 1"
-        cs[D[0, 1] // 4] = far(S.RBASE); cs[D[0, 5] // 4: D[0, 5] // 4 + 2] = far(S.RBASE + 12), 4 * (64 * P2 - 12); at_li = -(-top[0] // 8) * 8; top[0] = at_li + 32 * P2 + 8 * (P2 // TMAX + 1); assert top[0] <= 0x1F0000, hex(top[0])
+        cs[D[0, 1] // 4] = far(S.RBASE); cs[D[0, 5] // 4: D[0, 5] // 4 + 2] = far(S.RBASE + 12), 4 * (64 * P2 - 12); at_li = -(-top[0] // 8) * 8; top[0] = at_li + 32 * P2 + 8 * (P2 // TSET + 1); assert top[0] <= 0x1F0000, hex(top[0])
     D = fs.info["descriptors"]; cf[:8] = bits(1); cf[8] = bits(.4); 
     if not cel:
         cf[D[1, 0] // 4: D[1, 0] // 4 + 3] = far(at_tex), 4 * tex.size, 256 | 256 << 16; cf[D[1, 1] // 4: D[1, 1] // 4 + 3] = far(at_map), 4 * mw * mw, mw | mw << 16
@@ -68,14 +68,15 @@ def main():
     ram[S.ABASE: S.ABASE + 2 * P2] = ytab; first = ram.copy(); lau = []
     if SLOTS:
         ram[S.RBASE + (np.arange(P2)[:, None] * 64 + np.arange(4)).ravel()] = ix
-    for kind, sh, c, n, reg in (("vertex", vs, cv, pad, regs[0]), ("setup", ss, cs, P2, regs[1])):
-        for a0 in range(0, n, TMAX):
-            c_ = min(TMAX, n - a0); m = sim32.Machine(sh.text, np.zeros(16384, U), c, (), frame=sh.info["frame"], fp18=True, k138=sh.info); sim32.FAR = 0x200000; m.far = ram; k = a0 + np.arange(c_)
+    for kind, sh, c, n, reg, most in (("vertex", vs, cv, pad, regs[0], TMAX), ("setup", ss, cs, P2, regs[1], TSET)):      # (region 2 has 512 records)
+        for a0 in range(0, n, most):
+            c_ = min(most, n - a0); m = sim32.Machine(sh.text, np.zeros(16384, U), c, (), frame=sh.info["frame"], fp18=True, k138=sh.info); sim32.FAR = 0x200000; m.far = ram; k = a0 + np.arange(c_)
             m.run(c_, dict(vertex=k, instance=0, vout=far(at_vo) + k * 4 * rec) if kind == "vertex" else dict(wgx=k, wgy=0, wgz=0, lidx=0), warp=T); first[reg: reg + 1024] = c; ent, b1, b2, uni = 1, reg, 0x1F0000, m.uni
             if SLOTS and kind == "setup":
                 D = sh.info["descriptors"]; hc = c.copy(); r2 = 0x40000 - 256 * a0; hc[D[0, 1] // 4], hc[D[0, 2] // 4], hc[D[0, 5] // 4] = (x & 0xFFFFFFFF for x in (r2, r2, r2 + 48)); h = sim32.Machine(sh.text, np.zeros(16384, U), hc, (), frame=0, fp18=True, k138=sh.info); h.far = ram
-                h.launch(c_, dict(wgx=k, wgy=0, wgz=0, lidx=0)); ent, b1, b2, uni = 4 * c_ | 1 << 13, at_li + 32 * a0 + 8 * (a0 // TMAX), S.RBASE + 64 * a0, h.uni; first[b1 + 8 + (np.arange(c_)[:, None] * 32 + np.arange(4)).ravel()] = ix[4 * a0: 4 * (a0 + c_)]
+                h.launch(c_, dict(wgx=k, wgy=0, wgz=0, lidx=0)); ent, b1, b2, uni = 4 * c_ | 1 << 13, at_li + 32 * a0 + 8 * (a0 // TSET), S.RBASE + 64 * a0, h.uni; first[b1 + 8 + (np.arange(c_)[:, None] * 32 + np.arange(4)).ravel()] = ix[4 * a0: 4 * (a0 + c_)]
             d = launch + 24 * len(lau); first[d: d + 24] = [0, c_ | ent << 16, 0x1F0000, b1, b2, 0x1F0000, prog[1 if kind == "vertex" else 2], 0, *uni]; lau.append((kind, d))
+    first[[d for _, d in lau]] = [2 | (k + 1 == len(lau) or lau[k + 1][0] != kind) for k, (kind, _) in enumerate(lau)]      # (a list for each kind; their constants come along)
     ram[launch: launch + 24 * 64] = first[launch: launch + 24 * 64]
     for reg, c in zip(regs, (cv, cs)):
         ram[reg: reg + 1024] = c
@@ -98,7 +99,7 @@ def main():
         nz = np.nonzero(first)[0]; cut = np.split(nz, np.nonzero(np.diff(nz) > 1)[0] + 1)
         f.write("".join(f"@{c[0]:x}\n" + "\n".join(f"{x:08x}" for x in first[c[0]: c[-1] + 1]) + "\n" for c in cut))
     open(f"{out}/prog.hex", "w").write("".join(f"{w & 0xFFFFFFFF:08x}\n{w >> 32:08x}\n" for w in fw))
-    cmds = ["c 200", *(x for k, (kind, d) in enumerate(lau) for x in ([f"c {201}"] if k and kind != lau[k - 1][0] else []) + [f"g {d:x}"]), "c 202", f"p {prog[0]:x}", "00 35", f"1a {at_unit:x}", "1b 88", f"15 {at_unit:x}", "18 0", *(f"0c {x:x}" for x in con), "1c 0", f"1d {S.RBASE:x}", "1e c0000", f"1f {S.ABASE:x}", f"17 {clear:x}", "i", "c 0", "01 4", "i", f"01 {(2 * npair << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
+    cmds = ["c 200", *(x for k, (kind, d) in enumerate(lau) for x in ([f"c {201}"] if k and kind != lau[k - 1][0] else []) + ([f"g {d:x}"] if not LIST else [f"l {d:x}"] if not k or kind != lau[k - 1][0] else [])), "c 202", f"p {prog[0]:x}", "00 35", f"1a {at_unit:x}", "1b 88", f"15 {at_unit:x}", "18 0", *(f"0c {x:x}" for x in con), "1c 0", f"1d {S.RBASE:x}", "1e c0000", f"1f {S.ABASE:x}", f"17 {clear:x}", "i", "c 0", "01 4", "i", f"01 {(2 * npair << 16) | 0x10:x}", "c 100", "01 8", "i", "c 1"]
     open(f"{out}/cmds.txt", "w").write("\n".join(cmds) + "\n")
     c = lambda a: np.stack([(a >> 11) * 255 // 31, (a >> 5 & 63) * 255 // 63, (a & 31) * 255 // 31], -1).astype(np.uint8)
     try:

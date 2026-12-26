@@ -18,7 +18,7 @@ OPS = {"NOP": 0, "BR": 1, "CMP": 2, "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6,
        "LDR": 7, "STR": 8, "CONST": 9, "RET": 15}
 GROUP0 = {"TEX": 1, "EMIT": 2, "EMITR": 2, "EMITRZ": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8, "LDC": 9, "MIN": 10, "MAX": 11, "SHADE": 12}
 # FMAC.32 fd, fs, #k = fs * C[k] + C[k - 1]; FMAI.32 rd, fs, ft, #k = FMA with an int16 result in an integer register; EMITRZ = EMITR with the depth's top bit inverted (int16 -> 0 .. 65535)
-FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FCVTU": 0xE, "FRCP": 0xE, "FMA": 0xC, "FMAC": 0xC, "FMAI": 0xC}
+FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FCVTU": 0xE, "FRCP": 0xE, "FMA": 0xC, "FMAC": 0xC, "FMAI": 0xC, "FMULI": 0xC}
 # 32-bit integers (core I32, 64-bit instructions): opcode 6, what in bits 11:7, an immediate #n in bits 63:32 instead of rt; F0.. as an operand or
 # result: the FP file. CMOV rd, rs, rt: only in the threads where bit 0 of rs is 1. MOV rd, rt. LD rd, rs, #n / ST rs, rt, #n: 32 bits at rs + n, in 16-bit words (even)
 I32 = {"IADD": 0, "ISUB": 1, "IAND": 2, "IOR": 3, "IXOR": 4, "ISHL": 5, "ISHR": 6, "IMUL": 7, "IMULHU": 8, "IEQ": 9, "ILT": 10, "ILTU": 11, "CMOV": 12, "MOV": 13,
@@ -107,6 +107,8 @@ def assemble(src, want_labels=False):
                 word = op | R(args[0], 23) | R(args[1], 18) | (1 << 9)
             elif m == "FCVT":
                 word = op | R(args[0], 23) | R(args[1], 18) | (int(args[2], 0) << 10)
+            elif m == "FMULI":                       # FMULI.32 rd, fs, ft: rd (integer) = int(fs * ft), as FMAI
+                word = op | R(args[0], 23) | R(args[1], 18) | R(args[2], 13) | (1 << 5)
             elif m == "FMAI":
                 word = op | R(args[0], 23) | R(args[1], 18) | R(args[2], 13) | (1 << 11) | K(args[3]) | (1 << 5)
             elif m == "FMA":   # rd = rs * C[k] + rt, C: the warp's triangle constant words

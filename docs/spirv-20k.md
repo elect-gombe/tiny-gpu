@@ -52,6 +52,24 @@ which that build does with units of the circuit or leaves out.
 0 mismatches in the whole frame from the sources, and in a sixteenth of it on the synthesised netlist. The picture is simpler: the nearest texel instead of four blended, a shadow map of 52 x 56 texels with one look-up (steps at the shadow's edge), SHADE's fixed colours for the shade,
 no tints and no discard. Vertices and triangles' numbers are now two thirds of the frame. While it draws, an FP instruction is issued in 46% of the cycles, another in 10%, and the SDRAM is taken in 48%.
 
+### Launches without the host
+
+Between two launches nothing ran for about 17,600 cycles: the host sent six registers and sixteen constants over SPI and asked for the end. 31 launches a frame lost about 550,000 cycles so. Now
+
+- a launch has up to 1,020 threads (the count's wire in `band_host_system.sv` had 8 bits, the rest had 10 already), and the triangles' numbers up to 512 pairs, for which region 2 has room: 11 launches (`TMAX=1008,512`);
+- the launch list of the hand-written programs can carry the constants: bit 1 of a descriptor's first word says that 16 words more follow (`spi_host.sv`). About 1,900 cycles between two launches are left. `LIST=0`: launches by the host.
+
+`FMULI rd, fs, ft`, FMUL with bit 5 set, gives the product as a 16-bit integer, by FMAI's converter: `cel3d.frag` has 28 instructions instead of 33.
+
+`cel3d.frag`, the frame undivided, 0 mismatches (from the sources; the netlist with these changes is not made yet):
+
+| | before | FMULI | larger launches | launch list |
+|---|---|---|---|---|
+| vertices | 1.21M | 1.21M | 0.95M | 0.87M |
+| triangles' numbers | 0.77M | 0.77M | 0.68M | 0.58M |
+| pixels | 1.06M | 0.88M | 0.88M | 0.88M |
+| all | 3.03M | 2.87M | 2.51M | 2.34M: 37 ms, 27 frames a second at 63 MHz |
+
 ### What is busy
 
 `XPX="-DBW -P tb.SIMT=600000000"` prints it (`KERNEL BW`, `KERNEL US`, tb_host.v). Per cent of the cycles; the SDRAM on a quarter of the frame, without scan-out (about 4% more), the rest on an eighth:
@@ -63,7 +81,7 @@ no tints and no discard. Vertices and triangles' numbers are now two thirds of t
 | pixels | 27 | 48 | 25 | 40 | 16 | 21 |
 
 So bandwidth is not what holds this frame up, though 60 frames a second drawn this way would need all of it (about 4 MB a frame of 252 MB/s). Of the 77 integer instructions among the 185 of `toon.frag` about 51 fetch and blend the colour texture's four texels.
-A warp slot has no warp a third of the time in the first two stages: not looked into yet.
+(Counted before the launch lists; a warp slot had no warp a third of the time in the first two stages, which was the host.)
 
 ## What was changed
 
@@ -149,7 +167,7 @@ Block RAMs that hold little: the host's buffer (8 words), the quad queue (2 x 64
 
 - `groups.comp`: barriers across warps and atomic operations have no instruction in this circuit.
 - `layout.comp` has not been run here: its work group does not fill the warps.
-- A launch has at most 252 threads, a program 1,024 instructions; more than 512 do not fit the instruction cache at once.
+- A launch has at most 1,020 threads, a program 1,024 instructions; more than 512 do not fit the instruction cache at once.
 
 ## Tests
 
