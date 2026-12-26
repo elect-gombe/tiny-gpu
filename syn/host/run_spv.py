@@ -47,6 +47,7 @@ def numbers(sh, c, p, z, w, attr, off):
             n[v["tri"]] = a
         else:
             put(v["tri"], [x / y for x, y in zip(a, w)] if v["kind"] == "perspective" else a)
+    sim32.scaled(sh.info, n)                                # (planes that the shader wants times a number, plus a number)
     for k, e in sh.info.get("derived", ()):
         n[k] = c[sim32.tree(e, c, n) // 4]
     return n

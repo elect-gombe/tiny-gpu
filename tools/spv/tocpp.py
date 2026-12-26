@@ -42,7 +42,9 @@ LAMBDA = "__attribute__((always_inline))"
 
 class Cpp:
     """state: what the pipeline knows, all optional: {"entry": name, "spec": {id: number}, "vertex": {location: {"binding", "stride", "offset", "format", "rate"}},
-    "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui", "size": (w, h) (optional: a program for images of this size), "unit": True (138K: it is the raster unit's texture, "rgb565")}}, "color": "rgba8" | "rgb565"}"""
+    "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui", "size": (w, h) (optional: a program for images of this size), ...}}, "color": "rgba8" | "rgb565"}
+    138K: an image in the raster unit's texture: {"at": (x, y), "size": (w, h), "filter": "nearest", "wrap": "inside", "format": "rgb565" | "d15"}, nearest texels (TEX), or
+    {"unit": True, "size": (w, h), "filter": "linear", "wrap": "repeat", "format": "rgb565"}: the whole of it, four texels blended (TEX.L)"""
 
     def __init__(self, data, state=None):
         self.st = state or {}; self.mod = spirv.read(data) if isinstance(data, (bytes, bytearray)) else data
@@ -735,6 +737,11 @@ class Cpp:
                 elif bit in (32, 64):
                     raise Err("textureGatherOffsets, sample operands")
         c = v(a[1])
+        if "at" in s:                                       # a part of the raster unit's texture: {"at": (x, y), "size": (w, h)}, texels
+            if (F, "Dref" in o) not in (("RGB565", False), ("D15", True)) or o not in ("ImageSampleImplicitLod", "ImageSampleExplicitLod", "ImageSampleDrefImplicitLod", "ImageSampleDrefExplicitLod") or linear or W != "INSIDE" or (ox, oy) != ("0", "0"):
+                raise Err(f"image {p.n[:2]}: the raster unit's texture gives the nearest texel of rgb565 images and compares d15 ones; wrap: inside")
+            x, y = ((k + 128) % 256 - 128 for k in s["at"]); xy = f"vec<float, 2>{{{{({c}).v[0], ({c}).v[1]}}}}"; q = f"{F}, {256 * x}, {256 * y}, {256 * s['size'][0]}, {256 * s['size'][1]}"
+            return f"unitshadow<{q}>({xy}, {v(a[2])})" if "Dref" in o else f"texel<{F}>::of(unit<{q}>({xy}))"
         if o == "ImageRead":
             x = f"space<1>::ld<uint>({self.pixel(p, a[1])})"; f = t[7]
             r = {4: f"unpacku<4>({x})", 3: f"texel<R32F>::of({x})", 24: f"texel<R32UI>::of({x})", 33: f"texel<R32UI>::of({x})"}.get(f)

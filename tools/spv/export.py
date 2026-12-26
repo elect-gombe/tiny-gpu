@@ -48,7 +48,7 @@ in0 = uv, in1 = light, in2 = id, in3 = the place in the shadow map (x, y in 0 ..
 
 ## Depth and colour
 
-- The plane of numbers 0 .. 2 gives the depth in 0 .. 1 (0: near), linear on the screen. The shader gives EMITR trunc(depth * 65535 - 32768) + 32768 (cut toward 0, stops at 0 and 65535); a discarded pixel 65535. The colour is rgb565.
+- The plane of numbers 0 .. 2 gives depth * 65535 - 32768 (depth in 0 .. 1, 0: near), linear on the screen. The shader gives EMITRZ trunc(that), its top bit inverted (cut toward 0, stops at 0 and 65535); a discarded pixel 65535. The colour is rgb565.
 
 ## Samples
 
@@ -64,7 +64,7 @@ def show(x):
 def main():
     at, base = sys.argv[1], int(sys.argv[2], 0) if len(sys.argv) > 2 else 0; os.makedirs(at, exist_ok=True); made, runs = [], []; comp, run = spv.compile, sim32.Machine.run
     def compiled(*a, **b):
-        made.append(comp(*a, **b)); return made[-1]
+        made.append(comp(*a, **{**b, "tri": 12})); return made[-1]      # (the core as it is: 12 numbers a triangle)
     def ran(m, n, sr, warp=4):
         r = run(m, n, sr, 16); runs.append((m, n, sr, r)); return r
     spv.compile, sim32.Machine.run = compiled, ran
@@ -74,7 +74,7 @@ def main():
     open(f"{at}/toon.hex", "w").write("".join(f"{x:016x}\n" for x in asm)); open(f"{at}/toon.s", "w").write(s.text)
     names = ["depth", "1/w"] + [f"in{v['location']}.{v['component']}" + "/w" * (v["kind"] == "perspective") for v in i["varyings"]]; first = [0, 3] + [v["tri"] for v in i["varyings"]]; kind = ["plane", "plane"] + ["word" if v["kind"] == "flat" else "plane" for v in i["varyings"]]
     json.dump({"instructions": i["instructions"], "base": base, "threads": 16, "frame_bytes_per_thread": i["frame"], "slots": [dict(c=16 + k, what=x) for k, x in enumerate(i["slots"])], "tri": [dict(first=a, name=b, kind=c) for a, b, c in zip(first, names, kind)], "derived": [dict(number=k, byte_of_constant_memory=e) for k, e in i["derived"]],
-               "numbers": n, "tri_pointer": i["tri_pointer"], "descriptors": {f"{a},{b}": d for (a, b), d in i["descriptors"].items()}, "push_constants_at_byte": 0, "textures": {"1,0": "rgba8, linear, repeat: rows of 32-bit words, nothing after it needed", "1,1": "r32f, linear, clamp: rows of 32-bit words, a row and a texel after it are read (any value)"}}, open(f"{at}/info.json", "w"), indent=1)
+               "scaled": [dict(first=k, factor=struct.unpack("<f", struct.pack("<I", f))[0], summand=struct.unpack("<f", struct.pack("<I", x))[0]) for k, f, x in i.get("scaled", ())], "numbers": n, "tri_pointer": i["tri_pointer"], "descriptors": {f"{a},{b}": d for (a, b), d in i["descriptors"].items()}, "push_constants_at_byte": 0, "textures": {"1,0": "rgba8, linear, repeat: rows of 32-bit words, nothing after it needed", "1,1": "r32f, linear, clamp: rows of 32-bit words, a row and a texel after it are read (any value)"}}, open(f"{at}/info.json", "w"), indent=1)
     m = runs[0][0]; out = []
     for m, k, sr, r in runs:
         T = m.mem[128 + 1024:]; out.append({"numbers": h(T[:n]), "pixels": [dict(x=int(sr["px"][j]), y=int(sr["py"][j]), f0=float(sr["dx"][j]), f1=float(sr["dy"][j]), written=r[j] is not None, color=None if r[j] is None else f"{r[j][0]:04x}", depth=65535 if r[j] is None else round(r[j][1] * 65535)) for j in range(k)]})

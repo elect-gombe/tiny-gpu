@@ -94,7 +94,7 @@ def one(job):
     if isinstance(k, str):                                  # a test of test.py: each of its runs that fills whole warps goes to the circuit too
         res = []; made = []; comp = spv.compile
         def compiled(*a, **b):
-            made.append(comp(*a, **b)); return made[-1]
+            made.append(comp(*a, **{**b, "tri": 12})); return made[-1]      # (tb_i32.sv has 12 numbers a triangle)
         def run(m, n, sr, warp=4):
             sh = made[-1]; sh.info.setdefault("words", 0); ws = words(sh.text)
             REAL(m, n, sr, warp) if n % T else None

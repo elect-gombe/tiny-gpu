@@ -31,6 +31,9 @@ PURE int __tg_near(float a, int s);                             // the same as a
 PURE int __tg_wrap(int a, int n);                               // a < 0 ? a + n : a
 PURE int __tg_short(float a);                                   // a number in 0 .. 32767, cut to an integer
 PURE uint __tg_sat(float a, float k, float c);                  // a * k + c, cut to an integer that stops at -32768 and 32767: its low 16 bits
+PURE uint __tg_tex(uint u, uint v);                              // the core's TEX: the 16-bit texel at u >> 8, v >> 8 of the raster unit's 256 x 256 texture
+PURE float __tg_chan(uint t, int i);                            // channel i (0: red) of a 5-6-5 texel, 0 .. 1
+PURE uint __tg_pack(float r, float g, float b);                 // a 5-6-5 colour
 PURE uint __tg_place(float a, float k);                          // a * k texels, less half a one, as TEX.L wants it: 16ths of a texel << 4, any |a * k| below 4096 texels
 PURE uint __tg_texl(uint u, uint v);                             // the core's TEX.L: four 16-bit texels of the raster unit's texture around the place, blended: 5-6-5
 PURE uint __tg_tx(uint a);                                      // the texel at an address in 16-bit words
@@ -186,7 +189,8 @@ INL uint findsmsb(uint x) { return findumsb(x ^ (uint)((int)x >> 31)); }
 #ifdef TG_138K
 INL uint unorm(float x, float s) { x = clamp(x, 0.f, 1.f); return s < 32768.f ? __tg_sat(x, s, .5f) : (uint)(x * s + .5f); }
 // 5 or 6 bits before the point of 16, half of one added: where __tg_sat stops is where the number is clamped (a tie may go either way within 1/1024)
-INL uint rgb565(float r, float g, float b) { return ((__tg_sat(r, 63488.f, -31744.f) & 0xf800) | (__tg_sat(g, 64512.f, -32256.f) >> 5 & 0x7e0) | __tg_sat(b, 63488.f, -31744.f) >> 11) ^ 0x8410; }
+// (k138.py: packed; a texel times one number stays packed)
+INL uint rgb565(float r, float g, float b) { return __tg_pack(r, g, b); }
 #else
 INL uint unorm(float x, float s) { return (uint)(clamp(x, 0.f, 1.f) * s + .5f); }
 INL uint rgb565(float r, float g, float b) { return unorm(r, 31.f) << 11 | unorm(g, 63.f) << 5 | unorm(b, 31.f); }
@@ -263,12 +267,12 @@ struct isize { int w, h; };
 #endif
 INL isize size_of(uint d) { TG_SIZES uint s = __tg_c(d + 8); return {(int)(s & 0xffff), (int)(s >> 16)}; }
 enum { REPEAT, CLAMP, MIRROR };
-enum { RGBA8, R32F, R32UI, RGB565 };
+enum { RGBA8, R32F, R32UI, RGB565, D15 };
 template <int F> struct texel;
 template <> struct texel<RGBA8> { static INL vec<float, 4> of(uint t) { return unpacku<4>(t); } };
 template <> struct texel<R32F> { static INL vec<float, 4> of(uint t) { return {{cast<float>(t), 0.f, 0.f, 1.f}}; } };
+template <> struct texel<RGB565> { static INL vec<float, 4> of(uint t) { return {{__tg_chan(t, 0), __tg_chan(t, 1), __tg_chan(t, 2), 1.f}}; } };
 template <> struct texel<R32UI> { static INL vec<uint, 4> of(uint t) { return {{t, 0u, 0u, 1u}}; } };
-template <> struct texel<RGB565> { static INL vec<float, 4> of(uint t) { return {{(float)(t >> 11 & 31) * (1.f / 31.f), (float)(t >> 5 & 63) * (1.f / 63.f), (float)(t & 31) * (1.f / 31.f), 1.f}}; } };
 template <int W> INL float wrapf(float u) { return W == REPEAT ? u - (float)ifloors(u) : W == MIRROR ? 1.f - fabs(fract(u * .5f) * 2.f - 1.f) : clamp(u, 0.f, 1.f); }
 INL int imin(int a, int b) { return a < b ? a : b; }
 INL int imax(int a, int b) { return a > b ? a : b; }
@@ -286,15 +290,19 @@ template <int F, int W> INL auto nearest(uint d, const vec<float, 2>& c, int ox,
 }
 struct bil { uint t[4]; float a, b; };                          // a, b: how far from the first texel to the second, less .5
 #ifdef TG_138K
+#define HALF(W) (W == CLAMP ? 0.f : .5f)                         // (clamped: a, b are the whole way)
 struct axis { int i, j; float a; };                             // two neighbours (times m), and where between them
-// The nearest whole number instead of the one below: at a tie the second texel's part is 1 or 0, which is the same picture. Clamped: the coordinate is, not the two numbers:
-// at the far edge the texel after the last may be read, its part is 0 (so a texture is followed by a row and a texel of anything)
+// The nearest whole number instead of the one below: at a tie the second texel's part is 1 or 0, which is the same picture. (A clamped image of one row or column: what follows it is read, its part is 0.)
 template <int W> INL axis two(float u, int n, int m, int o) {
-    if (W == CLAMP) { float x = clamp(u * (float)n + ((float)o - 1.f), -.5f, (float)n - 1.5f); int r = __tg_near(x, m - 1); return {r, r + m, x - __tg_nearf(x)}; }
+    if (W == CLAMP) {                                           // 0 .. 65535 from the first texel's middle to the last one's: where __tg_sat stops is where the place is clamped; times n - 1: the texel, and 16 bits between it and the next
+        float k = 65536.f * rcp((float)(n - 1)); uint p = (__tg_sat(u, k * (float)n, k * ((float)o - .5f) - 32768.f) ^ 0x8000) * (uint)(n - 1); int i = (int)(p >> 16) * m; return {i, i + m, (float)(p & 0xffff) * (1.f / 65536.f)};
+    }
     float x = (u - __tg_nearf(u)) * (float)n;
     if (__builtin_constant_p(n) && (n & (n - 1)) == 0) { int j = __tg_near(x, m - 1) & (n * m - 1); return {(j - m) & (n * m - 1), j, x - __tg_nearf(x)}; }
     int j = __tg_wrap(__tg_near(x, m - 1), n * m); return {j == 0 ? n * m - m : j - m, j, x - __tg_nearf(x)};
 }
+#else
+#define HALF(W) .5f
 #endif
 template <int W> INL bil four(uint d, const vec<float, 2>& c, int ox, int oy) {
     isize s = size_of(d);
@@ -313,12 +321,12 @@ template <int F, int W> INL vec<float, 4> linear(uint d, const vec<float, 2>& c,
     bil q = four<W>(d, c, ox, oy); vec<float, 4> r;
 #ifdef TG_138K
     if (F == RGBA8) {                                           // two channels at a time in 32 bits; the parts of the four texels: 8 bits, together 256
-        uint a = (uint)__tg_short(q.a * 256.f + 128.5f), b = (uint)__tg_short(q.b * 256.f + 128.5f), w3 = a * b >> 8, w2 = b - w3, w[4] = {256 - a - w2, a - w3, w2, w3}, e = 0, o = 0;
+        uint a = (uint)__tg_short(q.a * 256.f + (HALF(W) * 256.f + .5f)), b = (uint)__tg_short(q.b * 256.f + (HALF(W) * 256.f + .5f)), w3 = a * b >> 8, w2 = b - w3, w[4] = {256 - a - w2, a - w3, w2, w3}, e = 0, o = 0;
         FOR(k, 4) { e += (q.t[k] & 0xff00ff) * w[k]; o += (q.t[k] >> 8 & 0xff00ff) * w[k]; }
         const float s = 1.f / 65280.f; return {{(float)(e & 0xffff) * s, (float)(o & 0xffff) * s, (float)(e >> 16) * s, (float)(o >> 16) * s}};
     }
 #endif
-    q.a += .5f; q.b += .5f;
+    if (HALF(W) != 0.f) { q.a += .5f; q.b += .5f; }
     if (F == RGBA8) {                                           // the factor 1 / 255 comes last
         FOR(i, 4) { float t[4]; FOR(k, 4) t[k] = (float)(q.t[k] >> 8 * i & 255); r.v[i] = mix(mix(t[0], t[1], q.a), mix(t[2], t[3], q.a), q.b) * (1.f / 255.f); }
         return r;
@@ -332,7 +340,10 @@ INL vec<float, 4> unitlinear(const vec<float, 2>& c, float w, float h) { return 
 // depth comparison (sampler2DShadow): 1 where ref <= the texel; linear: the part of the four texels where it holds
 template <int F, int W, int L> INL float shadow(uint d, const vec<float, 2>& c, float ref, int ox, int oy) {
     if (!L) return ref <= nearest<F, W>(d, c, ox, oy).v[0] ? 1.f : 0.f;
-    bil q = four<W>(d, c, ox, oy); q.a += .5f; q.b += .5f; float t[4]; FOR(k, 4) t[k] = ref <= texel<F>::of(q.t[k]).v[0] ? 1.f : 0.f;
+    bil q = four<W>(d, c, ox, oy); if (HALF(W) != 0.f) { q.a += .5f; q.b += .5f; } float t[4]; FOR(k, 4) t[k] = ref <= texel<F>::of(q.t[k]).v[0] ? 1.f : 0.f;
     return mix(mix(t[0], t[1], q.a), mix(t[2], t[3], q.a), q.b);
 }
+// an image that is a part of the raster unit's texture (138K): X, Y: its place in units of 1 / 256 texel, W, H: its size; the nearest texel, and the coordinate stays inside
+template <int F, int X, int Y, int W, int H> INL uint unit(const vec<float, 2>& c) { return __tg_tex(__tg_sat(c.v[0], (float)W, (float)X), __tg_sat(c.v[1], (float)H, (float)Y)); }
+template <int F, int X, int Y, int W, int H> INL float unitshadow(const vec<float, 2>& c, float ref) { return (int)unit<F, X, Y, W, H>(c) < (int)__tg_sat(ref, 32767.f, 0.f) ? 0.f : 1.f; }      // (D15: depth * 32767)
 template <int F> INL auto fetch(uint d, int x, int y) { return texel<F>::of(texelat(d, x, y)); }
