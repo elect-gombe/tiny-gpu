@@ -61,7 +61,7 @@ Between two launches nothing ran for about 17,600 cycles: the host sent six regi
 
 `FMULI rd, fs, ft`, FMUL with bit 5 set, gives the product as a 16-bit integer, by FMAI's converter: `cel3d.frag` has 28 instructions instead of 33.
 
-`cel3d.frag`, the frame undivided, 0 mismatches (from the sources; the netlist with these changes is not made yet):
+`cel3d.frag`, the frame undivided, 0 mismatches (from the sources; the netlist is checked under "Size and clock"):
 
 | | before | FMULI | larger launches | launch list |
 |---|---|---|---|---|
@@ -124,10 +124,14 @@ Gowin EDA, GW2AR-18:
 | (wrong) made smaller (commit bfe4ca2), placed and routed | 14,463 (70%) | 43 of 46 | 68.9 MHz, no violation |
 | (wrong) the second round (commit 477f6ad), placed and routed | 13,588 (66%) | 43 of 46 | 65.5 MHz, no violation (one of 11 runs) |
 | corrected: the 8 KB cache whole, the edges right, with the changes from the 138K build and the cache's valid bits, below; placed and routed on a Mac alone (`syn/gw2a/place/README.md`) | 13,655 (66%) | 44 of 46 | 69.9 MHz, no violation (one of four runs; the others miss by 0.3 to 0.5 ns in one or two places) |
+| records in the shared memory, launch lists with constants, FMULI, vertices by the DMA, and the multipliers' operand from the registers outside (`areg.py`, below); on the Mac | 13,703 (66%) | 44 of 46 | 74.5, 72.3, 72.3 and 69.8 MHz: no violation in all four runs |
 
 63 MHz is needed. CLS 80% (87% before the reduction), registers 7,117. (The logic cells in the table further up are from synthesis alone.) The placement was searched by an annealer outside this repository, every cell held in its place, and routed by Gowin's tool.
 Before the register file was read at the edge between, whether it passed depended on the seed: one of three had no violation (before the reduction one of five). All violations are between the two clocks, from the instruction buffer and the issue logic to the address of the register file that runs at twice the clock
 (slack 0.683 ns in the build that passed, -2.482 and -4.941 in the others); within clk_gpu all had about 1 ns to spare. That path should be shorter before the circuit grows further. 
+
+In the last row synthesis gives 56 LUTs, 16 ALUs and 8 registers more than before the launch lists, FMULI and the vertices' DMA. Eight runs of the two circuits before it (without `areg.py`) all failed, in one to nine places, by 0.004 to 2.1 ns, always from the register file (read half a cycle before) to the integer multipliers: the synthesis had put
+a copy of the registers `s2_rs` into the multipliers' inputs, so the value had to get there in that half cycle. `syn/gw2a/place/areg.py IN.vg OUT.vg` connects the multipliers to the registers that are there already, 128 bits, after checking that each has the same input, clock and enable; no cell is added. That way has 1.8 to 3.3 ns to spare now.
 
 **The rows marked (wrong)** were built with a data cache whose memory had a quarter of its words: `ram_be2` names one block RAM of 512 words for Gowin's synthesis and cut the 11-bit address of the 8 KB cache to 9 bits, so lines overwrote each other.
 The simulations from the sources have an array there and all passed; the synthesised netlist, simulated for the first time with I32 = 1, stopped or drew a wrong picture. Their logic and clock are about right, their block RAMs are not (46 are needed as they stand, not 43), and they do not work on a board.
@@ -137,7 +141,8 @@ A second fault was in the netlist alone: Gowin's synthesis (V1.9.12.04) made one
 
 The 8 KB stay: with 4 KB a sixteenth of the frame takes 3.8% more cycles, with 2 KB 12.2%. Two block RAMs came back for next to nothing: the two stacks of the branches are read and written at one place, so they share one block RAM (its halves have their own write enables), and the host's buffer of 8 words is in LUT RAM: 44 of 46.
 
-The synthesised netlist of the last row, simulated with Gowin's cell models, has no mismatch in: the toon shader on 24 pairs (76,800 pixels), ten launches of the compute shaders, a sixteenth of the whole frame from vertices to pixels (with the programs of both compilers), and the hand-written toon frame with TEX, outline and floor shadow (`toon32`, new in `sim/check.sh`). No board has been run.
+The synthesised netlist of the last row but one, simulated with Gowin's cell models, has no mismatch in: the toon shader on 24 pairs (76,800 pixels), ten launches of the compute shaders, a sixteenth of the whole frame from vertices to pixels (with the programs of both compilers), and the hand-written toon frame with TEX, outline and floor shadow (`toon32`, new in `sim/check.sh`). No board has been run.
+The newer netlist (last row), before `areg.py`: an eighth of the dance frame and `toon32`; after it: a sixteenth of the dance frame. No mismatch.
 
 ### Made smaller, with every instruction kept
 
