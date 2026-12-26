@@ -823,6 +823,9 @@ module core_pipe_wide #(
     reg [2*D:0] prod [T-1:0];
     reg [32:0] mb32 [T-1:0];
     reg [64:0] prod32 [T-1:0];
+    // (kept: else the multiplier gets a copy of these registers in its input, half a cycle after the register file's read, and the way there is long)
+    (* syn_keep = 1 *) wire [31:0] mul_a [T-1:0];
+    generate for (gl = 0; gl < T; gl = gl + 1) begin : gma assign mul_a[gl] = {s2_rs_hi[gl], s2_rs[gl]}; end endgenerate
     always @(*) begin
         reg [4:0] n; reg [7:0] q; reg [3:0] o4;
         n = '0; q = '0; o4 = '0;
@@ -835,7 +838,7 @@ module core_pipe_wide #(
                 q = 8'(op_shl || op_shr) << n[4:2]; o4 = 4'd1 << n[1:0];
                 for (int k = 0; k < 32; k = k + 1) mb32[l][k] = (o4[k % 4] && q[k / 4] && !(k == 0 && op_shr)) || (k < 16 ? s2_rt[l][k % 16] : s2_rt_hi[l][k % 16]) && !(op_shl || op_shr);
                 mb32[l][32] = op_shr && n == 5'd0;
-                prod32[l] = {s2_rs_hi[l], s2_rs[l]} * mb32[l];
+                prod32[l] = mul_a[l] * mb32[l];
                 mb[l] = '0; prod[l] = '0;
             end else begin
             mb[l] = (MSHIFT && op_shl) ? ((D+1)'(1) << s2_rt[l][3:0]) :

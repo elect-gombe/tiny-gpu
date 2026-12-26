@@ -99,6 +99,9 @@ Not in these numbers: sending a frame's bones to the board, and the shadow map, 
 So bandwidth is not what holds this frame up, though 60 frames a second drawn this way would need all of it (about 4 MB a frame of 252 MB/s). Of the 77 integer instructions among the 185 of `toon.frag` about 51 fetch and blend the colour texture's four texels.
 (Counted before the launch lists; a warp slot had no warp a third of the time in the first two stages, which was the host.)
 
+What the triangles' numbers wait for (`KERNEL DS`, an eighth of the dance frame): lines read into the data cache 33% of the cycles, reads that hit 26%, stores to the shared memory 12%. The vertices' records lie 64 bytes apart and use 32, so only every other line of the cache serves them; but an index that uses them all
+would read 5,623 lines instead of 5,795 (computed from the triangles' order), as each of the 5,036 vertices has to be read once. Left as it is.
+
 ## What was changed
 
 | | logic cells | effect |
@@ -132,6 +135,7 @@ Before the register file was read at the edge between, whether it passed depende
 
 In the last row synthesis gives 56 LUTs, 16 ALUs and 8 registers more than before the launch lists, FMULI and the vertices' DMA. Eight runs of the two circuits before it (without `areg.py`) all failed, in one to nine places, by 0.004 to 2.1 ns, always from the register file (read half a cycle before) to the integer multipliers: the synthesis had put
 a copy of the registers `s2_rs` into the multipliers' inputs, so the value had to get there in that half cycle. `syn/gw2a/place/areg.py IN.vg OUT.vg` connects the multipliers to the registers that are there already, 128 bits, after checking that each has the same input, clock and enable; no cell is added. That way has 1.8 to 3.3 ns to spare now.
+Since then the source says so itself (`mul_a` in core_pipe_wide.sv, `syn_keep`), so `areg.py` is only for older netlists: the same numbers of cells; the first run routed has no violation (70.1 MHz); the netlist has no mismatch in a sixteenth of the dance frame and in `toon32`.
 
 **The rows marked (wrong)** were built with a data cache whose memory had a quarter of its words: `ram_be2` names one block RAM of 512 words for Gowin's synthesis and cut the 11-bit address of the 8 KB cache to 9 bits, so lines overwrote each other.
 The simulations from the sources have an array there and all passed; the synthesised netlist, simulated for the first time with I32 = 1, stopped or drew a wrong picture. Their logic and clock are about right, their block RAMs are not (46 are needed as they stand, not 43), and they do not work on a board.

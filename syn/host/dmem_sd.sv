@@ -410,12 +410,13 @@ module dmem_sd #(
     // trace: port a (gpu) writes / answered reads of the shared memory, port b (DMA) writes, DMA state
     (* keep *) reg tr_aw, tr_ar, tr_bw; (* keep *) reg [17:0] tr_aa; (* keep *) reg [31:0] tr_ad;
     (* keep *) reg [10:0] tr_bi; (* keep *) reg [31:0] tr_bd; (* keep *) reg [1:0] tr_bwe;
+    (* keep *) reg [1:0] tr_k;      // {the shared memory's, a store}
     (* keep *) reg [2:0] tr_ds, tr_st; (* keep *) reg [12:0] tr_in, tr_out;
     always @(posedge clk) begin
         tr_aw <= sa_we; tr_ar <= sm_sel && (st == S_RD || early); tr_aa <= A[17:0];
         tr_ad <= {op_ww ? Dh : (sa_we ? 16'd0 : rdat_hi), sa_we ? D : rdat};
         tr_bw <= sb_we_lo || sb_we_hi; tr_bwe <= {sb_we_hi, sb_we_lo}; tr_bi <= sb_i; tr_bd <= sb_d;
-        tr_ds <= ds; tr_st <= st; tr_in <= in_p; tr_out <= out_p;
+        tr_ds <= ds; tr_st <= st; tr_k <= {sm_sel, op_w}; tr_in <= in_p; tr_out <= out_p;
     end
     (* keep *) reg [31:0] n_acc, n_miss, n_wb, n_busy;
     // how far ahead of the oldest record not written out a load of region 2 was (128 or more waits, and
