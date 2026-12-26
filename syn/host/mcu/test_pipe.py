@@ -5,17 +5,17 @@ import os, random, subprocess, sys
 H = os.path.dirname(os.path.abspath(__file__)); W = os.path.join(H, "../../build/mcu/p" + (sys.argv[2] if len(sys.argv) > 2 else "1")); os.makedirs(W, exist_ok=True); M = 0xFFFFFFFF; s = lambda x: x - (1 << 32) if x >> 31 else x
 START = 0x1000; NW = 8192; DATA = [0x0000, 0x0800, 0x4000, 0x4800]; REGS = 0x5000; END = 0x6000
 TB = """`timescale 1ns/1ns
-module tb; reg clk = 0; always #5 clk = !clk; reg rst = 1; wire iw, ir; wire [9:0] ia; wire [31:0] id; reg [31:0] io [0:255]; reg [31:0] mem [0:8191]; reg [3:0] r = 1; integer i, n, p, f; reg [255:0] nm;
+module tb; reg clk = 0; always #5 clk = !clk; reg rst = 1; wire iw, ir; wire [9:0] ia; wire [31:0] id; reg [31:0] io [0:255]; reg [31:0] mem [0:8191]; reg [3:0] r = 1; integer i, n, p, f; reg [255:0] nm; reg [31:0] ioq; always @(posedge clk) ioq <= io[ia[9:2]];
 always @(posedge clk) r <= {r[2:0], r[3] ^ r[2]}; wire rdy = r[0] & r[1];
 wire rq, we; wire [20:0] ad; reg ack = 0, wn = 0, wn1 = 0, rv = 0, dn = 0; wire [31:0] wd; reg [31:0] rd; reg [12:0] b, wb; reg bw; reg [5:0] c = 0; reg go = 0; reg fin = 0; integer fills = 0, wbs = 0;
-rv_pipe #(.START(23'h1000), .BOOT(64)) u (.clk(clk), .reset(rst), .io_we(iw), .io_re(ir), .io_a(ia), .io_d(id), .io_q(io[ia[9:2]]), .io_ready(rdy),
+rv_pipe #(.START(23'h1000), .BOOT(64)) u (.clk(clk), .reset(rst), .io_we(iw), .io_re(ir), .io_a(ia), .io_d(id), .io_q(ioq), .io_ready(rdy),
   .m_req(rq), .m_we(we), .m_addr(ad), .m_ack(ack), .m_wr_next(wn), .m_wdata(wd), .m_rd_valid(rv), .m_rdata(rd), .m_done(dn));
 always @(posedge clk) if (iw && rdy) begin if (ia == 10'h3FC) fin <= 1; else io[ia[9:2]] <= id; end
 always @(posedge clk) begin ack <= 0; wn <= 0; rv <= 0; dn <= 0; rd <= 32'hx; wn1 <= wn; if (wn1) begin mem[wb] <= wd; wb <= wb + 1; end
   if (!go) begin if (rq && !ack && !rst && $urandom % 4 == 0) begin ack <= 1; go <= 1; b <= ad[12:0]; wb <= ad[12:0]; bw <= we; c <= 0; if (we) wbs = wbs + 1; else fills = fills + 1; if (ad[20:13] != 0 || ad[2:0] != 0) begin if (!fin) $display("program %0d: address %x at cycle %0d", p, ad, n); fin <= 1; end end end
   else if (c == 8) begin if ($urandom % 2 == 0 && !wn && !wn1) begin dn <= 1; go <= 0; end end
   else if ($urandom % 4 != 0) begin if (bw) wn <= 1; else begin rv <= 1; rd <= mem[b + c]; end c <= c + 1; end end
-initial begin f = $fopen("outp.txt", "w"); for (p = 0; p < `N; p = p + 1) begin rst = 1; $sformat(nm, "q%0d.hex", p); $readmemh(nm, mem); for (i = 0; i < 256; i = i + 1) io[i] = i * 32'h01010101; for (i = 0; i < 64; i = i + 1) u.tag[i] = 0; go = 0; repeat (3) @(posedge clk); fills = 0; wbs = 0; #1 rst = 0; fin = 0; n = 0;
+initial begin f = $fopen("outp.txt", "w"); for (p = 0; p < `N; p = p + 1) begin rst = 1; $sformat(nm, "q%0d.hex", p); $readmemh(nm, mem); for (i = 0; i < 256; i = i + 1) io[i] = i * 32'h01010101; for (i = 0; i < 64; i = i + 1) begin u.tag_a[i] = 0; u.tag_b[i] = 0; end go = 0; repeat (3) @(posedge clk); fills = 0; wbs = 0; #1 rst = 0; fin = 0; n = 0;
 while (!fin && n < 200000) begin @(posedge clk); #1 n = n + 1; end repeat (3) @(posedge clk); for (i = 0; i < 8192; i = i + 1) $fwrite(f, "%08x ", mem[i]); for (i = 0; i < 255; i = i + 1) $fwrite(f, "%08x ", io[i]); $fwrite(f, "%0d %0d %0d\\n", n, fills, wbs); end $finish; end endmodule"""
 def program(rng):
     c = []; R = lambda: rng.randrange(5, 32); D = lambda: rng.choice([0, *range(5, 32)]); LAST = [5]

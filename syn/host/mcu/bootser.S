@@ -1,5 +1,16 @@
 # A loader for the serial line instead of the flash (the same 32 words as boot.S): waits for the bytes 00 00 02 53, then takes 448 words, highest byte first, to byte 128 on and jumps there.
 # A bit is 38 + 11 * D cycles: D = 46 is 115200 baud at 63 MHz. Each byte: nine samples from the middle of the start bit on, which falls out at the end; it returns in the middle of the stop bit.
+#ifdef RVP               /* rv_pipe.sv: a bit is 10 + 3 * D cycles; 4096 bytes into the SDRAM */
+#define TO lui  t1, 0x7F0
+#define END lui  s3, 0x7F1
+#ifndef D
+#define D 179
+#define DH 90
+#endif
+#else
+#define TO li   t1, 128
+#define END li   s3, 1920
+#endif
 #ifndef D
 #define D 46
 #define DH 22
@@ -11,8 +22,16 @@ _start:
     li   s2, 0x253
 1:  jal  byte
     bne  a0, s2, 1b
-    li   t1, 128
-    li   s3, 1920
+    TO
+    END
+#ifdef RVP               /* (bytes, lowest first) */
+2:  jal  byte
+    sb   a0, 0(t1)
+    addi t1, t1, 1
+    bne  t1, s3, 2b
+    lui  t0, 0x7F0
+    jr   t0
+#else
 2:  li   s4, 4
 3:  jal  byte
     addi s4, s4, -1
@@ -21,6 +40,7 @@ _start:
     addi t1, t1, 4
     bne  t1, s3, 2b
     jr   128(zero)
+#endif
 byte:
     lw   a1, 0(s0)
     andi a1, a1, 128

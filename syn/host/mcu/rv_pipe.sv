@@ -1,15 +1,16 @@
 `default_nettype none
 // A PIPELINED RISC-V that runs from the SDRAM: RV32I and the multiplications (rv32i_zmmul; no division, CSRs or traps), four stages.
 // > One block RAM of 2 KB is the cache for code and data together: 64 lines of 32 bytes, direct mapped, write-back. Its one read port takes a fetch or a load / store
-//   a cycle, so a load or a store costs two cycles, everything else one, a taken branch or a jump three. What is stored can be run without a fence.i,
+//   a cycle, so a load or a store costs two cycles, everything else one, a taken branch or a jump two. What is stored can be run without a fence.i,
 //   but not by the two instructions right behind the store.
 // > Shifts go through the multiplier (a times a power of two). A load's, a product's or a shift's number is there an instruction later: who needs it at once waits a cycle.
-// > Addresses: bit 31: outside (io_*, words, waits for io_ready). Else the SDRAM's 8 MB (bits 22:0). A store to an address with bit 30 as well writes nothing: it sends the
+// > Addresses: bit 31: outside (io_*, words, waits for io_ready; io_q may be a cycle late). Else the SDRAM's 8 MB (bits 22:0). A store to an address with bit 30 as well writes nothing: it sends the
 //   line back to the SDRAM if it was written to, and drops it: before the GPU reads what the CPU wrote, and before the CPU reads what the GPU wrote.
 // > It starts at START. The cache comes up with INIT ($readmemh, 512 words) in its lines BOOT and after, as if it had been written at START: so the loader gets into the SDRAM by itself when its place is wanted.
 // Stages: F (the cache's address: pc, or the address of the load in X), D (the word, registers, what is not yet written), X (sum, comparison, jump), M (load, product, write-back).
 module rv_pipe #(
     parameter INIT = "",
+    parameter [1151:0] BOOTW = 1152'd0,          // Gowin: the last 32 words of INIT, 36 bits each, the first lowest (rtl_src.py)
     parameter [22:0] START = 23'h7FFF80,        // the last 128 bytes: lines 60 .. 63
     parameter BOOT = 60
 ) (
@@ -31,15 +32,19 @@ module rv_pipe #(
     reg m_v, m_ld, m_st, m_mul, m_hi; reg [2:0] m_f3; reg [4:0] m_rd; reg [31:0] m_r, m_sd; reg signed [71:0] p;
     // ---------------- the cache: the access whose word is there now
     reg [31:0] aq; reg r_i;                              // its address; it is a fetch
-    reg [22:2] fpc, r_pc;                                // next to fetch; of the instruction in D
+    reg [22:2] r_pc; reg r_n;                            // of the instruction in D; r_n: the next to fetch is the one behind it, else r_pc itself
     reg [31:0] h; reg h_v;                               // an instruction that waits in D
     wire [31:0] q;
-    (* ram_style = "distributed" *) reg [13:0] tag [0:63];                                    // {written to, valid, bits 22:11}
-    initial for (int i = 0; i < 64; i = i + 1) tag[i] = i >= BOOT ? {2'b11, START[22:11]} : 14'd0;
-    wire [13:0] te = tag[aq[10:5]];
+    // tags {valid, bits 22:11}, twice: read a cycle early with the block RAM, one copy at a taken branch's target, one at the address it would be otherwise
+    (* ram_style = "distributed" *) reg [12:0] tag_a [0:63];
+    (* ram_style = "distributed" *) reg [12:0] tag_b [0:63];
+    (* ram_style = "distributed" *) reg [0:0] dt [0:63];                                      // written to
+    initial for (int i = 0; i < 64; i = i + 1) begin tag_a[i] = i >= BOOT ? {1'b1, START[22:11]} : 13'd0; tag_b[i] = i >= BOOT ? {1'b1, START[22:11]} : 13'd0; dt[i] = i >= BOOT; end
+    reg [12:0] te; wire te_d = te[12] && dt[aq[10:5]][0];
     wire hit = te[12] && te[11:0] == aq[22:11];
+    reg m_2;                                             // a load from outside takes two cycles at least: what is there may come a cycle behind its address
     wire m_mem = m_v && (m_ld || m_st), m_io = aq[31], m_fl = m_st && aq[30];
-    wire m_ok = !m_mem || (st == S_RUN && (m_io ? io_ready : m_fl ? !hit : hit));
+    wire m_ok = !m_mem || (st == S_RUN && (m_io ? io_ready && (m_st || m_2) : m_fl ? !hit : hit));
     assign io_we = m_mem && m_st && m_io && st == S_RUN, io_re = m_mem && m_ld && m_io && st == S_RUN, io_a = aq[9:0], io_d = m_sd;
     // ---------------- D
     wire [31:0] in = h_v ? h : q;
@@ -72,18 +77,19 @@ module rv_pipe #(
     assign x_r = x_jalr ? {9'd0, x_t} : x_sum ? sum[31:0] : f3[2] ? (f3[1] ? (f3[0] ? a & b : a | b) : a ^ b) : {31'd0, f3[0] ? ltu : lt};
     wire x_mem = x_ld || x_st;
     wire x_go = !x_v || (m_ok && (!x_mem || (st == S_RUN && !(x_ld && m_v && m_st))));      // (a load beside a store's write could get either word)
-    wire jump = x_v && x_go && (x_jal || x_jalr || x_br && take);
+    wire tk = x_v && (x_jal || x_br && take), jump = x_go && (tk || x_v && x_jalr);
     // ---------------- F
     wire d_go = d_v && !d_haz && x_go;
     wire s_d = x_v && x_mem && x_go, s_f = st == S_RUN && !(x_v && x_mem) && m_ok && (jump || (!f_miss && !(d_v && !d_go)));
-    wire [22:2] fa = jump ? (x_jalr ? sum[22:2] : x_t[22:2]) : fpc;
+    wire s_x = x_v && (x_mem || x_jalr);                 // the address comes from X's sum
+    wire [22:2] ea = s_x ? sum[22:2] : r_pc + 21'(r_n), fa = tk ? x_t[22:2] : ea;
     wire start_m = st == S_RUN && m_mem && !m_io && (m_fl ? hit : !hit);
     wire start_f = st == S_RUN && f_miss && !jump && !(x_v && x_mem);
     // ---------------- the block RAM: 512 words, a write of bytes, a read
-    wire [8:0] ra = st == S_WB ? {aq[10:5], k} : st == S_AGAIN ? aq[10:2] : (x_v && x_mem) ? sum[10:2] : fa[10:2];
+    wire [8:0] rb = st == S_WB ? {aq[10:5], k} : st == S_AGAIN ? aq[10:2] : ea[10:2], ra = (st == S_RUN && tk) ? x_t[10:2] : rb;
     wire w_st = m_mem && m_st && !m_io && !m_fl && m_ok, w_fi = st == S_FILL && m_rd_valid;
     wire [3:0] be = m_f3[1] ? 4'hF : m_f3[0] ? (aq[1] ? 4'hC : 4'h3) : 4'd1 << aq[1:0];
-    rv_ram #(.INIT(INIT)) m (.clk(clk), .we(w_fi ? 4'hF : w_st ? be : 4'd0), .wa({aq[10:5], w_fi ? k : aq[4:2]}), .wd(w_fi ? m_rdata : m_sd), .ra(ra), .q(q));
+    rv_ram #(.INIT(INIT), .BOOTW(BOOTW)) m (.clk(clk), .we(w_fi ? 4'hF : w_st ? be : 4'd0), .wa({aq[10:5], w_fi ? k : aq[4:2]}), .wd(w_fi ? m_rdata : m_sd), .ra(ra), .q(q));
     assign m_addr = {(m_we ? te[11:0] : aq[22:11]), aq[10:5], 3'd0};
     assign m_wdata = q;
     // ---------------- M
@@ -101,16 +107,18 @@ module rv_pipe #(
     always @(posedge clk) p <= pa * pb;
     // ----------------
     always @(posedge clk) begin
-        if (w_st || (st == S_FILL && m_done) || (st == S_WB && m_done) || (start_m && m_fl && !te[13]))
-            tag[aq[10:5]] <= {st == S_RUN && !m_fl, st == S_FILL || st == S_RUN && !m_fl, aq[22:11]};
+        if (st == S_FILL && m_done || st == S_WB && m_done || start_m && m_fl) begin tag_a[aq[10:5]] <= {st == S_FILL, aq[22:11]}; tag_b[aq[10:5]] <= {st == S_FILL, aq[22:11]}; end
+        if (st == S_FILL && m_done || w_st) dt[aq[10:5]] <= st == S_RUN;
+        if (s_f || s_d || st == S_AGAIN) te <= (st == S_RUN && tk) ? tag_b[x_t[10:5]] : tag_a[rb[8:3]];
         if (st == S_FILL ? m_rd_valid : m_wr_next) k <= k + 3'd1;
         if (st == S_RUN) k <= 3'd0;
         if (m_ack) m_req <= 1'b0;
         case (st)
             S_RUN: if (start_m || start_f) begin
                 fl_only <= start_m && m_fl;
-                if (te[13] && te[12]) begin st <= S_WB; m_req <= 1'b1; m_we <= 1'b1; end
-                else if (!(start_m && m_fl)) begin st <= S_FILL; m_req <= 1'b1; m_we <= 1'b0; end
+                if (te_d) begin st <= S_WB; m_req <= 1'b1; m_we <= 1'b1; end
+                else if (start_m && m_fl) st <= S_AGAIN;
+                else begin st <= S_FILL; m_req <= 1'b1; m_we <= 1'b0; end
             end
             S_WB: if (m_done) begin if (fl_only) st <= S_AGAIN; else begin st <= S_FILL; m_req <= 1'b1; m_we <= 1'b0; k <= 3'd0; end end
             S_FILL: if (m_done) st <= S_AGAIN;
@@ -118,9 +126,8 @@ module rv_pipe #(
         endcase
         // F, D
         r_i <= s_f;
-        if (s_f) begin fpc <= fa + 21'd1; r_pc <= fa; end
-        else if (jump) fpc <= fa;
-        else if (f_miss) fpc <= r_pc;
+        if (s_f || jump) begin r_pc <= fa; r_n <= s_f; end
+        else if (f_miss) r_n <= 1'b0;
         if (s_f) aq <= {9'd0, fa, 2'd0}; else if (s_d) aq <= sum[31:0];
         h_v <= d_v && !d_go && !jump; if (!h_v) h <= q;
         // X
@@ -135,18 +142,20 @@ module rv_pipe #(
             x_sum <= !(ALUI || ALUR) || in[14:12] == 3'd0;
         end
         // M
+        m_2 <= m_mem && !m_ok;
         if (x_v && x_go) begin
             m_v <= 1'b1; m_ld <= x_ld; m_st <= x_st; m_mul <= x_mul || x_sh; m_hi <= x_sh ? f3[2] : f3[1:0] != 2'd0; m_f3 <= f3; m_rd <= x_rd; m_r <= x_r;
             m_sd <= f3[1] ? sd : f3[0] ? {2{sd[15:0]}} : {4{sd[7:0]}};
         end else if (m_ok) m_v <= 1'b0;
-        if (reset) begin st <= S_RUN; m_req <= 1'b0; m_we <= 1'b0; r_i <= 1'b0; h_v <= 1'b0; x_v <= 1'b0; m_v <= 1'b0; fpc <= START[22:2]; end
+        if (reset) begin st <= S_RUN; m_req <= 1'b0; m_we <= 1'b0; r_i <= 1'b0; h_v <= 1'b0; x_v <= 1'b0; m_v <= 1'b0; r_pc <= START[22:2]; r_n <= 1'b0; end
     end
 endmodule
 // 512 words, bytes written one by one: one block RAM (without a read of the word being written)
-module rv_ram #(parameter INIT = "") (input wire clk, input wire [3:0] we, input wire [8:0] wa, input wire [31:0] wd, input wire [8:0] ra, output wire [31:0] q);
+module rv_ram #(parameter INIT = "", parameter [1151:0] BOOTW = 1152'd0) (input wire clk, input wire [3:0] we, input wire [8:0] wa, input wire [31:0] wd, input wire [8:0] ra, output wire [31:0] q);
 `ifdef TG_GOWIN
     wire [35:0] o; assign q = {o[34:27], o[25:18], o[16:9], o[7:0]};
-    SDPX9B #(.READ_MODE(1'b0), .BIT_WIDTH_0(36), .BIT_WIDTH_1(36), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+    SDPX9B #(.READ_MODE(1'b0), .BIT_WIDTH_0(36), .BIT_WIDTH_1(36), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC"),
+        .INIT_RAM_3C(BOOTW[287:0]), .INIT_RAM_3D(BOOTW[575:288]), .INIT_RAM_3E(BOOTW[863:576]), .INIT_RAM_3F(BOOTW[1151:864])) r (
         .DO(o), .DI({1'b0, wd[31:24], 1'b0, wd[23:16], 1'b0, wd[15:8], 1'b0, wd[7:0]}), .BLKSELA(3'b000), .BLKSELB(3'b000), .ADA({wa, 1'b0, we}), .ADB({ra, 5'b00000}),
         .CLKA(clk), .CLKB(clk), .CEA(|we), .CEB(1'b1), .OCE(1'b1), .RESETA(1'b0), .RESETB(1'b0));
 `else

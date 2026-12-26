@@ -1,6 +1,13 @@
 # The loader: the last 32 words of rv_min's memory, where it starts with MCU = 2. The board's SPI flash from byte 0x100000 on (behind the bitstream):
 # a mark, the program's length in words, the program (to byte 128 on, then it runs). The flash is left reading: what follows is the program's.
 # Without the mark it stops and leaves the GPU to the host's SPI.
+#ifdef RVP               /* rv_pipe.sv: the program goes into the SDRAM */
+#define TO lui  t1, 0x7F0
+#define GO lui  t0, 0x7F0
+#else
+#define TO li   t1, 128
+#define GO li   t0, 128
+#endif
     .section .text.start
     .globl _start
 _start:
@@ -15,13 +22,13 @@ _start:
     bne  a0, t0, stop
     jal  xfer
     mv   t0, a0
-    li   t1, 128
+    TO
 1:  jal  xfer
     sw   a0, 0(t1)
     addi t1, t1, 4
     addi t0, t0, -1
     bnez t0, 1b
-    li   t0, 128
+    GO
     jr   t0
 xfer:
     sw   a0, 8(s0)

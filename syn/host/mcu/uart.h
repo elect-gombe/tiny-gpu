@@ -1,4 +1,7 @@
 /* A serial line bit by bit: 27 + 11 * UN cycles a bit. UN = 47: 115200 baud at 63 MHz (0.5% fast); 1 in the simulation. No strings (the memory has words only): four characters at a time */
+#if defined RVP && !defined UN       /* rv_pipe.sv: 6 + 3 * UN cycles a bit */
+#define UN 180
+#endif
 #ifndef UN
 #define UN 47
 #endif

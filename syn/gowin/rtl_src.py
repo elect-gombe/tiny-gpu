@@ -2,7 +2,7 @@
 defaults replaced (its tool has no parameter override). Usage: [TOP=file of the board top] [GW5A=1: an Arora V part] rtl_src.py DIR NAME=VALUE ...  Prints the files."""
 import glob, os, re, sys
 out = sys.argv[1]
-par = dict(a.split('=') for a in sys.argv[2:])
+par = {k: v.strip('"') for k, v in (a.split('=') for a in sys.argv[2:])}
 os.makedirs(out, exist_ok=True)
 TOP = os.environ.get('TOP', 'syn/host/fpga_band_host.sv')
 STY = {'ram_style = "block"': 'syn_ramstyle="block_ram"', 'ram_style = "distributed"': 'syn_ramstyle="distributed_ram"',
@@ -23,6 +23,9 @@ for f in sorted(glob.glob('src/*.sv')) + [('syn/x138/spi_host_x.sv' if n == 'spi
         return '\n'.join('%s%s%s /* synthesis syn_ramstyle="registers" */;' % (m[1], m[2], d.strip()) for d in m[3].split(','))
     t = re.sub(r'(?m)^( *)(reg \[[^\]]*\] )((?:\w+ \[T-1:0\](?:, )?)+);', lanes, t)
     if f.endswith(('ram_be2.sv', 'frcp_tab.sv', 'rf_2x.sv', 'rf_u2x.sv', 'tmds_tab.sv', 'rv_pipe.sv')): t = '`define TG_GOWIN\n' + ('`define TG_GW5A\n' if os.environ.get('GW5A') else '') + t
+    if f.endswith('rv_pipe.sv') and par.get('RVP', '0') != '0':      # the loader in the cache's block RAM: a cell cannot read a file
+        w = [int(x, 16) for x in open(par['MCU_INIT']).read().split()][480:]; assert len(w) == 32
+        b = sum((x >> 8 * i & 255) << 36 * k + 9 * i for k, x in enumerate(w) for i in range(4)); n = "BOOTW = 1152'd0,"; assert t.count(n) == 1; t = t.replace(n, "BOOTW = 1152'h%x," % b)
     if f == TOP:
         for k, v in par.items():
             t, n = re.subn(r'(parameter %s = )(\d+|"")' % k, lambda m: m[1] + ('"%s"' % v if m[2] == '""' else v), t)

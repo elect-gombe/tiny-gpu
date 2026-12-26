@@ -11,6 +11,9 @@
 #include "uart.h"
 #include "frame.h"
 #include "serin.h"
+#ifdef RVP              /* (rv_pipe.sv: load.c is the main program) */
+#define main player
+#endif
 #if FW > 512            /* (frame.h: the picture's size; the second frame and the words from line to line as in band_host_system.sv) */
 #define FRAME1 0x1A0000
 #define WIDE 32

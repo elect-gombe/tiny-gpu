@@ -1,4 +1,7 @@
 /* Bytes from the serial line: waits for a start bit, returns in the middle of the stop bit. SDELAY: a bit, as D of bootser.S (46: 115200 baud at 63 MHz) */
+#if defined RVP && !defined SDELAY   /* rv_pipe.sv: 10 + 3 * SDELAY cycles a bit */
+#define SDELAY 179
+#endif
 #ifndef SDELAY
 #define SDELAY 46
 #endif

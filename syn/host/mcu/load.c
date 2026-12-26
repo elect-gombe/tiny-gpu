@@ -10,11 +10,19 @@ static __attribute__((noinline)) u32 next(void) { u32 v = 0; for (int k = 4; k; 
 #define PAUSE() sync()
 #else
 #ifndef DATA
+#ifdef RVP
+#define DATA 0x102000
+#else
 #define DATA 0x100800
+#endif
 #endif
 #define next flash_next
 #define PAUSE()
 #endif
+#ifdef RVP              /* (rv_pipe.sv: anim.c is part of this program) */
+int player(void);
+#define play player
+#else
 #define PLAYER 0x69800
 #define WORDS 384       /* up to byte 1664, where this lies (rom.ld) */
 static __attribute__((noinline, noreturn, section(".tail"))) void play(void) {
@@ -22,6 +30,7 @@ static __attribute__((noinline, noreturn, section(".tail"))) void play(void) {
     for (u32 at = PLAYER; at < PLAYER + WORDS; at += 8) { IO[131] = at; for (int i = 0; i < 8; i++) *p++ = IO[136 + i]; }
     __asm__ volatile("jr %0" : : "r"(128)); __builtin_unreachable();
 }
+#endif
 int main(void) {
     u32 n, a = 0, b = 0, bad = 0, w[8];
 #ifdef SERIAL
