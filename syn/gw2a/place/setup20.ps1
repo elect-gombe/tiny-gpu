@@ -9,6 +9,9 @@ Invoke-Linux 'mkdir -p work/pl; (cd data && sha256sum -c --quiet SHA256SUMS)
 for f in net.vg start.db delays; do gunzip -c data/$f.gz > work/$f; done
 gunzip -c data/f2.pl.gz > work/pl/f2.pl'
 if ($Netlist) {
+    if (Select-String -Path $Netlist -Pattern 'rq_a1' -Quiet) {
+        throw 'this circuit reads its register files half a cycle later: place20.ps1 and data\x.sdc do not know that, use mac20.sh (README.md)'
+    }
     Copy-Item $Netlist "$here\work\net.vg"
     Copy-Item $Start "$here\work\start.db"
 }

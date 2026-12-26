@@ -149,11 +149,13 @@ def search(L):
     L = sorted(L, key=lambda p: (len(p.first) > 1, -len(p.luts), -len(p.regs), p.regs))
     if sum(len(p.luts) for p in L) > 8 or sum(len(p.regs) for p in L) > 6:
         return None
-    where, tries = [], [0]
+    where, tries, dead = [], [0], set()  # dead: states known to lead nowhere (the same pieces in another order)
 
     def go(k, luts, regs, sets, select, outside):
         if k == len(L):
             return True
+        if (k, luts, regs, sets, select, outside) in dead:
+            return False
         tries[0] += 1
         if tries[0] > LIMIT[0]:
             return False
@@ -186,6 +188,7 @@ def search(L):
                     if go(k + 1, *state):
                         return True
                     where.pop()
+        dead.add((k, luts, regs, sets, select, outside))
         return False
 
     return dict(zip(map(id, L), where)) if go(0, 0, 0, (None,) * 3, 0, 0) else None

@@ -195,13 +195,21 @@ write('gtf', 'i', [z[1] for z in flat])
 write('gr', 'i', table('gr', regs) + [0])
 write('ram', 'i', [int(K[q[0][0]] == RAM16) for q in G])
 write('np', 'i', table('np', NETS))
-write('qf', 'f', [1 if len(z) <= 3 else 1 + 0.08 * (len(z) - 3) ** 0.8 for z in NETS])
+# the enable of the SDRAM's 32 data pads, and registers with nothing but pads behind them: no register in the pads for it, and its paths are not among those timed here: kept near them
+pads = {}
+for n, v in g.sinks.items():
+    if n in drv and (sum(p == 'OEN' for _, p in v) > 7 or K[drv[n][0]] == FF and all(cells[i][1] == 'OBUF' for i, _ in v)):
+        j = drv[n][0]
+        for i in [i for i, _ in v] + [j] + [drv[m][0] for m in ins[j].values() if K[j] == LUT and m in drv]:
+            pads[i] = 1
+write('qf', 'f', [(1 if len(z) <= 3 else 1 + 0.08 * (len(z) - 3) ** 0.8) * (12 if all(i in pads for i in z) else 1) for z in NETS])
 for name, v in (
     ('gy', gy), ('gx', gx), ('k', K), ('cg', cg), ('cd', cd),
     ('cy', [p[0] for p in pos]), ('cx', [p[1] for p in pos]),
 ):  # fmt: skip
     write(name, 'i', v)
 open(OUT + '/names', 'w').write('\n'.join(N.full_name(c) for c in cells) + '\n')
+open(OUT + '/kinds', 'w').write('\n'.join(c[1] for c in cells) + '\n')
 open(OUT + '/casc', 'w').close()  # block RAMs or multipliers in a cascade: none here
 print('nets', len(NETS), 'control sets', len(sets))
 

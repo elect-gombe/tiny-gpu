@@ -267,10 +267,26 @@ def fixed(g, n, i, pn):
     return 0.0 if inside else None
 
 
+# HALF=1: a circuit that reads the register files at the edge between (rf_u2x.sv): half a clk_gpu from one clock to the other, both ways
+HALF = os.environ.get('HALF', '0') == '1'
+# what a wire takes more than its distance says, by the kind of pin (ns): means of a routed placement against the table
+PIN_OUT = {'MULT': 0.2, 'RAM1': 0.6}
+PIN_IN = {
+    ('MULT', 'A'): 0.45, ('MULT', 'B'): 0.45, ('MUX2', 'S'): 1.0, ('ALU', 'I'): 0.35, ('DPB', 'ADA'): 0.15, ('DPB', 'ADB'): 0.3,
+    ('RAM1', 'RAD'): 0.3, ('RAM1', 'WAD'): 0.35, ('RAM1', 'WRE'): 0.4,
+}  # fmt: skip
+
+
 def extra(g, n, i, pn):
     """a carry that leaves or enters a chain through the logic goes through one more adder"""
     leaves = 0.47 if g.drv[n][1] == 'COUT' else 0.0
-    return leaves + (0.47 if pn == 'CIN' and g.cells[i][1] == 'ALU' else 0.0)
+    return (
+        leaves
+        + (0.47 if pn == 'CIN' and g.cells[i][1] == 'ALU' else 0.0)
+        + PIN_OUT.get(g.cells[g.drv[n][0]][1][:4], 0.0)
+        + PIN_IN.get((g.cells[i][1][:4], re.sub(r'\d.*|\[.*', '', pn)), 0.0)
+        + (0.5 if g.cells[i][1] == 'MULT36X36' else 0.0)  # 72 wires into one site: many go a long way round
+    )
 
 
 class Timing:
@@ -316,7 +332,7 @@ class Timing:
         for n, i, pn, su, e in self.ends:
             for c, A in self.at.items():
                 if n in A:
-                    t = PERIOD / 2 if c == e == 'ser' else PERIOD
+                    t = PERIOD / 2 if c == e == 'ser' or HALF and 'ser' in (c, e) else PERIOD
                     yield t - su - A[n] - self.wire(n, i, pn), c, e, n, i, pn
 
     def cell_slacks(self):
