@@ -249,7 +249,9 @@ module dmem_sd #(
             v2 <= (PAR != 0) && pick2; cur2 <= pc2; A2 <= rv[pc2] ? ra[pc2] : wa[pc2]; D2 <= wd[pc2]; D2h <= wd_hi[pc2]; op_ww2 <= !rv[pc2] && ww[pc2];
         end
     end
-    assign ok2 = v2 && (st == S_LOOK) && !((AB > 18) && A2[AB-1]) && ((vm_sel && A2[17:15] == 3'd1) ||
+    // the vertex memory's addresses with bit 14 (AB > 18): 32-bit loads and stores of even addresses; both ports are for the one lane then
+    wire vw = (AB > 18) && ((st == S_LOOK && op_w) ? A[14] : nA[14]), vwA = (AB > 18) && A[14];
+    assign ok2 = v2 && (st == S_LOOK) && !((AB > 18) && A2[AB-1]) && ((vm_sel && !vwA && A2[17:14] == 4'b0010) ||
                  (PAR >= 2 && sm_sel && A2[17:16] == 2'd2 && A2[BK] != A[BK] && (op_w || pa_ready2)));
 
 
@@ -268,7 +270,7 @@ module dmem_sd #(
     wire [11:0] sa_a2 = (st == S_LOOK && op_w) ? A2[11:0] : nA2[11:0];
     assign vm_we = (st == S_LOOK) && vm_sel && op_w;
     assign vm_a = sa_a; assign vm_d = D;
-    assign vm_we2 = vm_we && ok2; assign vm_a2 = sa_a2; assign vm_d2 = D2;
+    assign vm_we2 = vm_we && (ok2 || (vwA && op_ww)); assign vm_a2 = vw ? {sa_a[11:1], 1'b1} : sa_a2; assign vm_d2 = vwA ? Dh : D2;
     generate for (g = 0; g < 2; g = g + 1) begin : smb
         // the first request's bank gets its address, the other bank the second request's
         wire me = sa_a[BK] == g[0];
@@ -285,7 +287,7 @@ module dmem_sd #(
     wire [15:0] sb_lo = kb_lo[sb_q], sb_hi = kb_hi[sb_q];
     wire [15:0] sq_lo = kq_lo[A[BK]], sq_hi = kq_hi[A[BK]];
     assign rdat = sm_sel ? (A[0] ? sq_hi : sq_lo) : vm_sel ? vm_q : (A[0] ? q[31:16] : q[15:0]);
-    assign rdat_hi = sm_sel ? sq_hi : q[31:16];
+    assign rdat_hi = sm_sel ? sq_hi : (vm_sel && AB > 18) ? vm_q2 : q[31:16];
     assign rdat2 = sm_sel ? (A2[0] ? kq_hi[A2[BK]] : kq_lo[A2[BK]]) : vm_q2;
     assign rdat2_hi = kq_hi[A2[BK]];
     assign n_wdata = {sb_hi, sb_lo};

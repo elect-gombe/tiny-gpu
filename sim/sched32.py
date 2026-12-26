@@ -29,7 +29,7 @@ def fields(w):
         m = op == 0xC and w >> 11 & 1; o = [(18, F, 0)] + ([] if m and w >> 6 & 1 else [(13, F, 0)]); return o + [(23, I if op == 0xC and w >> 5 & 1 else F, 1)], False
     if op == 0xE:
         c = w >> 10 & 3; return [(18, I if c == 0 else F, 0), (23, I if c in (1, 2) else F, 1)], False
-    if op == 0 and (w >> 8 & 15) in (1, 2, 12):             # TEX, EMIT, SHADE
+    if op == 0 and (w >> 8 & 15) in (1, 2, 10, 11, 12):     # TEX, EMIT, MIN, MAX, SHADE
         return [(18, I, 0), (13, I, 0)] + [(23, I, 1)] * (w >> 8 & 15 != 2), False
     if op in (1, 15):
         return [], False

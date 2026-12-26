@@ -450,6 +450,9 @@ class Cpp:
                 j, x = k.get("done", (len(o), 0)); r.append(f"space<1>::st<uint>((space<1>::p)__tg_sr(SR_VOUT) + {4 * j}, {x}u);" if "done" in k else ""); self.info["record"] = k["stride"]
                 if len(o) > j or k["stride"] < 4 * (j + 1) or k["stride"] % 4:
                     raise Err(f"a vertex's record of {len(o)} words in {k}")
+            k = self.st.get("release")
+            if k:                                           # (binding, byte, value): a word in the vertex's input that is written last: the memory it lies in may take the next vertex there
+                j = next(a["stride"] for a in self.st["vertex"].values() if a["binding"] == k[0]); r.append(f"space<1>::st<uint>((space<1>::p)(__tg_c({VBUF + 4 * k[0]}u) + __tg_sr(SR_VERTEX) * {j}u + {k[1]}u), {k[2]}u);")
         elif self.model == "Fragment":
             c = self.info.pop("color", {}); x = [c.get(j, "1.f" if j == 3 else "0.f") for j in range(4)]; z = self.info.pop("depth", None)
             self.info["late_z"] = z is not None

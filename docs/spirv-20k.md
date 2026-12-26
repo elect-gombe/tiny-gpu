@@ -84,6 +84,7 @@ like the triangles' records. Circuit: `dmem_sd.sv` also takes a 32-bit store at 
 | pixels | 0.88M | 0.88M | 0.98M |
 | all | 2.34M: 37 ms | 1.69M: 27 ms, 37 frames a second at 63 MHz | 2.02M: 32 ms, 31 frames a second |
 | all, the y table's walk skipping chunks (`SKIP = 1`) | | 1.65M: 26 ms, 38 frames a second | 1.97M: 31 ms, 32 frames a second |
+| **all, the vertices kept on the chip (`RING=1`, below)** | | **1.40M: 22 ms, 45 frames a second** | **1.64M: 26 ms, 38 frames a second** |
 
 Not in these numbers: sending a frame's bones to the board, and the shadow map, which the host makes.
 
@@ -117,6 +118,22 @@ The hand-written toon frame (`toon32`) gains more, as its pixels take less: draw
 
 What is left without a warp, 82,541 cycles (8.9% of the pixels' time, 4.2% of the frame), by what comes next: a record's request not yet taken by the SDRAM 33,023, its words on the way 4,678, the edges' start values 13,327, records here but not taken 7,848, a triangle scanned whose quads are empty or hidden 10,120, no hit found
 yet 6,199, the Z clear and a band's end 3,234, the rest 4,112. No single cause is worth a circuit. Four records ahead instead of two (`RQ = 4`): 1,977,307 cycles, 0.6% slower, not taken.
+
+### The vertices stay on the chip
+
+From the compiler's side (vulkan-shader 5bdb888; its rules 21 to 23 in `docs/fast-shaders.md` there). A third of the time in the triangles' stage was the wait for vertices from the SDRAM. Now the vertex records (5 words) stay in the vertex memory, which is the texture cache's block RAM, idle while kernels run:
+a ring of 4096 halfwords, vertex and setup launches in turn (14 turns), the vertices along the mesh. All of them end before the first pixel. The place in the shadow map comes from the plane of 1 / w and no longer from the vertices; MIN and MAX of 16-bit numbers are one instruction.
+Circuit (`dmem_sd.sv`): 32-bit loads and stores in the vertex memory at addresses with bit 14 set, both ports for one lane.
+
+| whole frame, 0 mismatches | before | after |
+|---|---|---|
+| dance frame | 1,965,931 | 1,643,419 (-16%): 693k up to the triangles, 921k pixels |
+| resting pose | 1,651,291 | 1,398,331 (-15%) |
+| `toon.frag`, a sixteenth of the dance frame | 939,067 | 907,867 (-3.3%) |
+
+Checked with Gowin's netlist: a sixteenth of the dance frame and `toon32`, 0 mismatches; the hand-written programs take the same cycles as before. Synthesis: +162 LUTs in all, 40 of them in `dmem_sd`; no memory. Placed and routed on the Mac: Logic 13,893 (67%), BSRAM 45 of 46, 71.0 and 71.8 MHz, no violation in either run.
+
+Tried, not taken: cache lines of 64 bytes with the vertex records packed 32 bytes apart. Alone it made the dance frame 1,892,203 cycles (-3.8%) for 53 LUTs in `dmem_sd`; on top of the vertices on the chip the frame is slower (1,652,779).
 
 ## What was changed
 

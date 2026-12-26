@@ -247,6 +247,8 @@ class Warp:
             r = sum((sum((c >> k & n) * w for c, w in q) + 128 >> 8) << k for k, n in ((11, 31), (5, 63), (0, 31))).astype(U)
         elif h == "TEX":                                    # m.unit: the raster unit's texture, 256 x 256 texels of 16 bits
             r = m.unit.reshape(-1)[(self.R[a[2][1]] >> U(8) & U(255)) << U(8) | self.R[a[1][1]] >> U(8) & U(255)].astype(U)
+        elif h in ("MIN16", "MAX16"):                       # signed, of the lower halves; the upper one: what both have there (the circuit's)
+            x, y = (self.R[a[k][1]] for k in (1, 2)); r = (np.minimum if h == "MIN16" else np.maximum)(*(q.astype(np.uint16).view(np.int16) for q in (x, y))).view(np.uint16).astype(U) | x & y & U(0xFFFF0000)
         elif h == "SHADE":                                  # where rt < 0 (16 bits): 1/4 less, 1/4 + 1/8 of green and blue
             x = self.R[a[1][1]]; c = x & U(0xFFFF); r = np.where(self.R[a[2][1]] & U(0x8000), x - ((c >> U(2) & U(0x39E7)) + (c >> U(3) & U(0x00E3))), x)
         elif h == "TEXEL":
