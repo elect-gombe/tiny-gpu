@@ -5,6 +5,7 @@ Buffers: 0 vertex records, 1 four indices a pair (v0 v1 v2 + v0 v2 v3; one trian
 4 the pixel shader's constant memory (a derived number of a triangle is the word at an address made of its flat inputs).
 A pair without a pixel's centre in its box gets no record, only a line of the table that says so.
 Push constants: 0 first class of depth (int), 4 its scale: class = (depth - first) << scale >> 12 (run_setup.py, depth_class)."""
+import functools
 import struct
 
 W, H, NOLINES = 320, 240, 0x80007FFF
@@ -54,29 +55,41 @@ class B:
     def load(self, buf, at):
         p = self.op("ps", "OpAccessChain", f"%b{buf}", self.i(0), at); return self.op("uint", "OpLoad", p)
 
+    def loadf(self, buf, at):
+        """a word that is a number: a buffer of floats at the same binding (so it goes into an FP register at once, and from there back to memory)"""
+        p = self.op("pf", "OpAccessChain", f"%f{buf}", self.i(0), at); return self.op("float", "OpLoad", p)
+
     def store(self, buf, at, v):
-        p = self.op("ps", "OpAccessChain", f"%b{buf}", self.i(0), at); self.body.append(f"OpStore {p[0]} {self.cast('uint', v)[0]}")
+        p = self.op("pf", "OpAccessChain", f"%f{buf}", self.i(0), at) if v[1] == "float" else self.op("ps", "OpAccessChain", f"%b{buf}", self.i(0), at); self.body.append(f"OpStore {p[0]} {(v if v[1] == 'float' else self.cast('uint', v))[0]}")
 
 
 def program(outputs, record, varyings, derived, scaled=(), count=28):
     """outputs, record: the vertex shader's (Shader.info); varyings, derived, scaled: the pixel shader's -> SPIR-V assembly"""
     b = B(); at = {(o["builtin"], o["component"]) if o["builtin"] else (o["location"], o["component"]): o["word"] for o in outputs}
     g = b.op("ps_in", "OpAccessChain", "%gid", b.u(0)); k = b.op("uint", "OpLoad", g); p4 = b.shl(k, 2); vb = [b.mul(b.load(1, b.add(p4, i) if i else p4), record // 4) for i in range(4)]
-    get = lambda i, w: b.load(0, b.add(vb[i], w) if w else vb[i]); flo = lambda i, key: b.cast("float", get(i, at[key]))
-    rw = [b.op("float", "OpFDiv", b.f(1), flo(i, ("Position", 3))) for i in range(4)]
+    get = lambda i, w: b.load(0, b.add(vb[i], w) if w else vb[i]); flo = lambda i, key: b.loadf(0, b.add(vb[i], at[key]) if at[key] else vb[i])
+    early = ("Screen", 0) in at; bias = 0x80008000          # (the vertex shader has done what is the same for all triangles of a vertex: "screen" in its state)
+    rw = [flo(i, ("Screen", 2)) if early else b.op("float", "OpFDiv", b.f(1), flo(i, ("Position", 3))) for i in range(4)]
     # the screen, 12.4
-    (sx, hx), (sy, hy) = (zip(*(b.near(b.add(b.mul(b.mul(flo(i, ("Position", c)), rw[i]), 8 * n), 8 * n)) for i in range(4))) for c, n in ((0, W), (1, H)))
+    if early:                                               # (x, y + 2^15 of 16 bits: never negative)
+        xy = [get(i, at["Screen", 0]) for i in range(4)]; up = [b.op("uint", "OpBitwiseXor", x, b.u(bias)) for x in xy]; sx, sy = [b.cast("int", b.and_(x, 0xFFFF)) for x in up], [b.cast("int", b.shr(x, 16)) for x in up]
+    else:
+        (sx, hx), (sy, hy) = (zip(*(b.near(b.add(b.mul(b.mul(flo(i, ("Position", c)), rw[i]), 8 * n), 8 * n)) for i in range(4))) for c, n in ((0, W), (1, H)))
+        xy = [b.cast("uint", b.or_(b.and_(sx[i], 0xFFFF), b.shl(sy[i], 16))) for i in range(4)]
     r0 = b.shl(k, 6); put = lambda w, v: b.store(2, b.add(r0, w) if w else r0, v)
-    xy = [b.cast("uint", b.or_(b.and_(sx[i], 0xFFFF), b.shl(sy[i], 16))) for i in range(4)]
     # a pair whose box has no pixel's centre on the screen: only its line of the y table (no lines), no record
     mm = lambda o, s: b.ext("int", o, b.ext("int", o, s[0], s[1]), b.ext("int", o, s[2], s[3])); (x0, x1), (y0, y1) = ((mm("SMin", s), mm("SMax", s)) for s in (sx, sy))
-    none = [b.lt(b.ext("int", "SMin", b.sar(b.sub(hi, 8), 4), b.i(n - 1)), b.ext("int", "SMax", b.sar(b.add(lo, 7), 4), b.i(0))) for lo, hi, n in ((x0, x1, W), (y0, y1, H))]
-    c = b.op("bool", "OpLogicalOr", *none)[0]; b.body += ["OpSelectionMerge %seen None", f"OpBranchConditional {c} %empty %seen", "%empty = OpLabel"]
+    if early:                                               # out: the first pixel's centre behind the last one or the screen's end, the last one before its start
+        cut = [(b.and_(b.add(lo, 7), 0x1FFF0), b.and_(b.sub(hi, 8), 0x1FFF0), 32768 + 16 * n) for lo, hi, n in ((x0, x1, W), (y0, y1, H))]
+        none = [q for lo, hi, n in cut for q in (b.lt(hi, lo), b.lt(hi, b.i(32768)), b.op("bool", "OpSLessThanEqual", b.i(n), lo))]
+    else:
+        none = [b.lt(b.ext("int", "SMin", b.sar(b.sub(hi, 8), 4), b.i(n - 1)), b.ext("int", "SMax", b.sar(b.add(lo, 7), 4), b.i(0))) for lo, hi, n in ((x0, x1, W), (y0, y1, H))]
+    c = functools.reduce(lambda x, y: b.op("bool", "OpLogicalOr", x, y), none)[0]; b.body += ["OpSelectionMerge %seen None", f"OpBranchConditional {c} %empty %seen", "%empty = OpLabel"]
     b.store(3, b.shl(k, 1), b.u(NOLINES)); b.body += ["OpReturn", "%seen = OpLabel"]
     for i in range(4):
         put(13 + i, xy[i])
     X, Y = ([None] + [b.sub(s[i], s[0]) for i in (1, 2, 3)] for s in (sx, sy)); tri = []; sign = []
-    fx, fy = ([None] + [b.sub(s[i], s[0]) for i in (1, 2, 3)] for s in (hx, hy))
+    fx, fy = ([None] + [b.sub(x, s[0]) for x in s[1:]] for s in ([b.op("float", "OpConvertUToF", b.cast("uint", x)) for x in s] for s in (sx, sy))) if early else ([None] + [b.sub(s[i], s[0]) for i in (1, 2, 3)] for s in (hx, hy))
     for p, q in ((1, 2), (2, 3)):
         area = b.sub(b.mul(X[p], Y[q]), b.mul(Y[p], X[q])); sign.append(area); r = b.op("float", "OpFDiv", b.f(1), b.tofloat(area)); tri.append((p, q, *(b.mul(x, r) for x in (fy[q], fy[p], fx[p], fx[q]))))
     word = lambda t, n: 20 + 16 * t + n if n > 11 else n if t == 0 else 29 if n == 11 else 17 + n
@@ -87,13 +100,13 @@ def program(outputs, record, varyings, derived, scaled=(), count=28):
         d = [None] + [b.sub(a[i], a[0]) for i in (1, 2, 3)]; first = by(a[0]) if not s else b.add(by(a[0]), s)
         for t, (p, q, yq, yp, xp, xq) in enumerate(tri):
             put(word(t, n), first); put(word(t, n + 1), by(b.sub(b.mul(d[p], yq), b.mul(d[q], yp)))); put(word(t, n + 2), by(b.sub(b.mul(d[q], xp), b.mul(d[p], xq))))
-    z = [b.mul(flo(i, ("Position", 2)), rw[i]) for i in range(4)]; plane(0, z); plane(3, rw); flat = {}
+    z = [flo(i, ("Screen", 1)) if early else b.mul(flo(i, ("Position", 2)), rw[i]) for i in range(4)]; plane(0, z); plane(3, rw); flat = {}
     for v in varyings:
         key = v["location"], v["component"]
         if v["kind"] == "flat":
             flat[v["tri"]] = x = get(0, at[key]); put(word(0, v["tri"]), x); put(word(1, v["tri"]), x)
         else:
-            a = [flo(i, key) for i in range(4)]; plane(v["tri"], [b.mul(x, r) for x, r in zip(a, rw)] if v["kind"] == "perspective" else a)
+            a = [flo(i, key) for i in range(4)]; plane(v["tri"], [b.mul(x, r) for x, r in zip(a, rw)] if v["kind"] == "perspective" and not early else a)
     assert not scale, "a scaled plane that is not a varying's"
     OPS = {"ADD": b.add, "SUB": b.sub, "AND": b.and_, "OR": b.or_, "SHL": b.shl, "SHR": b.shr, "MUL": b.mul}
     def tree(e):
@@ -106,8 +119,8 @@ def program(outputs, record, varyings, derived, scaled=(), count=28):
     neg = lambda s, bit: b.and_(b.shr(b.cast("uint", s), 31 - bit), 1 << bit)
     put(12, b.or_(b.or_(b.and_(b.cast("uint", b.sub(lo, 32770)), 0xFFFF), neg(sign[0], 31)), neg(sign[1], 30)))
     zc, zs = (b.op("int", "OpLoad", b.op("pp", "OpAccessChain", "%push", b.i(j))) for j in (0, 1)); cl = b.shr(b.cast("uint", b.and_(b.op("int", "OpShiftLeftLogical", b.sub(lo, zc), zs), 0xFFFF)), 12)
-    b.store(3, b.shl(k, 1), b.or_(b.and_(b.cast("uint", y0), 0xFFFF), b.shl(b.or_(b.and_(b.cast("uint", b.sub(y1, 8)), 0xFFF0), cl), 16)))
-    bufs = "\n".join(f"OpDecorate %b{j} DescriptorSet 0\nOpDecorate %b{j} Binding {j}" for j in range(5)); vars_ = "\n".join(f"%b{j} = OpVariable %pB StorageBuffer" for j in range(5))
+    b.store(3, b.shl(k, 1), b.or_(b.and_(b.cast("uint", b.sub(y0, 32768) if early else y0), 0xFFFF), b.shl(b.or_(b.and_(b.cast("uint", b.sub(y1, 32776 if early else 8)), 0xFFF0), cl), 16)))
+    bufs = "\n".join(f"OpDecorate %b{j} DescriptorSet 0\nOpDecorate %b{j} Binding {j}" for j in range(5)) + "".join(f"\nOpDecorate %f{j} DescriptorSet 0\nOpDecorate %f{j} Binding {j}" for j in (0, 2)); vars_ = "\n".join(f"%b{j} = OpVariable %pB StorageBuffer" for j in range(5)) + "".join(f"\n%f{j} = OpVariable %pBf StorageBuffer" for j in (0, 2))
     return f"""OpCapability Shader
 %glsl = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical GLSL450
@@ -117,6 +130,9 @@ OpDecorate %gid BuiltIn GlobalInvocationId
 OpDecorate %rta ArrayStride 4
 OpMemberDecorate %B 0 Offset 0
 OpDecorate %B Block
+OpDecorate %rtf ArrayStride 4
+OpMemberDecorate %Bf 0 Offset 0
+OpDecorate %Bf Block
 {bufs}
 OpMemberDecorate %P 0 Offset 0
 OpMemberDecorate %P 1 Offset 4
@@ -131,6 +147,10 @@ OpDecorate %P Block
 %B = OpTypeStruct %rta
 %pB = OpTypePointer StorageBuffer %B
 %ps = OpTypePointer StorageBuffer %uint
+%rtf = OpTypeRuntimeArray %float
+%Bf = OpTypeStruct %rtf
+%pBf = OpTypePointer StorageBuffer %Bf
+%pf = OpTypePointer StorageBuffer %float
 {vars_}
 %P = OpTypeStruct %int %int
 %pP = OpTypePointer PushConstant %P

@@ -510,16 +510,46 @@ def scaled(sel, V, L):
     L.info["scaled"] = out
 
 
+def dominators(code):
+    """block -> the nearest one before it that every way to it goes through"""
+    names = [b for b, _ in code]; to = {}; flow = {b: [t for m in l for t in m.to or ()] for b, l in code}
+    order = []; seen = set()
+    def go(b):
+        seen.add(b)
+        for t in flow[b]:
+            if t not in seen:
+                go(t)
+        order.append(b)
+    go(names[0]); order.reverse(); at = {b: k for k, b in enumerate(order)}; pred = {b: [p for p in order if b in flow[p]] for b in order}; up = {names[0]: names[0]}; change = True
+    while change:
+        change = False
+        for b in order[1:]:
+            n = None
+            for p in pred[b]:
+                if p in up:
+                    q = p
+                    while n is not None and n != q:
+                        if at[n] > at[q]:
+                            n = up[n]
+                        else:
+                            q = up[q]
+                    n = q
+            if up.get(b) != n:
+                up[b] = n; change = True
+    del up[names[0]]; return up
+
+
 def fuse(sel, M, V, L):
-    """after legal: the same thing once a block, numbers folded into addresses, products and sums in one instruction where a factor is one of C's 32 numbers (it rounds twice too: the same bits)"""
+    """after legal: the same thing once (in a block and in those that come after it on every way), numbers folded into addresses, products and sums in one instruction where a factor is one of C's 32 numbers (it rounds twice too: the same bits)"""
     pure = {"ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "MUL", "MULHU", "LDK", "FADD", "FSUB", "FMUL", "FCVTU", "FCVTS", "FCVTI", "FRCP", "BITS", "BITS.F"}; num = lambda x: not isinstance(x, V) and x[0] == "i"
     def plus(m):
         """x + number -> (x, number)"""
         return (m.s[0], m.s[1][1] if m.op == "ADD" else u32(-m.s[1][1])) if m and m.op in ("ADD", "SUB") and isinstance(m.s[0], V) and num(m.s[1]) else None
+    up = dominators(sel.code)
     while True:
-        change = False; one = singles(sel, V); same = {}
-        for _, l in sel.code:
-            seen = {}; ver = collections.Counter()
+        change = False; one = singles(sel, V); same = {}; had = {}
+        for name, l in sel.code:
+            seen = {k: d for k, d in had.get(up.get(name), {}).items() if all(not isinstance(x[0], V) or x[0] in one for x in k[2:])}; had[name] = seen; ver = collections.Counter()      # (what a block that every way here goes through has already)
             for m in l:
                 m.s = [same.get(x, x) if isinstance(x, V) else x for x in m.s]
                 if m.op in ("MOV", "MOV.F", "BITS") and m.d in one and isinstance(m.s[0], V) and m.s[0] in one and m.s[0].k == m.d.k:
@@ -632,6 +662,19 @@ def fuse(sel, M, V, L):
                 l[-1].op = "EMITRZ"
 
 
+def apart(sel, M, V, rng):
+    """float(a - b), a and b of 16 bits: 4 instructions, as the difference has 17; float(a) - float(b) is the same number, and a float of each is made once for all differences"""
+    one = singles(sel, V); short = lambda x: isinstance(x, V) and x in one and (lambda r: r and r[0] >= 0 and r[1] < 1 << 16)(rng(x))
+    l = [(m, one[m.s[0]].s) for _, l in sel.code for m in l if m.op == "ITOF" and m.s[0] in one and one[m.s[0]].op == "SUB" and all(map(short, one[m.s[0]].s))]; l = [(m, s) for m, s in l if not (lambda r: r and r[0] >= -32768 and r[1] < 32768)(rng(m.s[0]))]
+    to = {x: sel.new("F") for _, s in l for x in s}
+    if 3 * len(l) <= len(to):
+        return
+    for _, b in sel.code:
+        b[:] = [q for m in b for q in ([m] if m.d not in to else [m, M("UTOF", to[m.d], [m.d])])]
+    for m, s in l:
+        m.op, m.s = "FSUB", [to[x] for x in s]
+
+
 def legal(sel, M, V, info):
     """rewrites the selected blocks: numbers only in place of rt, constant memory by a MOV of its own, addresses of @g in 16-bit words, conditions 0 or 1, conversions in parts -> Launch"""
     ends = [l for _, l in sel.code if l and l[-1].op == "EXIT"]          # one way out, where all threads meet
@@ -666,6 +709,7 @@ def legal(sel, M, V, info):
         if not no:
             break
         truth -= no
+    apart(sel, M, V, rng)
     size = {id(m): rng(m.s[0]) for _, l in sel.code for m in l if m.op in ("ITOF", "UTOF", "FTOI", "FTOU", "FLOOR")}
     same = {}                                               # a register that holds what another one has already
     for _, l in sel.code:

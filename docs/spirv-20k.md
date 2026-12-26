@@ -11,20 +11,22 @@ Everything here is simulated, from the sources and, for the last build below, on
 
 | step | program | instructions |
 |---|---|---|
-| vertices | `skin.vert` (bones, light) with one output more, the place in the shadow map | 454, of which a warp runs fewer than of the 378 before (the loop over the bones is written out) |
-| triangles' numbers | `spv_setup.py`, a compute shader written as a driver would make it from the two shaders' interfaces | 501 |
+| vertices | `skin.vert` (bones, light) with one output more, the place in the shadow map; it also puts the vertex on the screen and divides by w (`"screen"` in the state) | 472, of which a warp runs fewer than of the 378 before (the loop over the bones is written out) |
+| triangles' numbers | `spv_setup.py`, a compute shader written as a driver would make it from the two shaders' interfaces | 409 |
 | pixels | `toon.frag` (texture, shadow map with 4 comparisons, two tints, `fwidth`) | 185 |
 
 The bone matrix is one for all vertices, and the shadow map is made by the host.
 
 Cycles, the frame in four parts (a vertex that two parts share counts twice, so the sum is a little too high):
 
-| | first | compiler of be374f3 | now, compiler of 37ba44b |
+| | first | compiler of be374f3 | now, compiler of 85953d9 |
 |---|---|---|---|
 | vertices | | 2.13M | 1.57M |
-| triangles' numbers | | 1.36M | 1.36M |
-| pixels | 6.71M | 5.14M | 4.41M |
-| all | | 8.63M: 137 ms | 7.34M: 117 ms, 8.6 frames a second at 63 MHz |
+| triangles' numbers | | 1.36M | 1.32M |
+| pixels | 6.71M | 5.14M | 4.40M |
+| all | | 8.63M: 137 ms | 7.29M: 116 ms, 8.6 frames a second at 63 MHz |
+
+While the triangles' numbers are made the data memory is busy 75% of the cycles and an instruction is issued in 22%: a pair's 62 stores go one lane at a time, so fewer or wider stores would help there, shorter code hardly.
 
 ("first": the pixel shader alone, with the host's numbers; its parts were split differently.)
 The vertex records, the triangles' records, the y table and the colours are compared with `tools/spv/sim32.py`: 0 mismatches. Where two triangles have the same depth in a pixel (about 3,000 of 42,000 drawn), the order of drawing

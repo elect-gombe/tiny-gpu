@@ -18,7 +18,7 @@ def words(sh):
 def main():
     env = dict(os.environ, SCENE="mmd"); out = os.path.abspath(env.get("OUT", os.path.join(S.ROOT, "syn", "build", "spvf"))); os.makedirs(out, exist_ok=True); S.W, S.H = 320, 240; RR.W, RR.H = 320, 240; RR.EW = 28
     fs, fw = R.program("toon.frag.spvasm", {"images": {(1, 0): dict(filter="linear", wrap="repeat", size=(256, 256)), (1, 1): dict(filter="linear", wrap="clamp", format="r32f", size=(128, 128))}, "color": "rgb565"})
-    vs = spv.compile(spirv.assemble(spv_setup.skin_place(open(f"{R.SPV}/shaders/skin.vert.spvasm").read())), VST, target="138k", threads=T, tri=28); ss = spv.compile(spirv.assemble(spv_setup.program(vs.info["outputs"], vs.info["record"], fs.info["varyings"], fs.info["derived"], fs.info.get("scaled", ()))), target="138k", threads=T, tri=28)
+    vs = spv.compile(spirv.assemble(spv_setup.skin_place(open(f"{R.SPV}/shaders/skin.vert.spvasm").read())), dict(VST, screen=dict(size=(320, 240), perspective=[(v["location"], v["component"]) for v in fs.info["varyings"] if v["kind"] == "perspective"])), target="138k", threads=T, tri=28); ss = spv.compile(spirv.assemble(spv_setup.program(vs.info["outputs"], vs.info["record"], fs.info["varyings"], fs.info["derived"], fs.info.get("scaled", ()))), target="138k", threads=T, tri=28)
     vw, sw = words(vs), words(ss); print(f"instructions: vertex {len(vw)}, setup {len(sw)}, pixel {len(fw)}")
     # the scene: run_spv.mmd's textures; the vertices as a model file has them
     _, tl, _, _ = S.build_scene(env); pts, _, _, _, _ = S.mmd_input; M = np.array(S.mmd_eff["cam"], float); nrm = np.array(S.mmd_eff["nrm"], float); P = np.array(pts, float); ps, tex, zm = R.mmd(env)
