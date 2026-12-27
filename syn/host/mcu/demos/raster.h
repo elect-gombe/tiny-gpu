@@ -67,6 +67,15 @@ static void draw(u32 frame) {
     if (npair & 7) { for (u32 i = npair & 7; i < 8; i++) ytab[i] = 0x80007FFF; burst(abase + (npair & ~7u), ytab); }
 }
 
+#ifndef HOST
+static void frame_regs(u32 fb, u32 r, u32 a) {
+    reg(0, 5);
+    reg(2, 1u << 17 | (W > 512) << 16 | ((H - 1) & 63) << 8 | (H - 1) / 64 << 4 | (W - 1) / 64);
+    reg(26, TEX_AT); reg(27, 7 | 6 << 4);                                  /* the texture: 2^7 x 2^6 */
+    reg(24, 0); reg(23, CLEAR); reg(28, fb); reg(29, r); reg(31, a);
+}
+#endif
+#ifndef OWN_MAIN                        /* (knot.c has its own) */
 #ifdef HOST
 /* NAME_host FRAME: "pairs", 32 words a pair, the texture's 4096 words, the background */
 int main(int argc, char **argv) {
@@ -79,12 +88,6 @@ int main(int argc, char **argv) {
     return 0;
 }
 #else
-static void frame_regs(u32 fb, u32 r, u32 a) {
-    reg(0, 5);
-    reg(2, 1u << 17 | (W > 512) << 16 | ((H - 1) & 63) << 8 | (H - 1) / 64 << 4 | (W - 1) / 64);
-    reg(26, TEX_AT); reg(27, 7 | 6 << 4);                                  /* the texture: 2^7 x 2^6 */
-    reg(24, 0); reg(23, CLEAR); reg(28, fb); reg(29, r); reg(31, a);
-}
 int main(void) {
     u32 back = FRAME1, set = 0, frame = 0, drawn;
     for (u32 k = 0; k < sizeof knot_ps / 4; k += 8) { u32 w[8]; for (u32 i = 0; i < 8; i++) w[i] = k + i < sizeof knot_ps / 4 ? knot_ps[k + i] : 0; burst(PROG_AT + k, w); }
@@ -111,4 +114,5 @@ int main(void) {
         back ^= FRAME1; frame++;
     }
 }
+#endif
 #endif

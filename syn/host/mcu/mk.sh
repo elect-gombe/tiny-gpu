@@ -11,8 +11,8 @@ rm -f "$O" "$O.bin" "$O.elf"; AR=rv32i; [ "${RVP:-0}" = 0 ] || AR=rv32i_zmmul; L
 [ $AR = rv32i ] || ! "${B}objdump" -d "$O.elf" | grep -qE '	(sb|sh)	' || echo "note: $C has sb or sh: a circuit from before issue 19's fix spoils other bytes (docs/cpu-guide.md)"
 "${B}objcopy" -O binary "$O.elf" "$O.bin"
 python3 - "$O.bin" "$O" $A <<'P'
-import struct, sys
-b = open(sys.argv[1], "rb").read(); b += b"\0" * (-len(b) % 4); A = int(sys.argv[3]); A or (len(b) <= 8184 or sys.exit('too long'), print(len(b) // 4, 'words'), sys.exit())
+import os, struct, sys
+b = open(sys.argv[1], "rb").read(); b += b"\0" * (-len(b) % 4); A = int(sys.argv[3]); A or (len(b) <= int(os.environ.get('MAXB', 8184)) or sys.exit('too long'), print(len(b) // 4, 'words'), sys.exit())
 w = [0] * A + list(struct.unpack(f"<{len(b) // 4}I", b)); assert len(w) <= 512
 open(sys.argv[2], "w").write("\n".join(f"{x:08x}" for x in w + [0] * (512 - len(w))) + "\n"); print(f"{len(b) // 4} words of {512 - A if A > 32 else 448}")
 P

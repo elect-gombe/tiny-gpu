@@ -146,9 +146,9 @@ def demos():
     tool = os.path.join(ROOT, "syn", "host", "mcu", "demos", "demo.py")
     for name, header, src, frame in (("knot", "knot_ps.h", "knot_ps", 40), ("terrain", "knot_ps.h", "knot_ps", 129), ("waves", "knot_ps.h", "knot_ps", 40), ("julia", "julia_h.h", "julia", 40)):
         with tempfile.TemporaryDirectory() as d:
-            sys.path.insert(0, os.path.join(ROOT, "syn", "host", "mcu"))
-            import gpuasm
-            open(f"{d}/{header}", "w").write(gpuasm.header(os.path.join(os.path.dirname(tool), src + ".s"), "julia_s" if name == "julia" else "knot_ps"))
+            sys.path.insert(0, os.path.dirname(tool))
+            import demo
+            demo.headers(name, d)
             subprocess.run([sys.executable, tool, "model", name, d, str(frame)], env=ENV, check=True, capture_output=True)
             shutil.copy(f"{d}/model.png", os.path.join(HERE, f"demo_{name}.png"))
         print(f"demo_{name}.png")

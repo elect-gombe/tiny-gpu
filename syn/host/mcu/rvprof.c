@@ -12,7 +12,8 @@
 #define BURST 14
 #define BASE 0x7F0000u
 static uint32_t mem[1 << 21], x[32], buf[8], burst_at, tag[64];
-static int valid[64], dirty[64], counting;
+static int valid[64], dirty[64], counting, shown;
+typedef uint32_t u32;
 static unsigned long long cyc[1 << 13], ins[1 << 13], imiss[1 << 13], dmiss[1 << 13], io_bursts[1 << 13];
 static int cache(uint32_t a, int write) {                  /* -> cycles lost */
     uint32_t l = a >> 5, i = l & 63; int c = 0;
@@ -41,7 +42,7 @@ int main(int argc, char **argv) {
         case 0x17: v = (w & 0xFFFFF000u) + pc; wr = 1; break;
         case 0x03: {
             uint32_t A = a + I; c++; wr = 1; late = 1;
-            if (A >> 31) { int r = (A & 0x7FFFFFFF) >> 2; field++; v = r == 0 ? 32u | 128u | ((field >> 1 & 1) << 31) : 0; }
+            if (A >> 31) { int r = (A & 0x7FFFFFFF) >> 2; field++; v = r == 0 ? 32u | 128u | (u32)shown << 6 | ((u32)(field >> 1 & 1) << 31) : 0; }
             else { m = cache(A, 0); if (m) { c += m; if (counting) dmiss[k]++; } v = mem[(A & 0x7FFFFF) >> 2] >> 8 * (A & 3);
                    if ((fn & 3) == 0) v = fn & 4 ? v & 255 : (uint32_t)(int8_t)v; else if ((fn & 3) == 1) v = fn & 4 ? v & 65535 : (uint32_t)(int16_t)v; }
             break; }
@@ -52,6 +53,7 @@ int main(int argc, char **argv) {
                 if (r >= 64 && r < 72) { buf[r - 64] = b; if (r == 71) { memcpy(&mem[burst_at & 0x1FFFFF], buf, 32); c += BURST; if (counting) io_bursts[k]++; } }
                 else if (r == 128) burst_at = b;
                 else if (r == 133) { frame++; counting = frame >= 1; }
+                else if (r == 134) shown = (b & 31) != 0;              /* status bit 6: the second frame is on the screen */
             } else if (A >> 30) { uint32_t l = (A & 0x3FFFFFFF) >> 5, i = l & 63; if (valid[i] && tag[i] == l) { if (dirty[i]) c += WB; valid[i] = 0; } }
             else { uint32_t mask = (fn == 0 ? 255u : fn == 1 ? 65535u : ~0u) << 8 * (A & 3); m = cache(A, 1); if (m) { c += m; if (counting) dmiss[k]++; } mem[A >> 2] = (mem[A >> 2] & ~mask) | (b << 8 * (A & 3) & mask); }
             break; }

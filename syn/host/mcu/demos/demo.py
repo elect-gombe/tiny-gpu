@@ -3,8 +3,8 @@
   demo.py build NAME OUT             NAME_ps.s / NAME.s -> a header; OUT/NAME.bin, what bootser.S takes over the serial line (and OUT/bootserw.hex for patch_net.py)
   demo.py model NAME OUT FRAME       the picture of that frame by the computer (the C code compiled for it, the GPU program in tools/spv/sim32.py) -> OUT/model.png
   demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel
-  demo.py bench NAME OUT PORT FS     (knot, terrain, waves) the speed of the CPU's part alone and of the GPU's part alone, on the board; FS: the circuit with the serial loader
-  demo.py prof NAME OUT [FRAMES]     (knot, terrain, waves) where the CPU's cycles go: the program in ../rvprof.c, its cycles by function"""
+  demo.py bench NAME OUT PORT FS     (terrain, waves) the speed of the CPU's part alone and of the GPU's part alone, on the board; FS: the circuit with the serial loader
+  demo.py prof NAME OUT [FRAMES]     (knot, terrain, waves; knot: the waits for the GPU do not count) where the CPU's cycles go: the program in ../rvprof.c, its cycles by function"""
 import os, select, struct, subprocess, sys, termios, time
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.path.join(HERE, "../../../.."))
@@ -12,21 +12,29 @@ sys.path[:0] = [os.path.join(ROOT, p) for p in ("syn/host", "syn/host/mcu", "syn
 import gpuasm
 from cubes import png
 W, H = 640, 480
+SIZE = 16384                             # what the demos' serial loader brings (END_PAGE 0x7F4; cubes.py's brings 8192)
+ENV16 = dict(os.environ, RVP="1", MAXB=str(SIZE - 8))
 RASTER = ("knot_ps.s", "knot_ps", "knot_ps.h")
 PROGRAM = {"knot": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h")}
 MARK = {"knot": b"knot", "terrain": b"terr", "waves": b"wave", "julia": b"juli"}
 
 
-def build(name, out, bench=0):
-    os.makedirs(out, exist_ok=True)
+def headers(name, out):
     src, array, header = PROGRAM[name]
     open(f"{out}/{header}", "w").write(gpuasm.header(f"{HERE}/{src}", array))
-    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out], env=dict(os.environ, RVP="1"), check=True) if not bench else subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out, "-g", f"-DBENCH={bench}"], env=dict(os.environ, RVP="1"), check=True, capture_output=True)
-    b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= 8192, f"{size} bytes: the serial loader brings 8192"
-    b += bytes(8192 - len(b)); b = b"".join(b[i: i + 4][::-1] for i in range(0, 8192, 4))     # (words, highest byte first)
+    if name == "knot":                                   # its compute shaders
+        open(f"{out}/knot_gpu.h", "w").write("".join(gpuasm.header(f"{HERE}/{p}.s", p) for p in ("knot_vs", "knot_setup")))
+
+
+def build(name, out, bench=0):
+    os.makedirs(out, exist_ok=True)
+    headers(name, out)
+    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out], env=ENV16, check=True) if not bench else subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out, "-g", f"-DBENCH={bench}"], env=ENV16, check=True, capture_output=True)
+    b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= SIZE, f"{size} bytes: the serial loader brings {SIZE}"
+    b += bytes(SIZE - len(b)); b = b"".join(b[i: i + 4][::-1] for i in range(0, SIZE, 4))     # (words, highest byte first)
     open(f"{out}/{name}.bin", "wb").write(bytes(64) + struct.pack(">I", 0x253) + b)
-    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/../bootser.S", f"{out}/bootserw.hex", "-DEND_PAGE=0x7F2"], env=dict(os.environ, RVP="1"), check=True)
-    print(f"program: {size} of 8192 bytes")
+    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/../bootser.S", f"{out}/bootserw.hex", "-DEND_PAGE=0x7F4"], env=dict(os.environ, RVP="1"), check=True)
+    print(f"program: {size} of {SIZE} bytes")
 
 
 def host(name, out, *args, built=set()):
@@ -39,12 +47,30 @@ def text(src, end=""):
     return "".join(l.split(";")[0].rstrip() + "\n" for l in open(f"{HERE}/{src}") if l.split(";")[0].strip()) + end
 
 
+def knot_records(out, frame):
+    """knot.c's records: the floor's from the C code, the knot's from knot_vs.s and knot_setup.s in sim32.py -> the records (32 words a pair), the texture, the background"""
+    import sim32
+    d = host("knot", out, frame); w = np.array([int(x, 16) for x in d], np.uint32)
+    const, mesh, n = w[:16], w[16: 16 + 4096], int(d[16 + 4096]); w = w[17 + 4096:]
+    floor, tex, clear = w[: 32 * n], w[32 * n: -1], int(w[-1])
+    base = 0x140000; far = np.zeros(0x30000, np.uint32); far[: 4096] = mesh
+    for src, slots in (("knot_vs.s", [("num", v) for v in const]), ("knot_setup.s", [])):
+        m = sim32.Machine(sim32.parse(text(src)), np.zeros(32768, np.uint32), fp18=True, k138=dict(local=None, shared=0, slots=slots)); m.far = far
+        m.run(512, {}, warp=512)
+    on = far[0x20000 + 64: 0x20000 + 576] != 0x80007FFF
+    knot = far[0x10000 + 64 * 32: 0x10000 + 576 * 32].reshape(512, 32)[on]
+    return np.concatenate([floor, knot.ravel()]), tex, clear
+
+
 def model_raster(name, out, frame):
     import run_spv as R
     from run_spv import S
     S.W, S.H = W, H; R.W, R.H = W, H
-    d = host(name, out, frame); n = int(d[0]); words = np.array([int(x, 16) for x in d[1:]], np.uint32)
-    rec, tw, clear = words[: 32 * n], words[32 * n: -1], int(words[-1])
+    if name == "knot":
+        rec, tw, clear = knot_records(out, frame); n = len(rec) // 32
+    else:
+        d = host(name, out, frame); n = int(d[0]); words = np.array([int(x, 16) for x in d[1:]], np.uint32)
+        rec, tw, clear = words[: 32 * n], words[32 * n: -1], int(words[-1])
     atlas = np.zeros((64, 128), np.uint32)                  # 16 x 8 tiles of 8 x 8, a word two texels
     for i, x in enumerate(tw):
         t, k = i >> 5, i & 31; y, c = (t >> 4) * 8 + (k >> 2), (t & 15) * 8 + (k & 3) * 2
@@ -96,6 +122,7 @@ def model(name, out, frame):
 
 
 def bench(name, out, port, circuit):
+    assert name in ("terrain", "waves"), "bench: the demos whose CPU makes the triangles"
     for k, what in ((1, "CPU's part alone"), (2, "GPU's part alone")):
         build(name, out, k)
         f = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); a = termios.tcgetattr(f)
