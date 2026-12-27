@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shader compiler for the core with 32-bit integers (I32 = 1, the Tang Nano 20K build): C++ (tgpu.h) -> clang -O2 (LLVM IR, armv7) -> the core's 64-bit instructions.
 
-  python3 tools/shc/shc.py FILE.cpp [-f NAME] [-D X=1] [-o out.s] [-v]     assembly for syn/host/mcu/gpuasm.py, in its final order; -v: counts to stderr
+  python3 tools/shc32/shc32.py FILE.cpp [-f NAME] [-D X=1] [-o out.s] [-v]     assembly for syn/host/mcu/gpuasm.py, in its final order; -v: counts to stderr
   compile_shader(path, name, defs) -> Program: text, words (without wait fields), info
 
 > clang: inlining, constant folding, common subexpressions, loops. This file: which instructions. tools/spv (used as it is): the reader of the IR (llir.py), registers and
@@ -22,6 +22,7 @@ sys.path[:0] = [HERE, os.path.join(ROOT, "tools", "spv"), os.path.join(ROOT, "si
 import core32                                               # noqa: E402
 import k138                                                 # noqa: E402
 from core32 import F, I, M, V                               # noqa: E402
+from irread import Ins                                      # noqa: E402  (tools/shc: llir.py puts it on the path)
 from llir import Reader                                     # noqa: E402
 from spirv import Err                                       # noqa: E402
 
@@ -73,7 +74,7 @@ class Select(core32.Select):
                 for a in i.a:
                     if isinstance(a, str):
                         self.user[a].append(i)
-        self.arguments(r); self.clean(); self.place(slots); self.demand()
+        self.arguments(r); self.clean(); self.widen(); self.place(slots); self.demand()
         for _, l in self.blocks:
             for i in l:
                 if i.op == "phi":
@@ -114,6 +115,18 @@ class Select(core32.Select):
                     raise Err(f"not supported: {i.x}")
                 if i.op in ("sdiv", "udiv", "srem", "urem", "frem"):
                     raise Err(f"not supported: {i.op} (the core divides floats only)")
+
+    def widen(self):
+        """a comparison of i16 or i8, which some versions of clang leave: of the numbers shifted up to bit 31, so that signs and carries are where the others have them"""
+        for _, l in self.blocks:
+            for i in [i for i in l if i.op == "icmp" and i.ta[0] in ("i16", "i8")]:
+                k = 32 - int(i.ta[0][1:]); s = []
+                for a in i.a:
+                    if isinstance(a, tuple):
+                        s.append(("i", u32(a[1] << k))); continue
+                    j = Ins("shl", "i32", [a, ("i", k)], None, f"{i.name}.up{len(s)}"); l.insert(l.index(i), j); self.ir[j.name] = j; self.ty[j.name] = "i32"
+                    self.user[a] = [u for u in self.user[a] if u is not i] + [j]; self.user[j.name].append(i); s.append(j.name)
+                i.a, i.ta = s, ("i32",) * len(i.ta)
 
     def factor_of(self, a):
         """a number of C as an operand: its place, or None"""
@@ -886,7 +899,7 @@ def main():
             print(to_ir(a.file, defs)); return
         r = compile_shader(a.file, a.name, defs, [int(x) for x in a.slots.split(",") if x], not a.no_order, a.fast)
     except Err as e:
-        sys.exit(f"shc: {e}")
+        sys.exit(f"shc32: {e}")
     if a.v:
         print(r.info, file=sys.stderr)
     open(a.o, "w").write(r.text) if a.o else print(r.text, end="")

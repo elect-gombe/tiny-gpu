@@ -3,7 +3,7 @@
 SPIR-V -> C++ (`tocpp.py`, `rt.h`) -> clang -O2 (32-bit target) -> LLVM IR -> `core32.py` -> assembly for a core **with 32-bit integer registers**.
 
 Programs for `--target 138k` run on two circuits, in simulation with every pixel compared: the 138K core (branch `tang-console-138k`) and the 20K board's with `I32=1` (branch `spirv-20k`). The full instruction list below (`--target full`) is still an assumption: only `sim32.py` runs it, which gives results, not times. What makes a shader short: [fast-shaders.md](fast-shaders.md).
-Today's core, `tools/shc` and the MMD shaders are not touched.
+Today's core, `tools/shc` and the MMD shaders are not touched. For programs written in C++ for the 20K's 32-bit core: [shader-compiler-32.md](shader-compiler-32.md) (`tools/shc32`), which shares the registers and words of this one.
 
 ```bash
 python3 tools/spv/spv.py tools/spv/shaders/collatz.comp.spvasm -v     # assembly; to stderr what a driver needs. --cpp, --ir: the steps between

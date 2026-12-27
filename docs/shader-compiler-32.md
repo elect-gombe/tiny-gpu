@@ -1,21 +1,33 @@
-# Shader compiler for the core with 32-bit integers (tools/shc)
+# Shader compiler for the core with 32-bit integers (tools/shc32)
 
-C++ shaders -> clang -O2 (LLVM IR) -> `tools/shc/shc.py` (which instructions) -> `tools/spv/core32.py` (registers, branches) -> `tools/shc/order.py` (their order) -> assembly for `syn/host/mcu/gpuasm.py`.
+C++ shaders -> clang -O2 (LLVM IR) -> `tools/shc32/shc32.py` (which instructions) -> `tools/spv/core32.py` (registers, branches) -> `tools/shc32/order.py` (their order) -> assembly for `syn/host/mcu/gpuasm.py`.
+
+Three front ends, and what they share:
+
+| | source | for | instructions chosen by | registers, words | order |
+|---|---|---|---|---|---|
+| `tools/shc` ([shader-compiler.md](shader-compiler.md)) | C++, `int` of 16 bits | the wide core | its own `shc.py`, `opt.py` | its own | `sim/sched.py`, `pick.py` |
+| `tools/shc32` (this one) | C++, `int` of 32 bits | the 20K, `I32 = 1` | `shc32.py` | `tools/spv` (`core32.py`, `k138.py`) | `order.py`, its own search |
+| `tools/spv` ([vulkan-shaders.md](vulkan-shaders.md)) | SPIR-V | the 138K, the 20K with `I32 = 1` | `core32.py`, `k138.py` | itself | the board's `sim/sched32.py` |
+
+`tools/shc32` is for programs one writes for the core itself, close to what can be written by hand; `tools/spv` is for shaders that come from Vulkan. A change of `core32.Alloc`, `k138.py`'s words, `llir.py` or `sim32.py` has to pass both `tools/spv/test.py` and
+`tools/shc32/test.py`. `irread.py`, the reader of clang's output that all three use, lies in `tools/shc`.
+Made as `tools/shc` in a worktree of the 20K (939fb6f .. 118f6b3); it has another name here because the wide core's compiler has that one. The programs it makes are the same, letter by letter.
 
 It is the compiler of the branch shader-compiler brought to the Tang Nano 20K build of today (`I32 = 1`): 64-bit instructions, 32-bit integer registers, every thread its own way.
 The language is the same but for `int`, which has 32 bits now; the back end is new. It needs clang and Python with numpy; `tools/spv`, `sim/` and the circuit are used as they are.
 
 ```bash
-python3 tools/shc/shc.py shaders/toon.cpp -f toon_vs -o toon_vs.s -v     # assembly in its final order; counts to stderr. --ir: clang's output, --no-order: without the search, -D X=1
-python3 tools/shc/test.py                                                # every operation against Python, about 15 s with 4 processors
-python3 tools/shc/programs.py                                            # whole programs against others for the same, every word of the memory, about 25 s
+python3 tools/shc32/shc32.py shaders/toon.cpp -f toon_vs -o toon_vs.s -v     # assembly in its final order; counts to stderr. --ir: clang's output, --no-order: without the search, -D X=1
+python3 tools/shc32/test.py                                                # every operation against Python, about 15 s with 4 processors
+python3 tools/shc32/programs.py                                            # whole programs against others for the same, every word of the memory, about 25 s
 ```
 
 The order is final: `gpuasm.header` takes the program as it is and sets the wait fields (where it can order programs by `sim/sched32.py`, as the toon demo has it: with that switched off).
 
 ## The language
 
-`tools/shc/tgpu.h` has all of it, with a comment each.
+`tools/shc32/tgpu.h` has all of it, with a comment each.
 
 ```cpp
 #include "tgpu.h"
@@ -43,7 +55,7 @@ KERNEL(name)() { mem<2, float> r(index() * 32); ring<int> out(framei(15) + index
 ## The order of the instructions
 
 `order.py` searches every block's order by simulated annealing on a model of the core (`order.cpp`): 4 warps, the issue rules, the write ports, the instruction buffers, the queue of the memory unit.
-The search only takes orders that fit the registers. The same source gives the same program each time; answers are kept in `syn/build/shc`.
+The search only takes orders that fit the registers. The same source gives the same program each time; answers are kept in `syn/build/shc32`.
 
 | environment | |
 |---|---|
@@ -51,7 +63,7 @@ The search only takes orders that fit the registers. The same source gives the s
 | `SHC_SEED=n` | another search. Vertices came out up to 2.3 % apart, the setup 1.6 % |
 | `ORDER_MEM=…` | the memories' cycles in the model |
 
-`order.assembly(text, shc.NREG)` orders a program that was written elsewhere.
+`order.assembly(text, shc32.NREG)` orders a program that was written elsewhere.
 
 ### What the shared memory taught the model
 
@@ -112,10 +124,16 @@ Counted in the circuit's traces of the four launches above, and on two frames of
   Pairs whose second triangle is not drawn: 13 % of the threads, but only 3 to 4 % of the warps have four such. A texture place that is the same all over: under 1 %.
 - **One body for the front and the outline**: only 1 warp in 7 to 10 runs both; what they would share costs the others more.
 
+## clang's versions
+
+What clang leaves differs from version to version: Apple's clang 21 keeps some comparisons of `lo16(x)` as 16-bit ones, which stopped the compiler. They are made 32-bit ones of the numbers shifted up (`Select.widen`); `test.py` writes such comparisons into clang's output itself, so it does not depend on the version.
+
+The toon demo itself (`syn/host/mcu/demos/toon.c`, not in this branch, nor is `docs/toon-20k.md`) does not link with ESP-IDF's GCC 13.2: `= {0}` for two arrays becomes a call of `memset`. `tools/shc32/20k/toon-memset.patch`, against e86fb4f, uses the file's own `zero()`.
+
 ## Not done
 
 - Nothing here has run on the board yet.
-- `opt.py`, `port.py`, `pick.py` and `orders.txt` of the branch shader-compiler are not here. Most of `opt.py`'s work is done by the readers' bits now.
+- `opt.py`, `port.py`, `pick.py` and `orders.txt` (`tools/shc`) are not used here. Most of `opt.py`'s work is done by the readers' bits now.
 - `shaders/pixel.cpp` (that branch's pixel shaders) compiles, but has not been drawn with on this build. FMULI, which some of its programs may use, was not part of the circuit runs above.
 - `frame(k)` places for the compiler's own numbers are only used when `--slots` names them.
 - The model takes each block for itself; what comes before and after it, and threads that go different ways, are not in it.

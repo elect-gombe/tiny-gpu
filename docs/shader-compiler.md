@@ -1,5 +1,7 @@
 # Shader compiler (tools/shc)
 
+For the wide core with 16-bit integers. The one for the 20K's core with 32-bit integers: [shader-compiler-32.md](shader-compiler-32.md) (`tools/shc32`).
+
 C++ shaders -> clang -O2 -> LLVM IR -> `tools/shc` -> the wide core's assembly -> `sim/sched.py` -> `sim/sbann.py`.
 It needs clang only (Apple's is enough; no LLVM installation). Target: the board build (FPRF = 1, FMA = 1).
 

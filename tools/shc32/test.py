@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the shader compiler: every operation of the language, compiled, before and after order.py, run by tools/spv/sim32.py (the core's instructions, its 18-bit floating point) against Python
-on edge values and random ones; then the programs of shaders/ against the hand-written ones, word by word of the memory. python3 tools/shc/test.py [random inputs, default 40]"""
+on edge values and random ones; then the programs of shaders/ against the hand-written ones, word by word of the memory. python3 tools/shc32/test.py [random inputs, default 40]"""
 import os
 import random
 import re
@@ -11,7 +11,7 @@ from concurrent.futures import ProcessPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..", "..")
 sys.path[:0] = [HERE, os.path.join(ROOT, "tools", "spv"), os.path.join(ROOT, "sim")]
 import numpy as np                                          # noqa: E402
-import shc                                                  # noqa: E402
+import shc32 as shc                                               # noqa: E402
 import sim32                                                # noqa: E402
 
 U, FL = np.uint32, np.float32
@@ -152,6 +152,20 @@ def one(job):
     return src, count, out
 
 
+def narrow():
+    """comparisons of i16 and i8 written into clang's output (which versions of clang leave one is not the same)"""
+    bad = []; rnd = random.Random(7); data = inputs(rnd, 60); t = ir(HEAD + "o[0] = x < y; }"); m = re.search(r"icmp slt i32 (%[\w.]+), (%[\w.]+)", t); at = t.rfind("\n", 0, m.start()) + 1
+    P = dict(eq=lambda a, b: a == b, ne=lambda a, b: a != b, slt=lambda a, b: a < b, sle=lambda a, b: a <= b, sgt=lambda a, b: a > b, sge=lambda a, b: a >= b)
+    for n in (16, 8):
+        s = lambda v: (int(v) + (1 << n - 1)) % (1 << n) - (1 << n - 1); w = lambda v: int(v) % (1 << n)
+        for p, f in [*P.items(), *(("u" + k[1:], g) for k, g in P.items() if k[0] == "s")]:
+            for c in (None, 0, -1, 100, -100, (1 << n - 1) - 1, -(1 << n - 1)):
+                code = t[:at] + f"  %na = trunc i32 {m[1]} to i{n}\n  %nb = trunc i32 {m[2]} to i{n}\n" + t[at: m.start()] + f"icmp {p} i{n} %na, {'%nb' if c is None else c}" + t[m.end():]; v = w if p[0] == "u" else s
+                q = shc.compile_ir(code, "kn_t", order=False); mem, _ = execute(q.text, data, 60)
+                bad += [f"BAD: icmp {p} i{n}, {c}: x={x:x} y={y:x}\n{q.text}" for i, (x, y, _, _) in enumerate(data) if int(mem[0x8000 + 4 * i]) != int(f(v(x), v(y if c is None else c)))][:1]
+    return bad
+
+
 def loose():
     """FAST, EXACT and --fast: which of them make a program shorter, and that its numbers stay near"""
     body = "f = 1.f + f * f * .001f; g = 1.f + g * g * .001f; float k = o.as<float>()[1]; o.as<float>()[0] = f * g + f * k - g * (f + 2.f);"; rnd = random.Random(5); data = [(0, 0, enc(rnd.uniform(-50, 50)), enc(rnd.uniform(-50, 50))) for _ in range(40)]; r = {}; bad = []
@@ -181,7 +195,7 @@ def main():
         except shc.Err as e:
             if why not in str(e):
                 bad += 1; print("BAD message:", e, "for", src)
-    for x in loose():
+    for x in narrow() + loose():
         bad += 1; print(x)
     print(f"{'FAIL' if bad else 'PASS'}: {len(OPS)} operations, {len(LOOPS)} programs with branches, {len(BAD)} refused; {n} inputs each; mismatches={bad}"); sys.exit(bool(bad))
 

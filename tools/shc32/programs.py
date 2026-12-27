@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""shaders/toon.cpp, toon_first.cpp and other programs for the same (tools/shc/same: by hand, or by tools/spv) on the same made-up launches, by tools/spv/sim32.py: every word of the memory has to be the same.
-python3 tools/shc/programs.py [launches, default 3]     prints instructions of the program and instructions run a warp"""
+"""shaders/toon.cpp, toon_first.cpp and other programs for the same (tools/shc32/same: by hand, or by tools/spv) on the same made-up launches, by tools/spv/sim32.py: every word of the memory has to be the same.
+python3 tools/shc32/programs.py [launches, default 3]     prints instructions of the program and instructions run a warp"""
 import os
 import random
 import sys
@@ -8,7 +8,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..", ".."); SAME = os.path.join(HERE, "same")
 sys.path[:0] = [HERE, os.path.join(ROOT, "tools", "spv"), os.path.join(ROOT, "sim")]
 import numpy as np                                          # noqa: E402
-import shc                                                  # noqa: E402
+import shc32 as shc                                               # noqa: E402
 import sim32                                                # noqa: E402
 
 U, FL = np.uint32, np.float32; FAR = 0x200000               # (as the toon demo's launches have them: whole memory from here on)

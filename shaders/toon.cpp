@@ -1,4 +1,4 @@
-// The programs of the toon demo (syn/host/mcu/demos/toon.c: toon_*.s there are made from this file). tools/shc/same/toon_*.s compute the same, written by hand (toon_setup, toon_light_setup: by tools/spv)
+// The programs of the toon demo (syn/host/mcu/demos/toon.c: toon_*.s there are made from this file). tools/shc32/same/toon_*.s compute the same, written by hand (toon_setup, toon_light_setup: by tools/spv)
 #include "tgpu.h"
 
 // a vertex: turned, on the screen, its light, its place in the outline. frame(): 0 the eye's distance, 1 cos, 2 -sin, 3 sin, 4 5 middle and scale of x, 6 7 of y, 8 9 of the depth,

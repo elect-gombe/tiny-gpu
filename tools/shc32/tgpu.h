@@ -1,4 +1,4 @@
-// The shader language of tools/shc for the core with 32-bit integers (I32 = 1): C++ for clang --target=armv7, without a library.
+// The shader language of tools/shc32 for the core with 32-bit integers (I32 = 1): C++ for clang --target=armv7, without a library.
 //
 //   PIXEL(name)(float x, float y)  or  (float x, float y, int px, int py): one call a pixel; x, y from the triangle's first vertex, px, py on the screen.
 //       tri(k): the triangle's number k; tex(u, v): a texel (8.8 coordinates); emit(colour, depth) comes last.

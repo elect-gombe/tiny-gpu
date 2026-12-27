@@ -9,7 +9,7 @@ import subprocess
 
 from core32 import F, I, M, V
 
-HERE = os.path.dirname(os.path.abspath(__file__)); BUILD = os.path.join(HERE, "..", "..", "syn", "build", "shc"); EVALS = int(os.environ.get("SHC_SEARCH", 6000)); SEED = int(os.environ.get("SHC_SEED", 1))
+HERE = os.path.dirname(os.path.abspath(__file__)); BUILD = os.path.join(HERE, "..", "..", "syn", "build", "shc32"); EVALS = int(os.environ.get("SHC_SEARCH", 6000)); SEED = int(os.environ.get("SHC_SEED", 1))
 CLS = "INT FADD FCVTI FMUL FMAI FRCP TEX LDS LDP LDG STS STP STG END".split()
 ENDS = ("BR", "BNZ", "BZ", "BRALL", "EXIT", "EMITR", "EMITRZ")
 
@@ -233,5 +233,5 @@ def assembly(text, nreg, evals=None, note=None, pixel=False):
 
 
 def core32_launch(pins):
-    import shc
+    import shc32 as shc
     l = shc.Launch(); l.pins = pins; return l
