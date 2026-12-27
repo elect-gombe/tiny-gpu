@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""32-bit integers (core I32 = 1): random programs of every opcode 6 instruction, against a model of each thread. [T=4] [W=4] python3 sim/i32/run_i32.py [programs]"""
+"""32-bit integers (core I32 = 1): random programs of every opcode 6 instruction, against a model of each thread. [T=4] [W=4] [LAST=T: threads of the last block] python3 sim/i32/run_i32.py [programs]"""
 import os, random, subprocess, sys
 H = os.path.dirname(os.path.abspath(__file__)); R = os.path.dirname(os.path.dirname(H)); sys.path.insert(0, os.path.join(R, "sim"))
 import asm, sbann
-B = os.path.join(R, "syn", "build", "i32_" + os.environ.get("T", "4") + "_" + os.environ.get("RF", "1") + os.environ.get("TAG", "")); os.makedirs(B, exist_ok=True)
-M = 0xFFFFFFFF; T, NB, NI, NF = int(os.environ.get("T", "4")), 12, 26, 24                     # threads, blocks, registers the random part uses: R2 .. R27, F0 .. F23
+B = os.path.join(R, "syn", "build", "i32_" + os.environ.get("LAST", "") + os.environ.get("T", "4") + "_" + os.environ.get("RF", "1") + os.environ.get("TAG", "")); os.makedirs(B, exist_ok=True)
+M = 0xFFFFFFFF; LAST = int(os.environ.get("LAST", os.environ.get("T", "4"))); T, NB, NI, NF = int(os.environ.get("T", "4")), 12, 26, 24                     # threads, blocks, registers the random part uses: R2 .. R27, F0 .. F23
 sg = lambda v: v - (1 << 32) if v >> 31 else v
 def fl(v): return -(v & 0x7FFFFFFF) if v >> 31 else v                # the order of the floating point numbers (-0 = 0; NaN and subnormals are not special)
 OP = {"IADD": lambda a, b: a + b, "ISUB": lambda a, b: a - b, "IAND": lambda a, b: a & b, "IOR": lambda a, b: a | b, "IXOR": lambda a, b: a ^ b,
@@ -88,7 +88,7 @@ def program(rnd, cut=0):
     P += [f"ST R28, R{k}, #{2 * k}" for k in range(2, 2 + NI)] + [f"ST R28, F{k}, #{64 + 2 * k}" for k in range(NF)] + ["RET"]
     # the model
     exp = list(mem)
-    for t in range(n):
+    for t in range(n - T + LAST):
         S0 = set()
         S = {"%blockIdx": t // T, "%blockDim": T, "%threadIdx": t % T}
         get = lambda s: int(s[1:]) & M if s[0] == "#" else S.get(s, 0)
@@ -157,7 +157,7 @@ def ways(rnd, lim=150):
         if x.endswith(":"): L[x[:-1]] = len(C)
         else: C.append(x.replace(",", "").split(" "))
     exp = list(mem)
-    for t in range(n):
+    for t in range(n - T + LAST):
         S, pc = {"%blockIdx": t // T, "%threadIdx": t % T}, 0
         get = lambda s: int(s[1:]) & M if s[0] == "#" else S.get(s, 0)
         def put(d, v): S[d] = v & (0xFFFFFFC0 if d[0] == "F" else M)
@@ -177,7 +177,7 @@ def ways(rnd, lim=150):
 
 def main():
     src = [os.path.join(R, "src", x) for x in sorted(os.listdir(os.path.join(R, "src"))) if x.endswith(".sv")]
-    r = subprocess.run(["verilator", "--binary", "-j", "4", "-O3", "-Wno-fatal", "-Wno-lint", "-Wno-style", "-DTINYGPU_STATS", "--top-module", "tb_i32", f"-GT={T}", f"-GW={os.environ.get('W', '4')}", f"-GRF={os.environ.get('RF', '1')}", "--Mdir", B + "/obj", os.path.join(H, "tb_i32.sv"), *src], capture_output=True, text=True)
+    r = subprocess.run(["verilator", "--binary", "-j", "4", "-O3", "-Wno-fatal", "-Wno-lint", "-Wno-style", "-DTINYGPU_STATS", "--top-module", "tb_i32", f"-GT={T}", f"-GLAST={LAST}", f"-GW={os.environ.get('W', '4')}", f"-GRF={os.environ.get('RF', '1')}", "--Mdir", B + "/obj", os.path.join(H, "tb_i32.sv"), *src], capture_output=True, text=True)
     if r.returncode: sys.exit(r.stderr[-3000:])
     bad = 0
     for i in range(int(sys.argv[1]) if len(sys.argv) > 1 else 10):

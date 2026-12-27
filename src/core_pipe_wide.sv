@@ -955,6 +955,7 @@ module core_pipe_wide #(
         wire jn = s2_f == I_JOIN, lj = im[10], nj = im[26];
         wire [PB:0] j = {1'b1, jn ? s2_pc : im[16 +: PB]};
         reg [T-1:0] t, n;
+        reg [WARPS-1:0] st_q; always @(posedge clk) st_q <= start;   // am is taken a cycle after the start too: dispatch.sv sets thread_count at the start's edge
         always @(*) for (int l = 0; l < T; l = l + 1) begin t[l] = am[s2_w][l] && (s2_rs[l][0] ^ s2_f[0]); n[l] = am[s2_w][l] && !(s2_rs[l][0] ^ s2_f[0]); end
         wire same = cj[s2_w] == j, two = !jn && (|t) && (|n), kp = !lj && !nj;
         wire nw = two && (!same || (kp && cw[s2_w]));       // a level more
@@ -966,7 +967,7 @@ module core_pipe_wide #(
             .wd({2'b00, n, s2_pc + PB'(1), cw[s2_w], am[s2_w], cj[s2_w]}), .ra({s1_w, sp[s1_w]}), .q({qb, qa}));
         always @(posedge clk) begin
             for (int w = 0; w < WARPS; w = w + 1)
-                if (reset || !running[w]) begin
+                if (reset || !running[w] || !st_q[w]) begin
                     for (int l = 0; l < T; l = l + 1) am[w][l] <= l < thread_count[w];
                     cj[w] <= '0; sp[w] <= '0; cw[w] <= 1'b0;
                 end else if (s2_bi && s2_w == WB'(w)) begin

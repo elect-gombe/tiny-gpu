@@ -16,8 +16,8 @@ static u32 run(u32 n, u32 k) {
     flush(OUT, n + 4);
     burst(LIST, w); burst(LIST + 8, c); burst(LIST + 16, z); run_list(LIST);
     u32 wrong = 0; for (u32 i = 0; i < n; i++) wrong += MEM(OUT)[i] != i * i + k;
-    u32 all = (n + 3) & ~3u;                            /* whole blocks run: threads n .. all - 1 as well (docs/gpu-guide.md) */
-    return wrong + (MEM(OUT)[all] != 0xFFFFFFFF);       /* and nothing behind them */
+    for (u32 i = n; i < n + 4; i++) wrong += MEM(OUT)[i] != 0xFFFFFFFF;      // and nothing behind them (a circuit from before issue 20's fix writes up to a multiple of 4)
+    return wrong;
 }
 int main(void) {
     u32 code[8];
