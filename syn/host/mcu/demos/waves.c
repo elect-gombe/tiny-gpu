@@ -18,7 +18,7 @@ static u32 texel(int x, int y) {        /* u 0 .. 63: a ball lit from up left; u
     return x < 64 ? rgb(10 + (dif * 40 >> 14) + s, 40 + (dif * 150 >> 14) + s, 90 + (dif * 165 >> 14) + s) : rgb(90 + (dif * 165 >> 14) + s, 30 + (dif * 100 >> 14) + s, 60 + (dif * 60 >> 14) + s);
 }
 static const Program programs[NPROG] = {{waves_vs, sizeof waves_vs / 4}};
-static const Launch launches[NLAUNCH] = {{0, 32 * NZ}, {0, 32 * NZ}};     /* the upper halves, the lower */
+static Launch launches[NLAUNCH] = {{0, 32 * NZ}, {0, 32 * NZ}};     /* the upper halves, the lower */
 static void setup(void) {}
 static void cpu_pairs(u32 frame) { (void)frame; }
 /* the camera: 9 up, looking 27 degrees down, 18 back */

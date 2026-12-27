@@ -14,20 +14,24 @@ W, H = 640, 480
 SIZE = 16384                             # what the demos' serial loader brings (END_PAGE 0x7F4; cubes.py's brings 8192)
 ENV16 = dict(os.environ, RVP="1", MAXB=str(SIZE - 8))
 RASTER = ("knot_ps.s", "knot_ps", "knot_ps.h")
-PROGRAM = {"knot": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h"), "mandel": ("mandel.s", "mandel_s", "mandel_h.h")}
-SHADERS = {"knot": ("knot_vs", "knot_setup"), "terrain": ("terrain_vs", "terrain_setup"), "waves": ("waves_vs",)}    # in the order of the .c file's programs[]
-MARK = {"knot": b"knot", "terrain": b"terr", "waves": b"wave", "julia": b"juli", "mandel": b"mand"}
+PROGRAM = {"model": RASTER, "knot": RASTER, "ridge": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h"), "mandel": ("mandel.s", "mandel_s", "mandel_h.h")}
+SHADERS = {"model": ("model_vs", "model_setup"), "knot": ("knot_vs", "knot_setup"), "ridge": ("knot_vs", "knot_setup"), "terrain": ("terrain_vs", "terrain_setup"), "waves": ("waves_vs",)}    # in the order of the .c file's programs[]
+PMD = os.environ.get("PMD")               # model: the .pmd file (mesh.py)
+MARK = {"model": b"modl", "knot": b"knot", "ridge": b"ridg", "terrain": b"terr", "waves": b"wave", "julia": b"juli", "mandel": b"mand"}
 
 
 def headers(name, out):
     src, array, header = PROGRAM[name]
     open(f"{out}/{header}", "w").write(gpuasm.header(f"{HERE}/{src}", array))
     if name in SHADERS:                                  # its compute shaders
-        open(f"{out}/{name}_gpu.h", "w").write("".join(gpuasm.header(f"{HERE}/{p}.s", p) for p in SHADERS[name]))
+        open(f"{out}/{'knot' if name == 'ridge' else name}_gpu.h", "w").write("".join(gpuasm.header(f"{HERE}/{p}.s", p) for p in SHADERS[name]))
 
 
 def build(name, out):
     os.makedirs(out, exist_ok=True)
+    if name == "model" and PMD:
+        import mesh
+        mesh.build(PMD, out)
     headers(name, out)
     subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out], env=ENV16, check=True)
     b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= SIZE, f"{size} bytes: the serial loader brings {SIZE}"
@@ -52,23 +56,43 @@ def records(name, out, frame):
     import sim32
     d = np.array([int(x, 16) for x in host(name, out, frame)], np.uint32)
     npair, nl = int(d[0]), int(d[1]); heads = d[2: 2 + 18 * nl].reshape(nl, 18); w = d[2 + 18 * nl:]
-    far, tex, clear = w[: 0x30000].copy(), w[0x30000: -1], int(w[-1])                        # far: from word 0x140000
+    far, tex, clear = w[: 0x34000].copy(), w[0x34000: -1], int(w[-1])                        # far: from word 0x140000
     codes = [sim32.parse(text(p + ".s")) for p in SHADERS[name]]
     for prog, threads, *const in heads:
         m = sim32.Machine(codes[prog], np.zeros(32768, np.uint32), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in const])); m.far = far
         m.run(int(threads), {}, warp=int(threads))
-    on = far[0x20000: 0x20000 + npair] != 0x80007FFF
+    on = far[0x32000: 0x32000 + npair] != 0x80007FFF
     return far[0x10000: 0x10000 + npair * 32].reshape(npair, 32)[on].ravel(), tex, clear
+
+
+def model_records(out, frame):
+    """model.c: the constants from the C code, the data from model.blob (as the program receives it), the two shaders in sim32.py"""
+    import sim32
+    d = np.array([int(x, 16) for x in host("model", out, frame)[: 2000]], np.uint32)
+    nl = int(d[1]); heads = d[2: 2 + 18 * nl].reshape(nl, 18); npair = int(d[0])
+    sizes = dict((l.split()[1], int(l.split()[2])) for l in open(f"{out}/model_data.h"))
+    pad = lambda n: n + 7 & ~7
+    blob = np.frombuffer(open(f"{out}/model.blob", "rb").read(), ">u4").astype(np.uint32)
+    nv, nq = pad(sizes["NVERT"] * 4), pad(sizes["NQUAD"] * 2)
+    far = np.zeros(0xA8000, np.uint32)                      # from word 0x140000 to 0x1E8000
+    far[: nv] = blob[: nv]; far[0x30000: 0x30000 + nq] = blob[nv: nv + nq]; far[0xA0000: 0xA0000 + 0x4000] = 0x80007FFF
+    codes = [sim32.parse(text(p + ".s")) for p in SHADERS["model"]]
+    for prog, threads, *const in heads:
+        m = sim32.Machine(codes[prog], np.zeros(32768, np.uint32), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in const])); m.far = far
+        m.run(int(threads), {}, warp=int(threads))
+    on = far[0xA0000: 0xA0000 + npair] != 0x80007FFF
+    return far[0x40000: 0x40000 + npair * 32].reshape(npair, 32)[on].ravel(), blob[nv + nq:], 0x2126
 
 
 def model_raster(name, out, frame):
     import run_spv as R
     from run_spv import S
     S.W, S.H = W, H; R.W, R.H = W, H
-    rec, tw, clear = records(name, out, frame); n = len(rec) // 32
-    atlas = np.zeros((64, 128), np.uint32)                  # 16 x 8 tiles of 8 x 8, a word two texels
+    rec, tw, clear = model_records(out, frame) if name == "model" else records(name, out, frame); n = len(rec) // 32
+    across = 32 if name == "model" else 16                  # the texture: tiles of 8 x 8 (a word two texels), this many in a row
+    atlas = np.zeros((len(tw) // 32 // across * 8, across * 8), np.uint32)
     for i, x in enumerate(tw):
-        t, k = i >> 5, i & 31; y, c = (t >> 4) * 8 + (k >> 2), (t & 15) * 8 + (k & 3) * 2
+        t, k = i >> 5, i & 31; y, c = t // across * 8 + (k >> 2), t % across * 8 + (k & 3) * 2
         atlas[y, c], atlas[y, c + 1] = x & 0xFFFF, x >> 16
     s16 = lambda v: (int(v) + 0x8000 & 0xFFFF) - 0x8000
     draws = []
@@ -87,7 +111,7 @@ def model_raster(name, out, frame):
         info = dict(frame=0, slots=[], shared=0, local=None)
     Sh.text = text("knot_ps.s", "EXIT\n")
     R.RR.rgb565 = lambda *a: clear
-    _, cb, tie, _, quads, _ = R.paint(Sh, draws, np.zeros(1024, np.uint32), np.zeros(1, np.uint32), np.tile(atlas, (4, 2)))
+    _, cb, tie, _, quads, _ = R.paint(Sh, draws, np.zeros(1024, np.uint32), np.zeros(1, np.uint32), np.tile(atlas, (256 // atlas.shape[0], 256 // atlas.shape[1])))
     print(f"frame {frame}: {n} pairs, {len(draws)} triangles, {quads} quads, {(cb != clear).sum()} pixels drawn, {tie.sum()} where two are equally deep")
     return cb.astype(np.uint16), tie
 
@@ -169,6 +193,10 @@ def board(name, out, port, wait=3.0):
         termios.tcdrain(f)
     mark = MARK[name] + b"\r\n"
     send(open(f"{out}/{name}.bin", "rb").read())
+    if name == "model":                                               # the program has started and waits for the model
+        if not pump(10, lambda: b"load\r\n" in buf):
+            sys.exit(f"the program did not start; the board said {bytes(buf[:80])!r}")
+        t = time.time(); send(struct.pack(">I", 0x253) + open(f"{out}/model.blob", "rb").read()); print(f"model sent in {time.time() - t:.0f} s")
     if not pump(10, lambda: mark in buf):
         sys.exit(f"the program did not start; the board said {bytes(buf[:80])!r}")
     t0 = time.time(); pump(wait)

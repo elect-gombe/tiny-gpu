@@ -6,14 +6,16 @@
 /* SDRAM words. What the GPU's programs reach is at 0x140000 and above (their addresses are in the programs, in 16-bit halves: 0x400000 | word * 2) */
 #define LIST 0x101800u                  /* launch descriptors of 24 words */
 #define DATA_AT 0x140000u               /* what the CPU gives the shaders */
+#ifndef RREC
 #define RREC 0x150000u                  /* records */
-#define YTAB 0x160000u
+#define YTAB 0x172000u
+#endif
 #define NOLINES 0x80007FFFu
 
 typedef struct { const u32 *w; u32 n; } Program;
 typedef struct { u32 prog, threads; } Launch;
 static const Program programs[NPROG];
-static const Launch launches[NLAUNCH];
+static Launch launches[NLAUNCH];          /* setup() may fill them */
 static void setup(void);
 static void prepare(u32 frame, u32 c[NLAUNCH][16]);
 static void cpu_pairs(u32 frame);
@@ -25,14 +27,14 @@ static void make(u32 frame, u32 c[NLAUNCH][16]) {
 #define PROG_WORDS(k) (PROG_AT + 0x800u * ((k) + 1))
 
 #ifdef HOST
-/* NAME_host FRAME: NPAIR; the launches (their number; program, threads, 16 constants each); SDRAM from 0x140000 to 0x170000; the texture's 4096 words; the background */
+/* NAME_host FRAME: NPAIR; the launches (their number; program, threads, 16 constants each); SDRAM from 0x140000 to 0x174000; the texture's 4096 words; the background */
 int main(int argc, char **argv) {
     u32 frame = strtoul(argv[1], 0, 0), c[NLAUNCH][16];
     setup(); make_texture(); for (u32 i = 0; i < NPAIR; i++) mem[YTAB + i] = NOLINES;
     make(frame, c); cpu_pairs(frame);
     printf("%x\n%x\n", NPAIR, NLAUNCH);
     for (int l = 0; l < NLAUNCH; l++) { printf("%x\n%x\n", launches[l].prog, launches[l].threads); for (int i = 0; i < 16; i++) printf("%x\n", c[l][i]); }
-    for (u32 i = 0; i < 0x30000; i++) printf("%x\n", mem[0x140000 + i]);
+    for (u32 i = 0; i < 0x34000; i++) printf("%x\n", mem[0x140000 + i]);
     for (u32 i = 0; i < 4096; i++) printf("%x\n", mem[TEX_AT + i]);
     printf("%x\n", CLEAR);
     return 0;
@@ -44,7 +46,7 @@ int main(void) {
         const u32 *p = k ? programs[k - 1].w : knot_ps; u32 n = k ? programs[k - 1].n : sizeof knot_ps / 4, at = k ? PROG_WORDS(k - 1) : PROG_AT;
         for (u32 i = 0; i < n; i += 8) { u32 w[8]; for (u32 j = 0; j < 8; j++) w[j] = i + j < n ? p[i + j] : 0; burst(at + i, w); }
     }
-    setup(); make_texture();
+    make_texture(); setup();
     P4(NAME4); nl();
     for (;;) {
         u32 f0, c[NLAUNCH][16];

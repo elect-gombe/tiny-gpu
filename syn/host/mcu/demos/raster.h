@@ -4,7 +4,10 @@
 #include "knot_ps.h"
 
 #define PROG_AT 0x100000u
+#ifndef TEX_AT
 #define TEX_AT 0x90000u
+#define TEX_LOG (7 | 6 << 4)            /* the texture: 2^7 x 2^6 */
+#endif
 #define ONE 256
 #define MAXPAIRS 1800
 
@@ -61,7 +64,7 @@ static __attribute__((unused)) void quad(const Scr *v0, const Scr *v1, const Scr
 static void frame_regs(u32 fb, u32 r, u32 a) {
     reg(0, 5);
     reg(2, 1u << 17 | (W > 512) << 16 | ((H - 1) & 63) << 8 | (H - 1) / 64 << 4 | (W - 1) / 64);
-    reg(26, TEX_AT); reg(27, 7 | 6 << 4);                                  /* the texture: 2^7 x 2^6 */
+    reg(26, TEX_AT); reg(27, TEX_LOG);
     reg(24, 0); reg(23, CLEAR); reg(28, fb); reg(29, r); reg(31, a);
 }
 #endif

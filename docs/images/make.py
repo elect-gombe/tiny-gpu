@@ -144,7 +144,7 @@ def cubes():
 def demos():
     """the frames of the demos, by their models (a process each: demo.py's modules set variables)"""
     tool = os.path.join(ROOT, "syn", "host", "mcu", "demos", "demo.py")
-    for name, header, src, frame in (("knot", "knot_ps.h", "knot_ps", 40), ("terrain", "knot_ps.h", "knot_ps", 129), ("waves", "knot_ps.h", "knot_ps", 40), ("julia", "julia_h.h", "julia", 40), ("mandel", "mandel_h.h", "mandel", 270)):
+    for name, header, src, frame in (("knot", "knot_ps.h", "knot_ps", 40), ("terrain", "knot_ps.h", "knot_ps", 129), ("waves", "knot_ps.h", "knot_ps", 40), ("julia", "julia_h.h", "julia", 40), ("mandel", "mandel_h.h", "mandel", 270), ("ridge", "knot_ps.h", "knot_ps", 40)):
         with tempfile.TemporaryDirectory() as d:
             sys.path.insert(0, os.path.dirname(tool))
             import demo

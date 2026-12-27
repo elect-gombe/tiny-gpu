@@ -94,8 +94,8 @@
     FRCP F23, F21
     FRCP F24, F22
     ADD R7, R1, R1
-    ADD R8, R7, #7077888
-    ADD R8, R8, #0               ; the y table: word 0x160000 + q
+    ADD R8, R7, #7225344
+    ADD R8, R8, #0               ; the y table: word 0x172000 + q
     SHL R7, R1, #6              ; 32 words a record
     ADD R7, R7, #6946816
     ADD R7, R7, #0               ; the record: word 0x150000 + 32 q

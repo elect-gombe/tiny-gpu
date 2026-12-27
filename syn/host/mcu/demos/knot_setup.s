@@ -1,16 +1,21 @@
-; knot.c: thread q makes the record of the quad q of the knot (ring q >> 3, corner q & 7): the numbers knot_ps.s reads, the corners, the word of the y table
+; knot.c: thread q makes the record of the quad q of the knot (ring q >> C[16], corner q & C[17]; C[18] rings - 1, C[19] this launch's first quad: integers): the numbers knot_ps.s reads, the corners, the word of the y table
     MUL R1, R29, #4
-    ADD R1, R1, R31             ; q
+    ADD R1, R1, R31
+    LDK R2, #19
+    ADD R1, R1, R2              ; q
     MOV R2, #0
     FCVTU F0, R2
-    SHR R3, R1, #3              ; ring
-    AND R4, R1, #7              ; corner
+    LDK R14, #16
+    LDK R15, #17
+    LDK R16, #18
+    SHR R3, R1, R14             ; ring
+    AND R4, R1, R15             ; corner
     ADD R5, R3, #1
-    AND R5, R5, #63
+    AND R5, R5, R16
     ADD R6, R4, #1
-    AND R6, R6, #7
-    SHL R3, R3, #3
-    SHL R5, R5, #3
+    AND R6, R6, R15
+    SHL R3, R3, R14
+    SHL R5, R5, R14
     ADD R10, R3, R4
     ADD R11, R5, R4
     ADD R12, R5, R6
@@ -18,7 +23,7 @@
     MOV R18, #1                 ; all four face away
     MOV R19, #32767             ; the nearest depth
     SHL R10, R10, #4
-    ADD R10, R10, #6832128
+    ADD R10, R10, #6881280
     LD R14, [R10], @g
     LD F1, [R10 + #2], @g
     LD F5, [R10 + #4], @g
@@ -30,7 +35,7 @@
     LD R20, [R10 + #14], @g
     MIN16 R19, R19, R20
     SHL R11, R11, #4
-    ADD R11, R11, #6832128
+    ADD R11, R11, #6881280
     LD R15, [R11], @g
     LD F2, [R11 + #2], @g
     LD F6, [R11 + #4], @g
@@ -42,7 +47,7 @@
     LD R20, [R11 + #14], @g
     MIN16 R19, R19, R20
     SHL R12, R12, #4
-    ADD R12, R12, #6832128
+    ADD R12, R12, #6881280
     LD R16, [R12], @g
     LD F3, [R12 + #2], @g
     LD F7, [R12 + #4], @g
@@ -54,7 +59,7 @@
     LD R20, [R12 + #14], @g
     MIN16 R19, R19, R20
     SHL R13, R13, #4
-    ADD R13, R13, #6832128
+    ADD R13, R13, #6881280
     LD R17, [R13], @g
     LD F4, [R13 + #2], @g
     LD F8, [R13 + #4], @g
@@ -97,8 +102,8 @@
     FRCP F23, F21
     FRCP F24, F22
     ADD R7, R1, R1
-    ADD R8, R7, #7077888
-    ADD R8, R8, #128            ; the y table: word 0x160000 + 64 + q
+    ADD R8, R7, #7225344
+    ADD R8, R8, #128            ; the y table: word 0x172000 + 64 + q
     SHL R7, R1, #6              ; 32 words a record
     ADD R7, R7, #6946816
     ADD R7, R7, #4096           ; the record: word 0x150000 + 32 (64 + q)

@@ -2,24 +2,27 @@
    each quad's record; the CPU gives the turn and makes the floor's few. The knot shines: each pixel looks up, by the direction its surface faces, in a picture of a lit ball
    ("matcap": light, highlight and rim in one texture read, with no lighting in the shader). The CPU makes the mesh, the texture and every frame's triangles; the
    GPU draws with knot_ps.s. No host, no data. docs/demos.md */
+#ifndef NU
+#define NU 64                           /* the knot: rings along it (a power of 2, at most 256) */
+#define NV 8                            /* corners a ring (8, 16 or 32) */
 #define NAME4 "knot"
+#endif
 #define CLEAR 0x0865
+#define CHUNKS (NU * NV / 512)          /* launches of 512 threads each shader takes (NU * NV is at most 4096) */
 #define NPROG 2
-#define NLAUNCH 2
-#define NPAIR (64 + 512)
+#define NLAUNCH (2 * CHUNKS)
+#define NPAIR (64 + NU * NV)
 #include "gpusetup.h"
 #include "knot_gpu.h"
 
-#define NU 64                           /* the knot: rings along it */
-#define NV 8                            /* corners a ring */
 #define NF 8                            /* the floor: NF x NF squares */
 
-typedef struct { int x, y, z, nx, ny, nz; } Vert;               /* place in 1/256, normal in 1/16384 */
+typedef struct { int p[3], b[3], n[3]; } Ring;                  /* a ring's middle and the two directions across the knot there */
 #ifdef HOST
-static Vert mesh_mem[NU * NV];
-#define mesh mesh_mem
+static Ring ring_mem[NU];
+#define rings ring_mem
 #else
-#define mesh ((Vert *)0x7C0000)         /* not in .bss: the program's image is what the loader has to bring */
+#define rings ((Ring *)0x7C0000)        /* not in .bss: the program's image is what the loader has to bring */
 #endif
 
 static void unit(int *a) {              /* -> length 16384 */
@@ -35,18 +38,35 @@ static void curve(int t, int *p) {      /* the (2,3) knot; t: NU steps a turn, i
     int a = t >> 6, r = 2 * 16384 + isin(3 * a + 64);                        /* (NU = 64: a step is 4 of isin's 256) */
     p[0] = (r >> 7) * isin(2 * a + 64) >> 7; p[1] = (r >> 7) * isin(2 * a) >> 7; p[2] = isin(3 * a) * 5 >> 2;
 }
-static void make_mesh(void) {
+static void make_rings(void) {
     for (int i = 0; i < NU; i++) {
-        int p[3], q[3], o[3], t[3], b[3], n[3];
-        curve(i << 8, p); curve((i + 1) << 8, q); curve((i + NU - 1) << 8, o);
-        for (int d = 0; d < 3; d++) t[d] = q[d] - o[d];
-        unit(t); cross(t, p, b); unit(b); cross(b, t, n); unit(n);
-        for (int j = 0; j < NV; j++) {
-            Vert *v = &mesh[i * NV + j]; int c = isin(j * (256 / NV) + 64), s = isin(j * (256 / NV)), m[3], at[3];
-            for (int d = 0; d < 3; d++) { m[d] = (n[d] * c + b[d] * s) >> 14; at[d] = (p[d] >> 6) + (m[d] * 140 >> 14); }        /* 1/256: the knot's radius 1 .. 3, the tube's .55 */
-            v->x = at[0]; v->y = at[1]; v->z = at[2]; v->nx = m[0]; v->ny = m[1]; v->nz = m[2];
-        }
+        int p[3], q[3], o[3], t[3];
+        Ring *r = &rings[i];
+        curve(i * (16384 / NU), p); curve((i + 1) % NU * (16384 / NU), q); curve((i + NU - 1) % NU * (16384 / NU), o);
+        for (int d = 0; d < 3; d++) { t[d] = q[d] - o[d]; r->p[d] = p[d]; }
+        unit(t); cross(t, p, r->b); unit(r->b); cross(r->b, t, r->n); unit(r->n);
     }
+}
+/* corner j of ring i: its place (1/256: the knot's radius 1 .. 3, the tube's .55) and the direction out of a plain tube (1/16384) */
+static void corner(int i, int j, int *at, int *m) {
+    const Ring *r = &rings[i & (NU - 1)];
+    int c = isin((j & (NV - 1)) * (256 / NV) + 64), s = isin((j & (NV - 1)) * (256 / NV)), rad = 140;
+#ifdef RIDGES                           /* RIDGES of them wind along the tube */
+    rad += isin((i & (NU - 1)) * RIDGES * (256 / NU) + (j & (NV - 1)) * (TWIST * 256 / NV)) >> 8;
+#endif
+    for (int d = 0; d < 3; d++) { m[d] = (r->n[d] * c + r->b[d] * s) >> 14; at[d] = (r->p[d] >> 6) + (m[d] * rad >> 14); }
+}
+/* a vertex of the mesh: place, normal */
+static void vertex(int i, int j, int *at, int *m) {
+    corner(i, j, at, m);
+#ifdef RIDGES                           /* the surface's own normal: from the neighbours */
+    int a[3], b[3], u[3], v[3], n[3], x[3];
+    corner(i + 1, j, a, x); corner(i - 1, j, b, x); for (int d = 0; d < 3; d++) u[d] = (a[d] - b[d]) * 64;
+    corner(i, j + 1, a, x); corner(i, j - 1, b, x); for (int d = 0; d < 3; d++) v[d] = (a[d] - b[d]) * 64;
+    unit(u); unit(v); cross(u, v, n); unit(n);
+    int out = (n[0] >> 7) * (m[0] >> 7) + (n[1] >> 7) * (m[1] >> 7) + (n[2] >> 7) * (m[2] >> 7);
+    for (int d = 0; d < 3; d++) m[d] = out < 0 ? -n[d] : n[d];
+#endif
 }
 static u32 texel(int x, int y) {
     if (x >= 64) return ((x >> 3) + (y >> 3)) & 1 ? rgb(70, 80, 105) : rgb(30, 34, 50);        /* the floor */
@@ -68,15 +88,16 @@ static void project(int x, int y, int z, Scr *s) {
 
 #define NFLOOR (NF * NF)
 static const Program programs[NPROG] = {{knot_vs, sizeof knot_vs / 4}, {knot_setup, sizeof knot_setup / 4}};
-static const Launch launches[NLAUNCH] = {{0, NU * NV}, {1, NU * NV}};
 static void setup(void) {
-    make_mesh();
+    for (int l = 0; l < CHUNKS; l++) launches[l] = (Launch){0, 512}, launches[CHUNKS + l] = (Launch){1, 512};
+    make_rings();
     u32 w[8];
-    for (int i = 0; i < NU * NV; i++) {
-        const Vert *m = &mesh[i];
-        w[0] = itof(m->x); w[1] = itof(m->y); w[2] = itof(m->z); w[6] = w[7] = 0;
-        w[3] = over(m->nx, &(Recip){0x80000000u, 0, 17}); w[4] = over(m->ny, &(Recip){0x80000000u, 0, 17}); w[5] = over(m->nz, &(Recip){0x80000000u, 0, 17});      /* / 16384 */
-        burst(DATA_AT + 8 * i, w);
+    Recip unit14 = {0x80000000u, 0, 17};                                    /* / 16384 */
+    for (int i = 0; i < NU; i++) for (int j = 0; j < NV; j++) {
+        int at[3], m[3]; vertex(i, j, at, m);
+        for (int d = 0; d < 3; d++) { w[d] = itof(at[d]); w[3 + d] = over(m[d], &unit14); }
+        w[6] = w[7] = 0;
+        burst(DATA_AT + 8 * (i * NV + j), w);
     }
 }
 /* the floor, coming towards the eye: each square shows two by two squares of its part of the texture, further along every frame */
@@ -98,10 +119,17 @@ static void turn(u32 frame, u32 *c) {
     int m[9] = {ca * 16384, 0, sa * 16384, sa * sb, cb * 16384, -ca * sb, -sa * cb, sb * 16384, ca * cb};
     Recip one = recip(1 << 28);
     for (int i = 0; i < 9; i++) c[i] = over(m[i], &one);
-    c[9] = itof(9 * ONE); c[10] = itof(8960); c[11] = itof(W * 8); c[12] = itof(H * 8); c[13] = itof(-4 * ONE * 65535); c[14] = itof(29 * 256); c[15] = itof(32767);
+    c[9] = itof(9 * ONE); c[10] = itof(8960); c[11] = itof(W * 8); c[12] = itof(H * 8); c[13] = itof(-4 * ONE * 65535); c[14] = itof(29 * 256);
 }
 
-static void prepare(u32 frame, u32 c[NLAUNCH][16]) { turn(frame, c[0]); }
+static void prepare(u32 frame, u32 c[NLAUNCH][16]) {
+    turn(frame, c[0]);
+    for (int l = 0; l < CHUNKS; l++) {
+        for (int i = 0; i < 15; i++) c[l][i] = c[0][i];
+        c[l][15] = l * 512;                                                 /* knot_vs.s: the first vertex */
+        u32 *k = c[CHUNKS + l]; k[0] = 31 - clz(NV); k[1] = NV - 1; k[2] = NU - 1; k[3] = l * 512;
+    }
+}
 static void cpu_pairs(u32 frame) {                                          /* the floor: pairs 0 .. 63; a pair without a triangle keeps "no lines" */
     rbase = RREC; abase = YTAB; npair = 0; scene(frame);
     for (u32 i = npair; i & 7; i++) ytab[i & 7] = NOLINES;

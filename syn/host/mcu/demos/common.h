@@ -19,7 +19,9 @@ void *memcpy(void *d, const void *s, unsigned n) { unsigned *a = d; const unsign
 
 #define W 640
 #define H 480
+#ifndef FRAME1
 #define FRAME1 0x1A0000u                /* SDRAM words: the two frames are at 0 and here */
+#endif
 
 static int clz(u32 v) { int n = 0; if (!(v >> 16)) { n = 16; v <<= 16; } if (!(v >> 24)) { n += 8; v <<= 8; } if (!(v >> 28)) { n += 4; v <<= 4; } if (!(v >> 30)) { n += 2; v <<= 2; } return n + !(v >> 31); }
 static u32 udiv(u32 n, u32 d) {         /* the core has no division */

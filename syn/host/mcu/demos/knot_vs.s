@@ -1,7 +1,9 @@
 ; knot.c: thread i turns vertex i of the mesh and puts it on the screen
-; C[16..24] the turn (rows x, y, z), C[25] the eye's distance, C[26] focal length (1/16 pixel), C[27] C[28] the screen's middle, C[29] the depth's factor, C[30] texels of the ball, C[31] 32767
+; C[16..24] the turn (rows x, y, z), C[25] the eye's distance, C[26] focal length (1/16 pixel), C[27] C[28] the screen's middle, C[29] the depth's factor, C[30] texels of the ball, C[31] this launch's first vertex (an integer)
     MUL R1, R29, #4
     ADD R1, R1, R31
+    LDK R2, #31
+    ADD R1, R1, R2              ; this launch's first vertex
     MOV R2, #0
     FCVTU F0, R2
     MOV R2, #1
@@ -42,7 +44,9 @@
     FMA F18, F14, F0, #28
     FSUB F17, F18, F17           ; y
     FMA F19, F15, F0, #29
-    FMA F19, F14, F19, #31       ; depth - 32768
+    MOV R2, #32767
+    FCVTU F21, R2
+    FADD F19, F19, F21          ; depth - 32768
     MOV R2, #8192
     FCVTU F22, R2
     FMA F20, F10, F22, #30       ; u
@@ -69,7 +73,7 @@
     FMUL F24, F24, F25
     CMPF.lt R8, F24, F12         ; faces away
     SHL R9, R1, #4
-    ADD R9, R9, #6832128        ; the turned vertices: word 0x142000
+    ADD R9, R9, #6881280        ; the turned vertices: word 0x148000
     ST [R9], R5, @g
     ST [R9 + #2], F16, @g
     ST [R9 + #4], F17, @g

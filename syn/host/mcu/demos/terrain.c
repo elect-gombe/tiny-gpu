@@ -23,7 +23,7 @@ static int height(int ix, int iz) {     /* in 1/256, of the grid's point */
     h = (h >> 6) + 190; return h > 0 ? h + (h * h >> 11) : h + 170;             /* 1/16384 -> 1/256; peaks sharper */
 }
 static const Program programs[NPROG] = {{terrain_vs, sizeof terrain_vs / 4}, {terrain_setup, sizeof terrain_setup / 4}};
-static const Launch launches[NLAUNCH] = {{0, 32 * (NZ + 1)}, {1, 32 * NZ}};
+static Launch launches[NLAUNCH] = {{0, 32 * (NZ + 1)}, {1, 32 * NZ}};
 static void setup(void) {}
 static void cpu_pairs(u32 frame) { (void)frame; }
 /* the frame's heights (one more row and column than points, for the light), the ripples, where the grid lies from the eye */
