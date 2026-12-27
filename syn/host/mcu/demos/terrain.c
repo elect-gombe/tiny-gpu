@@ -1,10 +1,14 @@
 /* A flight over hills and lakes (after three.js's webgl_geometry_terrain). The colour of a pixel is one texture read: along u the kind of ground (water, grass,
    rock, snow; each a ramp of light), along v how far away (into the sky's colour). No host, no data. docs/demos.md */
+#define NX 31                           /* cells across: 32 points a row */
+#define NZ 24                           /* cells into the distance */
 #define NAME4 "terr"
 #define CLEAR 0x9E1B                    /* the sky at the horizon: (158, 194, 222) */
-#include "raster.h"
-#define NX 32                           /* cells across */
-#define NZ 24                           /* cells into the distance */
+#define NPROG 2
+#define NLAUNCH 2
+#define NPAIR (32 * NZ)
+#include "gpusetup.h"
+#include "terrain_gpu.h"
 #define CELL (2 * ONE)
 #define WATER 170
 static u32 texel(int x, int y) {        /* x: ground * 32 + light 4 .. 27; y: 0 near .. 63 far */
@@ -18,37 +22,25 @@ static int height(int ix, int iz) {     /* in 1/256, of the grid's point */
     int h = isin(ix * 17 + iz * 7) + isin(iz * 19 - ix * 5) + (isin(ix * 43 + 40) * isin(iz * 37) >> 14) + (isin(ix * 71 - iz * 59) >> 2);
     h = (h >> 6) + 190; return h > 0 ? h + (h * h >> 11) : h + 170;             /* 1/16384 -> 1/256; peaks sharper */
 }
-#ifdef HOST
-static Scr grid_mem[NZ + 1][NX + 1]; static int kind_mem[NZ + 1][NX + 1];
-#define grid grid_mem
-#define kind kind_mem
-#else
-#define grid ((Scr (*)[NX + 1])0x7C0000)    /* not in .bss: the program's image is what the loader has to bring */
-#define kind ((int (*)[NX + 1])0x7D0000)
-#endif
+static const Program programs[NPROG] = {{terrain_vs, sizeof terrain_vs / 4}, {terrain_setup, sizeof terrain_setup / 4}};
+static const Launch launches[NLAUNCH] = {{0, 32 * (NZ + 1)}, {1, 32 * NZ}};
 static void setup(void) {}
-static void scene(u32 frame) {
+static void cpu_pairs(u32 frame) { (void)frame; }
+/* the frame's heights (one more row and column than points, for the light), the ripples, where the grid lies from the eye */
+static void prepare(u32 frame, u32 c[NLAUNCH][16]) {
     int go = frame * 96, iz0 = go >> 9, zfrac = go & (CELL - 1);                          /* 96 / 256 of a unit a frame */
-    int sway = isin(frame) * 3 >> 7, ix0 = sway >> 9, xfrac = sway & (CELL - 1);          /* to the sides: +- 1.5 cells */
-    for (int j = 0; j <= NZ; j++) {
-        int z = CELL * 2 + j * CELL - zfrac;
-        for (int i = 0; i <= NX; i++) {
-            int ix = ix0 + i - NX / 2, iz = iz0 + j, h = height(ix, iz), hx = height(ix + 1, iz), hz = height(ix, iz + 1), wet = h < WATER;
-            Scr *s = &grid[j][i];
-            int y = wet ? WATER : h, x = (i - NX / 2) * CELL - xfrac, light;
-            s->x = W * 8 + sdiv(x * (400 * 16), z); s->y = 100 * 16 - sdiv((y - 9 * ONE) * (400 * 16), z);
-            s->d = 65535 - (int)udiv(3 * ONE * 65535u, z);
-            if (wet) light = 13 + ((isin(ix * 37 + frame * 9) + isin(iz * 51 + frame * 7)) >> 12);
-            else light = 13 + ((h - hx) >> 3) + ((h - hz) >> 4);
-            light = light < 0 ? 0 : light > 23 ? 23 : light;
-            kind[j][i] = wet ? 0 : h < 560 ? 1 : h < 900 ? 2 : 3;
-            s->u = light; int far = (z - 16 * ONE) >> 7; s->v = (far < 0 ? 0 : far > 62 ? 62 : far) << 8;
-        }
+    int sway = isin(frame) * 3 >> 7, ix0 = (sway >> 9) - 16, xfrac = sway & (CELL - 1);   /* to the sides: +- 1.5 cells */
+    u32 w[8];
+    for (int j = 0; j <= NZ + 1; j++) for (int i = 0; i < 40; i += 8) {
+        for (int k = 0; k < 8; k++) w[k] = height(ix0 + i + k, iz0 + j);
+        burst(DATA_AT + 64 * j + i, w);
     }
-    for (int j = NZ - 1; j >= 0; j--) for (int i = 0; i < NX; i++) {
-        Scr v[4] = {grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i]};
-        int k = kind[j][i]; if (kind[j][i + 1] > k) k = kind[j][i + 1]; if (kind[j + 1][i] > k) k = kind[j + 1][i]; if (kind[j + 1][i + 1] > k) k = kind[j + 1][i + 1];   /* one kind of ground a quad */
-        for (int c = 0; c < 4; c++) v[c].u = (k * 32 + 4 + v[c].u) << 8;
-        quad(&v[0], &v[1], &v[2], &v[3]);
+    for (int i = 0; i < 32; i += 8) {
+        for (int k = 0; k < 8; k++) w[k] = isin((ix0 + i + k) * 37 + frame * 9) >> 12;
+        burst(DATA_AT + 2048 + i, w);
+        for (int k = 0; k < 8; k++) w[k] = isin((iz0 + i + k) * 51 + frame * 7) >> 12;
+        burst(DATA_AT + 2112 + i, w);
     }
+    c[0][0] = itof(CELL * 2 - zfrac); c[0][1] = itof(-16 * CELL - xfrac); c[0][2] = itof(CELL); c[0][3] = itof(400 * 16); c[0][4] = itof(W * 8);
+    c[0][5] = itof(100 * 16); c[0][6] = itof(9 * ONE); c[0][7] = itof(-3 * ONE * 65535); c[0][8] = itof(32767);
 }

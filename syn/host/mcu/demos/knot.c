@@ -4,8 +4,10 @@
    GPU draws with knot_ps.s. No host, no data. docs/demos.md */
 #define NAME4 "knot"
 #define CLEAR 0x0865
-#define OWN_MAIN
-#include "raster.h"
+#define NPROG 2
+#define NLAUNCH 2
+#define NPAIR (64 + 512)
+#include "gpusetup.h"
 #include "knot_gpu.h"
 
 #define NU 64                           /* the knot: rings along it */
@@ -64,16 +66,9 @@ static void project(int x, int y, int z, Scr *s) {
     s->d = 65535 - (int)udiv(4 * ONE * 65535u, z); if (s->d < 16) s->d = 16; if (s->d > 65000) s->d = 65000;
 }
 
-/* SDRAM words. Those the GPU's programs reach are at 0x140000 and above (their addresses are in the programs) */
-#define VS_AT (PROG_AT + 0x800)
-#define SETUP_AT (PROG_AT + 0x1000)
-#define LIST 0x101800u                  /* two launch descriptors of 24 words */
-#define MESH_AT 0x140000u               /* 8 words a vertex: place, normal, as floats */
-#define RREC 0x150000u                  /* records: NFLOOR pairs of the floor (CPU), then the knot's (GPU) */
-#define YTAB 0x160000u
 #define NFLOOR (NF * NF)
-#define NPAIR (NFLOOR + NU * NV)
-
+static const Program programs[NPROG] = {{knot_vs, sizeof knot_vs / 4}, {knot_setup, sizeof knot_setup / 4}};
+static const Launch launches[NLAUNCH] = {{0, NU * NV}, {1, NU * NV}};
 static void setup(void) {
     make_mesh();
     u32 w[8];
@@ -81,7 +76,7 @@ static void setup(void) {
         const Vert *m = &mesh[i];
         w[0] = itof(m->x); w[1] = itof(m->y); w[2] = itof(m->z); w[6] = w[7] = 0;
         w[3] = over(m->nx, &(Recip){0x80000000u, 0, 17}); w[4] = over(m->ny, &(Recip){0x80000000u, 0, 17}); w[5] = over(m->nz, &(Recip){0x80000000u, 0, 17});      /* / 16384 */
-        burst(MESH_AT + 8 * i, w);
+        burst(DATA_AT + 8 * i, w);
     }
 }
 /* the floor, coming towards the eye: each square shows two by two squares of its part of the texture, further along every frame */
@@ -97,13 +92,6 @@ static void scene(u32 frame) {
         quad(&v[0], &v[1], &v[2], &v[3]);
     }
 }
-static void floor_records(u32 frame) {
-    rbase = RREC; abase = YTAB; npair = 0; scene(frame);
-    for (u32 i = npair & 7; i < 8; i++) ytab[i] = 0x80007FFF;
-    if (npair & 7) burst(YTAB + (npair & ~7u), ytab);
-    for (u32 i = 0; i < 8; i++) ytab[i] = 0x80007FFF;
-    for (u32 i = (npair + 7) & ~7u; i < NFLOOR; i += 8) burst(YTAB + i, ytab);
-}
 /* the turn, about y and then about x: the vertex shader's constants 16 .. 31 */
 static void turn(u32 frame, u32 *c) {
     int a = frame * 2, b = isin(frame) >> 9, ca = isin(a + 64), sa = isin(a), cb = isin(b + 64), sb = isin(b);
@@ -113,40 +101,11 @@ static void turn(u32 frame, u32 *c) {
     c[9] = itof(9 * ONE); c[10] = itof(8960); c[11] = itof(W * 8); c[12] = itof(H * 8); c[13] = itof(-4 * ONE * 65535); c[14] = itof(29 * 256); c[15] = itof(32767);
 }
 
-#ifdef HOST
-/* knot_host FRAME: the vertex shader's 16 constants, the mesh (8 words a vertex), the floor's "pairs" and records, the texture, the background */
-int main(int argc, char **argv) {
-    u32 frame = strtoul(argv[1], 0, 0), c[16]; setup(); make_texture(); floor_records(frame); turn(frame, c);
-    for (int i = 0; i < 16; i++) printf("%x\n", c[i]);
-    for (u32 i = 0; i < NU * NV * 8; i++) printf("%x\n", mem[MESH_AT + i]);
-    printf("%u\n", npair);
-    for (u32 i = 0; i < npair * 32; i++) printf("%x\n", mem[RREC + i]);
-    for (u32 i = 0; i < 4096; i++) printf("%x\n", mem[TEX_AT + i]);
-    printf("%x\n", CLEAR);
-    return 0;
+static void prepare(u32 frame, u32 c[NLAUNCH][16]) { turn(frame, c[0]); }
+static void cpu_pairs(u32 frame) {                                          /* the floor: pairs 0 .. 63; a pair without a triangle keeps "no lines" */
+    rbase = RREC; abase = YTAB; npair = 0; scene(frame);
+    for (u32 i = npair; i & 7; i++) ytab[i & 7] = NOLINES;
+    if (npair & 7) burst(YTAB + (npair & ~7u), ytab);
+    u32 none[8]; for (int i = 0; i < 8; i++) none[i] = NOLINES;
+    for (u32 i = (npair + 7) & ~7u; i < NFLOOR; i += 8) burst(YTAB + i, none);
 }
-#else
-static void load(u32 at, const u32 *p, u32 n) { for (u32 k = 0; k < n; k += 8) { u32 w[8]; for (u32 i = 0; i < 8; i++) w[i] = k + i < n ? p[k + i] : 0; burst(at + k, w); } }
-int main(void) {
-    u32 back = FRAME1, frame = 0;
-    load(PROG_AT, knot_ps, sizeof knot_ps / 4); load(VS_AT, knot_vs, sizeof knot_vs / 4); load(SETUP_AT, knot_setup, sizeof knot_setup / 4);
-    setup(); make_texture();
-    P4(NAME4); nl();
-    for (;;) {
-        u32 f0, c[16], d[8] = {2, NU * NV, MESH_AT, MESH_AT, MESH_AT, MESH_AT, VS_AT, 0};
-        while (!(status() & 64) == !back);                                  /* the frame to draw into is not on the screen any more */
-        f0 = status(); wait_idle();
-        turn(frame, c); burst(LIST, d); burst(LIST + 8, c); burst(LIST + 16, c + 8);
-        d[0] = 1; d[6] = SETUP_AT; burst(LIST + 24, d);                      /* the last one, no constants */
-        reg(0, 0); ctrl(7, LIST);                                           /* the GPU makes the knot's records ... */
-        floor_records(frame);                                               /* ... while the CPU makes the floor's */
-        while (!(status() & DONE));
-        program(PROG_AT); frame_regs(back, RREC, YTAB); reg(1, 4); wait_idle(); reg(1, NPAIR << 16 | 0x10); reg(1, 8);
-        wait_idle();
-        IO[133] = frame;                                                    /* (LEDs; and rvprof.c counts frames by it) */
-        show(back, f0, frame, NPAIR);
-        if (!(frame & 63)) { put4('f'); hex(frame); hex(NPAIR); nl(); }
-        back ^= FRAME1; frame++;
-    }
-}
-#endif

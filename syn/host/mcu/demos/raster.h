@@ -1,21 +1,15 @@
-/* The drawing that knot.c, terrain.c and waves.c share: records for knot_ps.s (depth, and a place in the texture, each a plane over the screen), the texture,
-   the loop of frames. A demo gives: NAME4 (4 letters, told on the serial line), CLEAR, texel(x, y) of its 128 x 64 texture, setup() and scene(frame) */
+/* The drawing that knot.c, terrain.c and waves.c share: records for knot_ps.s (depth, and a place in the texture, each a plane over the screen), the texture, and
+   making a record on the CPU (knot.c's floor; the others' records are made by the GPU, gpusetup.h). A demo gives texel(x, y) of its 128 x 64 texture */
 #include "common.h"
 #include "knot_ps.h"
 
 #define PROG_AT 0x100000u
-#define RBASE0 0x40000u                 /* records, 32 words a pair; two sets */
-#define RBASE1 0x50000u
-#define ABASE0 0xE0000u                 /* y table, a word a pair */
-#define ABASE1 0xE8000u
 #define TEX_AT 0x90000u
 #define ONE 256
 #define MAXPAIRS 1800
 
 typedef struct { int x, y, d, u, v, nz; } Scr;                  /* 1/16 pixel; depth 0 (near) .. 65535; texture in 1/256 texel; nz: the demo's own */
 static u32 texel(int x, int y);
-static void setup(void);
-static void scene(u32 frame);
 
 static u32 rgb(int r, int g, int b) { r = r > 255 ? 255 : r < 0 ? 0 : r; g = g > 255 ? 255 : g < 0 ? 0 : g; b = b > 255 ? 255 : b < 0 ? 0 : b; return (r >> 3) << 11 | (g >> 2) << 5 | b >> 3; }
 static __attribute__((unused)) int root(u32 v) { u32 r = 0; for (u32 b = 1u << 15; b; b >>= 1) if ((r | b) * (r | b) <= v) r |= b; return r; }
@@ -62,10 +56,6 @@ static __attribute__((unused)) void quad(const Scr *v0, const Scr *v1, const Scr
     const Scr *p[4] = {v0, v1, v2, two ? v3 : v0};
     put_pair(r, p, mind, a0 < 0, two && a1 < 0);
 }
-static void draw(u32 frame) {
-    npair = 0; scene(frame);
-    if (npair & 7) { for (u32 i = npair & 7; i < 8; i++) ytab[i] = 0x80007FFF; burst(abase + (npair & ~7u), ytab); }
-}
 
 #ifndef HOST
 static void frame_regs(u32 fb, u32 r, u32 a) {
@@ -74,45 +64,4 @@ static void frame_regs(u32 fb, u32 r, u32 a) {
     reg(26, TEX_AT); reg(27, 7 | 6 << 4);                                  /* the texture: 2^7 x 2^6 */
     reg(24, 0); reg(23, CLEAR); reg(28, fb); reg(29, r); reg(31, a);
 }
-#endif
-#ifndef OWN_MAIN                        /* (knot.c has its own) */
-#ifdef HOST
-/* NAME_host FRAME: "pairs", 32 words a pair, the texture's 4096 words, the background */
-int main(int argc, char **argv) {
-    u32 frame = strtoul(argv[1], 0, 0); setup(); make_texture();
-    rbase = RBASE0; abase = ABASE0; draw(frame);
-    printf("%u\n", npair);
-    for (u32 i = 0; i < npair * 32; i++) printf("%x\n", mem[RBASE0 + i]);
-    for (u32 i = 0; i < 4096; i++) printf("%x\n", mem[TEX_AT + i]);
-    printf("%x\n", CLEAR);
-    return 0;
-}
-#else
-int main(void) {
-    u32 back = FRAME1, set = 0, frame = 0, drawn;
-    for (u32 k = 0; k < sizeof knot_ps / 4; k += 8) { u32 w[8]; for (u32 i = 0; i < 8; i++) w[i] = k + i < sizeof knot_ps / 4 ? knot_ps[k + i] : 0; burst(PROG_AT + k, w); }
-    program(PROG_AT);
-    setup(); make_texture();
-    rbase = RBASE0; abase = ABASE0; draw(0); drawn = npair;
-    P4(NAME4); nl();
-#if BENCH == 1                          /* demo.py bench, prof: the CPU's part alone: a frame's triangles, nothing drawn (the LEDs mark a frame for rvprof.c) */
-    for (;;) { IO[133] = frame; draw(frame); set ^= 1; rbase = set ? RBASE1 : RBASE0; abase = set ? ABASE1 : ABASE0; if (!(frame & 15)) { put4('f'); hex(frame); hex(npair); nl(); } frame++; }
-#elif BENCH == 2                        /* the GPU's part alone: frame 40's records again and again */
-    draw(40); drawn = npair;
-    for (;;) { wait_idle(); frame_regs(back, set ? RBASE1 : RBASE0, set ? ABASE1 : ABASE0); reg(1, 4); wait_idle(); reg(1, drawn << 16 | 0x10); reg(1, 8); wait_idle(); if (!(frame & 15)) { put4('f'); hex(frame); hex(drawn); nl(); } frame++; }
-#endif
-    for (;;) {
-        u32 f0, r = set ? RBASE1 : RBASE0, a = set ? ABASE1 : ABASE0, n = drawn;
-        while (!(status() & 64) == !back);                                  /* the frame to draw into is not on the screen any more */
-        f0 = status();
-        wait_idle(); frame_regs(back, r, a); reg(1, 4); wait_idle(); reg(1, n << 16 | 0x10); reg(1, 8);
-        set ^= 1; rbase = set ? RBASE1 : RBASE0; abase = set ? ABASE1 : ABASE0;
-        draw(frame + 1); drawn = npair;                                     /* the next frame, while this one is drawn */
-        wait_idle();
-        show(back, f0, frame, n);
-        if (!(frame & 63)) { put4('f'); hex(frame); hex(n); nl(); }
-        back ^= FRAME1; frame++;
-    }
-}
-#endif
 #endif
