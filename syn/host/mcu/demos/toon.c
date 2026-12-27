@@ -164,6 +164,10 @@ int main(void) {
     put_program(LPS_AT, toon_light_ps, sizeof toon_light_ps / 4); put_program(LVS_AT, toon_light_vs, sizeof toon_light_vs / 4); put_program(LSETUP_AT, toon_light_setup, sizeof toon_light_setup / 4);
 #endif
     background(); lists(launch);
+#ifdef SREC                                                             /* the numbers that shorter records do not have: 16 for each kind, after the 16 of a launch */
+    wait_idle(); reg(0, 5);
+    for (u32 i = 0; i < 64; i++) reg(12, i == 16 + 9 || i == 48 + 9 ? 0x3F800000 : i == 32 + 9 ? 0xBF800000 : i == 48 + 3 ? itof(INK_U) : i == 48 + 6 ? itof(INK_V) : 0);
+#endif
     P4("toon"); nl();
     for (;;) {
         u32 f0;

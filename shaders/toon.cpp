@@ -1,5 +1,8 @@
 // The programs of the toon demo (syn/host/mcu/demos/toon.c: toon_*.s there are made from this file). tools/shc/same/toon_*.s compute the same, written by hand (toon_setup, toon_light_setup: by tools/spv)
 #include "tgpu.h"
+#ifndef SREC
+#define SREC 0        // -D SREC=1: the setup programs for the circuit with SREC = 1 (src/band_ctl.sv): records of 16 words (the outline, the map of depths), 24 (light, or dark, all over) or 32
+#endif
 
 // a vertex: turned, on the screen, its light, its place in the outline. frame(): 0 the eye's distance, 1 cos, 2 -sin, 3 sin, 4 5 middle and scale of x, 6 7 of y, 8 9 of the depth,
 // 10 .. 12 the light, 13 14 the outline's width, 15 the place of the launch's first vertex in the ring (an integer)
@@ -58,6 +61,9 @@ template <class R> INL void slopes(R r, int n, Edges e, Edges f, vec3 v) {
     r[n + 1] = v.x * e.a - v.y * e.b; r[n + 2] = v.y * e.c - v.x * e.d; r[second(n + 1)] = v.y * f.a - v.z * f.b; r[second(n + 2)] = v.z * f.c - v.y * f.d;
 }
 template <class R> INL void corners(R r, Four k) { r[13] = k.a; r[14] = k.b; r[15] = k.c; r[16] = k.d; }
+// a record of 16 words: the depth only
+template <class R> INL void shorts(R r, float z, Edges e, Edges f, vec3 v) { r[0] = z; r[9] = z; r[1] = v.x * e.a - v.y * e.b; r[2] = v.y * e.c - v.x * e.d; r[10] = v.y * f.a - v.z * f.b; r[11] = v.z * f.c - v.y * f.d; }
+template <class R> INL void short_corners(R r, Four k) { r[3] = k.a; r[14] = k.b; r[15] = k.c; r[13] = k.d; }
 INL int depth(int word, int z) { return word | ((z ^ 0x8000) << 4 & 0xF0000); }
 INL int last(int z, const Corners& c) { return (z - 2 & 0xFFFF) | FINISHED | (bits_of(c.a0) & 0x80000000) | (bits_of(c.a1) >> 1 & 0x40000000); }
 KERNEL(toon_setup)() {
@@ -72,9 +78,18 @@ KERNEL(toon_setup)() {
             float d0 = to_float(z.a), l0 = bits(l.a);
             Edges e = edges(c.a0, c.x.x, c.y.x, c.x.y, c.y.y), f = edges(c.a1, c.x.y, c.y.y, c.x.z, c.y.z);
             recf[0] = d0; recf[17] = d0; slopes(recf, 0, e, f, {to_float(z.b) - d0, to_float(z.c) - d0, to_float(z.d) - d0});
+#if SREC
+            slopes(recf, 3, e, f, du);
+            int any = l.a | l.b | l.c | l.d, none = keep((any & 0x7FFFFFFF) == 0 | any >= 0), all = keep((l.a & l.b & l.c & l.d) < 0) & ~none, same = none | all, kind = (none & 1) + (all & 1) * 2;      // light, or dark, all over: the record goes without these numbers
+            auto lf = mem<2, float>(keep(same & 1 ? q * 64 + 42 : q * 64)), v2 = mem<2, float>(keep(same & 1 ? q * 64 - 30 : q * 64)); vec3 dl = {bits(l.b) - l0, bits(l.c) - l0, bits(l.d) - l0};
+            lf[9] = l0; recf[26] = l0; lf[10] = dl.x * e.a - dl.y * e.b; recf[11] = dl.y * e.c - dl.x * e.d; recf[27] = dl.y * f.a - dl.z * f.b; recf[29] = dl.z * f.c - dl.y * f.d;
+            recf[7] = dv.x * e.a - dv.y * e.b; recf[8] = dv.y * e.c - dv.x * e.d; v2[24] = dv.y * f.a - dv.z * f.b; v2[25] = dv.z * f.c - dv.y * f.d;
+            corners(rec, k); int near = least(z); wy = depth(b.word, near) | kind; m = last(near, c) | kind << 18;
+#else
             slopes(recf, 3, e, f, du); slopes(recf, 6, e, f, dv);
             recf[9] = l0; recf[26] = l0; slopes(recf, 9, e, f, {bits(l.b) - l0, bits(l.c) - l0, bits(l.d) - l0});
             corners(rec, k); int near = least(z); wy = depth(b.word, near); m = last(near, c);
+#endif
         }
     }
     m = keep(m); int used = m >> 16, s = fl >> 1, b0 = keep(bits_of(c.a0) >> 31 & s), b1 = keep(bits_of(c.a1) >> 31 & s);
@@ -85,12 +100,18 @@ KERNEL(toon_setup)() {
             if (!(b.empty & 1)) {
                 mem<0, int> to(keep(used & 1 ? framei(1) + 64 * two : 0x20000 + 64 * q)); auto f = to.as<float>(); float d0 = to_float(z.a), first = d0 + 48.f;
                 Edges e = edges(c.a0, c.x.x, c.y.x, c.x.y, c.y.y), g = edges(c.a1, c.x.y, c.y.y, c.x.z, c.y.z);
+#if SREC
+                shorts(f, first, e, g, {to_float(z.b) - d0, to_float(z.c) - d0, to_float(z.d) - d0});
+                short_corners(to, k); int near = least(z) + BIAS, w = depth(b.word, near) | 3, n = last(near, c) | 3 << 18;
+                if (used & 1) to[12] = n;
+#else
                 f[0] = first; f[17] = first; slopes(f, 0, e, g, {to_float(z.b) - d0, to_float(z.c) - d0, to_float(z.d) - d0});
                 UNROLL for (int t = 0; t < 2; t++) {
                     int o = 17 * t; f[o + 3] = frame(2); f[o + 4] = 0; f[o + 5] = 0; f[o + 6] = frame(3); f[o + 7] = 0; f[o + 8] = 0; f[o + 9] = 1; f[o + 10] = 0; f[t ? 29 : 11] = 0;
                 }
                 corners(to, k); int near = least(z) + BIAS, w = depth(b.word, near), n = last(near, c);
                 if (used & 1) { to[28] = n; to[12] = n; }
+#endif
                 oy = used & 1 ? w : oy; wy = used & 1 ? wy : w; m = used & 1 ? m : n;
             }
         }
@@ -116,9 +137,15 @@ KERNEL(toon_light_setup)() {
     if (!(n0 & n1 & 1)) {
         Four k = {p.a, n0 & 1 ? p.a : p.b, p.c, n1 & 1 ? p.a : p.d}; Box b(k);
         if (!(b.empty & 1)) {
+#if SREC
+            Four z = vtx(i01, i23, 1); float d0 = to_float(z.a);
+            shorts(rec.as<float>(), d0, edges(c.a0, c.x.x, c.y.x, c.x.y, c.y.y), edges(c.a1, c.x.y, c.y.y, c.x.z, c.y.z), {to_float(z.b) - d0, to_float(z.c) - d0, to_float(z.d) - d0});
+            short_corners(rec, k); int near = least(z); wy = depth(b.word, near) | 3; m = (near - 2 & 0xFFFF) | FINISHED | 3 << 18;
+#else
             Four z = vtx(i01, i23, 1); float d0 = to_float(z.a); auto f = rec.as<float>(); f[0] = d0; f[17] = d0;
             slopes(f, 0, edges(c.a0, c.x.x, c.y.x, c.x.y, c.y.y), edges(c.a1, c.x.y, c.y.y, c.x.z, c.y.z), {to_float(z.b) - d0, to_float(z.c) - d0, to_float(z.d) - d0});
             corners(rec, k); int near = least(z); wy = depth(b.word, near); m = (near - 2 & 0xFFFF) | FINISHED;
+#endif
         }
     }
     rec.done(28, m); rec.done(12, m); mem<0, int>(keep(framei(0) + 2 * q))[0] = wy;

@@ -3,7 +3,7 @@
   demo.py build NAME OUT             NAME_ps.s / NAME.s -> a header; OUT/NAME.bin, what bootser.S takes over the serial line (and OUT/bootserw.hex for patch_net.py)
   demo.py model NAME OUT FRAME       the picture of that frame by the computer (the C code compiled for it, the GPU program in tools/spv/sim32.py) -> OUT/model.png
   demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel
-  (toon: PMD=model.pmd or .pmx; NOWAIT=1 with build: it does not wait for the screen, to measure how fast it is; SHADOW=1: the model throws a shadow on itself)
+  (toon: PMD=model.pmd or .pmx; NOWAIT=1 with build: it does not wait for the screen, to measure how fast it is; SHADOW=1: the model throws a shadow on itself; SREC=1: for the circuit with SREC = 1)
   demo.py prof NAME OUT [FRAMES]     (knot, terrain, waves; the waits for the GPU do not count) where the CPU's cycles go: the program in ../rvprof.c, its cycles by function"""
 import os, select, struct, subprocess, sys, termios, time
 import numpy as np
@@ -32,6 +32,7 @@ def shadow(name, out):
 
 
 def source(p, out):
+    if p in ("toon_setup", "toon_light_setup") and "#define SREC" in open(f"{out}/toon_data.h").read(): return p + "_srec"
     return "toon_vs_shadow" if p == "toon_vs" and shadow("toon", out) else p
 
 
