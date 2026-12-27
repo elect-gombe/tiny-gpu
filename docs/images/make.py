@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The pictures of docs/images that describe this fork, made again from the sources (docs/images/README.md). From the repository's root:
-  python3 docs/images/make.py [diagrams] [cubes] [raster]      (without a name: all)
-diagrams: chip.svg, core.svg: nothing but Python. cubes: cubes.png: numpy, Pillow, cc. raster: raster_tex.png, raster_fog.png: Pillow, Verilator, yowasp-yosys (.venv)"""
+  python3 docs/images/make.py [diagrams] [cubes] [demos] [raster]      (without a name: all)
+diagrams: chip.svg, core.svg: nothing but Python. cubes: cubes.png: numpy, Pillow, cc. demos: demo_*.png (syn/host/mcu/demos): the same, and ESP-IDF's RISC-V GCC is not needed. raster: raster_tex.png, raster_fog.png: Pillow, Verilator, yowasp-yosys (.venv)"""
 import os, shutil, subprocess, sys, tempfile
 from html import escape
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.path.join(HERE, "../.."))
@@ -141,6 +141,19 @@ def cubes():
     print("cubes.png")
 
 
+def demos():
+    """the frames of the demos, by their models (a process each: demo.py's modules set variables)"""
+    tool = os.path.join(ROOT, "syn", "host", "mcu", "demos", "demo.py")
+    for name, header, src, frame in (("knot", "knot_ps.h", "knot_ps", 40), ("terrain", "knot_ps.h", "knot_ps", 129), ("waves", "knot_ps.h", "knot_ps", 40), ("julia", "julia_h.h", "julia", 40)):
+        with tempfile.TemporaryDirectory() as d:
+            sys.path.insert(0, os.path.join(ROOT, "syn", "host", "mcu"))
+            import gpuasm
+            open(f"{d}/{header}", "w").write(gpuasm.header(os.path.join(os.path.dirname(tool), src + ".s"), "julia_s" if name == "julia" else "knot_ps"))
+            subprocess.run([sys.executable, tool, "model", name, d, str(frame)], env=ENV, check=True, capture_output=True)
+            shutil.copy(f"{d}/model.png", os.path.join(HERE, f"demo_{name}.png"))
+        print(f"demo_{name}.png")
+
+
 def raster():
     venv = os.path.join(ROOT, ".venv")
     for shader in ("tex", "fog"):
@@ -154,5 +167,5 @@ def raster():
 
 
 if __name__ == "__main__":
-    for n in sys.argv[1:] or ["diagrams", "cubes", "raster"]:
-        {"diagrams": lambda: (chip(), core()), "cubes": cubes, "raster": raster}[n]()
+    for n in sys.argv[1:] or ["diagrams", "cubes", "demos", "raster"]:
+        {"diagrams": lambda: (chip(), core()), "cubes": cubes, "demos": demos, "raster": raster}[n]()

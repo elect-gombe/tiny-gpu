@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""The demos of this folder (knot, terrain, waves, julia): build, model, board.
+  demo.py build NAME OUT             NAME_ps.s / NAME.s -> a header; OUT/NAME.bin, what bootser.S takes over the serial line (and OUT/bootserw.hex for patch_net.py)
+  demo.py model NAME OUT FRAME       the picture of that frame by the computer (the C code compiled for it, the GPU program in tools/spv/sim32.py) -> OUT/model.png
+  demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel"""
+import os, select, struct, subprocess, sys, termios, time
+import numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.path.join(HERE, "../../../.."))
+sys.path[:0] = [os.path.join(ROOT, p) for p in ("syn/host", "syn/host/mcu", "syn/host/mcu/cubes", "tools/spv", "sim")]
+import gpuasm
+from cubes import png
+W, H = 640, 480
+RASTER = ("knot_ps.s", "knot_ps", "knot_ps.h")
+PROGRAM = {"knot": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h")}
+MARK = {"knot": b"knot", "terrain": b"terr", "waves": b"wave", "julia": b"juli"}
+
+
+def build(name, out):
+    os.makedirs(out, exist_ok=True)
+    src, array, header = PROGRAM[name]
+    open(f"{out}/{header}", "w").write(gpuasm.header(f"{HERE}/{src}", array))
+    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out], env=dict(os.environ, RVP="1"), check=True)
+    b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= 8192, f"{size} bytes: the serial loader brings 8192"
+    b += bytes(8192 - len(b)); b = b"".join(b[i: i + 4][::-1] for i in range(0, 8192, 4))     # (words, highest byte first)
+    open(f"{out}/{name}.bin", "wb").write(bytes(64) + struct.pack(">I", 0x253) + b)
+    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/../bootser.S", f"{out}/bootserw.hex", "-DEND_PAGE=0x7F2"], env=dict(os.environ, RVP="1"), check=True)
+    print(f"program: {size} of 8192 bytes")
+
+
+def host(name, out, *args, built=set()):
+    if name not in built:
+        built.add(name); subprocess.run(["cc", "-O2", "-DHOST", "-I", out, "-o", f"{out}/{name}_host", f"{HERE}/{name}.c"], check=True)
+    return subprocess.run([f"{out}/{name}_host", *map(str, args)], capture_output=True, text=True, check=True).stdout.split()
+
+
+def text(src, end=""):
+    return "".join(l.split(";")[0].rstrip() + "\n" for l in open(f"{HERE}/{src}") if l.split(";")[0].strip()) + end
+
+
+def model_raster(name, out, frame):
+    import run_spv as R
+    from run_spv import S
+    S.W, S.H = W, H; R.W, R.H = W, H
+    d = host(name, out, frame); n = int(d[0]); words = np.array([int(x, 16) for x in d[1:]], np.uint32)
+    rec, tw, clear = words[: 32 * n], words[32 * n: -1], int(words[-1])
+    atlas = np.zeros((64, 128), np.uint32)                  # 16 x 8 tiles of 8 x 8, a word two texels
+    for i, x in enumerate(tw):
+        t, k = i >> 5, i & 31; y, c = (t >> 4) * 8 + (k >> 2), (t & 15) * 8 + (k & 3) * 2
+        atlas[y, c], atlas[y, c + 1] = x & 0xFFFF, x >> 16
+    s16 = lambda v: (int(v) + 0x8000 & 0xFFFF) - 0x8000
+    draws = []
+    for j in range(n):
+        r = rec[32 * j: 32 * j + 32]; v = [(s16(r[13 + i] & 0xFFFF), s16(r[13 + i] >> 16)) for i in range(4)]
+        for t, c in enumerate(((0, 1, 2), (0, 2, 3))):
+            if t and v[3] == v[0]:
+                continue
+            p = [v[i] for i in c]; b = S.draw_box([x for x, _ in p], [y for _, y in p], int(r[12]) >> (31 - t) & 1)
+            if b:
+                tri = np.zeros(28, np.uint32); tri[:9] = r[:9] if t == 0 else r[17:26]
+                draws.append(dict(b, org=p[0], tri=tri))
+
+    class Sh:
+        text_ = None
+        info = dict(frame=0, slots=[], shared=0, local=None)
+    Sh.text = text("knot_ps.s", "EXIT\n")
+    R.RR.rgb565 = lambda *a: clear
+    _, cb, tie, _, quads, _ = R.paint(Sh, draws, np.zeros(1024, np.uint32), np.zeros(1, np.uint32), np.tile(atlas, (4, 2)))
+    print(f"frame {frame}: {n} pairs, {len(draws)} triangles, {quads} quads, {(cb != clear).sum()} pixels drawn, {tie.sum()} where two are equally deep")
+    return cb.astype(np.uint16), tie
+
+
+def model_julia(out, frame):
+    import sim32
+    fb = 0x400000 | 2 * 0x140000; pal = fb + 2 * 512 * 480           # sim32's Machine.far: what bit 22 reaches
+    code = sim32.parse(text("julia.s")); far = np.zeros(512 * 480 + 72, np.uint32)
+    for row in range(240):
+        d = [int(x, 16) for x in host("julia", out, frame, row, fb, pal)] if row == 0 else d
+        if row:                                                       # (only two of the constants depend on the row)
+            d[2] = rows[row]; d[5] = fb + row * 2048
+        else:
+            rows = {r: int(host("julia", out, frame, r, fb, pal)[2], 16) for r in range(1, 240)}
+            far[512 * 480:] = d[16:]
+        m = sim32.Machine(code, np.zeros(32768, np.uint32), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in d[:16]])); m.far = far        # (C[16 ..] are the launch's constants)
+        m.run(320, {}, warp=320)
+    img = far[: 512 * 480].reshape(480, 512)[:, :320].copy().view("<u2").reshape(480, 640)
+    print(f"frame {frame}: {len(np.unique(img))} colours")
+    return img, np.zeros(img.shape, bool)
+
+
+def model(name, out, frame):
+    cb, tie = model_julia(out, frame) if name == "julia" else model_raster(name, out, frame)
+    png(cb, f"{out}/model.png")
+    return cb, tie
+
+
+def board(name, out, port, wait=3.0):
+    f = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); a = termios.tcgetattr(f)
+    a[0] = a[1] = a[3] = 0; a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL; a[4] = a[5] = termios.B115200; termios.tcsetattr(f, termios.TCSANOW, a); termios.tcflush(f, termios.TCIOFLUSH)
+    buf = bytearray()
+
+    def pump(t, stop=None):
+        end = time.time() + t
+        while time.time() < end:
+            if select.select([f], [], [], .05)[0]:
+                try:
+                    buf.extend(os.read(f, 65536))
+                except BlockingIOError:
+                    pass
+            if stop and stop():
+                return True
+        return False
+
+    def send(d):
+        k = 0
+        while k < len(d):
+            r, w, _ = select.select([f], [f], [], 1)
+            if r:
+                buf.extend(os.read(f, 65536))
+            if w:
+                k += os.write(f, d[k: k + 1024])
+        termios.tcdrain(f)
+    mark = MARK[name] + b"\r\n"
+    send(open(f"{out}/{name}.bin", "rb").read())
+    if not pump(10, lambda: mark in buf):
+        sys.exit(f"the program did not start; the board said {bytes(buf[:80])!r}")
+    t0 = time.time(); pump(wait)
+    for l in bytes(buf).split(b"\r\n"):
+        if l.startswith(b"f "):
+            print(f"  {l.decode()}")
+    marks = []                                                        # the speed: the times of the lines "f frame" (every 32 or 64 frames)
+    buf.clear()
+    while len(marks) < 2 and pump(20, lambda: b"f " in buf and b"\r\n" in buf[buf.find(b"f "):]):
+        i = buf.find(b"f "); j = buf.find(b"\r\n", i); marks.append((time.time(), int(bytes(buf[i + 2: j]).split()[0], 16))); del buf[: j + 2]
+    if len(marks) == 2:
+        print(f"{(marks[1][1] - marks[0][1]) / (marks[1][0] - marks[0][0]):.1f} frames/s")
+    buf.clear(); send(bytes(4000))          # (the program looks at the line once a frame: 0.35 s of start bits)
+
+    def whole():
+        i = buf.find(b"PIC ")
+        if i < 0:
+            return False
+        j = buf.find(b"\r\n", i)
+        return j >= 0 and len(buf) >= j + 2 + 2 * W * H
+    if not pump(90, whole):
+        sys.exit(f"no whole picture ({len(buf)} bytes)")
+    i = buf.find(b"PIC "); j = buf.find(b"\r\n", i); frame, n = (int(x, 16) for x in bytes(buf[i + 4: j]).split())
+    got = np.frombuffer(bytes(buf[j + 2: j + 2 + 2 * W * H]), "<u2").reshape(H, W)
+    png(got, f"{out}/board.png"); np.save(f"{out}/board.npy", got)
+    cb, tie = model(name, out, frame); bad = (got != cb) & ~tie
+    print(f"board: frame {frame}; {bad.sum()} of {got.size} pixels differ from the model, ties left out ({((got != cb) & tie).sum()})")
+    for y, x in np.argwhere(bad)[:6]:
+        print(f"  {x}, {y}: board {got[y, x]:04x}, model {cb[y, x]:04x}")
+    return int(bad.any())
+
+
+if __name__ == "__main__":
+    cmd, name, out = sys.argv[1], sys.argv[2], os.path.abspath(sys.argv[3])
+    if cmd == "build":
+        build(name, out)
+    elif cmd == "model":
+        model(name, out, int(sys.argv[4]))
+    elif cmd == "board":
+        sys.exit(board(name, out, sys.argv[4]))

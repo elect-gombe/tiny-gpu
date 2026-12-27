@@ -4,6 +4,7 @@
 >
 > ![回路全体](docs/images/chip.svg)
 >
+> - [docs/demos.md](docs/demos.md): 実機で動くデモ (結び目、地形飛行、波の球、ジュリア集合)
 > - [docs/architecture.md](docs/architecture.md): GPU と CPU の構成、ユニットの接続、クロック、資源
 > - [docs/gpu-guide.md](docs/gpu-guide.md): GPU の命令とプログラミング
 > - [docs/cpu-guide.md](docs/cpu-guide.md): チップ上の RISC-V のプログラミング
