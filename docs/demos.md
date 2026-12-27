@@ -36,6 +36,37 @@ python3 syn/host/mcu/demos/demo.py model knot syn/build/knot 40
 
 フラッシュからの単体起動には、まだ対応していません。
 
+## 速さの内訳
+
+今の 3 つの描画デモは **CPU が律速** です。実機で CPU の処理だけ、GPU の描画だけを回した時の、1 コマの時間です (2026-12-27)。
+
+| デモ | CPU だけ (実機) | CPU (エミュレータ) | GPU だけ (実機) | 三角形の組 |
+|---|---|---|---|---|
+| `knot` | 58 ms | 58 ms | 16 ms | 464 |
+| `terrain` | 89 ms | 87 ms | 18 ms | 526 |
+| `waves` | 63 ms | 65 ms | 11 ms | 854 |
+
+CPU の内訳はエミュレータ ([`rvprof.c`](../syn/host/mcu/rvprof.c)) で取ります。
+
+| | `knot` | `terrain` | `waves` |
+|---|---|---|---|
+| 命令数 (100 万) | 1.95 | 2.30 | 1.71 |
+| 1 命令あたりのサイクル | 1.87 | 2.37 | 2.39 |
+| キャッシュミス (命令 / データ、千回) | 23 / 16 | 54 / 41 | 44 / 23 |
+| 割り算と float 化 (`udiv` `recip` `over` `clz` `itof` `planes`) | 約 66% | 約 54% | 約 36% |
+
+`waves` の残りは球の記録を作る `ball` (31%) と `put_pair` (12%) が大きい部分です。
+
+```bash
+python3 syn/host/mcu/demos/demo.py prof knot syn/build/knot
+```
+
+```bash
+python3 syn/host/mcu/demos/demo.py bench knot syn/build/knot /dev/cu.usbserial-XXXX 回路.fs
+```
+
+エミュレータはメモリの待ちを固定の値 (行の読み込み 20、書き戻し +14 サイクル) にしています。GPU と同時に動くときの取り合いは含みません。
+
 ## 仕組み
 
 ### 描画の 3 つ (`knot` `terrain` `waves`)

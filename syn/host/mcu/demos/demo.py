@@ -2,7 +2,9 @@
 """The demos of this folder (knot, terrain, waves, julia): build, model, board.
   demo.py build NAME OUT             NAME_ps.s / NAME.s -> a header; OUT/NAME.bin, what bootser.S takes over the serial line (and OUT/bootserw.hex for patch_net.py)
   demo.py model NAME OUT FRAME       the picture of that frame by the computer (the C code compiled for it, the GPU program in tools/spv/sim32.py) -> OUT/model.png
-  demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel"""
+  demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel
+  demo.py bench NAME OUT PORT FS     (knot, terrain, waves) the speed of the CPU's part alone and of the GPU's part alone, on the board; FS: the circuit with the serial loader
+  demo.py prof NAME OUT [FRAMES]     (knot, terrain, waves) where the CPU's cycles go: the program in ../rvprof.c, its cycles by function"""
 import os, select, struct, subprocess, sys, termios, time
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.path.join(HERE, "../../../.."))
@@ -15,11 +17,11 @@ PROGRAM = {"knot": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.
 MARK = {"knot": b"knot", "terrain": b"terr", "waves": b"wave", "julia": b"juli"}
 
 
-def build(name, out):
+def build(name, out, bench=0):
     os.makedirs(out, exist_ok=True)
     src, array, header = PROGRAM[name]
     open(f"{out}/{header}", "w").write(gpuasm.header(f"{HERE}/{src}", array))
-    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out], env=dict(os.environ, RVP="1"), check=True)
+    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out], env=dict(os.environ, RVP="1"), check=True) if not bench else subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out, "-g", f"-DBENCH={bench}"], env=dict(os.environ, RVP="1"), check=True, capture_output=True)
     b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= 8192, f"{size} bytes: the serial loader brings 8192"
     b += bytes(8192 - len(b)); b = b"".join(b[i: i + 4][::-1] for i in range(0, 8192, 4))     # (words, highest byte first)
     open(f"{out}/{name}.bin", "wb").write(bytes(64) + struct.pack(">I", 0x253) + b)
@@ -93,6 +95,57 @@ def model(name, out, frame):
     return cb, tie
 
 
+def bench(name, out, port, circuit):
+    for k, what in ((1, "CPU's part alone"), (2, "GPU's part alone")):
+        build(name, out, k)
+        f = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); a = termios.tcgetattr(f)
+        a[0] = a[1] = a[3] = 0; a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL; a[4] = a[5] = termios.B115200; termios.tcsetattr(f, termios.TCSANOW, a)
+        subprocess.run([f"{HERE}/../prog.sh", "sram", circuit], capture_output=True, check=True)     # (the loader waits for a program again)
+        termios.tcflush(f, termios.TCIOFLUSH); d = open(f"{out}/{name}.bin", "rb").read(); i = 0
+        while i < len(d):
+            if select.select([], [f], [], 1)[1]:
+                i += os.write(f, d[i: i + 1024])
+        buf = b""; marks = []; end = time.time() + 20; started = False
+        while time.time() < end:
+            if select.select([f], [], [], .02)[0]:
+                buf += os.read(f, 4096)
+            while b"\r\n" in buf:
+                l, buf = buf.split(b"\r\n", 1)
+                started = started or l.endswith(MARK[name])          # (lines of the program before may still arrive)
+                if started and l.startswith(b"f "):
+                    marks.append((time.time(), int(l.split()[1], 16), int(l.split()[2], 16)))
+        os.close(f)
+        if len(marks) < 3:
+            sys.exit("no answer")
+        a, b = marks[1], marks[-1]
+        print(f"{name}: {what}: {(b[0] - a[0]) / (b[1] - a[1]) * 1000:.0f} ms a frame, {b[2]} pairs")
+
+
+def prof(name, out, frames=8):
+    import collections, glob
+    build(name, out, 1)
+    subprocess.run(["cc", "-O2", "-o", f"{out}/rvprof", f"{HERE}/../rvprof.c"], check=True)
+    subprocess.run([f"{out}/rvprof", f"{out}/{name}.hex.bin", str(frames), f"{out}/prof.txt"], check=True)
+    rows = [l.split() for l in open(f"{out}/prof.txt")]
+    a2l = sorted(glob.glob(os.path.expanduser("~/.espressif/tools/riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-addr2line")))[-1]
+    names = subprocess.run([a2l, "-f", "-i", "-a", "-e", f"{out}/{name}.hex.elf"], input="".join(r[0] + "\n" for r in rows), capture_output=True, text=True, check=True).stdout.splitlines()
+    first = {}                                                        # the innermost function at each address (inlined ones too)
+    for i, l in enumerate(names):
+        if l.startswith("0x"):
+            first[int(l, 16)] = names[i + 1]
+    tot = collections.defaultdict(lambda: [0] * 5)
+    for r in rows:
+        t = tot[first.get(int(r[0], 16), "?")]
+        for i in range(5):
+            t[i] += int(r[i + 1])
+    s = [sum(t[i] for t in tot.values()) / frames for i in range(5)]
+    print(f"{name}, a frame (mean of {frames}): {s[0] / 1e6:.2f} M cycles = {s[0] / 63e3:.0f} ms at 63 MHz, {s[1] / 1e6:.2f} M instructions, {s[0] / s[1]:.2f} cycles each; "
+          f"cache misses: {s[2]:.0f} instructions, {s[3]:.0f} data; {s[4]:.0f} bursts to the SDRAM")
+    print(f"  {'function':12} {'cycles':>7} {'ms':>5} {'instr. misses':>14} {'data misses':>12}")
+    for k, t in sorted(tot.items(), key=lambda kv: -kv[1][0])[:12]:
+        print(f"  {k:12} {100 * t[0] / frames / s[0]:6.1f}% {t[0] / frames / 63e3:5.1f} {t[2] / frames:14.0f} {t[3] / frames:12.0f}")
+
+
 def board(name, out, port, wait=3.0):
     f = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); a = termios.tcgetattr(f)
     a[0] = a[1] = a[3] = 0; a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL; a[4] = a[5] = termios.B115200; termios.tcsetattr(f, termios.TCSANOW, a); termios.tcflush(f, termios.TCIOFLUSH)
@@ -159,5 +212,9 @@ if __name__ == "__main__":
         build(name, out)
     elif cmd == "model":
         model(name, out, int(sys.argv[4]))
+    elif cmd == "bench":
+        bench(name, out, sys.argv[4], sys.argv[5])
+    elif cmd == "prof":
+        prof(name, out, *map(int, sys.argv[4:5]))
     elif cmd == "board":
         sys.exit(board(name, out, sys.argv[4]))

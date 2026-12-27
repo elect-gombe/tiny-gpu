@@ -92,6 +92,12 @@ int main(void) {
     setup(); make_texture();
     rbase = RBASE0; abase = ABASE0; draw(0); drawn = npair;
     P4(NAME4); nl();
+#if BENCH == 1                          /* demo.py bench, prof: the CPU's part alone: a frame's triangles, nothing drawn (the LEDs mark a frame for rvprof.c) */
+    for (;;) { IO[133] = frame; draw(frame); set ^= 1; rbase = set ? RBASE1 : RBASE0; abase = set ? ABASE1 : ABASE0; if (!(frame & 15)) { put4('f'); hex(frame); hex(npair); nl(); } frame++; }
+#elif BENCH == 2                        /* the GPU's part alone: frame 40's records again and again */
+    draw(40); drawn = npair;
+    for (;;) { wait_idle(); frame_regs(back, set ? RBASE1 : RBASE0, set ? ABASE1 : ABASE0); reg(1, 4); wait_idle(); reg(1, drawn << 16 | 0x10); reg(1, 8); wait_idle(); if (!(frame & 15)) { put4('f'); hex(frame); hex(drawn); nl(); } frame++; }
+#endif
     for (;;) {
         u32 f0, r = set ? RBASE1 : RBASE0, a = set ? ABASE1 : ABASE0, n = drawn;
         while (!(status() & 64) == !back);                                  /* the frame to draw into is not on the screen any more */
