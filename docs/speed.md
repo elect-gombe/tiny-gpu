@@ -1,5 +1,8 @@
 # Speeding up the PR #9 host build (branch `speed`, on top of `lut-reduce`)
 
+> **記録**: これは 2026-12-21 から 24 の時点の作業記録で、今の回路とは違います。今の構成は [architecture.md](architecture.md) を参照してください。
+
+
 > **All clock frequencies (Fmax) in this file up to §22 are too high and must not be used** (found 2026-12-23, §23): nextpnr 0.11.1 has no
 > timing for LUT1, LUT2 and LUT3, so it left out every path through them. The build of §22 (+ §23) reaches 47.95 MHz, not 126; §24 brings it to 65.12 MHz with a corrected
 > tool, which Gowin's own tool then put at 49.96 MHz; **§25 has the figures that count** (63.12 MHz, no violation). Cycle

@@ -1,5 +1,8 @@
 # LUT reduction for the band HDMI build (Tang Nano 20K)
 
+> **記録**: これは 2026-12-21 の時点の作業記録で、今の回路とは違います。今の構成は [architecture.md](architecture.md) を参照してください。
+
+
 Goal: LUT4 <= 70% (<= 14515 of 20736) after packing, keeping WARPS=3, T=4 threads and,
 if at all possible, FP_LANES=2.
 

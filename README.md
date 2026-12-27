@@ -1,5 +1,13 @@
 # tiny-gpu
 
+> **このフォーク (elect-gombe/tiny-gpu) について**: Tang Nano 20K で動くように作り替えています。以下の英語の本文は、元の tiny-gpu (8 ビット版) の説明です。今の回路は次の文書を参照してください。
+>
+> - [docs/architecture.md](docs/architecture.md): GPU と CPU の構成、ユニットの接続、クロック、資源
+> - [docs/gpu-guide.md](docs/gpu-guide.md): GPU の命令とプログラミング
+> - [docs/cpu-guide.md](docs/cpu-guide.md): チップ上の RISC-V のプログラミング
+> - [docs/standalone-20k.md](docs/standalone-20k.md): 基板の単体動作
+> - [docs/spirv-20k.md](docs/spirv-20k.md), [docs/vulkan-shaders.md](docs/vulkan-shaders.md): Vulkan のシェーダ
+
 A minimal GPU implementation in Verilog optimized for learning about how GPUs work from the ground up.
 
 Built with <15 files of fully documented Verilog, complete documentation on architecture & ISA, working matrix addition/multiplication kernels, and full support for kernel simulation & execution traces.

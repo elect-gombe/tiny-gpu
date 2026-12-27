@@ -1,5 +1,8 @@
 # Warp experiment (feat/warps), 2026-12-19
 
+> **記録**: これは 2026-12-19 の時点の作業記録で、今の回路とは違います。今の構成は [architecture.md](../docs/architecture.md) を参照してください。
+
+
 Config: THREADS_PER_BLOCK=4. Data memory answers after LAT cycles; program memory at once.
 Tests: matadd (8 threads = 2 blocks), 4x4 matmul (16 threads = 4 blocks). All runs: errors=0.
 

@@ -1,0 +1,251 @@
+# 構成と接続 (Tang Nano 20K, I32 版)
+
+対象は、基板が単体で動くときの回路です。パラメータは `I32=1 RF2X=2 TILE=1 MCU=2 RVP=1 FB_W=640 FB_H=480` と、`syn/gowin/run.sh` の既定値 (4 ワープ、FP 4 レーン) です。
+命令とプログラムの書き方は [gpu-guide.md](gpu-guide.md)、[cpu-guide.md](cpu-guide.md) にあります。
+
+## 1. チップ全体
+
+```mermaid
+flowchart LR
+  subgraph top["fpga_band_host"]
+    PLL["rPLL / CLKDIV"]
+    subgraph sys["band_host_system"]
+      CPU["rv_pipe (RISC-V)"]
+      HOST["spi_host\n(レジスタ、ホストポート)"]
+      GPU["gpu"]
+      DMEM["dmem_sd\n(データキャッシュ、共有/頂点メモリ)"]
+      SCAN["fb_scan"]
+      ARB["sd_arb (7 クライアント)"]
+      SDC["sdram_ctrl"]
+    end
+    VID["video_dvi + OSER10"]
+  end
+  SDRAM[("SDRAM 8 MB\n32 ビット")]
+  FLASH[("SPI フラッシュ")]
+  UART["USB シリアル"]
+  HDMI["HDMI"]
+  SPI["外部の SPI ホスト (任意)"]
+
+  CPU -- "I/O ストア: x_we, x_a[7:0], x_d[31:0]" --> HOST
+  SPI --> HOST
+  HOST -- "reg_we, reg_addr[4:0], reg_wdata[31:0]" --> GPU
+  HOST -- "ctl_reset, ctl_start, pbase, dbase0..3" --> GPU
+  HOST --- FLASH
+  CPU --- UART
+  CPU -- "行の読み書き" --> ARB
+  GPU -- "データ 4 チャネル\nアドレス 23b, データ 16b+16b" --> DMEM
+  GPU -- "gfx_* (テクスチャ、記録、フレーム)" --> ARB
+  GPU -- "命令の読み込み (64b)" --> ARB
+  DMEM -- "行の読み書き、DMA" --> ARB
+  DMEM -- "vm_* (頂点メモリ = テクスチャ RAM)" --> GPU
+  HOST -- "8 語バッファ" --> ARB
+  SCAN --> ARB
+  ARB -- "req, we, addr[20:0], nb, 32b" --> SDC --> SDRAM
+  SCAN -- "fb_d[15:0]" --> VID --> HDMI
+  VID -- "fb_x, fb_y, row_start, frame_start" --> SCAN
+```
+
+### クロック
+
+| クロック | 周波数 | 使う所 |
+|---|---|---|
+| 入力 | 27 MHz | rPLL の元 |
+| `clk_ser` | 126 MHz | TMDS の直列化、GPU のレジスタファイル (`clk2`) |
+| `clk_gpu` | 63 MHz | GPU、CPU、SDRAM コントローラ、その他すべて |
+| `clk_pix` | 25.2 MHz | 映像 (640x480 @ 60 Hz) |
+| SDRAM のクロック | 63 MHz | 126 MHz の位相をずらした出力 (`CLKOUTP`) で作り、`clk_gpu` より約 2.5 ns 遅らせる |
+
+### SDRAM の調停 (`sd_arb`、番号が小さいほど優先)
+
+| 番号 | クライアント | 1 回の量 |
+|---|---|---|
+| 0 | `fb_scan` (画面の読み出し) | 8 語 x nb |
+| 1 | CPU のキャッシュ行 | 8 語 |
+| 2 | GPU の描画 (`gfx_*`。中でさらに 3 クライアントを調停) | 8 語 x nb |
+| 3 | ホストの 8 語バッファ (SPI / CPU の burst) | 8 語 |
+| 4 | データキャッシュ (`dmem_sd`) | 8 語 |
+| 5 | 命令キャッシュの充填、起動記述子の読み込み | 16 語 / 8 語 |
+| 6 | 共有メモリの DMA (`dmem_sd`) | 8 語 x nb |
+
+GPU の中の 3 クライアント (`raster.sv` の `sarb`): 0 テクスチャキャッシュ、1 `band_ctl` (記録、y テーブル、フレーム書き出し)、2 テクスチャの書き込み。
+
+## 2. GPU
+
+### 2.1 ブロック図
+
+```mermaid
+flowchart TB
+  DCR["dcr (スレッド数)"] --> DISP["dispatch"]
+  DISP -- "start/reset, block_id, thread_count\n(ワープごと)" --> CORE
+  RAST["raster\n(タイル描画、ROP)"] -- "preload: レジスタの初期値\nwarp start / reset PC" --> CORE
+
+  subgraph CORE["core_pipe_wide (1 コア、4 ワープ x 4 スレッド)"]
+    IC["命令キャッシュ\n512 行 x 64b"] --> IB["命令バッファ (ワープごと 2 個)\npdec"]
+    IB --> ISS["ISSUE\nスコアボード (待ちフィールド)"]
+    ISS --> RF["レジスタファイル rf_u2x x4 レーン\nR と F、clk2 で 2R2W"]
+    RF --> EX["EXEC"]
+    EX --> ALU["整数 ALU x4\n(加減算、論理、比較、乗算/シフト)"]
+    EX --> DV["分岐と合流\nam マスク、スタック 16 段"]
+    EX --> FPU["fp_exec\nFP 4 レーン + FRCP 1"]
+    EX --> LSU["LSU x4 (全ワープで共有)"]
+    ALU --> WB["WB"]
+    FPU --> RF
+    LSU --> RF
+    WB --> RF
+  end
+
+  IC <-- "program_mem: PC[9:0] / 64b" --> SDR["SDRAM (sd_arb)"]
+  LSU <-- "data_mem 4 チャネル\nvalid/ready, addr[22:0], data[15:0]+hi" --> DMEM["dmem_sd"]
+  EX -- "tq_*: TEX (4 レーンの u, v, rd)" --> RAST
+  RAST -- "tr_*: テクセル" --> RF
+  EX -- "emit_*: 色 4、深さ 4" --> RAST
+  EX -- "c_raddr[8:0]" --> RAST
+  RAST -- "c_q[31:0]: 定数 C[]" --> FPU
+```
+
+### 2.2 パイプライン
+
+| 段 | すること |
+|---|---|
+| ISSUE | 命令がそろい、待ちが解けたワープを順番に 1 つ選ぶ |
+| READ | レジスタを読む (`clk2` の中間の縁で、アドレスはレジスタから) |
+| EXEC | 整数演算、分岐の判定。メモリ、FP、TEX はここで各ユニットへ渡す |
+| WB | 整数の結果を書く。FP、ロード、TEX は終わった時に書き込みポートを使う |
+
+- 発行は 1 サイクルに 1 命令 (1 ワープの 4 スレッド分) です。
+- 依存の待ちは、命令の中の「待ちフィールド」で指定します (`SB=2`、`sim/sbann.py` が付ける)。回路はレジスタ番号を比べません。
+- スレッドが分かれたときは、有効マスク `am` と、(合流点、戻り先、スレッド) のスタックで扱います。
+
+### 2.3 ユニット
+
+| ユニット | 数 | 内容 |
+|---|---|---|
+| 整数 ALU | 4 レーン | 32 ビットの加減算 (キャリーチェーン)、論理、比較 |
+| 整数乗算 | 4 (36x36 DSP) | `MUL` `MULHU` `SHL` `SHR` |
+| FP (`fp_exec`) | 4 レーン | FADD/FSUB/FMUL/FMA、比較、変換。仮数 18 ビット |
+| 逆数 (`frcp`) | 1 (4 レーンで共有) | 表 (`frcp_tab`) + ニュートン法 1 回 |
+| LSU | 4 | 4 ワープで共有。偶数番地の 32 ビットは 1 回で運ぶ |
+| レジスタ | 4 ワープ x 4 レーン | R0..R28、F0..F31。レーンごとに BSRAM 2 個 (`rf_u2x`) |
+| 分岐スタック | 4 ワープ x 16 段 | BSRAM 1 個 |
+
+### 2.4 ラスタライザ (`raster`)
+
+```mermaid
+flowchart LR
+  REG["ホストレジスタ\n0..31"] --> CTL
+  CTL["band_ctl\ny テーブルと記録の読み込み\nエッジの初期値\nフレーム書き出し"] --> SCANR["スキャナ\n2x2 クアッド、早期深度"]
+  CTL --> CMEM["定数メモリ (2 読み出し)"]
+  SCANR --> Q["クアッドの待ち行列"]
+  Q --> LAUNCH["起動\nR1, R2, F0, F1 を preload"]
+  LAUNCH --> CORE["core のワープ"]
+  CORE -- "EMIT" --> ROP["ROP: Z テスト"]
+  ROP --> BUF["色 / Z バッファ\n64x64 タイル、4 バンク (2x2)"]
+  CORE -- "TEX" --> TC["tex_cache\n4x4 テクセルの行"]
+  BUF --> CTL
+  CTL <--> SD["SDRAM"]
+  TC <--> SD
+```
+
+- 画面は 64x64 のタイルに分けて描きます (`TILE=1`)。色バッファは 2 面で、描いている間にもう 1 面を書き出します。Z バッファは 1 面です。
+- `tex_cache` のデータ RAM は、compute の起動中は `dmem_sd` の頂点メモリになります (`vm_*`)。
+
+### 2.5 データメモリ (`dmem_sd`)
+
+```mermaid
+flowchart LR
+  LSU["LSU 4 チャネル"] --> PICK["1 チャネルを選ぶ\n(PAR=2: 条件が合えば 2 つ)"]
+  PICK --> CACHE["データキャッシュ\n8 KB、32B/行、ダイレクト、ライトバック"]
+  PICK --> SM["共有メモリ 4K 語\n2 バンク (領域 2)"]
+  PICK --> VM["頂点メモリ 4K 半語\n(テクスチャ RAM を借用)"]
+  CACHE <--> SD["SDRAM"]
+  DMA["DMA"] <--> SM
+  DMA <--> SD
+```
+
+番地 (16 ビット単位、23 ビット) の意味は次のとおりです。
+
+| 番地 | 行き先 |
+|---|---|
+| ビット 22 = 1 | SDRAM の 8 MB 全体 |
+| `A[17:16]` = 0 | `base0`。`A[15]` = 1 の上半分は `base1` |
+| `A[17:14]` = 2 (`0x8000` 台) | 頂点メモリ |
+| `A[17:16]` = 1, 3 | `base1`, `base3` の 64K 半語の窓 |
+| `A[17:16]` = 2 | 共有メモリ (`base2`、DMA 付き) |
+
+起動の終わりに、汚れた行を書き戻してから DONE を立てます。詳しい規則は `syn/host/dmem_sd.sv` の先頭にあります。
+
+## 3. CPU (`rv_pipe`)
+
+```mermaid
+flowchart LR
+  F["F\nキャッシュの番地を出す"] --> D["D\n命令、レジスタ読み、バイパス"]
+  D --> X["X\n加算/比較/分岐先"]
+  X --> M["M\nロード、乗算、書き戻し"]
+  M --> RF["rf1 / rf2 (LUT RAM)"]
+  RF --> D
+  X -- "番地" --> RAM
+  F --- RAM["キャッシュ 2 KB (SDPX9B 1 個)\n64 行 x 32B、タグは LUT RAM 2 組"]
+  D --- RAM
+  RAM <-- "8 語の読み込み / 書き戻し\nm_req, m_we, m_addr[20:0]" --> ARB["sd_arb"]
+  M -- "bit31=1: io_we, io_re, io_a[9:0], io_d\nio_ready で待つ" --> IO["レジスタ、UART、フラッシュ"]
+  MUL["乗算器 36x36\n(シフトも使う)"] --- M
+  X --- MUL
+```
+
+- キャッシュは命令とデータの共用で、読み出しポートは 1 つです。そのためロード/ストアは 2 サイクルです。
+- `sb` / `sh` は、語を読んで混ぜ、32 ビット全体を書きます。GW2AR のブロック RAM はバイトイネーブルが正しく動かないためです ([syn/gw2a/bram_be](../syn/gw2a/bram_be/README.md))。
+- ローダ 32 語はキャッシュの最後の 4 行に初期値として入り、追い出される時に SDRAM へ書かれます。
+- 起動: ローダがプログラムを `0x7F0000` に置いて飛びます。CTRL などの I/O は [cpu-guide.md](cpu-guide.md) の表を参照してください。
+
+## 4. 資源
+
+Gowin EDA (Standard 版) の合成結果です (2026-12-27、issue 19 の修正後)。
+
+| モジュール | LUT | ALU | FF | BSRAM | DSP |
+|---|---|---|---|---|---|
+| 全体 | 12,841 | 2,057 | 7,855 | 46 / 46 | 36x36: 5、18x18: 13 ほか |
+| `gpu` | 9,386 | 1,658 | 6,589 | 33 | 36x36: 4、18x18: 13 |
+| ├ コア | 6,886 | 707 | 4,372 | 12 | |
+| │ └ `fp_exec` | 2,577 | 373 | 1,762 | 1 | 18x18: 13 |
+| └ `raster` | 2,424 | 933 | 2,141 | 21 | |
+| 　 ├ `band_ctl` | 1,112 | 374 | 743 | 1 | |
+| 　 └ `tex_cache` | 361 | 37 | 183 | 6 | |
+| `dmem_sd` | 1,279 | 252 | 285 | 9 | |
+| `rv_pipe` | 1,104 | 117 | 316 | 1 | 36x36: 1 |
+| `sdram_ctrl` | 325 | 0 | 156 | 0 | |
+| `spi_host` | 277 | 0 | 266 | 0 | |
+| `sd_arb` | 215 | 0 | 9 | 0 | |
+| `fb_scan` | 89 | 12 | 55 | 1 | |
+| `video_dvi` | 85 | 18 | 49 | 2 | |
+
+モジュールの値は、下の階層を含みます。
+
+BSRAM 46 個の内訳は次のとおりです。
+
+| 使う所 | 個 |
+|---|---|
+| レジスタファイル (4 レーン x 2) | 8 |
+| 命令キャッシュ、分岐スタック、`frcp` の表 | 4 |
+| 色バッファ (4 バンク x 2 面)、Z (4) 、定数 (2) | 14 |
+| `tex_cache` | 6 |
+| `band_ctl` | 1 |
+| データキャッシュ (4)、共有メモリ (4)、タグ (1) | 9 |
+| CPU のキャッシュ | 1 |
+| 画面の行バッファ | 1 |
+| TMDS の表 | 2 |
+
+## 5. ソースの対応
+
+| 部分 | ファイル |
+|---|---|
+| ボードの最上位 | `syn/host/fpga_band_host.sv` |
+| システムの結線 | `syn/host/band_host_system.sv` |
+| CPU | `syn/host/mcu/rv_pipe.sv` |
+| ホストポート | `syn/host/spi_host.sv` |
+| データメモリ | `syn/host/dmem_sd.sv` |
+| GPU の最上位 | `src/gpu.sv`、`src/dispatch.sv`、`src/dcr.sv` |
+| コア | `src/core_pipe_wide.sv`、`src/fp_exec.sv`、`src/fpu32r.sv`、`src/frcp*.sv`、`src/rf_u2x.sv`、`src/lsu.sv` |
+| 描画 | `src/raster.sv`、`src/band_ctl.sv`、`src/tex_cache.sv` |
+| SDRAM、映像 | `src/sd_arb.sv`、`src/sdram_ctrl.sv`、`src/fb_scan.sv`、`src/video_dvi.sv` |
+
+`src/` には、このビルドで使わないファイル (`core.sv`、`core_pipe.sv`、`alu.sv`、ほかのレジスタファイルなど) もあります。

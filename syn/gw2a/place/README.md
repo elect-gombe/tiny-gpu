@@ -1,5 +1,8 @@
 # 20K用の配置ツール（Tang Nano 20K、GW2AR-18 version C）
 
+> **2026-12-27 の状態**: `mac20.sh` (Mac だけでの配置と配線) で作った回路は実機で動いています ([docs/standalone-20k.md](../../../docs/standalone-20k.md))。下の結果の表は、道具を作った時の回路のものです。今の回路の大きさは [docs/architecture.md](../../../docs/architecture.md) にあります。
+
+
 合成後の回路をGPU（OpenCL）で配置し、全セルの位置を決めた配置ファイルを作る。配線とビットストリームの作成はGowinが行う。
 
 配置の本体は138K用（`../../x138/place/gpu/place/`）と同じもの。`gw2a.py` がチップの違いだけを置き換えてからコンパイルする。138K用と違い、Apiculaは要らない。

@@ -1,7 +1,10 @@
 # SPIR-V shaders on the 20K board (I32 = 1)
 
+> **2026-12-27 の状態**: この回路は実機で動いています (640x480 の踊りが 30.00 fps。[standalone-20k.md](standalone-20k.md))。下の本文には、実機で試す前に書いた部分があり、大きさやクロックはその時点の値です。今の構成と大きさは [architecture.md](architecture.md) にあります。
+
+
 The Tang Nano 20K build with 32-bit integer registers and 64-bit instructions runs Vulkan shaders compiled by `tools/spv` ([vulkan-shaders.md](vulkan-shaders.md)): vertex, compute and pixel shaders.
-Everything here is simulated, from the sources and, for the last build below, on the synthesised netlist; nothing has been tried on the board.
+The figures in this file are simulated, from the sources and on the synthesised netlist; what the board did is in standalone-20k.md.
 
 `I32=0`, the default, is the build of [speed.md](speed.md): its tests give the same cycles as before. Its placement has not been repeated with these sources.
 

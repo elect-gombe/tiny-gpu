@@ -2,7 +2,7 @@
 
 SPIR-V -> C++ (`tocpp.py`, `rt.h`) -> clang -O2 (32-bit target) -> LLVM IR -> `core32.py` -> assembly for a core **with 32-bit integer registers**.
 
-**The 20K board's circuit with `I32=1` runs them in simulation ([spirv-20k.md](spirv-20k.md)).** The text below was written before that.
+**The 20K board's circuit with `I32=1` runs them, in simulation ([spirv-20k.md](spirv-20k.md)) and on the board ([standalone-20k.md](standalone-20k.md)).** The text below was written before that.
 At that time no circuit ran these programs. The instructions below are an assumption about the next core (138K), written down so that shaders can be compiled and checked now. `sim32.py` runs them: it gives results, not times.
 Today's core, `tools/shc` and the MMD shaders are not touched.
 

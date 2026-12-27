@@ -1,5 +1,8 @@
 # Hand-off: speed branch (state 2026-12-21, evening JST)
 
+> **記録**: これは 2026-12-21 の時点の作業記録で、今の回路とは違います。今の構成は [architecture.md](architecture.md) を参照してください。
+
+
 Start here if you continue this work in a new session. Details and history are in
 docs/speed.md (sections 1-9 and "Next").
 

@@ -1,6 +1,6 @@
 # CPU プログラミングガイド (rv_pipe, Tang Nano 20K)
 
-チップ上の RISC-V `rv_pipe` (`syn/host/mcu/rv_pipe.sv`、`MCU=2 RVP=1`) で C のプログラムを動かし、GPU を操作する方法です。GPU の命令は [gpu-guide.md](gpu-guide.md) にあります。
+チップ上の RISC-V `rv_pipe` (`syn/host/mcu/rv_pipe.sv`、`MCU=2 RVP=1`) で C のプログラムを動かし、GPU を操作する方法です。GPU の命令は [gpu-guide.md](gpu-guide.md)、回路の構成と接続は [architecture.md](architecture.md) にあります。
 
 ## 1. 仕様
 

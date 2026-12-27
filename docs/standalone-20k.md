@@ -1,5 +1,8 @@
 # The 20K without a host: a small RISC-V gives the commands
 
+> **2026-12-27 の状態**: 基板はフラッシュから単体で起動し、`rv_pipe` で 640x480 の踊りを 30.00 fps で描きます。今の構成は [architecture.md](architecture.md) にあります。`rv_min` の節は、前の CPU の記録です。HDMI の画面はまだつないでいません。
+
+
 `syn/host/mcu/`, parameter `MCU = 1` (default 0: nothing changes). Question: can a CPU of about 1000 LUTs on the chip send what the SPI host sends? For the commands of a frame, yes. It also loads them from the board's flash (below). What it did on the board: "What the board showed" and "A motion".
 
 ## The core, `rv_min.sv`
@@ -84,7 +87,7 @@ Words 35 and 51 of a record are used by nobody and hold what was in the shared m
 | `standalone.c`, a minute and a half | 2128 frames, 0 wrong (63,744 when it was left running); the GPU's part is 1.636M cycles, 26 ms; with the sum of every picture 19.7 frames a second |
 | `fetch.py` | 0 pixels differ |
 
-The flash is read right: its first MByte 65 times by the CPU, the same sum as of its dump each time, 2.7 MB/s. Not tried yet: a screen on the HDMI socket, and starting from the flash (nothing usable is in it).
+The flash is read right: its first MByte 65 times by the CPU, the same sum as of its dump each time, 2.7 MB/s. Not tried then: a screen on the HDMI socket, and starting from the flash (done later, "The board starts by itself").
 
 `programmer_cli --run 32` (external flash, C binary) ignored `--spiaddr` and wrote to byte 0, over the board's own circuit: `prog.sh data` is switched off. `flashdump.sv` with `flashdump.py` reads the flash back.
 
@@ -141,7 +144,7 @@ Which of the two paths was too slow is not known. Builds that were right before 
 | the bones | 125 matrices of 12 words: 6 KB a frame | computed before, 15 KB a frame with the shadow's map and the face (see A motion): 8 MB of flash hold about 14 s at 30 frames a second |
 | the shadow map | once a frame | computed before, too; drawn by the GPU it would leave the flash to the bones |
 
-The core has no multiplier and no floating point: computing the motion (interpolation, IK) on it is not realistic.
+`rv_min` has no multiplier and no floating point: computing the motion (interpolation, IK) on it is not realistic. (`rv_pipe` below multiplies.)
 
 ## A pipelined CPU that runs from the SDRAM (RVP = 1)
 
@@ -177,3 +180,8 @@ python3 $M/anim.py $D 121 $O/flash $O/lo; python3 $M/flash_image.py NET.bin $O/f
 On the board (2026-12-27, 2.43 ns to spare within clk_gpu): it starts from the flash without a host: "lod 0 0", 30.00 frames a second, 12 rounds of the 121 pictures summed up:
 the same 13 pictures as with rv_min differ from the model, each by one pixel where two triangles are equally deep, 0 not explained. What was in the flash before is kept outside of the repository
 (8 MB, its sums compared; only a circuit, nothing behind byte 0xDE000).
+
+### Byte writes (issue 19, mended 2026-12-27)
+
+`rv_pipe` wrote `sb` and `sh` with the block RAM's byte enables. On the GW2AR a partial write changes bits of the disabled bytes (`syn/gw2a/bram_be` shows it with the block RAM alone). Now it reads the word, puts the new bytes in and writes 32 bits (+8 LUTs).
+On the board: `examples/stores.c` 0 wrong words in every round, the dance's pictures as before. The image in the flash has this circuit (written 2026-12-27; a start by switching the power off and on has not been tried).
