@@ -33,6 +33,9 @@ extern "C" {
 #define INL inline __attribute__((always_inline))
 #define UNROLL _Pragma("unroll")
 #define NO_UNROLL _Pragma("clang loop unroll(disable)")
+// First in a function or a { }: sums and products of floats there may be taken in another order and a / c become a * (1 / c): results differ in their last bits. EXACT: not here, whatever --fast says
+#define FAST _Pragma("clang fp reassociate(on) reciprocal(on)")
+#define EXACT _Pragma("clang fp reassociate(off) reciprocal(off)")
 #define IN_LINE __attribute__((always_inline))      // a lambda's
 
 INL float tri(int k) { return __tg_cf(k); }

@@ -28,6 +28,7 @@ from spirv import Err                                       # noqa: E402
 CLANG = os.environ.get("SHC_CLANG", "clang")
 FLAGS = ["--target=armv7-none-eabi", "-std=c++20", "-O2", "-ffreestanding", "-fno-exceptions", "-fno-rtti", "-fwrapv", "-ffp-contract=off", "-fno-math-errno", "-fno-vectorize", "-fno-slp-vectorize", "-fno-strict-aliasing",
          "-fno-jump-tables", "-fno-finite-loops", "-fno-discard-value-names", "-mllvm", "-unroll-runtime=false", "-mllvm", "-replexitval=never", "-Wall", "-Wno-unknown-attributes", "-Wno-builtin-requires-header"]
+LOOSE = ["-fassociative-math", "-freciprocal-math", "-fno-signed-zeros", "-fno-trapping-math"]          # --fast
 ALL, S31 = 0xFFFFFFFF, 0x80000000
 u32 = lambda x: x & ALL
 s32 = lambda x: x - (1 << 32) if x >> 31 else x
@@ -790,13 +791,19 @@ class Program:
         self.text, self.words, self.info, self.ir = text, words, info, ir
 
 
-def to_ir(path, defs=()):
-    r = subprocess.run([CLANG, *FLAGS, *(f"-D{k}={v}" for k, v in dict(defs).items()), "-I", HERE, "-S", "-emit-llvm", "-o", "-", path], capture_output=True, text=True)
-    if r.returncode:
-        raise Err("clang: " + r.stderr[:3000])
-    if r.stderr:
-        print(r.stderr, file=sys.stderr)
-    return r.stdout
+def to_ir(path, defs=(), flags=()):
+    import re
+    def clang(*a, text=None):
+        r = subprocess.run([CLANG, *FLAGS, *flags, "-S", "-emit-llvm", "-o", "-", *a], input=text, capture_output=True, text=True)
+        if r.returncode:
+            raise Err("clang: " + r.stderr[:3000])
+        if r.stderr:
+            print(r.stderr, file=sys.stderr)
+        return r.stdout
+    src = [*(f"-D{k}={v}" for k, v in dict(defs).items()), "-I", HERE, path]; ir = clang(*src)
+    if "reassoc arcp" in ir:                                # FAST: the pragma cannot say that the sign of 0 does not matter either, and without that clang leaves most sums alone
+        ir = clang("-x", "ir", "-", text=re.sub(r"\breassoc arcp\b", "reassoc nsz arcp", clang(*src, "-Xclang", "-disable-llvm-passes")))
+    return ir
 
 
 def allocate(s):
@@ -833,19 +840,19 @@ def encode(text):
     return [x | 3 << 23 if y.endswith("@d") else x for x, y in zip(w, l)]
 
 
-def compile_ir(ir, fn, slots=(), order=None):
-    """slots: k of frame(k) that the host does not use and may fill with numbers of the source: info["frame"] says with which"""
+def compile_ir(ir, fn, slots=(), order=None, loose=None):
+    """slots: k of frame(k) that the host does not use and may fill with numbers of the source: info["frame"] says with which. loose: the same source with other sums allowed: the shorter program is taken"""
     best = err = None
-    for each, ahead in ((e, a) for e in (False, True) for a in (0, 1, 2, 3)):
+    for text, each, ahead in ((t, e, a) for t in (ir, loose) if t for e in (False, True) for a in (0, 1, 2, 3)):
         try:
-            s = Select(Reader(ir), fn, slots, each, ahead); a = allocate(s)
+            s = Select(Reader(text), fn, slots, each, ahead); a = allocate(s)
         except Err as e:
             err = e; continue
         if best is None or a.weight() < best[0]:
-            best = a.weight(), a, s
+            best = a.weight(), a, s, text
     if best is None:
         raise err
-    _, a, s = best; info = dict(frame={k - 16: x[1] for x, k in s.lits.items()})
+    _, a, s, ir = best; info = dict(fast=ir is loose, frame={k - 16: x[1] for x, k in s.lits.items()})
     if order is None or order:
         import order as O
         def alloc(code):
@@ -863,21 +870,21 @@ def names(ir):
     return re.findall(r"^define [^\n]*@((?:kn|px)_\w+)\(", ir, re.M)
 
 
-def compile_shader(path, name=None, defs=(), slots=(), order=None):
+def compile_shader(path, name=None, defs=(), slots=(), order=None, fast=False):
     ir = to_ir(path, defs); l = names(ir); f = [x for x in l if name is None or x[3:] == name]
     if not f:
         raise Err(f"no shader {name or ''} in {path}: {[x[3:] for x in l]}")
-    return compile_ir(ir, f[0], slots, order)
+    return compile_ir(ir, f[0], slots, order, to_ir(path, defs, LOOSE) if fast else None)
 
 
 def main():
-    p = argparse.ArgumentParser(description="C++ shaders for tiny-gpu with 32-bit integers"); p.add_argument("file"); p.add_argument("-f", "--name"); p.add_argument("-D", action="append", default=[]); p.add_argument("-o")
+    p = argparse.ArgumentParser(description="C++ shaders for tiny-gpu with 32-bit integers"); p.add_argument("file"); p.add_argument("-f", "--name"); p.add_argument("-D", action="append", default=[]); p.add_argument("-o"); p.add_argument("--fast", action="store_true", help="sums and products may be taken in another order and 1 / x be shared (but in what the source marks EXACT)")
     p.add_argument("--slots", default="", help="k of frame(k) that are free for the compiler, with commas"); p.add_argument("--ir", action="store_true"); p.add_argument("--no-order", action="store_true"); p.add_argument("-v", action="store_true")
     a = p.parse_args(); defs = dict((x.split("=", 1) + ["1"])[:2] for x in a.D)
     try:
         if a.ir:
             print(to_ir(a.file, defs)); return
-        r = compile_shader(a.file, a.name, defs, [int(x) for x in a.slots.split(",") if x], not a.no_order)
+        r = compile_shader(a.file, a.name, defs, [int(x) for x in a.slots.split(",") if x], not a.no_order, a.fast)
     except Err as e:
         sys.exit(f"shc: {e}")
     if a.v:

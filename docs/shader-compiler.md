@@ -29,11 +29,13 @@ KERNEL(name)() { mem<2, float> r(index() * 32); ring<int> out(framei(15) + index
 - `tri(k)`, `frame(k)`: numbers of the triangle and of the launch. A product with one of them and a sum after it are one instruction.
 - `keep(a)`: `a`, but clang does not see through it. For places where it would make two copies of the code.
 - `all_negative(a)`: a branch of the whole warp.
+- `FAST` first in a function or a `{ }`: sums and products of floats there may be taken in another order, `a / c` may share `1 / c`. `--fast` allows it in the whole file but where the source says `EXACT`.
+  Off by default. Put `EXACT` where neighbours have to agree: the corners' places, which side is seen.
 - Not there: division of integers, `double`, arrays in memory other than `mem`, 16-bit elements, recursion, function pointers.
 
 ## What the back end does
 
-- Results are bit-exact to the source: products and sums become FMA, FMAC, FMAI or FMULI, which round like the two instructions; nothing is reassociated.
+- Results are bit-exact to the source (but where `FAST` or `--fast` allows more: both ways are compiled and the shorter one is taken with `--fast`): products and sums become FMA, FMAC, FMAI or FMULI, which round like the two instructions; nothing is reassociated.
 - Only the bits of a number that somebody reads are made right: masks, shifts and sign extensions that change no such bit fall away. FCVTI's and TEX's upper halves are known to be 0.
 - A condition is kept as it is cheapest: as its opposite, or as bit 0 of a number.
 - Copies at the end of a block go to where they cost least; each program is compiled in 8 ways and the one with the fewest instructions (those in loops count more) is taken.
@@ -95,6 +97,20 @@ Whole frames, display running, 0 pixels differ from the model of the drawing in 
 | frame 100: all | 750,912 | 742,272 | -1.2 % |
 
 The pixel program has the same 11 instructions in another order; the drawing's difference goes both ways.
+
+## What is left
+
+Counted in the circuit's traces of the four launches above, and on two frames of the model with all its triangles drawn (vertices and setup about a third of such a frame; more in larger models).
+
+- An instruction is issued in 70 % of the cycles. Waiting for the queue of the memories takes 9 to 15 %, for instructions 8 to 9 %, the multipliers' pace 2 to 5 %, the last records' way out 6 to 7 % of a setup launch.
+- With a perfect order the setup could be about 22 % shorter and the vertices 14 %. Fewer instructions do not get below that: the shared memory's DMA needs as long for its inputs and records.
+- **Orders chosen in the circuit**: moves kept because one launch got faster (-3.6 %) made another one slower (+1.5 %). Over whole frames 8 seeds' vertices and setup are within 0.3 % (standard deviation),
+  and the best of one frame is 0.4 to 0.6 % better than the default seed in most others, 0.4 % worse in one. So there is no tool for it here.
+- **A model of the whole program** with its branches, warps on different ways, all blocks searched together: 2.5 % slower than block by block with as many runs, 1.4 % with 10 times as many.
+- **`--fast`**: the setup has 408 instructions instead of 412 (the outline's slopes), vertices and pixels stay. 0 pixels differ in two frames, the frames are 0.03 and 0.1 % shorter. Only the outlines' depth slopes change.
+- **Leaving work out by a branch**: all lights of a warp's pairs on one side (their slopes could be 0): 22 to 25 % of the warps, 15 instructions saved there, 6 for the question in all: nothing is gained.
+  Pairs whose second triangle is not drawn: 13 % of the threads, but only 3 to 4 % of the warps have four such. A texture place that is the same all over: under 1 %.
+- **One body for the front and the outline**: only 1 warp in 7 to 10 runs both; what they would share costs the others more.
 
 ## Not done
 

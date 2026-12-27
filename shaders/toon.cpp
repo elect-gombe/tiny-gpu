@@ -4,6 +4,7 @@
 // a vertex: turned, on the screen, its light, its place in the outline. frame(): 0 the eye's distance, 1 cos, 2 -sin, 3 sin, 4 5 middle and scale of x, 6 7 of y, 8 9 of the depth,
 // 10 .. 12 the light, 13 14 the outline's width, 15 the place of the launch's first vertex in the ring (an integer)
 KERNEL(toon_vs)() {
+    EXACT                                             // (neighbours have to agree about where a corner is)
     int i = index();
     mem<2, float> r(i * 32);                          // (the bits above its place in the shared memory do not count, nor do those above the ring's)
     ring<int> out(framei(15) + i * 8);
@@ -33,6 +34,7 @@ INL Four vtx(int i01, int i23, int n) { return {ring<int>(i01 & 0xFFFF)[n], ring
 struct Corners {
     vec3 x, y; float a0, a1;                         // from the first corner to the others; twice the areas
     INL Corners(Four p) {
+        EXACT                                        // (which side is seen)
         float x0 = to_float(p.a), y0 = to_float(p.a >> 16);
         x = {to_float(p.b) - x0, to_float(p.c) - x0, to_float(p.d) - x0}; y = {to_float(p.b >> 16) - y0, to_float(p.c >> 16) - y0, to_float(p.d >> 16) - y0};
         a0 = x.x * y.y - y.x * x.y; a1 = x.y * y.z - y.y * x.z;

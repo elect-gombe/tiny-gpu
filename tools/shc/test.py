@@ -106,9 +106,9 @@ BAD = [("KERNEL(t)() { mem<0, int> o(64); o[0] = o[1] / o[2]; }", "not supported
 HEAD = '#include "tgpu.h"\n#pragma GCC diagnostic ignored "-Wall"\nKERNEL(t)() { int n_ = index(); mem<0, int> a(n_ * 8), o(0x10000 + n_ * 8); int x = a[0], y = a[1]; float f = a.as<float>()[2], g = a.as<float>()[3]; '
 
 
-def ir(src):
+def ir(src, flags=()):
     with tempfile.TemporaryDirectory() as d:
-        p = os.path.join(d, "t.cpp"); open(p, "w").write(src); return shc.to_ir(p)
+        p = os.path.join(d, "t.cpp"); open(p, "w").write(src); return shc.to_ir(p, flags=flags)
 
 
 def inputs(rnd, n):
@@ -152,6 +152,20 @@ def one(job):
     return src, count, out
 
 
+def loose():
+    """FAST, EXACT and --fast: which of them make a program shorter, and that its numbers stay near"""
+    body = "f = 1.f + f * f * .001f; g = 1.f + g * g * .001f; float k = o.as<float>()[1]; o.as<float>()[0] = f * g + f * k - g * (f + 2.f);"; rnd = random.Random(5); data = [(0, 0, enc(rnd.uniform(-50, 50)), enc(rnd.uniform(-50, 50))) for _ in range(40)]; r = {}; bad = []
+    for name, flags in (("", ()), ("", shc.LOOSE), ("FAST", ()), ("EXACT", shc.LOOSE)):
+        src = HEAD.replace("{ int n_", "{ " + name + " int n_") + body + " }"; p = shc.compile_ir(ir(src), "kn_t", order=False, loose=ir(src, flags) if flags else None); mem, _ = execute(p.text, data, 40)
+        r[name, bool(flags)] = p.info["instructions"], [A(int(mem[0x8000 + 4 * i]))[0] for i in range(40)]
+    n, v = r["", False]
+    if not (r["", True][0] < n and r["FAST", False][0] < n and r["EXACT", True] == (n, v)):
+        bad.append(f"BAD: FAST, EXACT, --fast: {[(k, x[0]) for k, x in r.items()]}")
+    if any(abs(a - b) > 2e-4 * (1 + abs(b)) for k in r for a, b in zip(r[k][1], v)):
+        bad.append(f"BAD: FAST or --fast: {r}")
+    return bad
+
+
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 40; bad = 0
     with ProcessPoolExecutor(int(os.environ.get("JOBS", os.cpu_count()))) as pool:
@@ -167,6 +181,8 @@ def main():
         except shc.Err as e:
             if why not in str(e):
                 bad += 1; print("BAD message:", e, "for", src)
+    for x in loose():
+        bad += 1; print(x)
     print(f"{'FAIL' if bad else 'PASS'}: {len(OPS)} operations, {len(LOOPS)} programs with branches, {len(BAD)} refused; {n} inputs each; mismatches={bad}"); sys.exit(bool(bad))
 
 
