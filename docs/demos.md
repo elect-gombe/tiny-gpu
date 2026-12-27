@@ -7,7 +7,7 @@
 | `knot` | 床の上で回る結び目形の立体。映り込みのある質感 | `webgl_materials_matcap` | 30 コマ/秒 |
 | `ridge` | `knot` の表面に溝を付けて 8 倍細かくしたもの (8,192 三角形) | | 15 コマ/秒 |
 | `model` | MMD のモデル (テクスチャ付き、約 2.1 万三角形) が回る。モデルは自分で用意 (下の節) | | 10 コマ/秒 |
-| `dragon` | Stanford のドラゴンが回る (47,794 三角形)。モデルは自分で用意 (下の節) | | 4.3 コマ/秒 |
+| `dragon` | Stanford のドラゴンが回る (47,794 三角形、下の節) | | 4.3 コマ/秒 |
 | `terrain` | 丘と湖の上を飛ぶ | `webgl_geometry_terrain` | 30 コマ/秒 |
 | `waves` | 波打つ球の群れ | `webgl_points_waves` | 30 コマ/秒 |
 | `julia` | 形を変えるジュリア集合。GPU が全画素を毎コマ計算 (320x240 を 2 倍で表示) | (フラクタルのシェーダ) | 9.3 コマ/秒 |
@@ -84,6 +84,7 @@ python3 syn/host/mcu/demos/demo.py prof terrain syn/build/terrain
 | 同じ形を細かくしたもの (128x16) | 4,096 | 34.5 コマ/秒 | |
 | 同じ形を細かくしたもの (256x16) | 8,192 | 24.0 コマ/秒 | `ridge` (溝付き) 15 |
 | UV でテクスチャを貼った結び目 (`PMD=knot`) | 5,120 | 45.3 コマ/秒 | 30 |
+| Spot (UV でテクスチャ) | 5,856 | 50.9 コマ/秒 | 30 |
 | MMD のモデル | 21,466 | 17.0 コマ/秒 | `model` 10 |
 | ドラゴン、間引いた版 (画面の約 3 割を占める) | 21,000 | 10.1 コマ/秒 | |
 | ドラゴン | 47,794 | 4.5 コマ/秒 | `dragon` 4.3 |
@@ -136,12 +137,28 @@ python3 syn/host/mcu/demos/demo.py board model syn/build/model /dev/cu.usbserial
 
 `PMD=knot` を指定すると、モデルのファイルなしで、UV でテクスチャを貼った結び目形 (5,120 三角形) を作って描きます。
 
-### `dragon`
+![uvknot](images/demo_uvknot.png)
 
-[Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/) のドラゴンです (Stanford University Computer Graphics Laboratory)。モデルはリポジトリに入れていません。`dragon_recon.tar.gz` の中の `dragon_vrip_res3.ply` (47,794 三角形。元の `dragon_vrip.ply` は 871,414 三角形) を `PLY` に指定します。
+### Spot (UV でテクスチャを貼った牛)
+
+`model` は OBJ (テクスチャの座標付き。画像は同じ場所の `名前_texture.png`) も読めます。[`assets/spot`](../syn/host/mcu/demos/assets/) の Spot は 5,856 三角形で、実機で 30 コマ/秒 (画面待ちなしで 50.9 コマ/秒) です。
+
+![spot](images/demo_spot.png)
 
 ```bash
-PLY=/path/to/dragon_vrip_res3.ply python3 syn/host/mcu/demos/demo.py build dragon syn/build/dragon
+PMD=syn/host/mcu/demos/assets/spot/spot_quadrangulated.obj python3 syn/host/mcu/demos/demo.py build model syn/build/spot
+```
+
+```bash
+python3 syn/host/mcu/demos/demo.py board model syn/build/spot /dev/cu.usbserial-XXXX
+```
+
+### `dragon`
+
+[Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/) のドラゴンです (Stanford University Computer Graphics Laboratory)。[`assets/dragon`](../syn/host/mcu/demos/assets/) に `dragon_vrip_res3.ply` (47,794 三角形。元の `dragon_vrip.ply` は 871,414 三角形) を入れています。非商用などの条件があります。
+
+```bash
+PLY=syn/host/mcu/demos/assets/dragon/dragon_vrip_res3.ply python3 syn/host/mcu/demos/demo.py build dragon syn/build/dragon
 ```
 
 ```bash

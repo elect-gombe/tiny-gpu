@@ -198,11 +198,47 @@ def knot_mesh(nu=80, nv=32):
     return p, last.ravel(), quads, img.astype(np.uint8), "texture along and around"
 
 
+def obj_mesh(path):
+    """a Wavefront OBJ file with places in a texture (triangles or quads); the picture: NAME_texture.png beside it, NAME being the file's name up to the first _"""
+    pos, uv, faces = [], [], []
+    for l in open(path):
+        w = l.split()
+        if not w:
+            continue
+        if w[0] == "v":
+            pos.append([float(x) for x in w[1:4]])
+        elif w[0] == "vt":
+            uv.append([float(x) for x in w[1:3]])
+        elif w[0] == "f":
+            faces.append([tuple(int(x) - 1 for x in c.split("/")[:2]) for c in w[1:]])
+    key, verts, quads, tris = {}, [], [], []
+    for f in faces:
+        q = []
+        for c in f:                             # (a vertex: a place and a place in the texture)
+            if c not in key:
+                key[c] = len(verts); verts.append(c)
+            q.append(key[c])
+        q.reverse()                             # (the demos' front faces go round the other way than OBJ's)
+        if len(q) == 4:
+            quads.append((*q, False))
+        else:
+            tris += [(q[0], q[i], q[i + 1]) for i in range(1, len(q) - 1)]
+    quads += pair(tris)
+    p = np.array([pos[v] for v, _ in verts]) * [-1, 1, 1]; lo, hi = p.min(0), p.max(0)     # (z turned as the demos have it, then half a turn: the face first)
+    p = (p - (lo + hi) / 2) * (1400.0 / (hi - lo).max())
+    t = np.array([uv[t] for _, t in verts]); t[:, 1] = 1 - t[:, 1]     # (OBJ: v from the bottom)
+    texel = ((.5 + np.clip(t, 0, 1) * 255) * 256).astype(np.uint32)
+    name = os.path.basename(path).split("_")[0].split(".")[0]
+    atlas = np.array(Image.open(os.path.join(os.path.dirname(path), name + "_texture.png")).convert("RGB").resize((256, 256), Image.LANCZOS))
+    return p, texel[:, 0] | texel[:, 1] << 16, quads, atlas, "a texture"
+
+
 def build(path, out):
     if os.path.basename(path) == "knot":
         p, last, quads, atlas, what = knot_mesh()
     else:
-        p, last, quads, atlas, what = ply_mesh(path) if path.lower().endswith(".ply") else pmd_mesh(path)
+        read = {".ply": ply_mesh, ".obj": obj_mesh}.get(os.path.splitext(path)[1].lower(), pmd_mesh)
+        p, last, quads, atlas, what = read(path)
     nv, nq = len(p), len(quads); assert nv <= 24576 and nq <= 28000, (nv, nq)         # (the memory's layout, model.c)
     pad = lambda a: np.concatenate([a, np.zeros((-len(a)) % 8, np.uint32)]).astype(np.uint32)
     vw = np.zeros((nv, 4), np.uint32); vw[:, :3] = p.astype(np.float32).view(np.uint32); vw[:, 3] = last
