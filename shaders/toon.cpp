@@ -2,6 +2,12 @@
 #include "tgpu.h"
 #ifndef SREC
 #define SREC 0        // -D SREC=1: the setup programs for the circuit with SREC = 1 (src/band_ctl.sv): records of 16 words (the outline, the map of depths), 24 (light, or dark, all over) or 32
+#endif                // 2: 8 words in place of the 16, and a pair's input has 8 words, not 16
+#ifndef R8
+#define R8 (SREC >= 2)
+#endif
+#ifndef P8
+#define P8 (SREC >= 2)
 #endif
 
 // a vertex: turned, on the screen, its light, its place in the outline. frame(): 0 the eye's distance, 1 cos, 2 -sin, 3 sin, 4 5 middle and scale of x, 6 7 of y, 8 9 of the depth,
@@ -61,20 +67,32 @@ template <class R> INL void slopes(R r, int n, Edges e, Edges f, vec3 v) {
     r[n + 1] = v.x * e.a - v.y * e.b; r[n + 2] = v.y * e.c - v.x * e.d; r[second(n + 1)] = v.y * f.a - v.z * f.b; r[second(n + 2)] = v.z * f.c - v.y * f.d;
 }
 template <class R> INL void corners(R r, Four k) { r[13] = k.a; r[14] = k.b; r[15] = k.c; r[16] = k.d; }
+#if R8
+// a record of 8 words, 8 .. 15: the depth only, the slopes as the upper halves of the numbers' bits
+INL int upper(float a, float b) { return (bits_of(a) & 0xFFFF0000) | (int)((uint)bits_of(b) >> 16); }
+template <class R> INL void shorts(R r, float z, Edges e, Edges f, vec3 v) { r[8] = z; auto i = r.template as<int>(); i[9] = upper(v.x * e.a - v.y * e.b, v.y * e.c - v.x * e.d); i[10] = upper(v.y * f.a - v.z * f.b, v.z * f.c - v.y * f.d); }
+template <class R> INL void short_corners(R r, Four k) { r[11] = k.a; r[14] = k.b; r[15] = k.c; r[13] = k.d; }
+#else
 // a record of 16 words: the depth only
 template <class R> INL void shorts(R r, float z, Edges e, Edges f, vec3 v) { r[0] = z; r[9] = z; r[1] = v.x * e.a - v.y * e.b; r[2] = v.y * e.c - v.x * e.d; r[10] = v.y * f.a - v.z * f.b; r[11] = v.z * f.c - v.y * f.d; }
 template <class R> INL void short_corners(R r, Four k) { r[3] = k.a; r[14] = k.b; r[15] = k.c; r[13] = k.d; }
+#endif
 INL int depth(int word, int z) { return word | ((z ^ 0x8000) << 4 & 0xF0000); }
 INL int last(int z, const Corners& c) { return (z - 2 & 0xFFFF) | FINISHED | (bits_of(c.a0) & 0x80000000) | (bits_of(c.a1) >> 1 & 0x40000000); }
 KERNEL(toon_setup)() {
     int q = index(); mem<2, int> rec(q * 64); auto recf = rec.as<float>();
-    int i01 = rec[0], i23 = rec[1]; Four p = vtx(i01, i23, 0); int fl = rec[18]; Corners c(p);
-    int n0 = keep((c.a0 <= 0) & fl), n1 = keep((c.a1 <= 0) & fl), wy = keep(EMPTY), m = keep(FREE), two = rec[19], oy = EMPTY;
+    int i01 = rec[0], i23 = rec[1]; Four p = vtx(i01, i23, 0); int fl = rec[P8 ? 7 : 18]; Corners c(p);
+    int n0 = keep((c.a0 <= 0) & fl), n1 = keep((c.a1 <= 0) & fl), wy = keep(EMPTY), m = keep(FREE), two = P8 ? fl >> 3 : rec[19], oy = EMPTY;
     if (!(n0 & n1 & 1)) {
         Four k = {p.a, n0 & 1 ? p.a : p.b, p.c, n1 & 1 ? p.a : p.d}; Box b(k);
         if (!(b.empty & 1)) {
             Four z = vtx(i01, i23, 1), l = vtx(i01, i23, 2);
+#if P8
+            int d1 = rec[2], d2 = rec[4], d3 = rec[5]; recf[20] = recf[3]; recf[23] = recf[6];                       // (halves: u, v)
+            vec3 du = {to_float(d1), to_float(d2), to_float(d3)}, dv = {to_float(d1 >> 16), to_float(d2 >> 16), to_float(d3 >> 16)};
+#else
             vec3 du = {recf[2], recf[5], recf[16]}, dv = {recf[4], recf[7], recf[17]};
+#endif
             float d0 = to_float(z.a), l0 = bits(l.a);
             Edges e = edges(c.a0, c.x.x, c.y.x, c.x.y, c.y.y), f = edges(c.a1, c.x.y, c.y.y, c.x.z, c.y.z);
             recf[0] = d0; recf[17] = d0; slopes(recf, 0, e, f, {to_float(z.b) - d0, to_float(z.c) - d0, to_float(z.d) - d0});

@@ -13,7 +13,13 @@
 #define SETUP_AT 0x91000u
 #define LIST 0x92000u                   /* 24 words a launch */
 #define VERT 0x94008u                   /* a vertex: 8 words */
-#define PAIR 0xBC008u                   /* a pair: 16 words */
+#define PAIR 0xBC008u                   /* a pair: 16 words, 8 with SREC = 2 (P8) */
+#if defined SREC && SREC >= 2             /* (dmem_sd.sv: hin) */
+#define P8 1
+#else
+#define P8 0
+#endif
+#define PW (P8 ? 8 : 16)
 #define RECS 0xF8000u                   /* a record: 32 words; the pairs', then their second ones (shaders/toon.cpp) */
 /* SHADOW=1 (toonmesh.py): the model's shadow on itself. In every frame a map of depths is drawn from the light, of a coarse model (toon_light_*), and the vertex program looks into it (toon_vs_shadow.s) */
 #ifdef LNQUAD
@@ -23,7 +29,7 @@
 #define LLIST 0x93000u
 #define MAP 0x178000u                   /* 128 x 64 texels of 16 bits, 512 words a row, the model lies on its side in it (more of a row is in the data cache at once); its address is in shaders/toon.cpp */
 #define LVERT 0x188008u                 /* 8 words */
-#define LPAIR 0x1A0008u                 /* 16 words, 2 of them used */
+#define LPAIR 0x1A0008u                 /* 16 words, or 8; 2 of them used */
 #define LYTAB 0x1D0000u
 #define LRECS RECS                      /* (the map is there before the picture's records are made) */
 #define LWORDS (((LNLAUNCH + 7u) & ~7u) + ((LNVERT * 3 + 7u) & ~7u) + ((LNQUAD * 2 + 7u) & ~7u))
@@ -75,9 +81,9 @@ static void load_light(void) {
     for (n = 0; n < ((LNLAUNCH + 7u) & ~7u); n++) { u32 v = next(); if (n < LNLAUNCH) lights[n] = v; }
     for (n = 0; n < LNVERT; n++) { for (int i = 0; i < 3; i++) w[i] = next(); burst(LVERT + n * 8, w); }
     for (n = LNVERT * 3; n & 7; n++) next();
-    for (w[2] = 0, n = 0; n < LNQUAD; n++) { w[0] = next(); w[1] = next(); burst(LPAIR + n * 16, w); }
+    for (w[2] = 0, n = 0; n < LNQUAD; n++) { w[0] = next(); w[1] = next(); burst(LPAIR + n * PW, w); }
     for (n = 0; n < LNLAUNCH; n++) {
-        u32 at = LLIST + 24 * n, set = lights[n] >> 31, k = lights[n] >> 16 & 0x7FFF, a = lights[n] & 0xFFFF, h[8] = {n == LNLAUNCH - 1 ? 3 : 2, k | (set ? 2 * k : k) << 16, LRECS, set ? LPAIR + 16 * a - 8 : LVERT + 8 * a - 8, LRECS + 32 * a, LRECS, set ? LSETUP_AT : LVS_AT, 0};
+        u32 at = LLIST + 24 * n, set = lights[n] >> 31, k = lights[n] >> 16 & 0x7FFF, a = lights[n] & 0xFFFF, h[8] = {n == LNLAUNCH - 1 ? 3 : 2, k | (set ? 2 * k | P8 << 14 : k) << 16, LRECS, set ? LPAIR + PW * a - 8 : LVERT + 8 * a - 8, LRECS + 32 * a, LRECS, set ? LSETUP_AT : LVS_AT, 0};
         u32 c[8]; zero(c); c[0] = FAR(LYTAB + a); burst(at, h); if (set) { burst(at + 8, c); c[0] = 0; burst(at + 16, c); }
     }
 }
@@ -92,11 +98,17 @@ static void load(u32 *launch) {
     for (n = NVERT * 4; n & 7; n++) next();
     for (n = 0; n < NQUAD; n++) {                                       /* a pair: its corners, u and v at the first and from there to the others, kind */
         u32 c[4]; w[0] = next(); w[1] = next(); for (int i = 0; i < 4; i++) c[i] = next();
-        int u0 = s16(c[0]), v0 = s16(c[0] >> 16); u32 d[8];
+        int u0 = s16(c[0]), v0 = s16(c[0] >> 16);
+#if P8
+        for (int i = 1; i < 4; i++) c[i] = (c[i] - u0 & 0xFFFF) | ((c[i] >> 16) - v0) << 16;       /* (less than 128 texels) */
+        u32 f = next(); w[2] = c[1]; w[3] = itof(u0); w[4] = c[2]; w[5] = c[3]; w[6] = itof(v0); w[7] = f & 3 ^ 1 | (f > 3) << 2 | f >> 2 << 3; burst(PAIR + n * 8, w);
+#else
+        u32 d[8];
         for (int i = 1; i < 4; i++) { d[2 * i] = itof(s16(c[i]) - u0); d[2 * i + 1] = itof(s16(c[i] >> 16) - v0); }
         u32 u = itof(u0), v = itof(v0), f = next();                     /* (where the setup program wants them: shaders/toon.cpp) */
         w[2] = d[2]; w[3] = u; w[4] = d[3]; w[5] = d[4]; w[6] = v; w[7] = d[5]; burst(PAIR + n * 16, w);
         w[0] = d[6]; w[1] = d[7]; w[2] = f & 3 ^ 1 | (f > 3) << 2; w[3] = f >> 2; w[4] = u; w[5] = w[6] = 0; w[7] = v; burst(PAIR + n * 16 + 8, w);
+#endif
     }
     for (n = NQUAD * 7; n & 7; n++) next();
     for (n = 0; n < 32768; n += 8) { for (int i = 0; i < 8; i++) w[i] = next(); burst(TEX_AT + n, w); }
@@ -113,8 +125,8 @@ static void lists(const u32 *launch) {
     Recip one = recip(1);
     for (u32 l = 0; l < NLAUNCH; l++) {
         u32 at = LIST + 24 * l, set = launch[l] >> 31, n = launch[l] >> 16 & 0x7FFF, a = launch[l] & 0xFFFF; u32 w[8] = {0}, k[8] = {0};
-        w[0] = l == NLAUNCH - 1 ? 3 : 2; w[1] = n | (set ? 2 * n : n) << 16; w[2] = w[5] = RECS;
-        w[3] = set ? PAIR + 16 * a - 8 : VERT + 8 * a - 8; w[4] = RECS + 32 * a; w[6] = set ? SETUP_AT : VS_AT;
+        w[0] = l == NLAUNCH - 1 ? 3 : 2; w[1] = n | (set ? 2 * n | P8 << 14 : n) << 16; w[2] = w[5] = RECS;
+        w[3] = set ? PAIR + PW * a - 8 : VERT + 8 * a - 8; w[4] = RECS + 32 * a; w[6] = set ? SETUP_AT : VS_AT;
         burst(at, w);
         if (set) {
             k[0] = FAR(YTAB + a); k[1] = FAR(RECS); k[2] = over(INK_U, &one); k[3] = over(INK_V, &one); k[4] = FAR(YTAB); burst(at + 8, k);

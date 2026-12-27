@@ -268,7 +268,7 @@ def build(path, out):
     x0, x1, y0, y1 = max(0, x.min() - 4), min(639, x.max() + 4), max(0, y.min() - 4), min(479, y.max() + 4); assert x.min() > 0 and y.min() > 0 and x.max() < 639 and y.max() < 479, "the model does not fit the screen"
     wx = int(x0) // 64; cols = int(x1) // 64 + 1 - wx; rows = -(-(int(y1) + 1 - int(y0)) // 64); wy = min(int(y0), 480 - 64 * rows) if 64 * rows <= 480 else 0; rows = min(rows, 8)
     lw = np.array([(k << 31 | n_ << 16 | a) for k, a, n_ in launches], np.uint32); os.makedirs(out, exist_ok=True); ink = atlas.sw[(.12, .10, .16)]
-    SREC = "#define SREC 1\n" * (os.environ.get("SREC") == "1")       # the circuit takes shorter records (src/band_ctl.sv)
+    SREC = f"#define SREC {os.environ.get('SREC')}\n" * (os.environ.get("SREC", "0") != "0")       # the circuit takes shorter records (src/band_ctl.sv)
     open(f"{out}/toon_data.h", "w").write(f"#define NVERT {pad}\n#define NQUAD {n2}\n#define NREC {r0 + len(two)}\n#define NLAUNCH {len(launches)}\n#define INK_U {int(ink[0] * 256) - 32768}\n#define INK_V {int(ink[1] * 256) - 32768}\n{SREC}#define ZOFF 0x{f32(-32000 - fac * za):08x}\n#define ZFAC 0x{f32(fac):08x}\n#define WX {wx * 64}\n#define WY {wy}\n#define WCOLS {cols}\n#define WROWS {rows}\n")
     p8 = lambda a: np.concatenate([a.ravel(), np.zeros(-a.size % 8, np.uint32)]); more = []
     if os.environ.get("SHADOW") == "1":         # the model's shadow on itself (docs/toon-20k.md): a coarse model of all its triangles, for the map of depths that is drawn from the light in every frame
