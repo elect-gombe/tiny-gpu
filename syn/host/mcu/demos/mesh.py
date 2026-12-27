@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""A PMD (MikuMikuDance) model -> what model.c draws: quads (two triangles each), vertices, a 256 x 256 texture atlas. The model is not part of this repository.
-  mesh.py MODEL.pmd OUT      -> OUT/model_data.h (the sizes), OUT/model.blob (what the PC sends to the program)"""
-import os, struct, sys
+"""A PMD (MikuMikuDance) model, or an ASCII PLY mesh (cut down to 21000 triangles) -> what model.c draws: quads (two triangles each), vertices, a 256 x 256 texture atlas. The model is not part of this repository.
+  mesh.py MODEL.pmd|MESH.ply OUT      -> OUT/model_data.h (the sizes), OUT/model.blob (what the PC sends to the program)"""
+import heapq, os, struct, sys
 import numpy as np
 from PIL import Image
 CELLS = 4; CELL = 256 // CELLS                  # the atlas: CELLS x CELLS pictures
@@ -27,7 +27,28 @@ def rgb565(a):                                  # (h, w, 3) bytes -> 16 bits
     a = a.astype(np.uint32); return ((a[..., 0] >> 3) << 11 | (a[..., 1] >> 2) << 5 | a[..., 2] >> 3).astype(np.uint16)
 
 
-def build(path, out):
+def pair(tris, double=False):
+    """triangles -> quads (v0, v1, v2, v3, seen from both sides): two neighbours as (v0, v1, v2) and (v0, v2, v3); a triangle left alone ends with v0 again"""
+    edges, quads, used = {}, [], [False] * len(tris)
+    for t, (a, b, c) in enumerate(tris):
+        for e in ((a, b), (b, c), (c, a)):
+            edges.setdefault(e, []).append(t)
+    for t, tri in enumerate(tris):
+        if used[t]:
+            continue
+        used[t] = True; q = (*tri, tri[0])
+        for r in range(3):                      # a neighbour across the edge v2 -> v0
+            v0, v1, v2 = tri[r], tri[(r + 1) % 3], tri[(r + 2) % 3]
+            u = next((u for u in edges.get((v0, v2), []) if not used[u]), None)
+            if u is not None:
+                used[u] = True; v3 = next(x for x in tris[u] if x not in (v0, v2)); q = (v0, v1, v2, v3)
+                break
+        quads.append((*q, double))
+    return quads
+
+
+def pmd_mesh(path):
+    """a PMD model: points, each vertex's fourth word, quads, the atlas, what it holds"""
     v, idx, mats = pmd(path); here = os.path.dirname(path)
     atlas = np.zeros((256, 256, 3), np.uint8); cell = {}; swatch = {}
     verts, key, quads = [], {}, []
@@ -55,28 +76,112 @@ def build(path, out):
             first += n; continue
         tris = [tuple(place(i, m) for i in idx[first + 3 * t: first + 3 * t + 3]) for t in range(n // 3)]; first += n
         tris = [t for t in tris if len(set(t)) == 3]
-        edges = {}
-        for t, (a, b, c) in enumerate(tris):
-            for e in ((a, b), (b, c), (c, a)):
-                edges.setdefault(e, []).append(t)
-        used = [False] * len(tris)
-        double = alpha < 1                      # (PMD: a see-through material is drawn from both sides)
-        for t, tri in enumerate(tris):
-            if used[t]:
-                continue
-            used[t] = True; q = (*tri, tri[0])
-            for r in range(3):                  # a neighbour across the edge v2 -> v0: the quad (v0, v1, v2, v3)
-                v0, v1, v2 = tri[r], tri[(r + 1) % 3], tri[(r + 2) % 3]
-                u = next((u for u in edges.get((v0, v2), []) if not used[u]), None)
-                if u is not None:
-                    used[u] = True; v3 = next(x for x in tris[u] if x not in (v0, v2)); q = (v0, v1, v2, v3)
-                    break
-            quads.append((*q, double))
-    nv, nq = len(verts), len(quads); assert nv <= 0x8000 and nq <= 12288, (nv, nq)
+        quads += pair(tris, alpha < 1)      # (PMD: a see-through material is drawn from both sides)
     p = np.array([x[:3] for x in verts]); lo, hi = p.min(0), p.max(0)
     p = (p - (lo + hi) / 2) * (1600.0 / (hi[1] - lo[1]))             # (units of 1/256: 6.25 high, the middle at 0)
+    last = [x[3] | x[4] << 16 for x in verts]                        # the vertex's fourth word: its place in the texture
+    return p, last, quads, atlas, f"{len(cell)} pictures, {len(swatch)} colours"
+
+
+def ply(path):
+    """an ASCII PLY file of triangles (as the Stanford models are) -> points, triangles"""
+    f = open(path); nv = nf = 0
+    for l in f:
+        if l.startswith("element vertex"):
+            nv = int(l.split()[2])
+        if l.startswith("element face"):
+            nf = int(l.split()[2])
+        if l.strip() == "end_header":
+            break
+    p = np.array([f.readline().split()[:3] for _ in range(nv)], float)
+    t = np.array([f.readline().split()[1:4] for _ in range(nf)], int)
+    return p, t
+
+
+def decimate(p, tris, want):
+    """fewer triangles: edges are collapsed, the one that changes the surface least first (the quadric error of Garland and Heckbert); none that turns a triangle over"""
+    p = p.copy(); tris = [list(map(int, t)) for t in tris]
+    Q = np.zeros((len(p), 4, 4)); faces = [set() for _ in p]
+    for i, t in enumerate(tris):
+        a, b, c = p[t]; n = np.cross(b - a, c - a); l = np.linalg.norm(n)
+        if l:
+            h = np.append(n / l, -np.dot(n / l, a))
+            Q[t] += np.outer(h, h) * l
+        for v in t:
+            faces[v].add(i)
+    version = [0] * len(p); alive = len(tris); heap = []
+
+    def push(a, b):
+        q = Q[a] + Q[b]; best = None
+        for x in ((p[a] + p[b]) / 2, p[a], p[b]):
+            h = np.append(x, 1.0); e = h @ q @ h
+            if best is None or e < best[0]:
+                best = (e, x)
+        heapq.heappush(heap, (best[0], a, b, version[a], version[b], tuple(best[1])))
+    for a, b in {tuple(sorted((t[i], t[(i + 1) % 3]))) for t in tris for i in range(3)}:
+        push(a, b)
+    while alive > want and heap:
+        _, a, b, va, vb, x = heapq.heappop(heap)
+        if version[a] != va or version[b] != vb:
+            continue
+        x = np.array(x); both = faces[a] & faces[b]
+        near = lambda v: {u for i in faces[v] for u in tris[i]} - {v}
+        if len(near(a) & near(b)) != len(both):              # (the surface would fold onto itself)
+            continue
+        turned = False
+        for i in (faces[a] | faces[b]) - both:
+            old = p[tris[i]]; new = np.array([x if v in (a, b) else p[v] for v in tris[i]])
+            n0 = np.cross(old[1] - old[0], old[2] - old[0]); n1 = np.cross(new[1] - new[0], new[2] - new[0])
+            if np.dot(n0, n1) <= 0:
+                turned = True
+                break
+        if turned:
+            continue
+        for i in both:
+            for v in tris[i]:
+                faces[v].discard(i)
+            tris[i] = None; alive -= 1
+        for i in faces[b]:
+            tris[i] = [a if v == b else v for v in tris[i]]; faces[a].add(i)
+        faces[b] = set(); p[a] = x; Q[a] = Q[a] + Q[b]; version[a] += 1; version[b] += 1
+        for u in near(a):
+            push(a, u)
+    left = [t for t in tris if t]
+    used = sorted({v for t in left for v in t}); new = {v: i for i, v in enumerate(used)}
+    return p[used], np.array([[new[v] for v in t] for t in left])
+
+
+def ball():
+    """the picture for a model without one: a lit ball of jade, by the direction a surface faces (nx: -1 .. 1 is 120 texels from the middle)"""
+    y, x = np.mgrid[0: 256, 0: 256]; nx, ny = (x - 127.5) / 120, (127.5 - y) / 120
+    r = np.maximum(np.hypot(nx, ny), 1.0); nx, ny = nx / r, ny / r; nz = np.sqrt(np.maximum(1 - nx * nx - ny * ny, 0))
+    dif = np.maximum(-.52 * nx + .64 * ny + .57 * nz, 0); high = np.maximum(-.32 * nx + .39 * ny + .86 * nz, 0) ** 32; rim = (1 - nz) ** 3
+    c = np.array([14, 28, 26]) + np.outer(dif, [60, 180, 120]).reshape(256, 256, 3) + np.outer(high, [255, 255, 240]).reshape(256, 256, 3) + np.outer(rim, [40, 90, 140]).reshape(256, 256, 3)
+    return np.clip(c, 0, 255).astype(np.uint8)
+
+
+def ply_mesh(path, want=21000):
+    p, tris = ply(path)
+    if len(tris) > want:
+        p, tris = decimate(p, tris, want)
+    n = np.zeros_like(p)
+    face = np.cross(p[tris[:, 1]] - p[tris[:, 0]], p[tris[:, 2]] - p[tris[:, 0]])     # (outwards: counter-clockwise from outside)
+    for k in range(3):
+        np.add.at(n, tris[:, k], face)
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-30)[:, None]
+    p, n = p * [1, 1, -1], n * [1, 1, -1]           # the file's z comes towards the eye, the demos' goes away
+    lo, hi = p.min(0), p.max(0)
+    p = (p - (lo + hi) / 2) * (1900.0 / max(hi[0] - lo[0], hi[1] - lo[1]))
+    b = np.clip(np.round(n * 127) + 128, 1, 255).astype(np.uint32)
+    last = b[:, 0] | b[:, 1] << 8 | b[:, 2] << 16       # the fourth word: the normal, a byte each
+    return p, last, pair([(int(a), int(c), int(b)) for a, b, c in tris]), ball(), "normals"      # (the demos' front faces go round the other way)
+
+
+def build(path, out):
+    p, last, quads, atlas, what = ply_mesh(path) if path.lower().endswith(".ply") else pmd_mesh(path)
+    nv, nq = len(p), len(quads); assert nv <= 0x4000 and nq <= 12288, (nv, nq)
     pad = lambda a: np.concatenate([a, np.zeros((-len(a)) % 8, np.uint32)]).astype(np.uint32)
-    vw = np.zeros((nv, 4), np.uint32); vw[:, :3] = p.astype(np.float32).view(np.uint32); vw[:, 3] = [x[3] | x[4] << 16 for x in verts]
+    vw = np.zeros((nv, 4), np.uint32); vw[:, :3] = p.astype(np.float32).view(np.uint32); vw[:, 3] = last
     qw = np.array([(a | b << 16 | int(dbl) << 15, c | d << 16) for a, b, c, d, dbl in quads], np.uint32)
     # the pixel shader hands the texture cache signed 16-bit places (FMAI saturates): a vertex says u - 128 texels, and since places wrap, the picture is moved by 128 to match
     a = np.roll(rgb565(atlas), (128, 128), (0, 1))  # as the texture cache reads it: tiles of 8 x 8, 32 words, a word two texels
@@ -86,7 +191,7 @@ def build(path, out):
     open(f"{out}/model_data.h", "w").write(f"#define NVERT {nv}\n#define NQUAD {nq}\n")
     words = np.concatenate([pad(vw.ravel()), pad(qw.ravel()), tw])
     open(f"{out}/model.blob", "wb").write(words.astype(">u4").tobytes())
-    print(f"{os.path.basename(path)}: {nv} vertices, {nq} quads ({sum(2 if q[3] != q[0] else 1 for q in quads)} triangles), {len(cell)} pictures, {len(swatch)} colours; {len(words) * 4} bytes to send")
+    print(f"{os.path.basename(path)}: {nv} vertices, {nq} quads ({sum(2 if q[3] != q[0] else 1 for q in quads)} triangles), {what}; {len(words) * 4} bytes to send")
 
 
 if __name__ == "__main__":

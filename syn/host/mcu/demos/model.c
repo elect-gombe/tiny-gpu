@@ -2,7 +2,11 @@
    the turn. The model is not in the repository: mesh.py turns a .pmd file into model_data.h and model.blob, which the program takes over the serial line after it
    has started. No lighting: the colours of the model's own pictures. docs/demos.md */
 #include "model_data.h"                 /* NVERT, NQUAD */
+#ifdef DRAGON                           /* dragon.c: a mesh without a texture, lit by a picture of a ball */
+#define NAME4 "drgn"
+#else
 #define NAME4 "modl"
+#endif
 #define CLEAR 0x2126
 #define FRAME1 0x40000u
 #define TEX_AT 0x90000u
@@ -16,12 +20,17 @@
 #define NPAIR NQUAD
 #include "gpusetup.h"
 #include "model_gpu.h"
+#ifdef DRAGON
+#define VS dragon_vs
+#else
+#define VS model_vs
+#endif
 #define QUADS_AT 0x170000u
 #define FRONT 1                         /* which sign of the area is a face seen from the front */
 #define PAD8(n) (((n) + 7u) & ~7u)
 
 static u32 texel(int x, int y) { (void)x; (void)y; return 0; }          /* (the texture comes with the model) */
-static const Program programs[NPROG] = {{model_vs, sizeof model_vs / 4}, {model_setup, sizeof model_setup / 4}};
+static const Program programs[NPROG] = {{VS, sizeof VS / 4}, {model_setup, sizeof model_setup / 4}};
 
 #ifndef HOST
 /* a byte from the serial line: bootser.S's loop, cycle for cycle (115200 baud on rv_pipe.sv) */
@@ -57,7 +66,7 @@ static void prepare(u32 frame, u32 c[NLAUNCH][16]) {
     for (int l = 0; l < VCHUNKS; l++) {
         u32 *k = c[l];
         k[0] = k[8] = over(ca, &one); k[2] = over(sa, &one); k[6] = over(-sa, &one); k[4] = itof(1);
-        k[9] = itof(9 * ONE); k[10] = itof(8960); k[11] = itof(W * 8); k[12] = itof(H * 8); k[13] = itof(-4 * ONE * 65535); k[15] = l * 512;
+        k[9] = itof(9 * ONE); k[10] = itof(8960); k[11] = itof(W * 8); k[12] = itof(H * 8); k[13] = itof(-4 * ONE * 65535); k[14] = itof(242); k[15] = l * 512;
     }
     for (int l = 0; l < QCHUNKS; l++) { u32 *k = c[VCHUNKS + l]; k[3] = l * 512; k[4] = itof(FRONT); }
 }

@@ -7,6 +7,7 @@
 | `knot` | 床の上で回る結び目形の立体。映り込みのある質感 | `webgl_materials_matcap` | 30 コマ/秒 |
 | `ridge` | `knot` の表面に溝を付けて 8 倍細かくしたもの (8,192 三角形) | | 15 コマ/秒 |
 | `model` | MMD のモデル (テクスチャ付き、約 2.1 万三角形) が回る。モデルは自分で用意 (下の節) | | 10 コマ/秒 |
+| `dragon` | Stanford のドラゴンが回る (21,000 三角形に間引いた版)。モデルは自分で用意 (下の節) | | 10 コマ/秒 |
 | `terrain` | 丘と湖の上を飛ぶ | `webgl_geometry_terrain` | 30 コマ/秒 |
 | `waves` | 波打つ球の群れ | `webgl_points_waves` | 30 コマ/秒 |
 | `julia` | 形を変えるジュリア集合。GPU が全画素を毎コマ計算 (320x240 を 2 倍で表示) | (フラクタルのシェーダ) | 9.3 コマ/秒 |
@@ -18,7 +19,7 @@
 | ![waves](images/demo_waves.png) | ![julia](images/demo_julia.png) |
 | ![mandel](images/demo_mandel.png) | ![ridge](images/demo_ridge.png) |
 
-7 つとも、実機の画面の 1 コマが PC のモデルと全画素で一致しました (2026-12-27、深さが同じになる数画素を除く)。
+8 つとも、実機の画面の 1 コマが PC のモデルと全画素で一致しました (2026-12-27、深さが同じになる数画素を除く)。
 
 ## 動かす
 
@@ -83,6 +84,7 @@ python3 syn/host/mcu/demos/demo.py prof terrain syn/build/terrain
 | 同じ形を細かくしたもの (128x16) | 4,096 | 34.5 コマ/秒 | |
 | 同じ形を細かくしたもの (256x16) | 8,192 | 24.0 コマ/秒 | `ridge` (溝付き) 15 |
 | MMD のモデル | 21,466 | 17.0 コマ/秒 | `model` 10 |
+| ドラゴン (画面の約 3 割を占める) | 21,000 | 10.1 コマ/秒 | `dragon` 10 |
 
 (表の三角形は床を除いた数です。) 三角形の数のほかに、画面を占める面積でも変わります。今の上限は、1 回の描画で 12,288 組 (四角形) 、頂点は 32,768 個です。
 
@@ -129,4 +131,18 @@ python3 syn/host/mcu/demos/demo.py board model syn/build/model /dev/cu.usbserial
 - **三角形:** 隣り合う 2 枚を四角形にまとめます (22,432 三角形が 11,493 組)。
 - **絵:** 材質の絵を 64x64 に縮めて、256x256 の 1 枚にします。ピクセルシェーダが渡せる座標は符号付き 16 ビットなので、128 テクセルずらして持ちます (`mesh.py`)。
 - **制限:** 照明、スフィアマップ、トゥーンはありません。ほぼ透明な材質 (不透明度 0.5 未満) は描きません。ポーズは読み込んだままで、回るだけです。
+
+### `dragon`
+
+[Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/) のドラゴンです (Stanford University Computer Graphics Laboratory)。モデルはリポジトリに入れていません。`dragon_recon.tar.gz` の中の `dragon_vrip_res3.ply` (47,794 三角形。元の `dragon_vrip.ply` は 871,414 三角形) を `PLY` に指定します。
+
+```bash
+PLY=/path/to/dragon_vrip_res3.ply python3 syn/host/mcu/demos/demo.py build dragon syn/build/dragon
+```
+
+```bash
+python3 syn/host/mcu/demos/demo.py board dragon syn/build/dragon /dev/cu.usbserial-XXXX
+```
+
+`mesh.py` が 21,000 三角形まで辺を畳んで減らします。テクスチャがないので、頂点の法線で光の当たった球の絵を引きます ([`dragon_vs.s`](../syn/host/mcu/demos/dragon_vs.s))。ほかは `model` と同じです。
 
