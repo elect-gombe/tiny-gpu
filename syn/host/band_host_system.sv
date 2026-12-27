@@ -41,7 +41,7 @@ module band_host_system #(
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
     parameter I32 = 0,              // 1: 32-bit integer registers, 64-bit instructions (core_pipe_wide.sv), data addresses of the whole memory (dmem_sd AB)
-    parameter PF1 = 1, parameter QF = 1, parameter HQB = 5, parameter SKIP = 1,     // raster, band_ctl
+    parameter PF1 = 1, parameter QF = 1, parameter HQB = 5, parameter SKIP = 1, parameter SREC = 0,    // raster, band_ctl (SREC: triangle records of 16, 24 or 32 words, band_ctl.sv; the memory writes them out: dmem_sd.sv)
     parameter RF2X = 0,             // I32: how the register files are built (clk2: twice clk, or clk itself for the model of rf_u2x.sv)
     parameter MCU = 0, parameter MCU_INIT = "",                   // 1: a small RISC-V gives the commands (mcu/rv_min.sv), its program from this file; 2: it starts by itself with the loader of mcu/boot.S
     parameter RCP1 = 1, parameter STQ = 1,                         // core_pipe_wide
@@ -165,7 +165,7 @@ module band_host_system #(
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
     wire vm_we, vm_we2; wire [11:0] vm_a, vm_a2; wire [15:0] vm_d, vm_q, vm_d2, vm_q2;
-    dmem_sd #(.IX(I32 != 0 ? 8 : 6), .TAGM(I32 != 0), .AB(DAB), .PAR(PAR), .CH(DCH), .VM(VM), .PAIRS(PAIRS), .LIT(LIT)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
+    dmem_sd #(.IX(I32 != 0 ? 8 : 6), .TAGM(I32 != 0), .AB(DAB), .PAR(PAR), .CH(DCH), .VM(VM), .PAIRS(PAIRS), .LIT(LIT), .SREC(SREC)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
         .flush(g_done && !done_d), .busy(dm_busy), .n_ent(n_ent), .rec4(rec4 && I32 != 0), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
@@ -239,7 +239,7 @@ module band_host_system #(
 
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
-        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(1), .RCP1(RCP1), .STQ(STQ), .PF1(PF1), .QF(QF), .HQB(HQB), .SKIP(SKIP), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(1), .RCP1(RCP1), .STQ(STQ), .PF1(PF1), .QF(QF), .HQB(HQB), .SKIP(SKIP), .SREC(SREC), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(I32 ? 512 : 256), .I32(I32), .RF2X(RF2X), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(DAB), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .TEXQ(TEXQ), .TILE(TILE), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)

@@ -34,7 +34,7 @@
 //   24 ENTRY  PC where a warp starts from its second quad on (the first starts at 0), so a
 //             shader can load its constants once per warp; registers stay between quads
 module raster #(
-    parameter HQB = 5, parameter SKIP = 1,     // band_ctl
+    parameter HQB = 5, parameter SKIP = 1, parameter SREC = 0,     // band_ctl
     parameter PF1 = 0,             // FPIN: one converter to FP32 instead of two, a quad's start takes a cycle more
     parameter QF = 2,              // quads waiting for a warp (ATTR = 0; a power of two; 0: none)
     parameter FPIN = 0,            // 1 (ATTR = 0, FPRF core): x, y also as FP32 to F0, F1; a second read port on the constants (one BSRAM)
@@ -443,27 +443,28 @@ module raster #(
     wire rec_start;                    // BAND: ... starts to read the next one's constants
     // ---- constant memory (ATTR = 0)
     reg [SLB-1:0] pslot;                   // slot the next triangle's constants go to
-    reg [3:0] ck;                      // its next word
+    localparam CKB = SREC ? 6 : 4;
+    reg [CKB-1:0] ck;                      // its next word
     reg [SLB-1:0] pend_slot, s_slot, b_slot;
     // BAND: pslot is the slot of the record being read; it moves on when that record is here, and the number goes along with the
     // triangle: n_slot, t_slot (band_ctl's n_* and t_*), pend_slot, s_slot
     reg [SLB-1:0] n_slot, t_slot; reg take_d;       // (n_slot: the next record taken has it)
-    wire bc_we, bc_n, rec_got, rec_take; wire [4:0] bc_k; wire [31:0] bc_d;
+    wire bc_we, bc_n, rec_got, rec_got2, rec_take, ty_we; wire [1:0] ty_d; wire [4:0] bc_k; wire [31:0] bc_d;
     wire cd_we = !ATTR && rw_we && rw_addr == 5'd12;
     wire draw_cmd = (!BAND && reg_we && reg_addr == 5'd1 && reg_wdata[0]) || (BAND && tri_go);
     wire bin_cmd = BAND && reg_we && reg_addr == 5'd1 && reg_wdata[0];
     always @(posedge clk) begin
         if (reset) begin
-            pslot <= '0; ck <= 4'd0; n_slot <= '0; take_d <= 1'b0;
+            pslot <= '0; ck <= '0; n_slot <= '0; take_d <= 1'b0;
         end else begin
-            if (cd_we) ck <= ck + 4'd1;
+            if (cd_we) ck <= ck + 1'b1;
             if (BAND) begin
-                if (rec_got) pslot <= pslot + 1'b1;
+                if (rec_got) pslot <= pslot + SLB'(SREC && rec_got2 ? 2 : 1);
                 take_d <= rec_take;
                 if (take_d) begin t_slot <= n_slot; n_slot <= n_slot + 1'b1; end
                 if (draw_cmd) pend_slot <= t_slot;
-            end else if (draw_cmd) begin pend_slot <= pslot; pslot <= pslot + 1'b1; ck <= 4'd0; end
-            if (bin_cmd || rec_start || (LIT && reg_we && reg_addr == 5'd0)) ck <= 4'd0;
+            end else if (draw_cmd) begin pend_slot <= pslot; pslot <= pslot + 1'b1; ck <= '0; end
+            if (bin_cmd || rec_start || (LIT && reg_we && reg_addr == 5'd0)) ck <= '0;
         end
     end
     // BAND, LIT, CTRL bit 4 = 0: constants 16 .. 31 are the same for all triangles: slot 0's upper half, which register 12 writes
@@ -471,10 +472,18 @@ module raster #(
     wire cf_we = BAND && LIT && cd_we;
     // full: a slot holds the triangle's numbers 0 .. 27, and the last four words of slots 0 .. 3 the 16 constants of all triangles
     function automatic [8:0] uw(input [3:0] j); uw = {2'b00, j[3:2], 3'b111, j[1:0]}; endfunction
+    // a pair's kind (band_ctl.sv, SREC): the numbers its record does not have come from the upper halves of slots 1 .. 3, which register 12 writes after the 16 of slot 0
+    wire [1:0] c_ty;
+    generate if (SREC) begin : srec
+        (* ram_style = "distributed" *) reg [1:0] s_ty [0:(1 << (SLB - 1))-1];
+        always @(posedge clk) if (ty_we) s_ty[pslot[SLB-1:1]] <= ty_d;
+        assign c_ty = s_ty[c_raddr[5+SLB-1:6]];
+    end else begin : nsrec assign c_ty = 2'd0; end endgenerate
+    wire c_tb = SREC && !full && c_ty != 2'd0 && (c_raddr[3:0] >= 4'd9 || (&c_ty && c_raddr[3:0] >= 4'd3));
     wire [8:0] c_ra = full ? (c_t16 ? {c_raddr[8:5], 1'b1, c_raddr[3:0]} : c_raddr[4] ? uw(c_raddr[3:0]) : c_raddr) :
-                      (LIT && !ext && c_raddr[4]) ? {4'd0, c_raddr[4:0]} : c_raddr;
+                      (LIT && !ext && (c_raddr[4] || c_tb)) ? {2'd0, c_raddr[4] ? 2'd0 : c_ty, c_raddr[4] || c_tb, c_raddr[3:0]} : c_raddr;
     wire cm_we = BAND ? bc_we || cf_we : cd_we;
-    wire [SLB+SLW-1:0] cm_a = (cf_we && full) ? (SLB+SLW)'(uw(ck)) : cf_we ? (SLB+SLW)'({1'b1, ck}) : {pslot + SLB'(BAND && bc_n), SLW'(BAND ? bc_k : {1'b0, ck})};
+    wire [SLB+SLW-1:0] cm_a = (cf_we && full) ? (SLB+SLW)'(uw(ck[3:0])) : cf_we ? (SLB+SLW)'({SREC ? 2'(ck >> 4) : 2'd0, 1'b1, ck[3:0]}) : {pslot + SLB'(BAND && bc_n), SLW'(BAND ? bc_k : {1'b0, ck[3:0]})};
     wire [31:0] cm_d = BAND && !cf_we ? bc_d : rw_wdata;
     generate if (!ATTR) begin : cmemg
         (* ram_style = "block", no_rw_check *) reg [31:0] cmem [0:(1 << (SLB + SLW))-1];     // (never the slot being written)
@@ -484,7 +493,7 @@ module raster #(
         end
         if (FPIN) begin : c2                   // a second copy, one word on, for a second read port
             (* ram_style = "block", no_rw_check *) reg [31:0] cmem2 [0:(1 << (SLB + SLW))-1];
-            wire [SLB+SLW-1:0] ck2 = (cf_we && full) ? (SLB+SLW)'(uw(ck + 4'd1)) : cm_a + 1'b1;
+            wire [SLB+SLW-1:0] ck2 = (cf_we && full) ? (SLB+SLW)'(uw(ck[3:0] + 4'd1)) : cm_a + 1'b1;
             wire cm_we2 = cm_we && !(full && !cf_we && cm_a[4:0] == 5'd27);       // (its next word is a constant's)
             always @(posedge clk) begin
                 if (cm_we2) cmem2[ck2] <= cm_d;
@@ -1035,14 +1044,14 @@ module raster #(
         wire cmd = reg_we && reg_addr == 5'd1;
         (* keep *) wire [31:0] n_tri_bands, n_carry;
         wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
-        band_ctl #(.HQB(HQB), .SKIP(SKIP), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .LIT(LIT), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
+        band_ctl #(.HQB(HQB), .SKIP(SKIP), .SREC(SREC), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .LIT(LIT), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
             .clk(clk), .reset(reset), .ext(ext), .full(full), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base), .size(size),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
             .bin_busy(bin_busy), .render_busy(render_busy),
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
-            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .bc_we(bc_we), .bc_k(bc_k), .bc_n(bc_n), .bc_d(bc_d), .rec_got(rec_got), .rec_take(rec_take), .box_we(box_we), .box(box), .org(bc_org), .eg_we(eg_we), .eg_i(eg_i), .eg_a(eg_a), .eg_b(eg_b), .eg_e(eg_e), .slot_ok(slot_ok), .tri_go(tri_go), .tri_pend(tri_pend), .back_busy(2'b00), .band_fin(), .pipe_idle(pipe_idle),
+            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .bc_we(bc_we), .bc_k(bc_k), .bc_n(bc_n), .bc_d(bc_d), .rec_got(rec_got), .rec_got2(rec_got2), .ty_we(ty_we), .ty_d(ty_d), .rec_take(rec_take), .box_we(box_we), .box(box), .org(bc_org), .eg_we(eg_we), .eg_i(eg_i), .eg_a(eg_a), .eg_b(eg_b), .eg_e(eg_e), .slot_ok(slot_ok), .tri_go(tri_go), .tri_pend(tri_pend), .back_busy(2'b00), .band_fin(), .pipe_idle(pipe_idle),
             .band_y0(band_y0), .band_set(band_set),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(zclr_go), .zclr_busy(zclearing),
@@ -1053,7 +1062,7 @@ module raster #(
     end else begin : noband
         assign bin_busy = 1'b0; assign render_busy = 1'b0;
         assign hw_we = 1'b0; assign hw_addr = 5'd0; assign hw_data = 32'd0;
-        assign bc_we = 1'b0; assign bc_k = 5'd0; assign bc_n = 1'b0; assign bc_d = 32'd0; assign rec_got = 1'b0; assign rec_take = 1'b0;
+        assign bc_we = 1'b0; assign bc_k = 5'd0; assign bc_n = 1'b0; assign bc_d = 32'd0; assign rec_got = 1'b0, rec_got2 = 1'b0, ty_we = 1'b0, ty_d = 2'd0; assign rec_take = 1'b0;
         assign box_we = 1'b0; assign box = '0; assign bc_org = 32'd0; assign eg_we = 1'b0; assign eg_i = 2'd0; assign eg_a = 16'd0; assign eg_b = 16'd0; assign eg_e = '0;
         assign cur_id = 16'd0; assign tri_go = 1'b0; assign rec_start = 1'b0; assign b_zmin = 16'd0; assign band_y0 = '0; assign band_set = 1'b0;
         assign fl_set = 1'b0; assign fl_line = '0; assign fl_k = 8'd0;
