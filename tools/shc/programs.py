@@ -50,8 +50,25 @@ def toon_setup(r, n):
     return mem, far, c
 
 
+def toon_light_vs(r, n):
+    mem, far, c = first_vs(r, n); c[:11] = fb([512., 9., -21., 1024., 21., 9., 30., 13., 700., -700., -990.]); c[15] = 0xC000 + 8 * r.integers(0, 200); return mem, far, c
+
+
+def toon_light_setup(r, n):
+    return first_setup(r, n)
+
+
+def toon_vs_shadow(r, n):
+    """places that stay in the map of depths"""
+    mem, far, c = first_vs(r, n); far[:] = r.integers(0, 2 ** 32, 1 << 21, U)
+    for i in range(n):
+        s = 0x10000 + 16 * i; mem[s: s + 3] = fb(r.uniform(-3, 3, 3))
+    a, l = r.uniform(0, 6.28), 182.; c[0] = fb(.03); c[10:15] = fb([l * np.cos(a), l, l * np.sin(a), .1, .0005]); c[15] = 0xC000 + 8 * r.integers(0, 200); return mem, far, c
+
+
 # name -> (its launches, threads, the source)
-CASES = {"first_vs": (first_vs, 252, "toon_first.cpp"), "first_setup": (first_setup, 252, "toon_first.cpp"), "toon_vs": (toon_vs, 252, "toon.cpp"), "toon_setup": (toon_setup, 252, "toon.cpp")}
+CASES = {"first_vs": (first_vs, 252, "toon_first.cpp"), "first_setup": (first_setup, 252, "toon_first.cpp"), "toon_vs": (toon_vs, 252, "toon.cpp"), "toon_setup": (toon_setup, 252, "toon.cpp"),
+         "toon_light_vs": (toon_light_vs, 252, "toon.cpp"), "toon_light_setup": (toon_light_setup, 252, "toon.cpp"), "toon_vs_shadow": (toon_vs_shadow, 252, "toon.cpp")}
 
 
 def run(text, mem, far, c, n, warp=4):

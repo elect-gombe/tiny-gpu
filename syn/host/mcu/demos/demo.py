@@ -3,7 +3,7 @@
   demo.py build NAME OUT             NAME_ps.s / NAME.s -> a header; OUT/NAME.bin, what bootser.S takes over the serial line (and OUT/bootserw.hex for patch_net.py)
   demo.py model NAME OUT FRAME       the picture of that frame by the computer (the C code compiled for it, the GPU program in tools/spv/sim32.py) -> OUT/model.png
   demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel
-  (toon: PMD=model.pmd or .pmx; NOWAIT=1 with build: it does not wait for the screen, to measure how fast it is)
+  (toon: PMD=model.pmd or .pmx; NOWAIT=1 with build: it does not wait for the screen, to measure how fast it is; SHADOW=1: the model throws a shadow on itself)
   demo.py prof NAME OUT [FRAMES]     (knot, terrain, waves; the waits for the GPU do not count) where the CPU's cycles go: the program in ../rvprof.c, its cycles by function"""
 import os, select, struct, subprocess, sys, termios, time
 import numpy as np
@@ -23,11 +23,23 @@ LOADED = tuple(FROM)                      # the demos that take their model over
 MARK = {"toon": b"toon", "model": b"modl", "dragon": b"drgn", "knot": b"knot", "ridge": b"ridg", "terrain": b"terr", "waves": b"wave", "julia": b"juli", "mandel": b"mand"}
 
 
+LIGHT = ("toon_light_ps", "toon_light_vs", "toon_light_setup")
+
+
+def shadow(name, out):
+    """was toon built with SHADOW=1?"""
+    return name == "toon" and "LNQUAD" in open(f"{out}/toon_data.h").read()
+
+
+def source(p, out):
+    return "toon_vs_shadow" if p == "toon_vs" and shadow("toon", out) else p
+
+
 def headers(name, out):
     src, array, header = PROGRAM[name]
     open(f"{out}/{header}", "w").write(gpuasm.header(f"{HERE}/{src}", array))
     if name in SHADERS:                                  # its compute shaders
-        open(f"{out}/{ {'ridge': 'knot', 'dragon': 'model'}.get(name, name)}_gpu.h", "w").write("".join(gpuasm.header(f"{HERE}/{p}.s", p) for p in SHADERS[name]))
+        open(f"{out}/{ {'ridge': 'knot', 'dragon': 'model'}.get(name, name)}_gpu.h", "w").write("".join(gpuasm.header(f"{HERE}/{source(p, out)}.s", p) for p in SHADERS[name] + LIGHT * shadow(name, out)))
 
 
 def build(name, out):

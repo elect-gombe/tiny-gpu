@@ -15,6 +15,23 @@
 #define VERT 0x94008u                   /* a vertex: 8 words */
 #define PAIR 0xBC008u                   /* a pair: 16 words */
 #define RECS 0xF8000u                   /* a record: 32 words; the pairs', then their second ones (shaders/toon.cpp) */
+/* SHADOW=1 (toonmesh.py): the model's shadow on itself. In every frame a map of depths is drawn from the light, of a coarse model (toon_light_*), and the vertex program looks into it (toon_vs_shadow.s) */
+#ifdef LNQUAD
+#define LPS_AT 0x90400u
+#define LVS_AT 0x90C00u
+#define LSETUP_AT 0x91800u
+#define LLIST 0x93000u
+#define MAP 0x178000u                   /* 128 x 64 texels of 16 bits, 512 words a row, the model lies on its side in it (more of a row is in the data cache at once); its address is in shaders/toon.cpp */
+#define LVERT 0x188008u                 /* 8 words */
+#define LPAIR 0x1A0008u                 /* 16 words, 2 of them used */
+#define LYTAB 0x1D0000u
+#define LRECS RECS                      /* (the map is there before the picture's records are made) */
+#define LWORDS (((LNLAUNCH + 7u) & ~7u) + ((LNVERT * 3 + 7u) & ~7u) + ((LNQUAD * 2 + 7u) & ~7u))
+#define LSIZE (1u << 17 | 1u << 16 | 63 << 8 | 1)
+_Static_assert(RECS + 32 * NREC <= MAP && LNQUAD <= 12284 && LNVERT <= 12284 && LNLAUNCH <= 170, "no room for the shadow");
+#else
+#define LWORDS 0
+#endif
 #define FAR(w) (0x400000u | (w) * 2)
 #define CLEAR 0xBDD8
 #ifndef OUTLINE
@@ -27,7 +44,7 @@
 
 /* the model as toonmesh.py wrote it; it comes to where the records will be, and is brought into the shaders' form when all of it is there (between two bytes of the line there is no time for that) */
 #define STAGE RECS
-#define WORDS (((NLAUNCH + 7u) & ~7u) + ((NVERT * 4 + 7u) & ~7u) + ((NQUAD * 7 + 7u) & ~7u) + 32768)
+#define WORDS (((NLAUNCH + 7u) & ~7u) + ((NVERT * 4 + 7u) & ~7u) + ((NQUAD * 7 + 7u) & ~7u) + 32768 + LWORDS)
 #ifdef HOST
 static const u32 *from = mem + STAGE;
 #else
@@ -50,6 +67,21 @@ static u32 next(void) { return *from++; }
 
 static u32 fb(u32 b) { return itof((int)(b & 255) - 128); }
 static int s16(u32 v) { return (int)(v << 16) >> 16; }
+#ifdef LNQUAD
+static u32 lights[LNLAUNCH];
+static void zero(u32 *w) { for (int i = 0; i < 8; i++) ((volatile u32 *)w)[i] = 0; }      /* (without volatile the compiler asks for a memset, which is not there) */
+static void load_light(void) {
+    u32 w[8], n; zero(w);
+    for (n = 0; n < ((LNLAUNCH + 7u) & ~7u); n++) { u32 v = next(); if (n < LNLAUNCH) lights[n] = v; }
+    for (n = 0; n < LNVERT; n++) { for (int i = 0; i < 3; i++) w[i] = next(); burst(LVERT + n * 8, w); }
+    for (n = LNVERT * 3; n & 7; n++) next();
+    for (w[2] = 0, n = 0; n < LNQUAD; n++) { w[0] = next(); w[1] = next(); burst(LPAIR + n * 16, w); }
+    for (n = 0; n < LNLAUNCH; n++) {
+        u32 at = LLIST + 24 * n, set = lights[n] >> 31, k = lights[n] >> 16 & 0x7FFF, a = lights[n] & 0xFFFF, h[8] = {n == LNLAUNCH - 1 ? 3 : 2, k | (set ? 2 * k : k) << 16, LRECS, set ? LPAIR + 16 * a - 8 : LVERT + 8 * a - 8, LRECS + 32 * a, LRECS, set ? LSETUP_AT : LVS_AT, 0};
+        u32 c[8]; zero(c); c[0] = FAR(LYTAB + a); burst(at, h); if (set) { burst(at + 8, c); c[0] = 0; burst(at + 16, c); }
+    }
+}
+#endif
 static void load(u32 *launch) {
     u32 w[8], n;
     for (n = 0; n < ((NLAUNCH + 7u) & ~7u); n++) { u32 v = next(); if (n < NLAUNCH) launch[n] = v; }
@@ -68,6 +100,9 @@ static void load(u32 *launch) {
     }
     for (n = NQUAD * 7; n & 7; n++) next();
     for (n = 0; n < 32768; n += 8) { for (int i = 0; i < 8; i++) w[i] = next(); burst(TEX_AT + n, w); }
+#ifdef LNQUAD
+    load_light();
+#endif
     for (int i = 0; i < 8; i++) w[i] = NOLINES;
     for (n = 0; n < NREC; n += 8) burst(YTAB + n, w);
 }
@@ -94,6 +129,13 @@ static void turn(u32 frame, const u32 *launch) {
     int lx = -115, ly = 179, lz = -141;
     u32 a[8] = {itof(9), over(ca, &one), over(-sa, &one), over(sa, &one), itof((W / 2 - WX) * 16), itof(8960), itof((H / 2 - WY) * 16), itof(-8960)};
     u32 b[8] = {ZOFF, ZFAC, over(lx * ca - lz * sa, &l), over(ly * 16384, &l), over(lx * sa + lz * ca, &l), over(OUTLINE * 256, &d), over(-OUTLINE * 256, &d), 0};
+#ifdef LNQUAD
+    /* the light from 45 degrees above, so that across the map is (-lx, ly, -lz) and down (-lz, 0, lx), and the depth -(lx, ly, lz) */
+    ly = 182; int px = lx * ca - lz * sa, pz = lx * sa + lz * ca, mx = (px >> 6) * LSCALE, mz = (pz >> 6) * LSCALE; Recip t = recip(65536); l = recip(16384);      /* LSCALE / 4096 texels a unit */
+    a[0] = over(LSCALE * 16, &t); b[2] = over(px, &l); b[3] = itof(ly); b[4] = over(pz, &l); b[6] = over(15, &t);       /* (15 / 65536 a step of a normal's 127: .03) */
+    u32 g[8] = {itof(512), over(mx, &t), over(-mz, &t), itof(1024), over(-mz, &t), over(-mx, &t), over(ly * LSCALE * 256, &t), itof(13)}, h[8] = {over(-pz, &l), over(-px, &l), itof(-ly), 0, 0, 0, 0, 0};
+    for (u32 i = 0; i < LNLAUNCH; i++) if (!(lights[i] >> 31)) { burst(LLIST + 24 * i + 8, g); h[7] = 0xC000 + (lights[i] & 511) * 8; burst(LLIST + 24 * i + 16, h); }
+#endif
     for (u32 i = 0; i < NLAUNCH; i++) if (!(launch[i] >> 31)) { burst(LIST + 24 * i + 8, a); b[7] = 0xC000 + (launch[i] & 511) * 8; burst(LIST + 24 * i + 16, b); }
 }
 static u32 launch[NLAUNCH];
@@ -103,6 +145,9 @@ static u32 launch[NLAUNCH];
 int main(int argc, char **argv) {
     FILE *in = fopen(argv[2], "rb"); for (u32 i = 0; i < WORDS; i++) { u32 v = 0; for (int b = 0; b < 4; b++) v = v << 8 | (getc(in) & 255); mem[STAGE + i] = v; }
     fclose(in); load(launch); put_program(PS_AT, toon_ps, sizeof toon_ps / 4); put_program(VS_AT, toon_vs, sizeof toon_vs / 4); put_program(SETUP_AT, toon_setup, sizeof toon_setup / 4);
+#ifdef LNQUAD
+    put_program(LPS_AT, toon_light_ps, sizeof toon_light_ps / 4); put_program(LVS_AT, toon_light_vs, sizeof toon_light_vs / 4); put_program(LSETUP_AT, toon_light_setup, sizeof toon_light_setup / 4);
+#endif
     background(); lists(launch); turn(strtoul(argv[1], 0, 0), launch);
     FILE *f = fopen(argv[3], "wb"); fwrite(mem, 4, 1 << 21, f); fclose(f); printf("%u %u %u %u %u %u %u\n", NLAUNCH, NQUAD, NREC, WX, WY, LINES, SIZE); return 0;
 }
@@ -114,7 +159,11 @@ int main(void) {
     for (u32 m = 0; m != 0x253;) m = (m << 8 | recv()) & 0xFFFF;
     receive(STAGE, WORDS);
 #endif
-    load(launch); put_program(PS_AT, toon_ps, sizeof toon_ps / 4); put_program(VS_AT, toon_vs, sizeof toon_vs / 4); put_program(SETUP_AT, toon_setup, sizeof toon_setup / 4); background(); lists(launch);
+    load(launch); put_program(PS_AT, toon_ps, sizeof toon_ps / 4); put_program(VS_AT, toon_vs, sizeof toon_vs / 4); put_program(SETUP_AT, toon_setup, sizeof toon_setup / 4);
+#ifdef LNQUAD
+    put_program(LPS_AT, toon_light_ps, sizeof toon_light_ps / 4); put_program(LVS_AT, toon_light_vs, sizeof toon_light_vs / 4); put_program(LSETUP_AT, toon_light_setup, sizeof toon_light_setup / 4);
+#endif
+    background(); lists(launch);
     P4("toon"); nl();
     for (;;) {
         u32 f0;
@@ -122,6 +171,11 @@ int main(void) {
         while (!(status() & 64) == !back);                              /* the frame to draw into is not on the screen any more */
 #endif
         f0 = status(); wait_idle(); turn(frame, launch);
+#ifdef LNQUAD
+        reg(0, 0); ctrl(7, LLIST); while (!(status() & DONE));
+        program(LPS_AT); reg(0, 5); reg(2, LSIZE); reg(23, 0x7FFF); reg(28, MAP); reg(29, LRECS); reg(31, LYTAB);
+        reg(1, 4); wait_idle(); reg(1, LNQUAD << 16 | 0x10); reg(1, 8); wait_idle();
+#endif
         reg(0, 0); ctrl(7, LIST); while (!(status() & DONE));
         program(PS_AT); reg(0, 5); reg(2, SIZE);
         reg(26, TEX_AT); reg(27, 0x88); reg(24, 0); reg(23, CLEAR); reg(28, back + WY * 512 + WX / 2); reg(29, RECS); reg(31, YTAB);

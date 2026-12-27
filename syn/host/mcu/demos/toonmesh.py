@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """An MMD model (.pmd or .pmx) -> what toon.c draws: vertices (place, normal), pairs of triangles with their places in a texture, a 256 x 256 atlas, the launches. The model is not part of this repository.
   toonmesh.py MODEL OUT      -> OUT/toon_data.h (the sizes), OUT/model.blob (what the PC sends to the program)
-env: SPLIT=1, LEAST=n, KEEP=1: docs/toon-20k.md"""
+env: SPLIT=1, LEAST=n, KEEP=1, SHADOW=1: docs/toon-20k.md"""
 import os, struct, subprocess, sys
 import numpy as np
 from PIL import Image
@@ -139,6 +139,51 @@ def warps(b, l):
     g.sort(key=len, reverse=True); return [x for q in g for x in q], sum(c)
 
 
+CELL = float(os.environ.get("CELL", ".15"))    # the size of what the coarse model keeps (the model is 6.25 high)
+LRING, LW = 512, 504
+
+
+def coarse(p, t):
+    """a coarse model for the shadow map, whose texels are about CELL / 2: in each cube of a grid the vertices of one connected part become the one of them nearest to their middle (a vertex of the model, so that it can be moved as the
+    model is, whatever the pose) -> places, triangles"""
+    p, i = np.unique(np.round(p, 4), axis=0, return_inverse=True); t = i.ravel()[t]; root = np.arange(len(p))
+    def find(a):
+        while root[a] != a: root[a] = root[root[a]]; a = root[a]
+        return a
+    for a, b, c in t: root[find(a)] = find(b); root[find(b)] = find(c)
+    if not CELL: return p, t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])]     # (all of it)
+    key = np.concatenate([np.floor(p / CELL).astype(int), [[find(k)] for k in range(len(p))]], 1); _, g = np.unique(key, axis=0, return_inverse=True); g = g.ravel(); n = g.max() + 1
+    mean = np.stack([np.bincount(g, p[:, k], n) for k in range(3)], 1) / np.bincount(g, minlength=n)[:, None]; o = np.lexsort((((p - mean[g]) ** 2).sum(1), g)); near = o[np.r_[True, g[o][1:] != g[o][:-1]]]
+    t = near[g[t]]; t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])]; m = t.argmin(1); t = np.unique(np.stack([t[np.arange(len(t)), (m + k) % 3] for k in range(3)], 1), axis=0)
+    u, j = np.unique(t, return_inverse=True); return p[u], j.reshape(-1, 3)
+
+
+def light_mesh(p, t):
+    """the coarse model in the order of its launches -> places, pairs (corners; None: no pair), launches as build() has them"""
+    n = np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]); n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]; edges = {}; cand = []; pairs = []; used = np.zeros(len(t), bool)
+    for k, c in enumerate(t):
+        for i in range(3): edges.setdefault((c[i], c[(i + 1) % 3]), []).append(k)
+    for k, c in enumerate(t):
+        for i in range(3): cand += [(-round(float(n[k] @ n[u]), 3), k, u, i) for u in edges.get((c[(i + 1) % 3], c[i]), []) if k < u]
+    for _, k, u, i in sorted(cand):
+        rest = [x for x in t[u] if x not in (t[k][i], t[k][(i + 1) % 3])]
+        if not used[k] and not used[u] and len(rest) == 1: used[k] = used[u] = True; pairs.append(([t[k][(i + 1) % 3], t[k][(i + 2) % 3], t[k][i], rest[0]], n[k], n[u]))
+    pairs += [([*t[k], t[k][0]], n[k], n[k]) for k in np.nonzero(~used)[0]]; nb = [set() for _ in p]
+    for q, *_ in pairs:
+        for a in q: nb[a].update(b for b in q if b != a)
+    order = mesh_order(nb); new = np.empty(len(p), int); new[order] = np.arange(len(p)); p = p[order]; ix = np.array([[new[x] for x in q] for q, *_ in pairs]); o = np.lexsort((ix.min(1), ix.max(1))); ix = ix[o]
+    d = np.random.default_rng(1).normal(size=(32, 3)); face = np.array([((pairs[j][1] @ d.T > 0) | (pairs[j][2] @ d.T > 0)) for j in o]).astype(int); none = np.zeros_like(face)     # (warps of pairs that look the same way)
+    nv, nq = len(p), len(ix); pad = -(-nv // W4) * W4; low = np.append(np.minimum.accumulate(ix[::-1].min(1))[::-1], pad); high = np.maximum.accumulate(ix.max(1)); launches = []; seq = []; v = q0 = 0
+    while q0 < nq:
+        e = min(pad, (int(low[q0]) + LRING) // W4 * W4); end = nq if e == pad else int(np.searchsorted(high, e)) // W4 * W4; assert end > q0 and (e > v or e == pad), "the ring is too small for this order"
+        if e > v: launches.append((0, v, e - v))
+        for a in range(q0, end, LW):
+            left = np.arange(a, min(end, a + LW)); launches.append((1, len(seq), -(-len(left) // W4) * W4)); seq += [int(x) for x in left[warps(face[left], none[left])[0]]]
+            while len(seq) % W4: seq.append(None)
+        v, q0 = e, end
+    return np.concatenate([p, np.repeat(p[-1:], pad - nv, 0)]), [None if j is None else ix[j] for j in seq], launches
+
+
 def load(path):
     p, n, uv, edge, idx, mats = (pmd if path.lower().endswith(".pmd") else pmx)(path)
     if os.environ.get("SPLIT") == "1": p, n, uv, edge, idx, mats = split(p, n, uv, edge, idx, mats)
@@ -170,7 +215,7 @@ def build(path, out):
             tris.append((c, np.round(a * 256).astype(int), m["both"] | (m["edge"] and edge[idx[t]].max() > 0) << 1, face[t] / size[t], size[t]))
     # triangles that never have a pixel of the picture in the whole turn are left out (KEEP=1: all stay; LEAST=n: also those with fewer than n pixels in its 256 places), and the outline where it is never seen
     vp, vn = np.array(vp), np.array(vn); t = np.array([x[0] for x in tris]); kind = np.array([x[2] for x in tris]); rad = np.hypot(vp[:, 0], vp[:, 2]).max() + .05; body, line, limit = visible(vp, vn, t, kind, rad)
-    had = len(tris); least = int(os.environ.get("LEAST", 1))
+    whole = vp.copy(), t; had = len(tris); least = int(os.environ.get("LEAST", 1))
     if os.environ.get("KEEP") == "1": limit[:] = 1.
     else: tris = [(c, a, (f & 1) | 2 * int(line[k] >= least), nn, z) for k, (c, a, f, nn, z) in enumerate(tris) if body[k] >= least or line[k] >= least]
     print(f"{had} triangles, {len(tris)} of them seen in the turn; the outline is seen at {sum(x[2] >> 1 for x in tris)}")
@@ -224,7 +269,13 @@ def build(path, out):
     wx = int(x0) // 64; cols = int(x1) // 64 + 1 - wx; rows = -(-(int(y1) + 1 - int(y0)) // 64); wy = min(int(y0), 480 - 64 * rows) if 64 * rows <= 480 else 0; rows = min(rows, 8)
     lw = np.array([(k << 31 | n_ << 16 | a) for k, a, n_ in launches], np.uint32); os.makedirs(out, exist_ok=True); ink = atlas.sw[(.12, .10, .16)]
     open(f"{out}/toon_data.h", "w").write(f"#define NVERT {pad}\n#define NQUAD {n2}\n#define NREC {r0 + len(two)}\n#define NLAUNCH {len(launches)}\n#define INK_U {int(ink[0] * 256) - 32768}\n#define INK_V {int(ink[1] * 256) - 32768}\n#define ZOFF 0x{f32(-32000 - fac * za):08x}\n#define ZFAC 0x{f32(fac):08x}\n#define WX {wx * 64}\n#define WY {wy}\n#define WCOLS {cols}\n#define WROWS {rows}\n")
-    p8 = lambda a: np.concatenate([a.ravel(), np.zeros(-a.size % 8, np.uint32)]); words = np.concatenate([p8(lw), p8(vw), p8(qw), tw]).astype(np.uint32); open(f"{out}/model.blob", "wb").write(words.astype(">u4").tobytes()); Image.fromarray(atlas.img).save(f"{out}/atlas.png")
+    p8 = lambda a: np.concatenate([a.ravel(), np.zeros(-a.size % 8, np.uint32)]); more = []
+    if os.environ.get("SHADOW") == "1":         # the model's shadow on itself (docs/toon-20k.md): a coarse model of all its triangles, for the map of depths that is drawn from the light in every frame
+        lp, lt = coarse(*whole); lp, lq, ll = light_mesh(lp, lt); reach = (np.abs(whole[0][:, 1]) + np.hypot(whole[0][:, 0], whole[0][:, 2])).max(), np.hypot(whole[0][:, 0], whole[0][:, 2]).max()
+        size = min(62.5 / reach[0], 30.5 / reach[1]) / 182; size = int(size * 4096) / 4096; assert len(lp) <= 12284 and len(lq) <= 12284, "the coarse model is too large: CELL"      # (texels of the map a unit times the light's length: it is 128 x 64)
+        more = [p8(np.array([(k << 31 | n_ << 16 | a) for k, a, n_ in ll], np.uint32)), p8(lp.astype(np.float32).view(np.uint32)), p8(np.array([[0xC000C000, 0xC000C000] if q is None else [0xC000C000 + int(q[0]) % RING * 8 + (int(q[1]) % RING << 19), 0xC000C000 + int(q[2]) % RING * 8 + (int(q[3]) % RING << 19)] for q in lq], np.uint32))]
+        open(f"{out}/toon_data.h", "a").write(f"#define LNVERT {len(lp)}\n#define LNQUAD {len(lq)}\n#define LNLAUNCH {len(ll)}\n#define LSCALE {round(size * 4096)}\n"); print(f"shadow: {len(lt)} triangles, {len(lp)} vertices, {len(lq)} pairs, {len(ll)} launches; a texel of the map is {1 / size / 182:.3f}")
+    words = np.concatenate([p8(lw), p8(vw), p8(qw), tw, *more]).astype(np.uint32); open(f"{out}/model.blob", "wb").write(words.astype(">u4").tobytes()); Image.fromarray(atlas.img).save(f"{out}/atlas.png")
     print(f'instructions a pair on the turn: {(body * 110 + line * 150).sum() / nq / 32 + 57:.0f} by itself, {total * W4 / nq / 32 + 57:.0f} in warps')
     print(f"{os.path.basename(path)}: {len(tris)} triangles, {nv} vertices, {nq} pairs ({len(pairs) * 2 - len(tris)} of one triangle; {len(two)} of {sum(1 for x in pairs if x[2] & 2 and x[4] > 0)} with a second record), {len(launches)} launches, {len(area)} pictures, {len(colours)} colours; {len(words) * 4} bytes to send; {cols} x {rows} tiles are drawn, from {wx * 64}, {wy}")
 
