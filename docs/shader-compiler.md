@@ -64,7 +64,7 @@ The model is still a model: over 108 orders of the vertex program, many of them 
 
 ## Against the other programs
 
-The toon demo's programs: vertices and pixels written by hand, the setup compiled by `tools/spv`. `shaders/toon.cpp` computes the same step by step. Instructions, and what a warp runs of them:
+The toon demo's programs: vertices and pixels written by hand, the setup compiled by `tools/spv`. `shaders/toon.cpp` computes the same step by step; the demo runs what shc makes of it (docs/toon-20k.md). Instructions, and what a warp runs of them:
 
 | | there | shc |
 |---|---|---|
@@ -115,7 +115,6 @@ Counted in the circuit's traces of the four launches above, and on two frames of
 ## Not done
 
 - Nothing here has run on the board yet.
-- The toon demo still builds from its own `.s` files; it can take these as they are, without ordering them again.
 - `opt.py`, `port.py`, `pick.py` and `orders.txt` of the branch shader-compiler are not here. Most of `opt.py`'s work is done by the readers' bits now.
 - `shaders/pixel.cpp` (that branch's pixel shaders) compiles, but has not been drawn with on this build. FMULI, which some of its programs may use, was not part of the circuit runs above.
 - `frame(k)` places for the compiler's own numbers are only used when `--slots` names them.

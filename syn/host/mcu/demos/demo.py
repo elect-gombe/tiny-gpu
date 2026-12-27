@@ -3,6 +3,7 @@
   demo.py build NAME OUT             NAME_ps.s / NAME.s -> a header; OUT/NAME.bin, what bootser.S takes over the serial line (and OUT/bootserw.hex for patch_net.py)
   demo.py model NAME OUT FRAME       the picture of that frame by the computer (the C code compiled for it, the GPU program in tools/spv/sim32.py) -> OUT/model.png
   demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel
+  (toon: PMD=model.pmd or .pmx; NOWAIT=1 with build: it does not wait for the screen, to measure how fast it is)
   demo.py prof NAME OUT [FRAMES]     (knot, terrain, waves; the waits for the GPU do not count) where the CPU's cycles go: the program in ../rvprof.c, its cycles by function"""
 import os, select, struct, subprocess, sys, termios, time
 import numpy as np
@@ -14,12 +15,12 @@ W, H = 640, 480
 SIZE = 16384                             # what the demos' serial loader brings (END_PAGE 0x7F4; cubes.py's brings 8192)
 ENV16 = dict(os.environ, RVP="1", MAXB=str(SIZE - 8))
 RASTER = ("knot_ps.s", "knot_ps", "knot_ps.h")
-PROGRAM = {"model": RASTER, "dragon": RASTER, "knot": RASTER, "ridge": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h"), "mandel": ("mandel.s", "mandel_s", "mandel_h.h")}
-SHADERS = {"model": ("model_vs", "model_setup"), "dragon": ("dragon_vs", "model_setup"), "knot": ("knot_vs", "knot_setup"), "ridge": ("knot_vs", "knot_setup"), "terrain": ("terrain_vs", "terrain_setup"), "waves": ("waves_vs",)}    # in the order of the .c file's programs[]
+PROGRAM = {"toon": ("toon_ps.s", "toon_ps", "toon_ps.h"), "model": RASTER, "dragon": RASTER, "knot": RASTER, "ridge": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h"), "mandel": ("mandel.s", "mandel_s", "mandel_h.h")}
+SHADERS = {"toon": ("toon_ps", "toon_vs", "toon_setup"), "model": ("model_vs", "model_setup"), "dragon": ("dragon_vs", "model_setup"), "knot": ("knot_vs", "knot_setup"), "ridge": ("knot_vs", "knot_setup"), "terrain": ("terrain_vs", "terrain_setup"), "waves": ("waves_vs",)}    # in the order of the .c file's programs[]
 PMD = os.environ.get("PMD")               # model: the .pmd file; dragon: PLY (mesh.py)
-FROM = {"model": PMD, "dragon": os.environ.get("PLY")}
+FROM = {"toon": PMD, "model": PMD, "dragon": os.environ.get("PLY")}
 LOADED = tuple(FROM)                      # the demos that take their model over the serial line
-MARK = {"model": b"modl", "dragon": b"drgn", "knot": b"knot", "ridge": b"ridg", "terrain": b"terr", "waves": b"wave", "julia": b"juli", "mandel": b"mand"}
+MARK = {"toon": b"toon", "model": b"modl", "dragon": b"drgn", "knot": b"knot", "ridge": b"ridg", "terrain": b"terr", "waves": b"wave", "julia": b"juli", "mandel": b"mand"}
 
 
 def headers(name, out):
@@ -32,10 +33,10 @@ def headers(name, out):
 def build(name, out):
     os.makedirs(out, exist_ok=True)
     if FROM.get(name):
-        import mesh
-        mesh.build(FROM[name], out)
+        import mesh, toonmesh
+        (toonmesh if name == "toon" else mesh).build(os.path.abspath(FROM[name]), out)
     headers(name, out)
-    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out], env=ENV16, check=True)
+    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out, *(["-DNOWAIT"] if os.environ.get("NOWAIT") == "1" else [])], env=ENV16, check=True)
     b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= SIZE, f"{size} bytes: the serial loader brings {SIZE}"
     b += bytes(SIZE - len(b)); b = b"".join(b[i: i + 4][::-1] for i in range(0, SIZE, 4))     # (words, highest byte first)
     open(f"{out}/{name}.bin", "wb").write(bytes(64) + struct.pack(">I", 0x253) + b)
@@ -139,7 +140,8 @@ def model_julia(name, out, frame):
 
 
 def model(name, out, frame):
-    cb, tie = model_julia(name, out, frame) if name in ("julia", "mandel") else model_raster(name, out, frame)
+    import toonmodel
+    cb, tie = toonmodel.model(out, frame, text) if name == "toon" else model_julia(name, out, frame) if name in ("julia", "mandel") else model_raster(name, out, frame)
     png(cb, f"{out}/model.png")
     return cb, tie
 

@@ -7,6 +7,7 @@
 | `knot` | 床の上で回る結び目形の立体。映り込みのある質感 | `webgl_materials_matcap` | 30 コマ/秒 |
 | `ridge` | `knot` の表面に溝を付けて 8 倍細かくしたもの (8,192 三角形) | | 15 コマ/秒 |
 | `model` | MMD のモデル (テクスチャ付き、約 2.1 万三角形) が回る。モデルは自分で用意 (下の節) | | 10 コマ/秒 |
+| `toon` | MMD のモデルをトゥーンと輪郭線付きで ([toon-20k.md](toon-20k.md)) | | 未計測 |
 | `dragon` | Stanford のドラゴンが回る (47,794 三角形、下の節) | | 4.3 コマ/秒 |
 | `terrain` | 丘と湖の上を飛ぶ | `webgl_geometry_terrain` | 30 コマ/秒 |
 | `waves` | 波打つ球の群れ | `webgl_points_waves` | 30 コマ/秒 |
