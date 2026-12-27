@@ -11,8 +11,9 @@
 #define FRAME1 0x40000u
 #define TEX_AT 0x90000u
 #define TEX_LOG (8 | 8 << 4)
-#define RREC 0x180000u
-#define YTAB 0x1E0000u
+#define DATA_AT 0xA0000u                /* (the layout: docs/demos.md; the addresses are in model_vs.s, dragon_vs.s, model_setup.s too) */
+#define RREC 0x110000u
+#define YTAB 0x104000u
 #define VCHUNKS ((NVERT + 511) / 512)
 #define QCHUNKS ((NQUAD + 511) / 512)
 #define NPROG 2
@@ -25,7 +26,7 @@
 #else
 #define VS model_vs
 #endif
-#define QUADS_AT 0x170000u
+#define QUADS_AT 0xC0000u
 #define FRONT 1                         /* which sign of the area is a face seen from the front */
 #define PAD8(n) (((n) + 7u) & ~7u)
 

@@ -5,7 +5,9 @@
 
 /* SDRAM words. What the GPU's programs reach is at 0x140000 and above (their addresses are in the programs, in 16-bit halves: 0x400000 | word * 2) */
 #define LIST 0x101800u                  /* launch descriptors of 24 words */
+#ifndef DATA_AT
 #define DATA_AT 0x140000u               /* what the CPU gives the shaders */
+#endif
 #ifndef RREC
 #define RREC 0x150000u                  /* records */
 #define YTAB 0x172000u

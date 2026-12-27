@@ -76,14 +76,16 @@ def model_records(name, out, frame):
     pad = lambda n: n + 7 & ~7
     blob = np.frombuffer(open(f"{out}/model.blob", "rb").read(), ">u4").astype(np.uint32)
     nv, nq = pad(sizes["NVERT"] * 4), pad(sizes["NQUAD"] * 2)
-    far = np.zeros(0xA8000, np.uint32)                      # from word 0x140000 to 0x1E8000
-    far[: nv] = blob[: nv]; far[0x30000: 0x30000 + nq] = blob[nv: nv + nq]; far[0xA0000: 0xA0000 + 0x4000] = 0x80007FFF
+    sim32.FAR = 0x200000 + 0xA0000                          # this demo's data is from word 0x0A0000 on (model.c)
+    far = np.zeros(0x150000, np.uint32)
+    far[: nv] = blob[: nv]; far[0x20000: 0x20000 + nq] = blob[nv: nv + nq]; far[0x64000: 0x6B000] = 0x80007FFF
     codes = [sim32.parse(text(p + ".s")) for p in SHADERS[name]]
     for prog, threads, *const in heads:
         m = sim32.Machine(codes[prog], np.zeros(32768, np.uint32), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in const])); m.far = far
         m.run(int(threads), {}, warp=int(threads))
-    on = far[0xA0000: 0xA0000 + npair] != 0x80007FFF
-    return far[0x40000: 0x40000 + npair * 32].reshape(npair, 32)[on].ravel(), blob[nv + nq:], 0x2126
+    on = far[0x64000: 0x64000 + npair] != 0x80007FFF
+    sim32.FAR = 0x340000
+    return far[0x70000: 0x70000 + npair * 32].reshape(npair, 32)[on].ravel(), blob[nv + nq:], 0x2126
 
 
 def model_raster(name, out, frame):

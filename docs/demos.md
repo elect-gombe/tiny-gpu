@@ -7,7 +7,7 @@
 | `knot` | 床の上で回る結び目形の立体。映り込みのある質感 | `webgl_materials_matcap` | 30 コマ/秒 |
 | `ridge` | `knot` の表面に溝を付けて 8 倍細かくしたもの (8,192 三角形) | | 15 コマ/秒 |
 | `model` | MMD のモデル (テクスチャ付き、約 2.1 万三角形) が回る。モデルは自分で用意 (下の節) | | 10 コマ/秒 |
-| `dragon` | Stanford のドラゴンが回る (21,000 三角形に間引いた版)。モデルは自分で用意 (下の節) | | 10 コマ/秒 |
+| `dragon` | Stanford のドラゴンが回る (47,794 三角形)。モデルは自分で用意 (下の節) | | 4.3 コマ/秒 |
 | `terrain` | 丘と湖の上を飛ぶ | `webgl_geometry_terrain` | 30 コマ/秒 |
 | `waves` | 波打つ球の群れ | `webgl_points_waves` | 30 コマ/秒 |
 | `julia` | 形を変えるジュリア集合。GPU が全画素を毎コマ計算 (320x240 を 2 倍で表示) | (フラクタルのシェーダ) | 9.3 コマ/秒 |
@@ -83,10 +83,12 @@ python3 syn/host/mcu/demos/demo.py prof terrain syn/build/terrain
 | `knot` | 1,024 | 38.8 コマ/秒 | `knot` 30 |
 | 同じ形を細かくしたもの (128x16) | 4,096 | 34.5 コマ/秒 | |
 | 同じ形を細かくしたもの (256x16) | 8,192 | 24.0 コマ/秒 | `ridge` (溝付き) 15 |
+| UV でテクスチャを貼った結び目 (`PMD=knot`) | 5,120 | 45.3 コマ/秒 | 30 |
 | MMD のモデル | 21,466 | 17.0 コマ/秒 | `model` 10 |
-| ドラゴン (画面の約 3 割を占める) | 21,000 | 10.1 コマ/秒 | `dragon` 10 |
+| ドラゴン、間引いた版 (画面の約 3 割を占める) | 21,000 | 10.1 コマ/秒 | |
+| ドラゴン | 47,794 | 4.5 コマ/秒 | `dragon` 4.3 |
 
-(表の三角形は床を除いた数です。) 三角形の数のほかに、画面を占める面積でも変わります。今の上限は、1 回の描画で 12,288 組 (四角形) 、頂点は 32,768 個です。
+(表の三角形は床を除いた数です。) 三角形の数のほかに、画面を占める面積でも変わります。`model` と `dragon` の今の上限は、四角形 28,000 組、頂点 24,576 個です (下の配置)。
 
 ## 仕組み
 
@@ -132,6 +134,8 @@ python3 syn/host/mcu/demos/demo.py board model syn/build/model /dev/cu.usbserial
 - **絵:** 材質の絵を 64x64 に縮めて、256x256 の 1 枚にします。ピクセルシェーダが渡せる座標は符号付き 16 ビットなので、128 テクセルずらして持ちます (`mesh.py`)。
 - **制限:** 照明、スフィアマップ、トゥーンはありません。ほぼ透明な材質 (不透明度 0.5 未満) は描きません。ポーズは読み込んだままで、回るだけです。
 
+`PMD=knot` を指定すると、モデルのファイルなしで、UV でテクスチャを貼った結び目形 (5,120 三角形) を作って描きます。
+
 ### `dragon`
 
 [Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/) のドラゴンです (Stanford University Computer Graphics Laboratory)。モデルはリポジトリに入れていません。`dragon_recon.tar.gz` の中の `dragon_vrip_res3.ply` (47,794 三角形。元の `dragon_vrip.ply` は 871,414 三角形) を `PLY` に指定します。
@@ -144,5 +148,21 @@ PLY=/path/to/dragon_vrip_res3.ply python3 syn/host/mcu/demos/demo.py build drago
 python3 syn/host/mcu/demos/demo.py board dragon syn/build/dragon /dev/cu.usbserial-XXXX
 ```
 
-`mesh.py` が 21,000 三角形まで辺を畳んで減らします。テクスチャがないので、頂点の法線で光の当たった球の絵を引きます ([`dragon_vs.s`](../syn/host/mcu/demos/dragon_vs.s))。ほかは `model` と同じです。
+`TRIS` (何も指定しなければ 48,000) より多い時は、`mesh.py` が辺を畳んで減らします。`TRIS=21000` で 10 コマ/秒の版になります。テクスチャがないので、頂点の法線で光の当たった球の絵を引きます ([`dragon_vs.s`](../syn/host/mcu/demos/dragon_vs.s))。ほかは `model` と同じです。
+
+### `model` と `dragon` のメモリの配置
+
+SDRAM のワード番地です。
+
+| 番地 | 中身 |
+|---|---|
+| `0x000000`, `0x040000` | 画面 2 枚 |
+| `0x090000` | テクスチャ |
+| `0x0A0000` | 頂点の入力 (1 頂点 4 語) |
+| `0x0C0000` | 四角形の頂点番号 (1 組 2 語) |
+| `0x0D0000` | 変換後の頂点 (1 頂点 8 語) |
+| `0x100000` | プログラムと起動リスト |
+| `0x104000` | y テーブル |
+| `0x110000` | 記録 (1 組 32 語) |
+| `0x1F0000` | CPU のプログラムと作業領域 |
 

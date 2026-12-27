@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A PMD (MikuMikuDance) model, or an ASCII PLY mesh (cut down to 21000 triangles) -> what model.c draws: quads (two triangles each), vertices, a 256 x 256 texture atlas. The model is not part of this repository.
+"""A PMD (MikuMikuDance) model, or an ASCII PLY mesh (cut down to TRIS triangles, 48000 unless said) -> what model.c draws: quads (two triangles each), vertices, a 256 x 256 texture atlas. The model is not part of this repository.
   mesh.py MODEL.pmd|MESH.ply OUT      -> OUT/model_data.h (the sizes), OUT/model.blob (what the PC sends to the program)"""
 import heapq, os, struct, sys
 import numpy as np
@@ -160,7 +160,8 @@ def ball():
     return np.clip(c, 0, 255).astype(np.uint8)
 
 
-def ply_mesh(path, want=21000):
+def ply_mesh(path):
+    want = int(os.environ.get("TRIS", 48000))
     p, tris = ply(path)
     if len(tris) > want:
         p, tris = decimate(p, tris, want)
@@ -177,9 +178,32 @@ def ply_mesh(path, want=21000):
     return p, last, pair([(int(a), int(c), int(b)) for a, b, c in tris]), ball(), "normals"      # (the demos' front faces go round the other way)
 
 
+def knot_mesh(nu=80, nv=32):
+    """a (2, 3) torus knot with a texture laid along and around it (nu x nv quads: 5120 triangles), made here: no file"""
+    t = np.linspace(0, 2 * np.pi, nu + 1); a = np.linspace(0, 2 * np.pi, nv + 1)
+    curve = lambda t: np.stack([(2 + np.cos(3 * t)) * np.cos(2 * t), (2 + np.cos(3 * t)) * np.sin(2 * t), 1.25 * np.sin(3 * t)], -1)
+    c = curve(t); d = curve(t + 1e-4) - curve(t - 1e-4); d /= np.linalg.norm(d, axis=1)[:, None]
+    b = np.cross(d, c); b /= np.linalg.norm(b, axis=1)[:, None]; n = np.cross(b, d)
+    p = c[:, None] + .55 * (np.cos(a)[None, :, None] * n[:, None] + np.sin(a)[None, :, None] * b[:, None])
+    p = p.reshape(-1, 3) * [1, 1, -1]; lo, hi = p.min(0), p.max(0)
+    p = (p - (lo + hi) / 2) * (1600.0 / max(hi[0] - lo[0], hi[1] - lo[1]))
+    u, v = np.meshgrid(np.arange(nu + 1) / nu, np.arange(nv + 1) / nv, indexing="ij")          # (the seam's vertices twice: u, v from 0 to 1)
+    last = ((.5 + u * 255) * 256).astype(np.uint32) | ((.5 + v * 255) * 256).astype(np.uint32) << 16
+    at = lambda i, j: i * (nv + 1) + j
+    quads = [(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1), False) for i in range(nu) for j in range(nv)]
+    y, x = np.mgrid[0: 256, 0: 256]; i, j = x // 8, y // 32                    # 32 tiles along, 8 around
+    hue = np.array([[230, 80, 60], [240, 180, 50], [70, 170, 90], [50, 130, 210]])[(i // 2 + j) % 4]
+    img = np.where(((i + j) % 2 == 0)[..., None], hue, 235)
+    img = np.where(((x % 8 == 0) | (y % 32 == 0))[..., None], 40, img)
+    return p, last.ravel(), quads, img.astype(np.uint8), "texture along and around"
+
+
 def build(path, out):
-    p, last, quads, atlas, what = ply_mesh(path) if path.lower().endswith(".ply") else pmd_mesh(path)
-    nv, nq = len(p), len(quads); assert nv <= 0x4000 and nq <= 12288, (nv, nq)
+    if os.path.basename(path) == "knot":
+        p, last, quads, atlas, what = knot_mesh()
+    else:
+        p, last, quads, atlas, what = ply_mesh(path) if path.lower().endswith(".ply") else pmd_mesh(path)
+    nv, nq = len(p), len(quads); assert nv <= 24576 and nq <= 28000, (nv, nq)         # (the memory's layout, model.c)
     pad = lambda a: np.concatenate([a, np.zeros((-len(a)) % 8, np.uint32)]).astype(np.uint32)
     vw = np.zeros((nv, 4), np.uint32); vw[:, :3] = p.astype(np.float32).view(np.uint32); vw[:, 3] = last
     qw = np.array([(a | b << 16 | int(dbl) << 15, c | d << 16) for a, b, c, d, dbl in quads], np.uint32)

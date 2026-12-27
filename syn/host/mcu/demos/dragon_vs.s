@@ -10,7 +10,7 @@
     MOV R2, #1
     FCVTU F14, R2
     SHL R3, R1, #3              ; 4 words a vertex, in 16-bit halves
-    ADD R3, R3, #6815744        ; the mesh: word 0x140000
+    ADD R3, R3, #5505024        ; the mesh: word 0x0A0000
     LD F1, [R3], @g
     LD F2, [R3 + #2], @g
     LD F3, [R3 + #4], @g
@@ -71,7 +71,7 @@
     SHL R5, R5, #16
     OR R5, R5, R4
     SHL R9, R1, #4
-    ADD R9, R9, #6946816        ; the turned vertices: word 0x150000
+    ADD R9, R9, #5898240        ; the turned vertices: word 0x0D0000
     ST [R9], R5, @g
     ST [R9 + #2], F16, @g
     ST [R9 + #4], F17, @g

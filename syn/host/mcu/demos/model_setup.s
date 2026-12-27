@@ -8,7 +8,7 @@
     MOV R2, #0
     FCVTU F0, R2
     SHL R3, R1, #2              ; 2 words a quad
-    ADD R3, R3, #7208960        ; the list: word 0x170000
+    ADD R3, R3, #5767168        ; the list: word 0x0C0000
     LD R14, [R3], @g
     LD R15, [R3 + #2], @g
     SHR R18, R14, #15
@@ -19,7 +19,7 @@
     SHR R13, R15, #16
     MOV R19, #32767             ; the nearest depth
     SHL R10, R10, #4
-    ADD R10, R10, #6946816
+    ADD R10, R10, #5898240
     LD R14, [R10], @g
     LD F1, [R10 + #2], @g
     LD F5, [R10 + #4], @g
@@ -29,7 +29,7 @@
     LD R20, [R10 + #14], @g
     MIN16 R19, R19, R20
     SHL R11, R11, #4
-    ADD R11, R11, #6946816
+    ADD R11, R11, #5898240
     LD R15, [R11], @g
     LD F2, [R11 + #2], @g
     LD F6, [R11 + #4], @g
@@ -39,7 +39,7 @@
     LD R20, [R11 + #14], @g
     MIN16 R19, R19, R20
     SHL R12, R12, #4
-    ADD R12, R12, #6946816
+    ADD R12, R12, #5898240
     LD R16, [R12], @g
     LD F3, [R12 + #2], @g
     LD F7, [R12 + #4], @g
@@ -49,7 +49,7 @@
     LD R20, [R12 + #14], @g
     MIN16 R19, R19, R20
     SHL R13, R13, #4
-    ADD R13, R13, #6946816
+    ADD R13, R13, #5898240
     LD R17, [R13], @g
     LD F4, [R13 + #2], @g
     LD F8, [R13 + #4], @g
@@ -99,11 +99,11 @@
     FRCP F23, F21
     FRCP F24, F22
     ADD R7, R1, R1
-    ADD R8, R7, #8126464
-    ADD R8, R8, #0               ; the y table: word 0x1E0000 + q
+    ADD R8, R7, #6324224
+    ADD R8, R8, #0               ; the y table: word 0x104000 + q
     SHL R7, R1, #6              ; 32 words a record
-    ADD R7, R7, #7340032
-    ADD R7, R7, #0               ; the record: word 0x180000 + 32 q
+    ADD R7, R7, #6422528
+    ADD R7, R7, #0               ; the record: word 0x110000 + 32 q
     ADD R25, R7, #34            ; the second triangle's numbers: words 17 ..
     MOV R26, R7
     CMOV R26, R21, R25          ; where the first's go (to the second's place if it has no area)
