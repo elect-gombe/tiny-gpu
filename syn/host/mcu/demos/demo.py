@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The demos of this folder (knot, terrain, waves, julia): build, model, board.
+"""The demos of this folder (knot, terrain, waves, julia, mandel): build, model, board.
   demo.py build NAME OUT             NAME_ps.s / NAME.s -> a header; OUT/NAME.bin, what bootser.S takes over the serial line (and OUT/bootserw.hex for patch_net.py)
   demo.py model NAME OUT FRAME       the picture of that frame by the computer (the C code compiled for it, the GPU program in tools/spv/sim32.py) -> OUT/model.png
   demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel
@@ -14,9 +14,9 @@ W, H = 640, 480
 SIZE = 16384                             # what the demos' serial loader brings (END_PAGE 0x7F4; cubes.py's brings 8192)
 ENV16 = dict(os.environ, RVP="1", MAXB=str(SIZE - 8))
 RASTER = ("knot_ps.s", "knot_ps", "knot_ps.h")
-PROGRAM = {"knot": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h")}
+PROGRAM = {"knot": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h"), "mandel": ("mandel.s", "mandel_s", "mandel_h.h")}
 SHADERS = {"knot": ("knot_vs", "knot_setup"), "terrain": ("terrain_vs", "terrain_setup"), "waves": ("waves_vs",)}    # in the order of the .c file's programs[]
-MARK = {"knot": b"knot", "terrain": b"terr", "waves": b"wave", "julia": b"juli"}
+MARK = {"knot": b"knot", "terrain": b"terr", "waves": b"wave", "julia": b"juli", "mandel": b"mand"}
 
 
 def headers(name, out):
@@ -92,16 +92,16 @@ def model_raster(name, out, frame):
     return cb.astype(np.uint16), tie
 
 
-def model_julia(out, frame):
+def model_julia(name, out, frame):
     import sim32
     fb = 0x400000 | 2 * 0x140000; pal = fb + 2 * 512 * 480           # sim32's Machine.far: what bit 22 reaches
-    code = sim32.parse(text("julia.s")); far = np.zeros(512 * 480 + 72, np.uint32)
+    code = sim32.parse(text(name + ".s")); npal = 136 if name == "mandel" else 72; far = np.zeros(512 * 480 + npal, np.uint32)
     for row in range(240):
-        d = [int(x, 16) for x in host("julia", out, frame, row, fb, pal)] if row == 0 else d
+        d = [int(x, 16) for x in host(name, out, frame, row, fb, pal)] if row == 0 else d
         if row:                                                       # (only two of the constants depend on the row)
             d[2] = rows[row]; d[5] = fb + row * 2048
         else:
-            rows = {r: int(host("julia", out, frame, r, fb, pal)[2], 16) for r in range(1, 240)}
+            rows = {r: int(host(name, out, frame, r, fb, pal)[2], 16) for r in range(1, 240)}
             far[512 * 480:] = d[16:]
         m = sim32.Machine(code, np.zeros(32768, np.uint32), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in d[:16]])); m.far = far        # (C[16 ..] are the launch's constants)
         m.run(320, {}, warp=320)
@@ -111,7 +111,7 @@ def model_julia(out, frame):
 
 
 def model(name, out, frame):
-    cb, tie = model_julia(out, frame) if name == "julia" else model_raster(name, out, frame)
+    cb, tie = model_julia(name, out, frame) if name in ("julia", "mandel") else model_raster(name, out, frame)
     png(cb, f"{out}/model.png")
     return cb, tie
 
@@ -181,7 +181,7 @@ def board(name, out, port, wait=3.0):
         i = buf.find(b"f "); j = buf.find(b"\r\n", i); marks.append((time.time(), int(bytes(buf[i + 2: j]).split()[0], 16))); del buf[: j + 2]
     if len(marks) == 2:
         print(f"{(marks[1][1] - marks[0][1]) / (marks[1][0] - marks[0][0]):.1f} frames/s")
-    buf.clear(); send(bytes(4000))          # (the program looks at the line once a frame: 0.35 s of start bits)
+    buf.clear(); send(bytes(20000 if name == "mandel" else 4000))          # (the program looks at the line once a frame: 0.35 s of start bits)
 
     def whole():
         i = buf.find(b"PIC ")
