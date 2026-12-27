@@ -51,6 +51,7 @@ module band_ctl #(
                                     // 14..22 the second one's constants. v3 = v0: no second one. The y table has a word a pair
     parameter SREC = 0,            // LIT and TILE: a pair's kind in bits 1:0 of its y word: 1, 2: 24 words, no light (1: light, 2: dark all over): 9, 10 are the second one's
                                     // numbers 7, 8; 3: 16 words, only the depth: 9 .. 11 the second one's, 3 v0, 13 v3, 14 v1, 15 v2
+                                    // SREC = 2: 3: 8 words, 8 .. 15: 8 the depth at v0, 9 the first one's slopes, 10 the second one's (the upper halves of the numbers: x << 16 | y), 11 v0, 12 .. 15 the same
     parameter LIT = 0,              // PAIRS: 1: a fourth plane a triangle (the light at the vertices), 32 words: 0 .. 11 the first one's constants,
                                     // 12 the signs and the depth, 13 .. 16 the vertices v0 .. v3, 17 .. 27 and 29 the second one's constants.
                                     // ext (host register 0, bit 4): 24 words more are read, three planes more a triangle: the record after it (its own
@@ -250,12 +251,13 @@ module band_ctl #(
     end
 
     // 1: record fetch
+    localparam S8 = SREC >= 2 && TILE != 0;       // (kind 3 has 8 words, 8 .. 15)
     wire [1:0] r_ty;                             // kind of the queue head
     wire [15:0] cur_tri;                         // id at the head of the hit queue
     reg c2_req;
     reg rf_ahead;                                // the queue head's record is asked for already
     always @(*) begin
-        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = r_base + ((ATTR || PAIRS) ? {cur_tri, 5'd0} : {1'b0, cur_tri, 4'd0}); c_nb[1] = (PAIRS && LIT) ? (full ? 6'd8 : ext ? 6'd7 : 6'd4 - {4'd0, &r_ty, ^r_ty}) : (ATTR || PAIRS) ? 6'd3 : 6'd2; c_wdata[1] = 32'd0;
+        c_req[1] = c2_req; c_we[1] = 1'b0; c_addr[1] = r_base + ((ATTR || PAIRS) ? {cur_tri, 1'b0, S8 && (&r_ty), 3'd0} : {1'b0, cur_tri, 4'd0}); c_nb[1] = (PAIRS && LIT) ? (full ? 6'd8 : ext ? 6'd7 : 6'd4 - {4'd0, &r_ty, S8 ? |r_ty : ^r_ty}) : (ATTR || PAIRS) ? 6'd3 : 6'd2; c_wdata[1] = 32'd0;
     end
 
     // record word -> shadow register (address 0: none)
@@ -363,17 +365,18 @@ module band_ctl #(
     reg [31:0] n_base [0:RQ-1][0:2]; reg [RQ-1:0] n_neg; reg [15:0] n_zmin [0:RQ-1]; reg [CB-1:0] n_by0 [0:RQ-1], n_by1 [0:RQ-1];
     reg [1:0] n_ty [0:RQ-1]; wire [1:0] k_ty = SREC ? n_ty[n_cw] : 2'd0; wire f_s = SREC && (&k_ty), f_m = SREC && (^k_ty);      // (3: short; 1, 2: no light)
     assign r_ty = SREC != 0 && TILE != 0 ? sel[1:0] : 2'd0;                             // (TILE = 0: those bits are the first line)
+    wire [5:0] fe = S8 && f_s ? {fk[5:4], 1'b1, fk[2:0]} : fk;                         // the record's word that comes now
     wire f_x = XM && c_rd_valid[1];               // (four words a beat, fk[2:0] counts beats)
     wire f_xe = f_x && fk[2:0] == (LIT ? 3'd7 : 3'd5);
     wire f_w = !XM && !ATTR && c_rd_valid[1];
-    wire f_fl = f_w && (PAIRS ? fk == 6'd12 : fk[3:0] == 4'd12);      // (the signs and the depth)
+    wire f_fl = f_w && (PAIRS ? fe == 6'd12 : fe[3:0] == 4'd12);      // (the signs and the depth)
     assign ty_we = f_fl; assign ty_d = k_ty;
     wire f_ext = PAIRS && LIT && ext;             // (a triangle waits for its last constant)
-    wire f_end1 = f_w && (PAIRS ? fk == (full ? 6'd47 : f_ext ? 6'd40 : LIT ? 6'd15 : 6'd12) : fk[3:0] == 4'd12);
-    wire f_end2 = PAIRS && f_w && fk == (full ? 6'd63 : f_ext ? 6'd53 : f_s ? 6'd15 : f_m ? 6'd23 : LIT ? 6'd29 : 6'd22);
+    wire f_end1 = f_w && (PAIRS ? fe == (full ? 6'd47 : f_ext ? 6'd40 : LIT ? 6'd15 : 6'd12) : fe[3:0] == 4'd12);
+    wire f_end2 = PAIRS && f_w && fe == (full ? 6'd63 : f_ext ? 6'd53 : f_s ? 6'd15 : f_m ? 6'd23 : LIT ? 6'd29 : 6'd22);
     wire f_end = f_end1 || f_end2;
-    wire f_c2 = PAIRS && (LIT ? fk >= 6'd17 && fk <= 6'd29 && fk != 6'd28 : fk >= 6'd14 && fk <= 6'd22);            // the second triangle's constants
-    wire f_x1 = PAIRS && LIT && fk[5] && (full ? !fk[4] : fk[4:0] <= 5'd8), f_x2 = PAIRS && LIT && fk[5] && (full ? fk[4] : fk[4:0] >= 5'd13 && fk[4:0] <= 5'd21);
+    wire f_c2 = PAIRS && (LIT ? fe >= 6'd17 && fe <= 6'd29 && fe != 6'd28 : fe >= 6'd14 && fe <= 6'd22);            // the second triangle's constants
+    wire f_x1 = PAIRS && LIT && fe[5] && (full ? !fe[4] : fe[4:0] <= 5'd8), f_x2 = PAIRS && LIT && fe[5] && (full ? fe[4] : fe[4:0] >= 5'd13 && fe[4:0] <= 5'd21);
     wire p_free = PAIRS ? (rec_take && n_2nd) : f_end;          // (a place in the queue is free; not PAIRS: nc has it then)
     wire skip2nd = PAIRS && n_2nd && n_no2[n_ct];
     assign rec_take = !ATTR && (rs == R_BAND) && (nc != '0) && (!XM || rt_ready || skip2nd);
@@ -381,26 +384,32 @@ module band_ctl #(
     assign rt_p0 = n_base[n_ct][0]; assign rt_p1 = n_2nd ? n_base[n_ct][2] : n_base[n_ct][1]; assign rt_p2 = n_2nd ? n_v3[n_ct] : n_base[n_ct][2];
     assign rt_neg = n_2nd ? n_neg2[n_ct] : n_neg[n_ct]; assign rt_z = n_zmin[n_ct];
     wire f_go = !ATTR && render_busy && hq_any && !hq_end && ((PAIRS != 0 ? {1'b0, nf} : {1'b0, nf} + nc) < (RQB+2)'(RQ)) && !c2_req && slot_ok;
-    reg take_d; reg [15:0] t_zmin;
+    reg take_d; reg [15:0] t_zmin; reg [47:0] s_q;
     always @(posedge clk) begin
-        bc_we <= f_w && (PAIRS ? (fk <= (LIT ? 6'd11 : 6'd8) || f_c2 || f_x1 || f_x2) : (fk[3:0] <= 4'd8)); bc_d <= m_rdata;
-        if (f_s && !fk[4] && (fk[3:0] >= 4'd3 && fk[3:0] <= 4'd8) || f_m && fk == 6'd11) bc_we <= 1'b0;
-        bc_k <= (full && fk[5]) ? 5'd12 + {1'b0, fk[3:0]} : {PAIRS && LIT && fk[5], f_c2 ? (LIT ? fk[3:0] - (fk[3:0] == 4'd13 ? 4'd2 : 4'd1) : fk[3:0] + 4'd2) : f_x2 ? fk[3:0] + 4'd3 : fk[3:0]};
-        if (f_s && fk[3]) bc_k <= {3'd0, fk[1:0] - 2'd1}; else if (f_m && fk == 6'd9) bc_k <= 5'd7; else if (f_m && fk == 6'd10) bc_k <= 5'd8;
-        bc_n <= f_ext && f_c2 || (f_s || f_m) && fk[5:3] == 3'd1 && fk[2:0] != 3'd0;                    // (the slot after pslot: the first triangle is not complete yet)
+        bc_we <= f_w && (PAIRS ? (fe <= (LIT ? 6'd11 : 6'd8) || f_c2 || f_x1 || f_x2) : (fe[3:0] <= 4'd8)); bc_d <= m_rdata;
+        if (f_s && !fe[4] && (fe[3:0] >= 4'd3 && fe[3:0] <= 4'd8) || f_m && fe == 6'd11) bc_we <= 1'b0;
+        bc_k <= (full && fe[5]) ? 5'd12 + {1'b0, fe[3:0]} : {PAIRS && LIT && fe[5], f_c2 ? (LIT ? fe[3:0] - (fe[3:0] == 4'd13 ? 4'd2 : 4'd1) : fe[3:0] + 4'd2) : f_x2 ? fe[3:0] + 4'd3 : fe[3:0]};
+        if (f_s && fe[3]) bc_k <= {3'd0, fe[1:0] - 2'd1}; else if (f_m && fe == 6'd9) bc_k <= 5'd7; else if (f_m && fe == 6'd10) bc_k <= 5'd8;
+        bc_n <= f_ext && f_c2 || (f_s || f_m) && fe[5:3] == 3'd1 && fe[2:0] != 3'd0;                    // (the slot after pslot: the first triangle is not complete yet)
+        if (S8 && f_s) begin
+            bc_d <= !f_w || fe[2:0] == 3'd1 ? bc_d : fe[2:0] == 3'd0 ? m_rdata : {s_q[47:32], 16'h8000};
+            // the depth goes to both triangles, then the four slopes, out of s_q: the upper halves of their numbers
+            bc_we <= f_w && fe[5:3] == 3'd1 && fe[2:0] <= 3'd5; bc_n <= fe[2:0] == 3'd1 || fe[2]; bc_k <= fe[2:1] == 2'd0 ? 5'd0 : fe[0] ? 5'd2 : 5'd1;
+            if (f_w) s_q <= fe[2:0] == 3'd1 ? {m_rdata, 16'd0} : fe[2:0] == 3'd2 ? {s_q[31:16], m_rdata} : {s_q[31:0], 16'd0};
+        end
         rec_got2 <= f_s && f_end1; rec_got <= f_end || f_xe;                // (XM: both triangles' constants)
-        bw_we <= f_x; bw_k <= fk[2:0]; bw_d <= x_rec;
+        bw_we <= f_x; bw_k <= fe[2:0]; bw_d <= x_rec;
         take_d <= rec_take;
         if (reset || ATTR || rs == R_IDLE) begin nf <= '0; nc <= '0; n_aw <= '0; n_cw <= '0; n_ct <= '0; n_2nd <= 1'b0; end
         else begin
             nf <= nf + (RQB+1)'(f_go) - (RQB+1)'(p_free);
             nc <= nc + (RQB+2)'(f_end) + (RQB+2)'(f_s && f_end1) + (f_xe ? (RQB+2)'(2) : (RQB+2)'(0)) - (RQB+2)'(rec_take);
             if (c2_req && c_ack[1]) begin if (SREC) n_ty[n_aw] <= r_ty; n_by0[n_aw] <= ye[CB-1:0]; n_by1[n_aw] <= ye[2*CB-1:CB]; n_aw <= n_aw + 1'b1; end
-            if (f_w && !fk[5] && !fk[4] && (f_s ? fk[3:0] == 4'd3 || fk[3:0] >= 4'd14 : LIT ? fk[3:0] >= 4'd13 : fk[3:0] >= 4'd9 && fk[3:0] <= 4'd11)) n_base[n_cw][f_s && !fk[3] ? 2'd0 : fk[1:0] - 2'd1] <= m_rdata;
+            if (f_w && !fe[5] && !fe[4] && (f_s ? fe[3:0] == (S8 ? 4'd11 : 4'd3) || fe[3:0] >= 4'd14 : LIT ? fe[3:0] >= 4'd13 : fe[3:0] >= 4'd9 && fe[3:0] <= 4'd11)) n_base[n_cw][f_s && (S8 ? !fe[2] : !fe[3]) ? 2'd0 : fe[1:0] - 2'd1] <= m_rdata;
             if (f_fl) begin
                 n_neg[n_cw] <= m_rdata[31]; n_neg2[n_cw] <= m_rdata[30]; n_zmin[n_cw] <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
             end
-            if (PAIRS && f_w && fk == (f_s ? 6'd13 : LIT ? 6'd16 : 6'd13)) begin n_v3[n_cw] <= m_rdata; n_no2[n_cw] <= m_rdata == n_base[n_cw][0]; end
+            if (PAIRS && f_w && fe == (f_s ? 6'd13 : LIT ? 6'd16 : 6'd13)) begin n_v3[n_cw] <= m_rdata; n_no2[n_cw] <= m_rdata == n_base[n_cw][0]; end
             if (f_x && !LIT && fk[2:0] == 3'd2) begin n_base[n_cw][0] <= x_rec[63:32]; n_base[n_cw][1] <= x_rec[95:64]; n_base[n_cw][2] <= x_rec[127:96]; end
             if (f_x && fk[2:0] == 3'd3) begin
                 n_neg[n_cw] <= x_rec[31]; n_neg2[n_cw] <= x_rec[30]; n_zmin[n_cw] <= {!x_rec[15], x_rec[14:0]};
@@ -704,7 +713,7 @@ module band_ctl #(
             // the band-start correction
             if (!ATTR) begin
                 if (f_x) fk <= fk[2:0] == (LIT ? 3'd7 : 3'd5) ? 6'd0 : fk + 6'd1;
-                if (f_w) fk <= PAIRS ? ((fk == (!LIT ? 6'd23 : full ? 6'd63 : ext ? 6'd55 : f_s ? 6'd15 : f_m ? 6'd23 : 6'd31) || (SREC && !ext && (&fk[4:0]))) ? 6'd0 : fk + 6'd1) : {2'b0, fk[3:0] + 4'd1};
+                if (f_w) fk <= PAIRS ? ((fe == (!LIT ? 6'd23 : full ? 6'd63 : ext ? 6'd55 : f_s ? 6'd15 : f_m ? 6'd23 : 6'd31) || (SREC && !ext && (&fk[4:0]))) ? 6'd0 : fk + 6'd1) : {2'b0, fk[3:0] + 4'd1};
                 if (rs == R_IDLE) fk <= 6'd0;
                 if (f_go) c2_req <= 1'b1;
             end

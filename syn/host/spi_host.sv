@@ -16,7 +16,7 @@
 //             A[1:0] = 1: data word bits 7:0 go to the device control register (thread count;
 //             write it after releasing the GPU reset, the reset clears it)
 //             bits 28:16: entries of the list dmem_sd's DMA reads (0: unknown, it reads ahead past the end)
-//             bit 29: records of four slots (dmem_sd rec4)
+//             bit 29: records of four slots (dmem_sd rec4); bit 30 (SREC = 2): a pair's input has 8 words, not 16
 //             A[1:0] = 2: data word bits 20:0 = compute data base: data word D of the kernels is
 //             SDRAM word base + D[14:0] / 2 for D[15] = 0 (base a multiple of 8; after reset 0x1C0000)
 //             A[1:0] = 3: the same for D[15] = 1 (base1, after reset 0x1D0000)
@@ -29,7 +29,7 @@
 //             (8 .. 23), which go to host register 12, the constants 16 .. 31, before the kernel starts,
 //             1 {entries of the list (0: unknown), thread count}, 2..5 base .. base3, 6 program base, 7 unused. Each one resets the GPU
 //             (clears the instruction cache) and starts the kernel. Do not write CTRL 0..6 until it is done.
-module spi_host #(parameter MCU = 0) (
+module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     input wire clk,
     input wire reset,
     input wire sclk, input wire mosi, input wire cs_n,
@@ -45,6 +45,7 @@ module spi_host #(parameter MCU = 0) (
     output reg ctl_start,
     output reg dcr_we, output reg [9:0] dcr_d,
     output reg [12:0] n_ent,           // entries of the launch's list (0: not told)
+    output reg hin,                    // SREC = 2: a pair's input has 8 words (dmem_sd)
     output reg rec4,                   // its records have four slots (dmem_sd)
     output reg [20:0] dbase,
     output reg [20:0] dbase1,
@@ -129,7 +130,7 @@ module spi_host #(parameter MCU = 0) (
             end
             if (c_we) case (c_a)
                 3'd0: if (l_we) begin l_last <= c_d[0]; l_c <= {c_d[1], 1'b0}; end else begin ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (c_d[2]) mcu_run <= 1'b1; end
-                3'd1: begin dcr_we <= !l_we; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; rec4 <= c_d[29]; end        // (a list's: written after the reset)
+                3'd1: begin dcr_we <= !l_we; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; rec4 <= c_d[29]; hin <= SREC >= 2 && c_d[30]; end        // (a list's: written after the reset)
                 3'd2: dbase <= {c_d[20:3], 3'b000};
                 3'd3: dbase1 <= {c_d[20:3], 3'b000};
                 3'd4: dbase2 <= {c_d[20:3], 3'b000};

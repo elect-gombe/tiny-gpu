@@ -79,7 +79,7 @@ module band_host_system #(
     wire hm_go, hm_we; wire [20:0] hm_addr;
     wire ctl_reset, ctl_start, dcr_we, g_done; wire [9:0] dcr_d; wire [20:0] dbase, dbase1, dbase2, dbase3;
     reg hm_busy;
-    wire [12:0] n_ent; wire rec4;
+    wire [12:0] n_ent; wire rec4, hin;
     wire l_req, l_ack, l_we, l_end, l_busy; wire [17:0] l_addr; wire [31:0] m_rdata;
     // the cache is dropped when a kernel starts and written back when it is done: the host sees
     // done (status bit 5) only after that
@@ -88,11 +88,11 @@ module band_host_system #(
     wire h_done = done_d && !dm_busy;
     wire cp_req, cp_we, cp_ack, cp_wn, cp_rv, cp_done; wire [20:0] cp_addr; wire [31:0] cp_wd;      // (RVP: the CPU's lines)
     wire f_busy; wire [31:0] f_q; wire [2:0] mb_a; wire mb_s;       // (mb: the CPU looks at a word of the buffer)
-    spi_host #(.MCU(MCU)) host (.f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .f_busy(f_busy), .f_q(f_q), .clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
+    spi_host #(.MCU(MCU), .SREC(SREC)) host (.f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .f_busy(f_busy), .f_q(f_q), .clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
-        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .rec4(rec4), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
+        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .rec4(rec4), .hin(hin), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .mcu_run(mcu_run), .x_we(x_we), .x_a(x_a), .x_d(x_d), .k_done(h_done), .l_busy(l_busy));
     generate if (MCU != 0) begin : mc           // stores: the commands of spi_host.sv, word addresses; a load: the status byte (bit 7: uart_rx, bit 6: the frame on the screen), from 128 on the word of the flash, from 136 on the buffer's words; stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on
         wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [5:0] fl; assign flip = TILE ? fl[4:0] : {4'd0, fl[0]}; assign wide = fl[5];
@@ -166,7 +166,7 @@ module band_host_system #(
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
     wire vm_we, vm_we2; wire [11:0] vm_a, vm_a2; wire [15:0] vm_d, vm_q, vm_d2, vm_q2;
     dmem_sd #(.IX(I32 != 0 ? 8 : 6), .TAGM(I32 != 0), .AB(DAB), .PAR(PAR), .CH(DCH), .VM(VM), .PAIRS(PAIRS), .LIT(LIT), .SREC(SREC)) dmem (.clk(clk), .reset(btn_reset), .inv(ctl_start && !start_d),
-        .flush(g_done && !done_d), .busy(dm_busy), .n_ent(n_ent), .rec4(rec4 && I32 != 0), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
+        .flush(g_done && !done_d), .busy(dm_busy), .n_ent(n_ent), .rec4(rec4 && I32 != 0), .hin(hin && SREC >= 2 && I32 != 0), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
         .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
