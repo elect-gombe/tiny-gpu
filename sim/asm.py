@@ -11,6 +11,7 @@ FP: FADD / FSUB / FMUL rd, rs, rt, FCMP rs, rt, FCVT rd, rs, kind (0 int16 -> fl
 1 float -> int16, 2 -> the other format), FRCP rd, rs; add .32 for FP32-18 (register pairs).
 EMITR rs, rt = EMIT that also ends the warp.
 Usage: python3 sim/asm.py in.s out.hex
+A word a line. A program with 64-bit instructions (I32, or REGS=64): two words a instruction, the low one first.
 """
 import os, re, sys
 
@@ -165,5 +166,7 @@ def assemble(src, want_labels=False):
     return (out, labels) if want_labels else out
 
 if __name__ == "__main__":
-    words = assemble(open(sys.argv[1]).read())
+    src = open(sys.argv[1]).read(); words = assemble(src)
+    if REGS > 32 or any(l.split(";")[0].split()[0].upper() in I32 for l in src.splitlines() if l.split(";")[0].strip()):
+        words = [x for w in words for x in (w & 0xFFFFFFFF, w >> 32)]
     open(sys.argv[2], "w").write("".join(f"{w:08x}\n" for w in words))
