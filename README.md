@@ -2,6 +2,8 @@
 
 > **このフォーク (elect-gombe/tiny-gpu) について**: Tang Nano 20K で動くように作り替えています。以下の英語の本文は、元の tiny-gpu (8 ビット版) の説明です。今の回路は次の文書を参照してください。
 >
+> ![回路全体](docs/images/chip.svg)
+>
 > - [docs/architecture.md](docs/architecture.md): GPU と CPU の構成、ユニットの接続、クロック、資源
 > - [docs/gpu-guide.md](docs/gpu-guide.md): GPU の命令とプログラミング
 > - [docs/cpu-guide.md](docs/cpu-guide.md): チップ上の RISC-V のプログラミング

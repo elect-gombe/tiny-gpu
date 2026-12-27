@@ -5,6 +5,10 @@
 
 ## 1. チップ全体
 
+![回路全体](images/chip.svg)
+
+下は同じ内容の詳しい版です。
+
 ```mermaid
 flowchart LR
   subgraph top["fpga_band_host"]
@@ -72,6 +76,8 @@ GPU の中の 3 クライアント (`raster.sv` の `sarb`): 0 テクスチャ�
 ## 2. GPU
 
 ### 2.1 ブロック図
+
+![GPU コア](images/core.svg)
 
 ```mermaid
 flowchart TB
