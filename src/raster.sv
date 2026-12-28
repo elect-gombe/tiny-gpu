@@ -820,10 +820,14 @@ module raster #(
     reg [BA-1:0] c_addr;
     // ZS: Z has one band buffer (no set bit): ZBA address bits, cleared by its own walk (zc_*)
     localparam ZSE = BAND && PP && ZS;
+    localparam ZW = ZSE ? 18 : 16;     // (a block RAM is 18 bits wide: the two more hold the generation)
     localparam ZBA = ZSE ? BA - 1 : BA;
     localparam ZBN = 1 << ZBA;
     wire zclr_go;
     reg zclearing;
+    // ZS: a word of the Z buffer is {generation, Z}. A word of another generation counts as cleared (16'hFFFF), so a
+    // Z clear is one step of z_gen; only when the generation comes round to 0 (every 4th clear) is the buffer written.
+    reg [1:0] z_gen;
     reg [ZBA-1:0] zc_addr, zc_b;          // (H12: words 0 .. 479 and, through the other port, 480 .. 959)
     wire clr_go, clr_set;              // BAND: clear one band buffer (band_ctl)
     wire band_set;
@@ -846,6 +850,7 @@ module raster #(
 
     reg [T-1:0] w_mask;
     wire [15:0] z_rd [0:3];
+    wire [3:0] z_stale;                // the word is of an earlier generation: cleared
     // the Z banks' read port: the ROP's quad, else (EZ) the scanner's
     wire [ZBA-1:0] zr_addr;
     wire [T-1:0] q_far;
@@ -863,7 +868,7 @@ module raster #(
         wire [7:0] zx = zq_v ? qx[8:1] + 8'd1 : qx[8:1];
         assign zr_addr = emit_valid ? r_addr[ZBA-1:0] : cell_a(H12 ? RB'(q_row) : RB'(qy >> 1), zx);
         for (genvar b = 0; b < T; b = b + 1) begin : ezb
-            assign q_far[b] = s_zmin >= z_rd[b];
+            assign q_far[b] = !z_stale[b] && s_zmin >= z_rd[b];     // (a cleared word: nothing is behind it)
         end
         assign q_known = zq_v;
         assign q_hid = &(~covq | q_far);
@@ -904,12 +909,17 @@ module raster #(
         for (gb = 0; gb < 4; gb = gb + 1) begin : bank
             // no_rw_check: a Z read that meets the write of the same quad takes lw_z instead (z_old);
             // the colour read port reads the band buffer that is not drawn or cleared
-            (* no_rw_check *) reg [15:0] zbuf [0:ZBN-1];
+            (* no_rw_check *) reg [ZW-1:0] zbuf [0:ZBN-1];
             (* no_rw_check *) reg [15:0] cbuf [0:BN-1];
-            reg [15:0] zr, fr;
-            assign z_rd[gb] = zr;
+            reg [ZW-1:0] zr; reg [15:0] fr;
+            assign z_rd[gb] = zr[15:0];
+            if (ZSE) begin : zg
+                assign z_stale[gb] = zr[ZW-1:16] != z_gen;
+            end else begin : zp
+                assign z_stale[gb] = 1'b0;
+            end
             assign f_rd[gb] = fr;
-            wire [15:0] z_old = (lw_valid[gb] && lw_addr == w_addr) ? lw_z[gb] : z_rd[gb];
+            wire [15:0] z_old = (lw_valid[gb] && lw_addr == w_addr) ? lw_z[gb] : z_rd[gb] | {16{z_stale[gb]}};
             assign w_pass[gb] = w_mask[gb] && (w_z[gb] < z_old);
             wire we = clr_step || w_pass[gb];
             wire [BA-1:0] wa = clr_step ? c_addr : w_addr;
@@ -918,13 +928,13 @@ module raster #(
             wire [ZBA-1:0] zwa = ZSE ? (zc_step ? zc_addr : w_addr[ZBA-1:0]) : wa[ZBA-1:0];
             wire zclr = ZSE ? zc_step : clr_step;
             always @(posedge clk) begin
-                if (zwe) zbuf[zwa] <= zclr ? 16'hFFFF : w_z[gb];
+                if (zwe) zbuf[zwa] <= ZW'({z_gen, zclr ? 16'hFFFF : w_z[gb]});
                 if (we) cbuf[wa] <= clr_step ? clear_color : w_color[gb];
             end
             // the Z clear writes the lower half of the lines here and the upper half through the read port
             wire [ZBA-1:0] zra = (ZSE && zc_step) ? (HX ? zc_b : {1'b1, zc_addr[ZBA-2:0]}) : zr_addr;
             always @(posedge clk) begin
-                if (ZSE && zc_step) zbuf[zra] <= 16'hFFFF;
+                if (ZSE && zc_step) zbuf[zra] <= ZW'({z_gen, 16'hFFFF});
                 zr <= zbuf[zra];
             end
             if (BAND) begin : fc
@@ -945,6 +955,7 @@ module raster #(
             lw_valid <= 4'd0;
             clearing <= 1'b0;
             zclearing <= 1'b0;
+            z_gen <= 2'd3;                 // (the first clear writes the buffer)
         end else begin
             lw_valid <= w_pass;
             lw_addr <= w_addr;
@@ -956,7 +967,7 @@ module raster #(
                 w_color[l] <= emit_color[l];
             end
             // ZS: the Z walk, like the colour clear's (visible columns of each line pair)
-            if (zclr_go) begin zclearing <= 1'b1; zc_addr <= '0; zc_b <= ZBA'(CELLS / 2); end
+            if (zclr_go) begin z_gen <= z_gen + 2'd1; zclearing <= z_gen == 2'd3; zc_addr <= '0; zc_b <= ZBA'(CELLS / 2); end
             else if (zc_step) begin
                 zc_b <= zc_b + 1'b1;
                 if (HX) begin zc_addr <= zc_addr + 1'b1; if (zc_addr == ZBA'(CELLS / 2 - 1)) zclearing <= 1'b0; end
