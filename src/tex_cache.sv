@@ -122,8 +122,8 @@ module tex_cache #(
     // ------------------------------------------------------------------
     // memories
     // ------------------------------------------------------------------
-    (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
-    (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
+    (* ram_style = "distributed", no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
+    (* ram_style = "distributed", no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
     reg [11:0] da_a, da_b;
     reg [D-1:0] dw_a, dw_b;
     reg dwe, dwe_a;
