@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of the Vulkan shader path without a circuit: SPIR-V, compiled and run by sim32.py, against Python. python3 tools/spv/test.py [N inputs an operation, default 200]   (JOBS=4 PROGRAMS=150: random ones)
+"""Tests of the Vulkan shader path without a circuit: SPIR-V, compiled and run by sim32.py, against Python. python3 tools/shc/test_spv.py [N inputs an operation, default 200]   (JOBS=4 ORDER=1 PROGRAMS=150: random ones)
 > test_ops.py: every operation; here: the shaders of shaders/ as a whole, random programs with branches and loops that each thread takes on its own way, what has to be refused."""
 import math
 import os
@@ -14,6 +14,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import k138
+import shc
 import sim32
 import spirv
 import spv
@@ -28,13 +29,20 @@ close = lambda got, want, tol: abs(got - want) <= tol * max(1, abs(want))
 
 
 WARP = [16]
+ORDER = os.environ.get("ORDER") == "1"                     # the 138K programs as shc.py --order makes them
 
 
 def compile(data, state=None, nreg=(32, 32), tri=12):
     """nreg None: for the 138K core, and what has a word of its own is read back from it"""
     if nreg is not None:
         return spv.compile(data, state, nreg)
-    sh = spv.compile(data, state, target="138k", threads=WARP[0], tri=tri); sh.text, sh.info["words"], sh.info["rest"] = k138.through_words(sh.text); return sh
+    sh = spv.compile(data, state, target="138k", threads=WARP[0], tri=tri)
+    if ORDER:
+        try:
+            sh.text = shc.ordered(sh)
+        except spirv.Err as e:                              # (instructions it leaves alone: the program as it was)
+            assert "--order cannot move" in str(e)
+    sh.text, sh.info["words"], sh.info["rest"] = k138.through_words(sh.text); return sh
 
 
 def const(sh, desc=(), push=(), **words):

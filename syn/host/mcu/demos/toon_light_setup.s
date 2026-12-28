@@ -13,17 +13,17 @@
     MOV R5, #-2147450881
     LD R8, [R13], @p
     SHR R6, R0, #16
-    SHR R2, R8, #16
+    SHR R4, R8, #16
     LD R15, [R6], @p
     SHR R0, R14, #16
     FCVTS F5, R0
     FCVTS F1, R15
     LD R16, [R7], @p
-    FCVTS F6, R2
+    FCVTS F6, R4
     FCVTS F3, R8
-    SHR R1, R16, #16
+    SHR R2, R16, #16
     SHR R0, R15, #16
-    FCVTS F8, R1
+    FCVTS F8, R2
     FCVTS F2, R16
     FCVTS F4, R0
     FCVTS F0, R14
@@ -39,30 +39,30 @@
     FMUL F0, F2, F6
     FSUB F1, F1, F8
     FSUB F0, F0, F7
-    CMPF.le R4, F1, #0.0
-    CMPF.le R3, F0, #0.0
-    AND R0, R3, R4
+    CMPF.le R3, F1, #0.0
+    CMPF.le R1, F0, #0.0
+    AND R0, R1, R3
     BNZ R0, L3, L3
-    CMOV R14, R3, R16
-    CMOV R15, R4, R16
+    CMOV R14, R1, R16
+    CMOV R15, R3, R16
     MOV R9, #131072
-    MIN16 R3, R16, R14
-    SHR R5, R14, #16
-    SHR R18, R15, #16
-    MAX16 R0, R1, R5
-    MAX16 R4, R16, R14
-    MAX16 R17, R2, R18
-    MIN16 R2, R2, R18
-    MAX16 R0, R0, R17
-    MIN16 R1, R1, R5
+    MIN16 R1, R16, R14
+    SHR R17, R14, #16
+    SHR R3, R15, #16
+    MAX16 R0, R2, R17
+    MAX16 R5, R16, R14
+    MAX16 R18, R4, R3
+    MIN16 R3, R4, R3
+    MAX16 R0, R0, R18
+    MIN16 R2, R2, R17
     ADD R17, R0, #-8
     AND R0, R17, #65520
-    MAX16 R5, R8, R15
-    MAX16 R4, R4, R5
-    MIN16 R2, R1, R2
-    MIN16 R1, R8, R15
+    MAX16 R4, R8, R15
+    MAX16 R4, R5, R4
+    MIN16 R2, R2, R3
+    MIN16 R3, R8, R15
     ADD R18, R4, #-8
-    MIN16 R1, R3, R1
+    MIN16 R1, R1, R3
     ADD R4, R2, #7
     ADD R5, R1, #7
     AND R3, R18, #65520
@@ -140,8 +140,8 @@ L3:
     JOIN
     ST [R11 + #131128], R9, @s
     ST [R11 + #131096], R9, @s
-    LDK R1, #16
-    SHL R0, R10, #1
+    LDK R0, #16
+    SHL R1, R10, #1
     ADD R0, R0, R1
     ST [R0], R5, @g
     EXIT

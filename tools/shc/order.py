@@ -112,7 +112,7 @@ def order(a, launch, pixel, alloc, nreg, evals=None, note=None):
 
 
 def assembly(text, nreg, evals=None, note=None, pixel=False):
-    """an assembly program from elsewhere (by hand, or tools/spv's) -> the same instructions in the order that the search finds, as text"""
+    """an assembly program from elsewhere (by hand, or tools/shc's) -> the same instructions in the order that the search finds, as text"""
     import re
     import core32
     line = re.compile(r"[RF]\d+$"); lines = [x.split(";") for x in text.split("\n")]; blocks = [["entry", []]]; used = {}; n = 0
@@ -233,5 +233,5 @@ def assembly(text, nreg, evals=None, note=None, pixel=False):
 
 
 def core32_launch(pins):
-    import shc
+    import cpp as shc
     l = shc.Launch(); l.pins = pins; return l

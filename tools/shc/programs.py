@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""shaders/toon.cpp, toon_first.cpp and other programs for the same (tools/shc/same: by hand, or by tools/spv) on the same made-up launches, by tools/spv/sim32.py: every word of the memory has to be the same.
+"""shaders/toon.cpp, toon_first.cpp and other programs for the same (tools/shc/same: by hand, or by tools/shc) on the same made-up launches, by tools/shc/sim32.py: every word of the memory has to be the same.
 python3 tools/shc/programs.py [launches, default 3]     prints instructions of the program and instructions run a warp"""
 import os
 import random
 import sys
+from concurrent.futures import ProcessPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..", ".."); SAME = os.path.join(HERE, "same")
-sys.path[:0] = [HERE, os.path.join(ROOT, "tools", "spv"), os.path.join(ROOT, "sim")]
+sys.path[:0] = [HERE, os.path.join(ROOT, "sim")]
 import numpy as np                                          # noqa: E402
-import shc                                                  # noqa: E402
+import cpp as shc                                               # noqa: E402
 import sim32                                                # noqa: E402
 
 U, FL = np.uint32, np.float32; FAR = 0x200000               # (as the toon demo's launches have them: whole memory from here on)
@@ -93,13 +94,17 @@ def compare(name, launches=3, text=None):
     k = launches * (n // 4); return a / k, b / k, None
 
 
+def one(job):
+    name, order, n = job; count = lambda t: sum(bool(l.strip()) and not l.strip().endswith(":") for l in t.split("\n"))
+    p = shc.compile_shader(os.path.join(ROOT, "shaders", CASES[name][2]), name, order=order); a, b, e = compare(name, n, p.text)
+    return e, f"{name}{' ordered' * order}: there {count(hand(name))} instructions, {a:.1f} run a warp; compiled {count(p.text)}, {b:.1f}: {e or 'the same memory'}"
+
+
 def main():
-    bad = 0; count = lambda t: sum(bool(l.strip()) and not l.strip().endswith(":") for l in t.split("\n"))
-    for name in CASES:
-        for order in (False, True):
-            p = shc.compile_shader(os.path.join(ROOT, "shaders", CASES[name][2]), name, order=order); a, b, e = compare(name, int(sys.argv[1]) if len(sys.argv) > 1 else 3, p.text); bad += bool(e)
-            print(f"{name}{' ordered' * order}: there {count(hand(name))} instructions, {a:.1f} run a warp; compiled {count(p.text)}, {b:.1f}: {e or 'the same memory'}")
-    sys.exit(bool(bad))
+    n = int(sys.argv[1]) if len(sys.argv) > 1 else 3
+    with ProcessPoolExecutor(int(os.environ.get("JOBS", os.cpu_count()))) as pool:
+        r = list(pool.map(one, [(name, order, n) for name in CASES for order in (True, False)]))
+    print("\n".join(t for _, t in r)); bad = sum(bool(e) for e, _ in r); print(f"{'FAIL' if bad else 'PASS'}: {len(r)} programs, {bad} differ"); sys.exit(bool(bad))
 
 
 if __name__ == "__main__":

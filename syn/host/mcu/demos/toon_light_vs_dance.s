@@ -6,113 +6,113 @@
     LD R4, [R3 + #131078], @s
     CMP.ltu R0, R4, #16777216
     AND R1, R4, #4095
-    LD.F F9, [R1 + #8028178], @g
-    LD.F F15, [R1 + #8028166], @g
-    LD.F F17, [R1 + #8028162], @g
-    LD.F F12, [R1 + #8028172], @g
-    LD.F F8, [R1 + #8028180], @g
-    LD.F F16, [R1 + #8028164], @g
-    LD.F F11, [R1 + #8028174], @g
-    LD.F F18, [R1 + #8028160], @g
-    LD.F F7, [R1 + #8028182], @g
-    LD.F F14, [R1 + #8028168], @g
-    LD.F F10, [R1 + #8028176], @g
-    LD.F F13, [R1 + #8028170], @g
+    LD.F F7, [R1 + #8028178], @g
+    LD.F F13, [R1 + #8028166], @g
+    LD.F F15, [R1 + #8028162], @g
+    LD.F F10, [R1 + #8028172], @g
+    LD.F F6, [R1 + #8028180], @g
+    LD.F F14, [R1 + #8028164], @g
+    LD.F F9, [R1 + #8028174], @g
+    LD.F F16, [R1 + #8028160], @g
+    LD.F F5, [R1 + #8028182], @g
+    LD.F F12, [R1 + #8028168], @g
+    LD.F F8, [R1 + #8028176], @g
+    LD.F F11, [R1 + #8028170], @g
     BNZ R0, L2, L2
+    SHR R1, R4, #24
     SHR R0, R4, #12
-    XOR R1, R4, #-2147483648
+    XOR R1, R1, #128
     AND R0, R0, #4095
-    LD.F F3, [R0 + #8028174], @g
-    SHR R1, R1, #24
-    ADD R1, R1, #-128
-    MOV.F F4, #0.0078125
-    LD.F F0, [R0 + #8028164], @g
-    FSUB F2, F0, F16
-    LD.F F1, [R0 + #8028162], @g
-    FCVTS F0, R1
-    FMUL F21, F0, F4
+    SUB R1, R1, #128
+    LD.F F1, [R0 + #8028176], @g
+    FCVTS F2, R1
+    LD.F F18, [R0 + #8028164], @g
     LD.F F0, [R0 + #8028166], @g
-    FSUB F3, F3, F11
-    LD.F F23, [R0 + #8028176], @g
-    FMUL F5, F21, F3
-    FMUL F19, F21, F2
-    FSUB F3, F1, F17
-    LD.F F2, [R0 + #8028172], @g
-    LD.F F6, [R0 + #8028178], @g
-    FSUB F4, F0, F15
-    LD.F F1, [R0 + #8028170], @g
-    LD.F F0, [R0 + #8028160], @g
-    FMUL F20, F21, F4
-    FMUL F4, F21, F3
-    LD.F F3, [R0 + #8028180], @g
-    FADD F17, F17, F4
-    FSUB F0, F0, F18
-    FSUB F1, F1, F13
-    FMUL F4, F21, F0
-    LD.F F0, [R0 + #8028182], @g
-    FADD F18, F18, F4
-    FSUB F22, F3, F8
-    FSUB F3, F2, F12
-    LD.F F4, [R0 + #8028168], @g
-    FADD F11, F11, F5
-    FSUB F2, F23, F10
-    FSUB F4, F4, F14
-    FMUL F2, F21, F2
-    FMUL F5, F21, F3
-    FMUL F3, F21, F1
-    FSUB F0, F0, F7
-    FSUB F1, F6, F9
-    FMUL F0, F21, F0
-    FMUL F6, F21, F4
-    FMUL F4, F21, F1
-    FMUL F1, F21, F22
-    FADD F14, F14, F6
-    FADD F12, F12, F5
-    FADD F9, F9, F4
-    FADD F13, F13, F3
-    FADD F10, F10, F2
+    MOV.F F3, #0.0078125
+    LD.F F23, [R0 + #8028178], @g
+    FMUL F19, F2, F3
+    FSUB F4, F0, F13
+    LD.F F2, [R0 + #8028162], @g
+    LD.F F0, [R0 + #8028172], @g
+    LD.F F3, [R0 + #8028168], @g
+    FMUL F17, F19, F4
+    FSUB F1, F1, F8
+    FSUB F4, F2, F15
+    LD.F F2, [R0 + #8028170], @g
+    FSUB F22, F18, F14
+    FSUB F3, F3, F12
+    FMUL F20, F19, F4
+    LD.F F21, [R0 + #8028174], @g
+    FSUB F2, F2, F11
+    FMUL F1, F19, F1
+    FMUL F18, F19, F3
+    LD.F F3, [R0 + #8028182], @g
     FADD F8, F8, F1
-    FADD F7, F7, F0
-    FADD F16, F16, F19
+    FSUB F0, F0, F10
+    FSUB F1, F23, F7
+    FMUL F4, F19, F1
+    FMUL F0, F19, F0
+    LD.F F1, [R0 + #8028180], @g
+    FADD F7, F7, F4
+    FMUL F4, F19, F2
+    FMUL F2, F19, F22
+    FADD F11, F11, F4
+    FSUB F3, F3, F5
+    FADD F14, F14, F2
+    FSUB F2, F1, F6
+    FADD F10, F10, F0
+    FSUB F0, F21, F9
+    LD.F F1, [R0 + #8028160], @g
+    FMUL F3, F19, F3
+    FMUL F2, F19, F2
     FADD F15, F15, F20
+    FSUB F1, F1, F16
+    FADD F5, F5, F3
+    FMUL F1, F19, F1
+    FMUL F0, F19, F0
+    FADD F12, F12, F18
+    FADD F6, F6, F2
+    FADD F16, F16, F1
+    FADD F13, F13, F17
+    FADD F9, F9, F0
 L2:
     JOIN
-    LD.F F4, [R3 + #131074], @s
+    LD.F F1, [R3 + #131072], @s
     LD.F F3, [R3 + #131076], @s
-    LD.F F0, [R3 + #131072], @s
-    FMUL F9, F4, F9
-    FMUL F2, F0, F18
-    FMUL F1, F0, F10
-    FMUL F5, F3, F8
-    FMUL F8, F4, F17
-    FMUL F6, F4, F13
-    FMUL F4, F3, F16
-    FMUL F0, F0, F14
-    SHL R0, R2, #3
-    FMUL F3, F3, F12
-    LDK R1, #31
-    FADD F1, F1, F9
-    FADD F2, F2, F8
-    FADD F0, F0, F6
-    FADD F1, F1, F5
-    FADD F2, F2, F4
-    FADD F0, F0, F3
-    FADD F2, F15, F2
-    FADD F4, F7, F1
-    FADD F0, F11, F0
-    FMAC F3, F4, #20
-    FMAC F1, F4, #24
-    FMAC F4, F4, #17
+    LDK R0, #31
+    LD.F F17, [R3 + #131074], @s
+    SHL R1, R2, #3
+    FMUL F2, F1, F8
+    FMUL F0, F1, F12
+    FMUL F12, F17, F7
+    FMUL F4, F3, F10
+    FMUL F1, F1, F16
+    FMUL F7, F17, F15
+    FMUL F8, F17, F11
+    MOV R5, #131072
+    FADD F2, F2, F12
+    FMUL F6, F3, F6
     ADD R0, R0, R1
-    FMA F1, F2, F1, #25
-    FMAI R2, F2, F4, #18
-    FMA F2, F2, F3, #21
+    FADD F0, F0, F8
+    FADD F1, F1, F7
+    FMUL F3, F3, F14
+    FADD F2, F2, F6
+    FADD F0, F0, F4
+    FADD F1, F1, F3
+    FADD F3, F5, F2
+    FMAC F4, F3, #17
+    FMAC F2, F3, #20
+    FADD F0, F9, F0
+    FADD F1, F13, F1
+    FMAC F3, F3, #24
+    FMAI R1, F1, F4, #18
+    FMA F2, F1, F2, #21
+    FMA F1, F1, F3, #25
+    SHL R4, R1, #16
     FMAI R1, F0, F2, #22
-    SHL R5, R2, #16
-    FMAI R4, F0, F1, #26
-    MOV R2, #131072
-    ADD R1, R1, R5
-    ST [R0 + #2], R4, @p
-    ST [R3 + #131096], R2, @s
+    FMAI R2, F0, F1, #26
+    ST [R3 + #131096], R5, @s
+    ADD R1, R1, R4
+    ST [R0 + #2], R2, @p
     ST [R0], R1, @p
     EXIT
