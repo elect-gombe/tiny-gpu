@@ -1,4 +1,6 @@
 /* The GPU's commands from the CPU on the chip (band_host_system.sv, MCU = 1). Words only: the memory has no byte writes. */
+#ifndef GPU_H
+#define GPU_H
 typedef unsigned u32;
 #define IO ((volatile u32 *)0x80000000u)
 static inline void reg(int r, u32 v) { IO[r] = v; }              /* a register of the raster unit */
@@ -16,3 +18,4 @@ static inline void flash_cs(u32 v) { IO[129] = v; }
 static inline u32 flash_xfer(u32 v) { IO[130] = v; return IO[130]; }
 static inline u32 flash_next(void) { return flash_xfer(0); }
 static inline void flash_open(u32 byte) { flash_cs(1); flash_cs(0); flash_xfer(0x03000000u | byte); }
+#endif

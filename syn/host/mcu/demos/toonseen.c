@@ -1,4 +1,4 @@
-/* toonmesh.py's helper: draws the turning model as toon.c's programs do, all 256 places of the turn, and counts the pixels of the picture that each triangle has: itself and as outline.
+/* toonmesh.py's helper: draws the turning model as toon.cpp's programs do, all 256 places of the turn, and counts the pixels of the picture that each triangle has: itself and as outline.
    Compiled when it is needed (cc -O2 -shared) */
 #include <math.h>
 #include <stdlib.h>

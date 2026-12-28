@@ -1,4 +1,4 @@
-; toon.c: with VMD=: a vertex of the coarse model moved by its bones, from the light
+; toon.cpp: with VMD=: a vertex of the coarse model moved by its bones, from the light
 ; python3 tools/shc/shc.py shaders/toon.cpp -f toon_light_vs_dance -o syn/host/mcu/demos/toon_light_vs_dance.s
     SHL R0, R29, #2
     ADD R2, R0, R31

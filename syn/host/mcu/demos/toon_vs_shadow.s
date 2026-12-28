@@ -1,4 +1,4 @@
-; toon.c: with SHADOW=1: a vertex of the model, and is it in the shadow
+; toon.cpp: with SHADOW=1: a vertex of the model, and is it in the shadow
 ; SHC_SEED=2 python3 tools/shc/shc.py shaders/toon.cpp -f toon_vs_shadow -o syn/host/mcu/demos/toon_vs_shadow.s
     SHL R0, R29, #2
     MOV.F F3, #9.0

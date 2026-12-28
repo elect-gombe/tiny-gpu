@@ -1,8 +1,8 @@
-"""toon.c's frame on the computer: the C code's memory (toon.c compiled with -DHOST), the launches in sim32.py with the chip's vertex and shared memory as plain memory, then the pixels. demo.py uses it"""
+"""toon.cpp's frame on the computer: the C code's memory (toon.cpp compiled with -DHOST), the launches in sim32.py with the chip's vertex and shared memory as plain memory, then the pixels. demo.py uses it"""
 import os, subprocess
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); U = np.uint32
-LIST, YTAB, RECS, TEX, CLEAR = 0x92000, 0x88000, 0xF8000, 0x80000, 0xBDD8; LLIST, LYTAB, MAP = 0x93000, 0x1D0000, 0x178000      # (toon.c)
+LIST, YTAB, RECS, TEX, CLEAR = 0x92000, 0x88000, 0xF8000, 0x80000, 0xBDD8; LLIST, LYTAB, MAP = 0x93000, 0x1D0000, 0x178000      # (toon.cpp)
 
 
 def launches(ram, nl, text, at=LIST, names=("toon_vs", "toon_setup")):
@@ -41,7 +41,7 @@ def draw(ram, text, ps, records, ytab, n, clear, size=(640, 480), atlas=None, in
 
 def model(out, frame, text):
     """-> the picture, where two triangles are equally deep; with SHADOW=1 the map of depths is drawn first: OUT/map.npy"""
-    subprocess.run(["cc", "-O2", "-w", "-DHOST", "-I", out, "-o", f"{out}/toon_host", f"{HERE}/toon.c"], check=True)
+    subprocess.run(["c++", "-std=gnu++20", "-O2", "-w", "-DHOST", "-I", out, "-o", f"{out}/toon_host", f"{HERE}/toon.cpp"], check=True)
     nl, nq, nrec, wx, wy, lines, _ = map(int, subprocess.run([f"{out}/toon_host", str(frame), f"{out}/model.blob", f"{out}/mem.bin"], capture_output=True, text=True, check=True).stdout.split()); ram = np.fromfile(f"{out}/mem.bin", U)
     h = {l.split()[1]: l.split()[2] for l in open(f"{out}/toon_data.h")}; shadow = "LNQUAD" in h; dance = "_dance" * ("NBONE" in h); srec = {"0": "", "1": "_srec", "2": "_srec2"}[h.get("SREC", "0")]
     if shadow:

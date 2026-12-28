@@ -67,6 +67,34 @@ RVP=1 syn/host/mcu/mk.sh main.c out/main.hex -Isyn/host/mcu
 - 文字列は使わず、`P4("abcd")` で 4 文字ずつ送ります。`put4` は 0 のバイトで止まります。
 - 大きな配列は `.bss` に置かず、固定の番地を使います。`.bss` はプログラムの画像に含まれ、ローダが運ぶ量が増えます。
 
+### C++ で書く: `gpu.hpp`
+
+[`gpu.hpp`](../syn/host/mcu/gpu.hpp) は、GPU を使う手順をまとめたヘッダです。全部インライン関数で、標準ライブラリもコンストラクタも使いません。`mk.sh` は `.cpp` を `g++` (例外と RTTI なし) で作ります。使っている例は [`toon.cpp`](../syn/host/mcu/demos/toon.cpp) です。
+
+```cpp
+#include "gpu.h"
+#include "gpu.hpp"
+static gpu::Screen screen;                       // 画面の切り替えと GPU 待ち
+
+gpu::upload(PS_AT, toon_ps);                     // .s から作った配列を SDRAM へ
+gpu::List list{LIST};                            // 起動の列 (24 語ずつ)
+list.put(0, {threads, gpu::dma(threads), {r0, r1, r2, r3}, VS_AT}, true);
+list.constants(0, 0, k);                         // C[16..23]。1 は C[24..31]
+
+screen.start();
+screen.run(LIST);                                // 列を最後まで実行
+screen.free_to_draw(back != 0);                  // 描く先が画面から外れるまで待つ
+screen.draw({PS_AT, size, target, records, ytab, count, clear, texture, gpu::log2_size(8, 8)});
+screen.idle();                                   // draw は開始するだけ
+screen.present(back);                            // 30 コマ/秒までで表示
+```
+
+- `gpu::area(横のタイル数, 縦のタイル数, 行数)` はラスタの `SIZE`、`gpu::far(語)` はシェーダの `sdram()` の番地です。レジスタ番号には `gpu::RasterReg` の名前があります。
+- どの待ちも画面を見ているので、表示を待つ間に CPU は次の仕事を続けられます。`-DNOWAIT` を付けると画面を待ちません (速さの測定用)。
+- CPU とシェーダが同じ SDRAM の番地を使う時は、1 つのヘッダに書いて両方で読みます ([`toon_layout.h`](../shaders/toon_layout.h))。
+- 今の `rvp.ld` と `crt.S` はコンストラクタを呼びません。`mk.sh` はコンストラクタのあるプログラムを断ります。
+- ほかのデモは C と [`gpu.h`](../syn/host/mcu/gpu.h) のままです。
+
 ## 4. キャッシュと GPU の共有
 
 GPU と CPU は同じ SDRAM を使いますが、CPU のキャッシュは GPU から見えません。

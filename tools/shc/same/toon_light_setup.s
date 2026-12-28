@@ -1,4 +1,4 @@
-; toon.c with SHADOW=1: the pairs of the coarse model as the light sees them (shaders/toon.cpp: toon_light_setup), made by tools/spv
+; toon.cpp with SHADOW=1: the pairs of the coarse model as the light sees them (shaders/toon.cpp: toon_light_setup), made by tools/spv
     MUL R0, R29, #4
     ADD R9, R0, R31
     SHL R0, R9, #6

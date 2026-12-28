@@ -149,7 +149,7 @@ def loop(pmd, vmd, first, count, mix=20):
 
 
 def bake(frames, pose, used, middle, scale):
-    """what moves the vertices of a model that toonmesh.py has put to its middle and made larger -> words for toon.c (count, bones, 4): quaternion (1 / 16384) and place (1 / 2048) of each used bone; the same as matrices"""
+    """what moves the vertices of a model that toonmesh.py has put to its middle and made larger -> words for toon.cpp (count, bones, 4): quaternion (1 / 16384) and place (1 / 2048) of each used bone; the same as matrices"""
     rest = np.stack([b[2] for b in pose.bones]); h = np.zeros((len(frames), len(used), 8), np.int16)
     for k, (R, P) in enumerate(frames):
         for j, i in enumerate(used): t = (P[i] - R[i] @ rest[i] + R[i] @ middle - middle) * scale; assert abs(t).max() < 15.9; h[k, j, :4] = np.round(quat(R[i]) * 16384).clip(-32767, 32767); h[k, j, 4:7] = np.round(t * 2048)

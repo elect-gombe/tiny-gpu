@@ -1,4 +1,4 @@
-; toon.c: the setup program. Written by toon_setup.py, which says what it does
+; toon.cpp: the setup program. Written by toon_setup.py, which says what it does
     MUL R0, R29, #4
     ADD R0, R0, R31
     AND R1, R0, #127

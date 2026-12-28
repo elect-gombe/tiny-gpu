@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""An MMD model (.pmd or .pmx) -> what toon.c draws: vertices (place, normal), pairs of triangles with their places in a texture, a 256 x 256 atlas, the launches. The model is not part of this repository.
+"""An MMD model (.pmd or .pmx) -> what toon.cpp draws: vertices (place, normal), pairs of triangles with their places in a texture, a 256 x 256 atlas, the launches. The model is not part of this repository.
   toonmesh.py MODEL OUT      -> OUT/toon_data.h (the sizes), OUT/model.blob (what the PC sends to the program)
 env: SPLIT=1, LEAST=n, KEEP=1, SHADOW=1, SREC=1, VMD=, FIRST=, COUNT=: docs/toon-20k.md"""
 import os, struct, subprocess, sys
 import numpy as np
 from PIL import Image
 RING = 512                                      # vertices the vertex memory holds
-MAXV, MAXQ, MAXR = 20480, 14016, 16380          # the memory's layout (toon.c); records: band_ctl.sv looks for each tile's quickly up to 16383
+MAXV, MAXQ, MAXR = 20480, 14016, 16380          # the memory's layout (toon.cpp); records: band_ctl.sv looks for each tile's quickly up to 16383
 W4 = 4
 MARGIN = .03                                    # added to a vertex's limit for the outline: normals are bytes, the outline has a width
 CAP = float(os.environ.get('CAP', 1))         # the highest limit: 1: the whole outline; .5: what is seldom seen (inside sharp folds, at rims far from the edge) is left out
-DIST = 9.0                                      # the eye's distance (toon.c)
+DIST = 9.0                                      # the eye's distance (toon.cpp)
 
 
 def pmd(path):
@@ -293,7 +293,7 @@ def build(path, out):
         qw[k] = [r[0] | r[1] << 16, r[2] | r[3] << 16, *(a[:, 0] | a[:, 1] << 16), f | two.get(k, 0) << 2]
     img = atlas.img.astype(np.uint32); t = ((img[..., 0] >> 3) << 11 | (img[..., 1] >> 2) << 5 | img[..., 2] >> 3); t = np.roll(t, (128, 128), (0, 1)).reshape(32, 8, 32, 8).transpose(0, 2, 1, 3).reshape(1024, 32, 2); tw = (t[..., 0] | t[..., 1] << 16).ravel()
     za, zb = 1 / near, 1 / far; fac = 64000 / (zb - za); f32 = lambda x: struct.unpack("<I", struct.pack("<f", x))[0]; assert near > DIST * .2      # (depth: -32000 at the nearest, 32000 at the farthest)
-    # the part of the screen that the model needs in the turn: whole tiles of 64 x 64, from a multiple of 64 pixels in x on (toon.c: WX, WY, WCOLS, WROWS)
+    # the part of the screen that the model needs in the turn: whole tiles of 64 x 64, from a multiple of 64 pixels in x on (toon.cpp: WX, WY, WCOLS, WROWS)
     turn = np.arange(256) * 2 * np.pi / 256; c, s_ = np.cos(turn)[:, None], np.sin(turn)[:, None]; r = 560 / (vp[:, 2] * c - vp[:, 0] * s_ + DIST); x = 320 + (vp[:, 0] * c + vp[:, 2] * s_) * r; y = 240 - vp[:, 1] * r
     if dance: r = 560 / (poses[..., 2] + DIST); x = 320 + poses[..., 0] * r; y = 240 - poses[..., 1] * r
     print(f'on the screen: x {x.min():.0f} .. {x.max():.0f}, y {y.min():.0f} .. {y.max():.0f}')

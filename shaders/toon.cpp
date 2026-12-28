@@ -1,5 +1,6 @@
-// The programs of the toon demo (syn/host/mcu/demos/toon.c: toon_*.s there are made from this file). tools/shc/same/toon_*.s compute the same, written by hand (toon_setup, toon_light_setup: by tools/spv)
+// The programs of the toon demo (syn/host/mcu/demos/toon.cpp: toon_*.s there are made from this file). tools/shc/same/toon_*.s compute the same, written by hand (toon_setup, toon_light_setup: by tools/spv)
 #include "tgpu.h"
+#include "toon_layout.h"
 #ifndef SREC
 #define SREC 0        // -D SREC=1: the setup programs for the circuit with SREC = 1 (src/band_ctl.sv): records of 16 words (the outline, the map of depths), 24 (light, or dark, all over) or 32
 #endif                // 2: 8 words in place of the 16, and a pair's input has 8 words, not 16
@@ -37,7 +38,7 @@ PIXEL(toon_ps)(float x, float y) {
 // A thread takes a pair of triangles (v0 v1 v2, v0 v2 v3); those seen from the front, or drawn from both sides, go into the pair's record in the shared memory;
 // those seen from behind are the outline, into the same record or, where that is taken, one of its own in the SDRAM. framei(): 0 the y table for the launch's first pair, 1 the records, 4 the y table;
 // frame(2), frame(3): the ink's place in the texture. rec[18]: bit 0: drawn from one side only, 1: has an outline, 2: has a second record; rec[19]: that one's number
-enum { EMPTY = (int)0x80007FFF, FINISHED = 0x10000, FREE = 0x20000, BIAS = 48, MAP = 0x178000 };      // (MAP: SHADOW, the map's place in the SDRAM)
+enum { EMPTY = (int)0x80007FFF, FINISHED = 0x10000, FREE = 0x20000, BIAS = 48 };
 struct Four { int a, b, c, d; };
 INL Four vtx(int i01, int i23, int n) { return {ring<int>(i01 & 0xFFFF)[n], ring<int>((uint)i01 >> 16)[n], ring<int>(i23 & 0xFFFF)[n], ring<int>((uint)i23 >> 16)[n]}; }
 struct Corners {
@@ -188,7 +189,6 @@ KERNEL(toon_vs_shadow)() {
 
 // ---- A dance (VMD=, toonmesh.py): the CPU writes a matrix for each bone in every frame (MATS: 16 words, 12 used), a vertex goes with one bone or with two.
 // r[7]: the first bone's place (halves, 12 bits), the second one's (12), the share of that one (1 / 128). The camera stands still: no turn in the vertex programs
-enum { MATS = 0x1D4000 };
 struct Bones {
     float m[12];
     INL Bones(int b) {

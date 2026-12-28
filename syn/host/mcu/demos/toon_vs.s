@@ -1,4 +1,4 @@
-; toon.c: a vertex of the model
+; toon.cpp: a vertex of the model
 ; SHC_SEED=1 python3 tools/shc/shc.py shaders/toon.cpp -f toon_vs -o syn/host/mcu/demos/toon_vs.s
     SHL R0, R29, #2
     ADD R0, R0, R31

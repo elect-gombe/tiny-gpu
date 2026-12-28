@@ -1,4 +1,4 @@
-; toon.c with SREC=2: with SHADOW=1: a pair of the coarse model, from the light
+; toon.cpp with SREC=2: with SHADOW=1: a pair of the coarse model, from the light
 ; SHC_SEED=1 python3 tools/shc/shc.py shaders/toon.cpp -D SREC=2 -f toon_light_setup -o syn/host/mcu/demos/toon_light_setup_srec2.s
     SHL R0, R29, #2
     ADD R9, R0, R31

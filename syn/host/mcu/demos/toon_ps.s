@@ -1,4 +1,4 @@
-; toon.c: a pixel
+; toon.cpp: a pixel
 ; python3 tools/shc/shc.py shaders/toon.cpp -f toon_ps -o syn/host/mcu/demos/toon_ps.s
     FMAC F4, F0, #4
     FMAC F3, F0, #7

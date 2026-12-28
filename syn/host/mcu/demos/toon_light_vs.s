@@ -1,4 +1,4 @@
-; toon.c: with SHADOW=1: a vertex of the coarse model, from the light
+; toon.cpp: with SHADOW=1: a vertex of the coarse model, from the light
 ; SHC_SEED=1 python3 tools/shc/shc.py shaders/toon.cpp -f toon_light_vs -o syn/host/mcu/demos/toon_light_vs.s
     SHL R0, R29, #2
     ADD R0, R0, R31

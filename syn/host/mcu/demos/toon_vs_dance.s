@@ -1,4 +1,4 @@
-; toon.c: with VMD=: a vertex of the model moved by its bones, and is it in the shadow
+; toon.cpp: with VMD=: a vertex of the model moved by its bones, and is it in the shadow
 ; SHC_SEED=4 python3 tools/shc/shc.py shaders/toon.cpp -f toon_vs_dance -o syn/host/mcu/demos/toon_vs_dance.s
     SHL R0, R29, #2
     ADD R2, R0, R31

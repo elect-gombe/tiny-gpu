@@ -1,4 +1,4 @@
-; toon.c with SHADOW=1: a vertex of the coarse model as the light sees it, for the map of depths
+; toon.cpp with SHADOW=1: a vertex of the coarse model as the light sees it, for the map of depths
 ; In: slot i of the shared memory (its DMA brings it): place (3 floats). Out: vertex memory, the ring of toon_vs.s: x | y << 16 in the map (1/16 texel); depth (16 bits with a sign)
 ; C[16] C[17] C[18] x: middle, times z, times x; C[19 .. 22] y: middle, times z, x, y; C[23 .. 26] the depth: bias, times z, x, y; as an integer C[31] the place of the launch's first vertex in the ring
     MUL R1, R29, #4

@@ -13,7 +13,10 @@ static void burst(u32 at, const u32 *w) { for (int i = 0; i < 8; i++) mem[at + i
 #define SDELAY 179
 #include "../uart.h"
 /* (GCC calls it for copies of structures, which are whole words here; there is no C library). Words only */
-void *memcpy(void *d, const void *s, unsigned n) { unsigned *a = d; const unsigned *b = s; for (n >>= 2; n; n--) *a++ = *b++; return d; }
+#ifdef __cplusplus
+extern "C"
+#endif
+void *memcpy(void *d, const void *s, unsigned n) { unsigned *a = (unsigned *)d; const unsigned *b = (const unsigned *)s; for (n >>= 2; n; n--) *a++ = *b++; return d; }
 #endif
 #include "../cubes/sin.h"
 

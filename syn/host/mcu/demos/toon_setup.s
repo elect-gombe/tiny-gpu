@@ -1,4 +1,4 @@
-; toon.c: a pair of triangles and its outline
+; toon.cpp: a pair of triangles and its outline
 ; SHC_SEED=3 python3 tools/shc/shc.py shaders/toon.cpp -f toon_setup -o syn/host/mcu/demos/toon_setup.s
     SHL R0, R29, #2
     ADD R9, R0, R31

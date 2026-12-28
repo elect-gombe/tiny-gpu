@@ -1,4 +1,4 @@
-; toon.c with SREC=2: a pair of triangles and its outline
+; toon.cpp with SREC=2: a pair of triangles and its outline
 ; SHC_SEED=4 python3 tools/shc/shc.py shaders/toon.cpp -D SREC=2 -f toon_setup -o syn/host/mcu/demos/toon_setup_srec2.s
     SHL R0, R29, #2
     ADD R10, R0, R31

@@ -33,6 +33,11 @@ def shadow(name, out):
     return name == "toon" and "LNQUAD" in open(f"{out}/toon_data.h").read()
 
 
+def program(name):
+    """the demo's CPU program: NAME.cpp or NAME.c"""
+    return next(f for f in (f"{HERE}/{name}.cpp", f"{HERE}/{name}.c") if os.path.exists(f))
+
+
 def source(p, out):
     if p in ("toon_vs", "toon_light_vs") and "#define NBONE" in open(f"{out}/toon_data.h").read(): return p + "_dance"
     if p in ("toon_setup", "toon_light_setup") and "#define SREC" in (h := open(f"{out}/toon_data.h").read()): return p + "_srec" + "2" * ("#define SREC 2" in h)
@@ -52,7 +57,7 @@ def build(name, out):
         import mesh, toonmesh
         (toonmesh if name == "toon" else mesh).build(os.path.abspath(FROM[name]), out)
     headers(name, out)
-    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/{name}.c", f"{out}/{name}.hex", "-I", out, *(["-DNOWAIT"] if os.environ.get("NOWAIT") == "1" else [])], env=ENV16, check=True)
+    subprocess.run([f"{HERE}/../mk.sh", program(name), f"{out}/{name}.hex", "-I", out, *(["-DNOWAIT"] if os.environ.get("NOWAIT") == "1" else [])], env=ENV16, check=True)
     b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= SIZE, f"{size} bytes: the serial loader brings {SIZE}"
     b += bytes(SIZE - len(b)); b = b"".join(b[i: i + 4][::-1] for i in range(0, SIZE, 4))     # (words, highest byte first)
     open(f"{out}/{name}.bin", "wb").write(bytes(64) + struct.pack(">I", 0x253) + b)
@@ -62,7 +67,7 @@ def build(name, out):
 
 def host(name, out, *args, built=set()):
     if name not in built:
-        built.add(name); subprocess.run(["cc", "-O2", "-DHOST", "-I", out, "-o", f"{out}/{name}_host", f"{HERE}/{name}.c"], check=True)
+        built.add(name); src = program(name); subprocess.run([*(["c++", "-std=gnu++20"] if src.endswith("cpp") else ["cc"]), "-O2", "-DHOST", "-I", out, "-o", f"{out}/{name}_host", src], check=True)
     return subprocess.run([f"{out}/{name}_host", *map(str, args)], capture_output=True, text=True, check=True).stdout.split()
 
 

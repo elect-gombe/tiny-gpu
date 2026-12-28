@@ -1,4 +1,4 @@
-; toon.c: depth, a place in the texture and the light, each a plane over the screen (C[0..2] depth, C[3..5] u, C[6..8] v, C[9..11] light); where the light is below 0 the texel is darker (SHADE)
+; toon.cpp: depth, a place in the texture and the light, each a plane over the screen (C[0..2] depth, C[3..5] u, C[6..8] v, C[9..11] light); where the light is below 0 the texel is darker (SHADE)
     FMAC F2, F0, #1
     FMAI R4, F1, F2, #2         ; depth
     FMAC F3, F0, #4

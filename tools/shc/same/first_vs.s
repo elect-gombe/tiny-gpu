@@ -1,4 +1,4 @@
-; toon.c: a vertex of the model: turned, on the screen, its light, and its place in the outline (moved along the normal by a constant width on the screen)
+; toon.cpp: a vertex of the model: turned, on the screen, its light, and its place in the outline (moved along the normal by a constant width on the screen)
 ; In: slot i of the shared memory (its DMA brings it): place (3 floats), normal (3 floats, 127 long), a limit (float: where the normal goes further away from the eye than this, no outline is to be seen). Out: vertex memory, a ring of 512 vertices of 4 words:
 ;   x | y << 16 (1/16 pixel); depth - 32768 (16 bits) | is the outline to be seen here << 16; light (float); x | y << 16 of the outline
 ; C[16] the eye's distance, C[17] cos, C[18] -sin, C[19] sin, C[20] C[21] middle and scale of x, C[22] C[23] of y, C[24] C[25] of the depth (over z),
