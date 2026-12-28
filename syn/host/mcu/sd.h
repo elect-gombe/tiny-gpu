@@ -36,6 +36,9 @@ static __attribute__((noinline, unused)) u32 sd_slow_cmd(u32 c, u32 arg, u32 crc
 }
 /* 0, or what failed: 1 no card (CMD0), 2 the voltage check, 3 it does not get ready, 4 CMD58 / CMD16 */
 static __attribute__((noinline, unused)) int sd_init(void) {
+    /* a card that was left in the middle of a read (the board was reset, the circuit loaded again) goes on sending: let it finish */
+    for (int i = 0; i < 600; i++) sd_slow(SD_SEL, 255);
+    sd_slow_end();
     for (int i = 0; i < 10; i++) sd_slow(0, 255);                       /* 74 clocks and more, not selected */
     u32 r = 255, v2, t;
     for (t = 0; t < 10 && r != 1; t++) r = sd_slow_cmd(0, 0, 0x95);
