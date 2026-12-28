@@ -34,7 +34,7 @@ SPIR-V から作る方法は [vulkan-shaders.md](vulkan-shaders.md) と [spirv-2
 
 ## 2. 書き方
 
-`tools/spv/k138.py` の行の形式で書きます。`syn/host/mcu/gpuasm.py` が C の配列にします。
+`tools/shc/k138.py` の行の形式で書きます。`syn/host/mcu/gpuasm.py` が C の配列にします。
 
 ```bash
 python3 syn/host/mcu/gpuasm.py syn/host/mcu/examples/square.s square_gpu square_gpu.h

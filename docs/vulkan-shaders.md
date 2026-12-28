@@ -1,19 +1,18 @@
-# Vulkan shaders (tools/spv)
+# Vulkan shaders (SPIR-V in tools/shc)
 
 SPIR-V -> C++ (`tocpp.py`, `rt.h`) -> clang -O2 (32-bit target) -> LLVM IR -> `core32.py` -> assembly for a core **with 32-bit integer registers**.
 
-**The 20K board's circuit with `I32=1` runs them, in simulation ([spirv-20k.md](spirv-20k.md)) and on the board ([standalone-20k.md](standalone-20k.md)).** The text below was written before that.
-At that time no circuit ran these programs. The instructions below are an assumption about the next core (138K), written down so that shaders can be compiled and checked now. `sim32.py` runs them: it gives results, not times.
-Today's core, `tools/shc` and the MMD shaders are not touched.
+Programs for `--target 138k` run on two circuits, in simulation with every pixel compared: the 138K core (branch `tang-console-138k`) and the 20K board's with `I32=1` (branch `spirv-20k`). The full instruction list below (`--target full`) is still an assumption: only `sim32.py` runs it, which gives results, not times. What makes a shader short: [fast-shaders.md](fast-shaders.md).
+The command, and what is shared with C++ shaders: [shader-compiler.md](shader-compiler.md). `--target 138k` is the default.
 
 ```bash
-python3 tools/spv/spv.py tools/spv/shaders/collatz.comp.spvasm -v     # assembly; to stderr what a driver needs. --cpp, --ir: the steps between
-python3 tools/spv/spv.py shader.spv -s state.json                     # a binary from glslang, dxc ...; what the pipeline knows (below)
-python3 tools/spv/test.py                                             # every operation, whole shaders, random programs against Python, for both targets: about 20 s
+python3 tools/shc/shc.py tools/shc/shaders/collatz.comp.spvasm -v     # assembly; to stderr what a driver needs. --cpp, --ir: the steps between
+python3 tools/shc/shc.py shader.spv -s state.json                     # a binary from glslang, dxc ...; what the pipeline knows (below)
+python3 tools/shc/test.py spv                                         # every operation, whole shaders, random programs against Python, for both targets: about 20 s
 ```
 
 It needs clang (Apple's is enough) and numpy for the tests. `.spvasm` is the text that `spirv-dis` writes; `spirv.py` assembles it, so the tests need neither glslang nor SPIRV-Tools.
-The files in `tools/spv/shaders` are written by hand in the form glslang gives (GLSL in the comments). **Output of a real glslang has not been tried yet.**
+The files in `tools/shc/shaders` are written by hand in the form glslang gives (GLSL in the comments). **Output of a real glslang has not been tried yet.**
 
 ## What it takes
 
@@ -41,7 +40,6 @@ Bounds are not checked (`robustBufferAccess`).
  "images": {"1,0": {"filter": "linear", "wrap": "repeat", "format": "rgba8"}}}
 ```
 
-`"size": [w, h]` of an image makes a program for images of that size only: fewer instructions, above all with `repeat` and powers of two.
 Vertices are fetched, colours packed and textures filtered by ordinary instructions, so all that is part of the program. A driver compiles when the pipeline is made.
 Vulkan has filter and wrap in the descriptor (but for immutable samplers): a driver has to compile again when a sampler with other settings is bound.
 
@@ -75,7 +73,7 @@ Deliberately not asked for: units for division, square root, sine, logarithm, fi
 
 ## The 138K core (`--target 138k`, `k138.py`)
 
-The circuit is built in the branch `tang-console-138k`, in stages. This target writes only what that core will have. `python3 tools/spv/circuit.py` runs compiled operations on that core, simulated (`T138`: its folder, only read): every word of the memory against `sim32.py`; what needs an instruction without a word is left out.
+The circuit is built in the branch `tang-console-138k`, in stages. This target writes only what that core will have. `python3 tools/shc/circuit.py` runs compiled operations on that core, simulated (`T138`: its folder, only read): every word of the memory against `sim32.py`; what needs an instruction without a word is left out.
 
 - Registers: R0 .. R28 and F0 .. F31. R29: block, R30: threads of a warp, R31: thread.
 - Words of the first stage (`--words` shows them): `[63:32]` number, `[31:28]` 6, `[27:23]` rd, `[22:18]` rs, `[17:13]` rt, `[12]` the number instead of rt, `[11:7]` operation, `[6] [5] [4]` rs, rt, rd is an F register, `[3:0]` wait number.
@@ -83,8 +81,24 @@ The circuit is built in the branch `tang-console-138k`, in stages. This target w
 - Split up: `SAR` 3 instructions, `MULHS` 7, `MIN MAX FMIN FMAX` 3, `CMP.ne le leu` and `CMPF.ne nlt nle` 1 or 2 (none more before a branch), `FMA` 2 (rounded twice), "is it a number?" 2 or 3 on integers; `FABS`, `FNEG`: AND, XOR on an F register.
 - A number or `c[k]`, `t[k]` as an operand of an FP instruction gets a MOV of its own, once a block.
 - No word yet: atomics, `BARRIER` where a work group is not in one warp (else it needs none), which side of the triangle, the place in a point.
-- Pixels, with ordinary instructions: one `EMITR` at the end (rgb565, depth 0 .. 65535); a discarded pixel gets the depth 0xFFFF, and in a shader with derivatives it goes on for its neighbours (`if (..) discard;`). Derivatives: each thread writes its number to its own memory and reads others' (one difference for the four pixels; `dFdxFine`: its own neighbour's). Texels: LD from rows of 32-bit words; linear filtering mixes with 8-bit parts (rgba8), and a clamped texture is followed by a row and a texel of anything (read, but its part is 0). A pixel shader that writes to memory is refused: pixels outside the triangle would write too.
-- A triangle has 12 numbers, t[0] .. t[11]. More (`info["tri_pointer"]`): t[0] .. t[10] are the first 11, t[11] is the address, in 16-bit words, of all of them in memory. `info["derived"]`: numbers after the inputs' that the triangle's setup looks up in the constant memory (an array indexed by a flat input). `tools/spv/export.py` writes `toon` out for a simulation with the rasterizer.
+- Pixels, with ordinary instructions: one `EMITR` at the end (rgb565, depth 0 .. 65535); a discarded pixel gets the depth 0xFFFF, and in a shader with derivatives it goes on for its neighbours (`if (..) discard;`). Derivatives: each thread writes its number to its own memory and reads others' (one difference for the four pixels; `dFdxFine`: its own neighbour's). Texels: LD from rows of 32-bit words; linear filtering mixes with 8-bit parts (rgba8). A clamped coordinate becomes a 16-bit integer that stops at its ends (`FMAI`), times the side less 1: the texel above 16 bits, the way to the next one in them; an image of one row or column is followed by one of anything (read, but its part is 0). A pixel shader that writes to memory is refused: pixels outside the triangle would write too.
+- A triangle has 12 numbers, t[0] .. t[11]. More (`info["tri_pointer"]`): t[0] .. t[10] are the first 11, t[11] is the address, in 16-bit words, of all of them in memory. `info["derived"]`: numbers after the inputs' that the triangle's setup looks up in the constant memory (an array indexed by a flat input). `tools/shc/export.py` writes `toon` out for a simulation with the rasterizer.
+- `info["scaled"]`: (k, factor, summand), 32-bit floats: the setup stores the plane of numbers k .. k + 2 times the factor, the summand added to the first (`sim32.scaled`). The shader's cut to an integer is then part of its last FMA (`FMAI`); the depth's plane is such a one. The summand may be a word of the constant memory times a number (`("expr", "FMUL", ("c", byte), ("f", bits))`: a comparison with a uniform), and a fourth item `"w"` says that the summand is times 1 / w, whose plane is 3 .. 5 (a perspective-correct input): `sim32.scaled(info, numbers, constants)`.
+- A plane of three numbers never starts at 15 (FMAC takes C[k] and C[k - 1], and t[16] is not next to t[15] there); a flat input may take that place.
+- The raster unit's own texture (256 x 256 texels of 16 bits, `TEX`): an image with `"at": (x, y), "size": (w, h)` in the state is a part of it. The nearest texel only, `"wrap": "inside"` (the shader keeps to 0 .. 1; nothing clamps; a place is 8 bits and a sign, so an image lies in one half of the 256 texels each way, or is all of them: at 128 for coordinates 0 .. 1, at 0 for -1/2 .. 1/2), `"format"`: `rgb565`, or `d15` (depth * 32767; what it is compared with is in 0 .. 1 too) for `sampler2DShadow`. A texel that is only multiplied by a factor stays packed: `SHADE` for (3/4, 5/8, 5/8) chosen by a condition, shifts for a chosen k/32 with one or two bits, else one integer product; these cut downwards, up to 2 steps of a channel off.
+- The whole of it with four texels blended (`TEX.L`, `tang-console-138k` from 248f842 on): `{"unit": True, "format": "rgb565", "filter": "linear", "wrap": "repeat", "size": (w, h)}`, the sides powers of 2 from 8 to 256; places in 1/16 texel. `toon` so: 120 instructions with 28 numbers a triangle and 16 threads or more, the shadow map's size given (else 125).
+- A vertex shader's state may have `"screen": {"size": (w, h), "perspective": [(location, component), ..]}`: its record then starts with x and y on the screen (12.4, 16 bits each), z / w and 1 / w, and the outputs named are divided by w. No gl_Position in it. x and y are cut towards 0, so left of and above the screen a corner may be 1/16 pixel nearer.
+- More of the vertex shader's state: `"reads": [(location, component), ..]`, only these outputs are written; `"screen"` may have `"scaled": {(location, component) or "z": (factor, summand)}` (32-bit floats as integers; done once a vertex, and marked `"scaled"` in `info["outputs"]`, so that the setup does not do it again) and `"depth": True` (no z / w in the record: the setup makes it from 1 / w, for perspective projections). `spv.link(fs, (w, h), depth)` makes all of it from a compiled pixel shader.
+- `"record": {"stride": bytes, "done": (word, value)}`: records of a fixed size, and a store that comes after all others and marks the record as finished (for a DMA that waits for it).
+- `palette.comp` and `skinned.vert`: skinning with one finished matrix for each combination of two bones and a weight. See rules 17 to 23 in `fast-shaders.md`.
+- `spv.link(.., affine=[(location, component), ..])`: outputs that are a linear function of the place in the world; the vertex shader does not write them, the driver gives four numbers for each to the program that makes the triangles' numbers.
+- `"release": (binding, byte, value)` in the vertex shader's state: a word in the vertex's input that is stored last of all (the memory may put the next vertex there).
+- `MIN16`, `MAX16 rd, rs, rt` (the core's old words, sub-operations 10 and 11): signed, of the lower halves; the upper half of the result is the AND of the upper halves.
+- `VOTE Rs` and `BRALL L` (the core's old words `CMP rs, R31` and `BRp`): the whole warp goes to L if bit 15 of Rs is set in all its threads. Used for pixel shaders with `threads=4` only (rule 24 in `fast-shaders.md`), off with `SKIPDARK=0`. `celshadow.frag` so: 24 words, 13 done in a dark quad and 22 in another (20 before); `cel3d.frag` with `FMULI`: 32, 18 and 30 (28).
+- `palette64.comp` and `skinned64.vert`: the same skinning with 64 bytes a matrix (rule 25). `"screen": {"clip": {(location, component): byte}}`: such an output is x, y, w and 1 of gl_Position times four floats of the constant memory from that byte on; the shader need not write it. `spv.link` starts them at byte 64, behind the push constants.
+- `"launch": [(set, binding) or byte, ..]` in a state: buffers whose address differs from launch to launch (a ring, a shared memory). Their addresses always get one of the slots c[16] .. c[31], which a launch brings along; if they do not fit, compiling fails. Without it a program that needs more constants than slots reads some from the constant memory, where such an address is another launch's or none's. The model gives both the same numbers and cannot show that: the 20K's `cel3d` frame stood still for it (the setup's last store, "record finished", went elsewhere).
+- A state's `"size"` for an image in memory makes a program for that size alone: no words of its descriptor, a repeat by a mask where it is a power of 2. `LEAN=1` in the environment: a core without `IMULHU`, products of halves instead. `FMULI=1`: a core with `FMULI rd, rs, rt` (`FMUL`'s word with bit 5 set, 0xC0001020: the product cut to a 16-bit integer as `FMAI` does it; rd an integer register), which takes the place of `FMUL` and `FCVTI`: `cel3d.frag` 33 -> 28. Off unless asked for: no core on a branch has it yet.
+- What that is worth, instructions: `cel.frag` 11 (written by hand 12), `celshadow.frag` 20 (by hand 21), `cel3d.frag`, the same with perspective correction, 33. On top of `celshadow.frag`, measured when it had 24:  a linear filter for the colour 115, for the shadow map 58.
 - Branches: `BNZ / BZ rs, L, J` (bit 0 of rs; `[41:32]` L, `[42]` L = J, `[57:48]` J, `[58]` J comes next), `JOIN` at the start of every J, one `EXIT` where all threads have met. The threads that go to L run first; 16 levels. A loop is left at L, so that its turns take no levels. `BR`: the core's old word.
 - `FADD FSUB FMUL FRCP` have the core's old words (`.32`). Its numbers: 18 bits, to the nearest, even at a tie; subnormal ones are 0; `FRCP` is up to 4.6 units of the last place off. Its comparisons take NaN for a large number, so a comparison with NaN may give anything.
 - `FMA rd, rs, rt, #k` = rs * C[k] + rt, `FMAC rd, rs, #k` = rs * C[k] + C[k - 1], `FMAI`: the first as a 16-bit integer that stops at its ends (so a colour is clamped for nothing). C: t[0] .. t[15], c[16] .. c[31]. The core had them; they round twice, the same bits as FMUL and FADD.
@@ -93,9 +107,13 @@ The circuit is built in the branch `tang-console-138k`, in stages. This target w
 - Addresses are made in 16-bit words from the start where they are multiples and addresses that the driver gives (a slot can hold one halved); else a SHR.
 - Memory: LD and ST say in two bits (rt of LD, rd of ST) which kind it is: 0 global, 1 shared, 2 the thread's own. The core takes no notice yet, all are plain memory: region 1.
 
+- Registers: where a block needs more than there are, loads wait until what is there has been used (`core32.early`); of several allocations the one that runs the fewest instructions is taken. Loops with a small fixed number of turns are written out, unless the program gets longer than 900 instructions.
+- A colour: a texel's channel stays at the top of 16 bits and the last factor, a word of C, is part of the `FMAI` that packs it; a colour that a condition replaces by a constant is replaced when it is packed.
+- What that is worth, instructions that a warp of 16 runs: `skin.vert` 406 (631 before), `blur` 313 (410), `toon` 213 (246), 185 with the pictures' sizes given, with `TEX.L` 120.
+
 What a driver does for a launch (`info["slots"]`, `Machine.launch`):
 
-- c[16] .. c[31] = the slots in their order: `("c", byte)` that number of the constant memory; `("num", bits)` this number; `("expr", operation, operands ..)` what is the same for all threads, worked out by the driver (`sim32.tree` does it); `("sr", name)` the first thread's `wgx` (of the row's first work group), `wgy`, `wgz`, `vertex`, `instance`, `vout`; `("half", byte)`, `("srhalf", "vout")` the same divided by 2; `("const",)`, `("shared",)`, `("private",)` the addresses, in 16-bit words, of a copy of the constant memory, the shared memory (`info["shared"]` bytes a work group), the threads' own memory (`info["frame"]` bytes for each thread that can run at a time: its number is R30 >> 16, plus R31).
+- c[16] .. c[31] = the slots in their order: `("c", byte)` that number of the constant memory; `("num", bits)` this number; `("expr", operation, operands ..)` what is the same for all threads, worked out by the driver (`sim32.tree` does it); `("m", byte, offset)` the word of the memory at the address in that word of the constant memory, plus the offset (a uniform buffer's, read when the launch starts; `Machine.word`); `("sr", name)` the first thread's `wgx` (of the row's first work group), `wgy`, `wgz`, `vertex`, `instance`, `vout`; `("half", byte)`, `("srhalf", "vout")` the same divided by 2; `("const",)`, `("shared",)`, `("private",)` the addresses, in 16-bit words, of a copy of the constant memory, the shared memory (`info["shared"]` bytes a work group), the threads' own memory (`info["frame"]` bytes for each thread that can run at a time: its number is R30 >> 16, plus R31; the address a multiple of 4 * `info["frame"]` bytes, as a mask finds the first of four pixels).
 - A buffer or texture anywhere in the 8 MB: its descriptor's address is 0x800000 + the byte address (halved: 0x400000 + half of it), t[11] likewise.
 - One launch is one row of work groups (`wgy`, `wgz` are the same for all) or one instance, at most 256 blocks. A thread's number is R29 * threads of a warp (`threads`, known when compiling) + R31; the program makes its work group, `lidx`, `vertex` and `vout` from it. A work group that is not a power of two: at most 256 threads, 4096 threads a launch.
 - Pixels: started with 3 registers, so that R2, R3 are x, y; F0, F1 are what the triangle's planes are made for.
@@ -104,7 +122,7 @@ What a driver does for a launch (`info["slots"]`, `Machine.launch`):
 |---|---|---|
 | collatz | 29 | 40 |
 | groups | 64 | 86 |
-| blur | 92 | 101 |
+| blur | 92 | 215 (loops written out) |
 | layout | 84 | 68 |
 | triangle | 23 | 28 |
 | skin | 374 | 360 |
@@ -136,5 +154,5 @@ The triangle's constants `t`: 0 .. 2 depth at the reference point, its steps in 
 ## Not done
 
 - Order of the instructions: clang's. An order for the pipeline (as `sim/sched.py` and `order.cpp` do for today's core) needs the new core's latencies.
-- Uniform buffers go through global memory; small ones could be put into the constant memory by the driver.
+- Uniform buffers: the words that are worth it are among a launch's 16 numbers, the others go through global memory.
 - A driver, commands, and everything outside the shaders: clipping, blending, depth formats.

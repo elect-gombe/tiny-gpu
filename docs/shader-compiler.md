@@ -1,15 +1,46 @@
-# Shader compiler for the core with 32-bit integers (tools/shc)
+# Shader compiler (tools/shc)
 
-C++ shaders -> clang -O2 (LLVM IR) -> `tools/shc/shc.py` (which instructions) -> `tools/spv/core32.py` (registers, branches) -> `tools/shc/order.py` (their order) -> assembly for `syn/host/mcu/gpuasm.py`.
+One command for all shaders: C++ or Vulkan's SPIR-V in, the core's assembly out.
 
-It is the compiler of the branch shader-compiler brought to the Tang Nano 20K build of today (`I32 = 1`): 64-bit instructions, 32-bit integer registers, every thread its own way.
-The language is the same but for `int`, which has 32 bits now; the back end is new. It needs clang and Python with numpy; `tools/spv`, `sim/` and the circuit are used as they are.
+| | C++ (`tgpu.h`) | SPIR-V |
+|---|---|---|
+| to C++ | - | `spv.py`, `tocpp.py`, `rt.h` |
+| clang -O2, reading its LLVM IR | `clang.py`, `llir.py` | the same |
+| what the language's functions are | `cpp.py` | `core32.py` |
+| which instructions | `core32.py` (`Select`), `k138.py` (`legal`), `bits.py` | the same |
+| registers, branches | `core32.py` (`Alloc`) | the same |
+| their order | `order.py` | the same with `--order`, else the board's `sim/sched32.py` |
+| words, the model for tests | `k138.py`, `sim32.py` | the same |
 
 ```bash
-python3 tools/shc/shc.py shaders/toon.cpp -f toon_vs -o toon_vs.s -v     # assembly in its final order; counts to stderr. --ir: clang's output, --no-order: without the search, -D X=1
-python3 tools/shc/test.py                                                # every operation against Python, about 15 s with 4 processors
-python3 tools/shc/programs.py                                            # whole programs against others for the same, every word of the memory, about 25 s
+python3 tools/shc/shc.py shaders/toon.cpp -f toon_vs -o toon_vs.s -v       # C++; counts to stderr. --ir: clang's output, --no-order: without the search, -D X=1
+python3 tools/shc/shc.py shader.spv -s state.json -o shader.s -v           # SPIR-V (or .spvasm); to stderr what a driver needs. --cpp: the step between
+python3 tools/shc/shc.py --target wide shaders/pixel.cpp -f gtoon          # C++ for the older core with 16-bit integers
+python3 tools/shc/test.py [cpp programs spv wide]                          # all tests, side by side
 ```
+
+| | |
+|---|---|
+| this page | the C++ language, what is done with it, the search for the order |
+| [vulkan-shaders.md](vulkan-shaders.md) | SPIR-V: what is supported, what a driver has to do |
+| [fast-shaders.md](fast-shaders.md) | what makes a shader short, for both |
+| [shader-compiler-wide.md](shader-compiler-wide.md) | the core with 16-bit integers: `tools/shc/wide` |
+
+- **Which instructions** is decided in one place for both languages: `core32.Select` translates clang's output one by one, `k138.legal` turns that into what the core has and joins it (FMA, addresses, equal results), `bits.py` drops what nobody reads. A rule added there serves both.
+  Different by nature, and marked `raw` in `k138.py`: a C++ shader says itself what lies in `C[16 ..]` and gives addresses in 16-bit words. For SPIR-V the compiler chooses the launch's numbers, cuts matrices and textures up and moves factors through them (`pixels`, `packed`, `scaled`, `signs`, `unneeded`).
+- What that changed: no program of either language got longer. SPIR-V's took over what only C++ had: `blur` 211 -> 203 instructions, `collatz` 39 -> 33, `skin` 403 -> 397, `palette64` 197 -> 193. The toon demo's programs in C++ have as many as before.
+- It also mended an error of the C++ side: `switch` with a `case 0` branched on the number itself, but `BNZ` and `BZ` look at bit 0 only, so 2 or 4 went the way of 0. No shader in this repository has a `switch` left after clang. `test_cpp.py` has three such programs now.
+- The wide core has another instruction set and 16-bit registers: its back end shares `irread.py` only. It is there for `syn/host/run_frame.py SHC=1`.
+- SPIR-V programs keep their order unless `--order` is given, because the boards' `sim/sched32.py` orders them. `--order` refuses programs with ATOM, VOTE or BRALL. What it gains in cycles has not been measured.
+- `tools/spv` is a link to `tools/shc`, for scripts that import from there. `spv.py`, `cpp.py` have no command of their own any more.
+
+It needs clang (Apple's is enough) and Python with numpy.
+
+This branch (`spirv-20k`) has it from `vulkan-shader` c6318a4. `test.py`'s part `wide` does not run here: it needs `sim/sched.py` of `vulkan-shader` (`sched.cost`). Use `python3 tools/shc/test.py cpp programs spv`.
+
+# C++ shaders
+
+For the core with 32-bit integers (`I32 = 1`): 64-bit instructions, every thread its own way. The language is the wide core's but for `int`, which has 32 bits here.
 
 The order is final: `gpuasm.header` takes the program as it is and sets the wait fields (where it can order programs by `sim/sched32.py`, as the toon demo has it: with that switched off).
 
@@ -38,7 +69,7 @@ KERNEL(name)() { mem<2, float> r(index() * 32); ring<int> out(framei(15) + index
 - Results are bit-exact to the source (but where `FAST` or `--fast` allows more: both ways are compiled and the shorter one is taken with `--fast`): products and sums become FMA, FMAC, FMAI or FMULI, which round like the two instructions; nothing is reassociated.
 - Only the bits of a number that somebody reads are made right: masks, shifts and sign extensions that change no such bit fall away. FCVTI's and TEX's upper halves are known to be 0.
 - A condition is kept as it is cheapest: as its opposite, or as bit 0 of a number.
-- Copies at the end of a block go to where they cost least; each program is compiled in 8 ways and the one with the fewest instructions (those in loops count more) is taken.
+- Copies at the end of a block go to where they cost least; each program is compiled in a few ways (C++ 8, SPIR-V 4: copies before the branch, a number once for the whole program or in every block that wants it) and the one with the fewest instructions (those in loops count more) is taken.
 
 ## The order of the instructions
 
@@ -51,7 +82,7 @@ The search only takes orders that fit the registers. The same source gives the s
 | `SHC_SEED=n` | another search. Vertices came out up to 2.3 % apart, the setup 1.6 % |
 | `ORDER_MEM=…` | the memories' cycles in the model |
 
-`order.assembly(text, shc.NREG)` orders a program that was written elsewhere.
+`order.assembly(text, cpp.NREG)` orders a program that was written elsewhere.
 
 ### What the shared memory taught the model
 
@@ -64,15 +95,17 @@ The model is still a model: over 108 orders of the vertex program, many of them 
 
 ## Against the other programs
 
-The toon demo's programs: vertices and pixels written by hand, the setup compiled by `tools/spv`. `shaders/toon.cpp` computes the same step by step; the demo runs what shc makes of it (docs/toon-20k.md). Instructions, and what a warp runs of them:
+The toon demo's programs: vertices and pixels written by hand, the setup compiled from SPIR-V. `shaders/toon.cpp` computes the same step by step; the demo runs what shc makes of it (docs/toon-20k.md). Instructions, and what a warp runs of them:
 
 | | there | shc |
 |---|---|---|
 | vertices (by hand) | 56 | **54** |
-| setup (by tools/spv) | 415, runs 355.1 | **412**, runs 352.8 |
+| setup (from SPIR-V) | 415, runs 355.1 | **412**, runs 352.8 |
 | pixels (by hand) | 11 | 11 |
 | the first vertices (by hand, `shaders/toon_first.cpp`) | 62 | **56** |
 | the first setup (by hand) | 431, runs 378.0 | **421**, runs 371.4 |
+
+The cycles in this section were measured before the two languages shared the choice of instructions; the counts are the same since, and the model's estimate of the setup's blocks differs by less than 0.1 %.
 
 Cycles on the simulated circuit (Verilator), four launches of an MMD model's frame, two of vertices and two of setup. All results are the same word by word.
 "Kept order": the best one of a long search on the circuit itself, with these very launches, as that demo has it. shc's orders come from the model alone.
@@ -112,10 +145,16 @@ Counted in the circuit's traces of the four launches above, and on two frames of
   Pairs whose second triangle is not drawn: 13 % of the threads, but only 3 to 4 % of the warps have four such. A texture place that is the same all over: under 1 %.
 - **One body for the front and the outline**: only 1 warp in 7 to 10 runs both; what they would share costs the others more.
 
+## clang's versions
+
+What clang leaves differs from version to version: Apple's clang 21 keeps some comparisons of `lo16(x)` as 16-bit ones, which stopped the compiler. `core32.Select` clears what lies above a narrow number's bits, in constants too; `test_cpp.py` writes such comparisons into clang's output itself, so it does not depend on the version.
+
+The toon demo itself (`syn/host/mcu/demos/toon.c`, not in this branch, nor is `docs/toon-20k.md`) does not link with ESP-IDF's GCC 13.2: `= {0}` for two arrays becomes a call of `memset`. `tools/shc/20k/toon-memset.patch`, against e86fb4f, uses the file's own `zero()`.
+
 ## Not done
 
 - Nothing here has run on the board yet.
-- `opt.py`, `port.py`, `pick.py` and `orders.txt` of the branch shader-compiler are not here. Most of `opt.py`'s work is done by the readers' bits now.
+- `opt.py`, `port.py`, `pick.py` and `orders.txt` (`tools/shc/wide`) are not used here. Most of `opt.py`'s work is done by the readers' bits now.
 - `shaders/pixel.cpp` (that branch's pixel shaders) compiles, but has not been drawn with on this build. FMULI, which some of its programs may use, was not part of the circuit runs above.
 - `frame(k)` places for the compiler's own numbers are only used when `--slots` names them.
 - The model takes each block for itself; what comes before and after it, and threads that go different ways, are not in it.

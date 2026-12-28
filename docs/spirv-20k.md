@@ -3,7 +3,7 @@
 > **2026-12-27 の状態**: この回路は実機で動いています (640x480 の踊りが 30.00 fps。[standalone-20k.md](standalone-20k.md))。下の本文には、実機で試す前に書いた部分があり、大きさやクロックはその時点の値です。今の構成と大きさは [architecture.md](architecture.md) にあります。
 
 
-The Tang Nano 20K build with 32-bit integer registers and 64-bit instructions runs Vulkan shaders compiled by `tools/spv` ([vulkan-shaders.md](vulkan-shaders.md)): vertex, compute and pixel shaders.
+The Tang Nano 20K build with 32-bit integer registers and 64-bit instructions runs Vulkan shaders compiled by `tools/shc` ([vulkan-shaders.md](vulkan-shaders.md)): vertex, compute and pixel shaders.
 The figures in this file are simulated, from the sources and on the synthesised netlist; what the board did is in standalone-20k.md.
 
 `I32=0`, the default, is the build of [speed.md](speed.md): its tests give the same cycles as before. Its placement has not been repeated with these sources.
@@ -34,7 +34,7 @@ which was idle in SPIR-V programs: two lanes a cycle, and its DMA fetches the pa
 that word 12 is stored last with a bit that says the record is finished, and that the halves of every other record are exchanged, so that two lanes meet two banks. `dispatch.sv` holds a warp back whose records would be too far ahead of the oldest one. `SLOTS=0` runs the program with everything in the cache.
 
 ("first": the pixel shader alone, with the host's numbers; its parts were split differently.)
-The vertex records, the triangles' records, the y table and the colours are compared with `tools/spv/sim32.py`: 0 mismatches. Where two triangles have the same depth in a pixel (about 3,000 of 42,000 drawn), the order of drawing
+The vertex records, the triangles' records, the y table and the colours are compared with `tools/shc/sim32.py`: 0 mismatches. Where two triangles have the same depth in a pixel (about 3,000 of 42,000 drawn), the order of drawing
 decides; these are left out.
 
 The hand-written programs of speed.md draw a motion frame of the same model with toon light, outline and a shadow on the floor in about 1.2M cycles (another pose, so only a rough comparison). The difference is the price of ordinary instructions for vertex fetch, texture filtering and the matrices,
