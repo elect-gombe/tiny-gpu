@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The toon pixel shader for a simulation with the rasterizer: python3 tools/spv/export.py FOLDER [BASE] -> toon.hex, toon.s, info.json, samples.json, README.md (BASE: the program's first word)"""
+"""The toon pixel shader for a simulation with the rasterizer: python3 tools/shc/export.py FOLDER [BASE] -> toon.hex, toon.s, info.json, samples.json, README.md (BASE: the program's first word)"""
 import collections
 import json
 import os
@@ -52,7 +52,7 @@ in0 = uv, in1 = light, in2 = id, in3 = the place in the shadow map (x, y in 0 ..
 
 ## Samples
 
-6 triangles, 64 pixels each, in the order of the threads (16 a warp). Colour and depth are what sim32.py gives, the core's 18-bit numbers included: equal bit for bit if the inputs are. tools/spv/test.py compares the same run with a reference of its own.
+6 triangles, 64 pixels each, in the order of the threads (16 a warp). Colour and depth are what sim32.py gives, the core's 18-bit numbers included: equal bit for bit if the inputs are. tools/shc/test_spv.py compares the same run with a reference of its own.
 """
 
 
@@ -68,7 +68,7 @@ def main():
     def ran(m, n, sr, warp=4):
         r = run(m, n, sr, 16); runs.append((m, n, sr, r)); return r
     spv.compile, sim32.Machine.run = compiled, ran
-    test.WARP[0] = 16; _, bad = test.toon(random.Random(1), 16, None, True); spv.compile, sim32.Machine.run = comp, run; assert not bad, bad[:3]      # (test.py's own reference agrees, but for what is too close to a limit to say)
+    test.WARP[0] = 16; _, bad = test.toon(random.Random(1), 16, None, True); spv.compile, sim32.Machine.run = comp, run; assert not bad, bad[:3]      # (test_spv.py's own reference agrees, but for what is too close to a limit to say)
     s = made[-1]; i = s.info; circuit.words(s.text); w = [x for _, x in k138.words(s.text, base) if x is not None]; asm = circuit.sbann.annotate(list(w), True); assert len(asm) == len(w)
     h = lambda l: [f"{int(x):08x}" for x in l]; fl = lambda l: [float(x) for x in l]; n = i["numbers"]
     open(f"{at}/toon.hex", "w").write("".join(f"{x:016x}\n" for x in asm)); open(f"{at}/toon.s", "w").write(s.text)

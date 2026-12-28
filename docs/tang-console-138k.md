@@ -1,10 +1,37 @@
-# Tang Console 138K: state and open problems (2026-12-27, work paused)
+# Tang Console 138K: state and open problems (2026-12-29)
 
 GW5AST-138, chip version C. One core of 32 threads x 8 warps, 64 registers, 64-bit instructions, 32-bit integers. The GPU runs at 50 MHz, its register files at 100, the DDR3
 controller at 100 and the memory at 400. Goals: 50 MHz, at most 60 % of the logic (82,944), 60 frames a second (833,333 cycles a frame) with toon light and shadows.
 **Nothing here has run on the board, and no bit file has been written to it.**
 
-## Where it stands
+## 2026-12-29: all clocks of the DDR3 version are met
+
+A placement made on a GPU (on a Windows machine) and routed by Gowin V1.9.12.04 there, for the circuit with the 20K's fixes of this day (82,862 logic cells after synthesis):
+
+| `clk_gpu` | `clk_ddr` | `clk_rf` | `clk_pix` | `clk_in` | setup / hold errors |
+|---|---|---|---|---|---|
+| 52.1 MHz | 104.3 MHz | 112.6 MHz | 48.3 MHz | 130.8 MHz | 0 / 0 |
+
+One run; not routed again on the Mac (same Gowin version and constraints). Still reported: minimum pulse width of `clk_rf` (-0.86 ns, in every build of this day and before);
+whether it matters on the board is not known. Nothing has been written to the board. The placement file is not in the repository (its names are the netlist's, the controller's among them).
+
+How: the slots of the GPU's placement (`slots.py`, `LEFT=3 SHR=14`), all `LOC_RESERVE` lines taken out, and in their place
+
+    GROUP a = { "ddr/gw3_top/u_gwmc_top/*_s?" };
+    GRP_LOC a R[20:90]C[3:40];
+    INS_LOC "ddr/gw3_top/u_ddr_phy_top/u_ddr_phy_wds/u_ddr_phy_cmd_lane/dqs_reg_d_0_s0" R80C18[0][A];
+    INS_LOC "ddr/gw3_top/u_ddr_phy_top/u_ddr_phy_wds/u_ddr_phy_cmd_lane/dqs_reg_s0" R80C17[0][A];
+    INS_LOC "ddr/gw3_top/u_gwmc_top/gwmc_bank_ctrl/idle2_s0" R29C5[0][A];
+    INS_LOC "ddr/gw3_top/u_gwmc_top/gwmc_bank_ctrl/idle3_s0" R29C5[0][B];
+    INS_LOC "ddr/gw3_top/u_gwmc_top/gwmc_bank_ctrl/idle1_s0" R30C4[0][A];
+
+The same placement without these lines: `clk_ddr` 95.4, `clk_gpu` 49.9, 229 errors. The GPU placer's input for this circuit is made by `syn/x138/place/gpu32/` of the
+branch `place-toolkits` (ed2cfd3). Problems 1 and 2 below are answered by this; what they say about `GRP_LOC` holds for a group of the whole controller, not for this one.
+
+Also new: the compiler of `vulkan-shader` c6318a4 and matrices of 64 bytes (a dance frame 714,171 cycles, the resting pose 650,523; simulation without DDR3 waits,
+nothing different from the model), and the 20K's fixes for blocks that are not full and for the phase of the double clock.
+
+## Where it stood on 2026-12-27
 
 | | without DDR3 (`top_x138`) | with DDR3 and HDMI (`top_ddr`) |
 |---|---|---|
@@ -55,7 +82,7 @@ is late (-0.24 ns).
 
 ### 5. Software not taken over yet
 
-`vulkan-shader` c6b28b3: matrices of 64 bytes (307 -> 197 instructions for the matrices' program). Not measured here. Launch addresses given as constants have to be in the state's
+Taken over on 2026-12-29 (see above). Launch addresses given as constants have to be in the state's
 `launch`: past 16 constants they were read from memory never written, which the comparison with the model does not show.
 
 ### 6. Not merged with `speed`

@@ -174,6 +174,8 @@ if SHR:
     for i in put:
         if kind[i][:3] == 'DFF': own_ff[put[i][:2]].append(i)
     mux = {put[i] for i in put if kind[i][:4] == 'MUX2'}
+    inverted = {put[i] for i in put if kind[i][:3] == 'DFF' and pin[i].get('D', '').endswith('~')}      # (their slot's LUT is the inverter)
+    lone = {put[i] for i in put if kind[i][:3] == 'DFF' and name[i] not in free} - {put[i] for i in put if kind[i][:3] != 'DFF'} - inverted
     def shut(w, k): n[k] += 1; print('LOC_RESERVE %s;' % w)
     for w in ('R2C[%d:182]' % SHR, 'R109C[%d:180]' % SHR, 'R[3:108]C181'): shut(w, 'edges')      # (the rim, that the GPU has no use for: 1,800 of the controller's registers went there; row 110 has the pins and must stay open)
     for y in range(3, 109):
@@ -192,6 +194,9 @@ if SHR:
                 if x >= SHR and (y, x) not in chain:
                     if a == [0, 0]: shut(at + '[%d]' % k, 'slots'); continue
                     if a != [1, 1]: shut(at + '[%d][%s]' % (k, 'AB'[a[0]]), 'slots')
+                if x >= SHR and (y, x) not in chain:       # the LUT beside a register of ours that has none: the controller's went there (921 slots, clk_ddr 37 MHz)
+                    for j in (0, 1):
+                        if (y, x, 2 * k + j) in lone: shut(at + '[%d][%s]-LUT' % (k, 'AB'[j]), 'luts beside registers')
                 if not f:
                     for j in (0, 1):
                         if a[j] and (y, x, 2 * k + j) in mux: n['multiplexers, left open' + (' in the shared columns' if x < SHR else '')] += 1

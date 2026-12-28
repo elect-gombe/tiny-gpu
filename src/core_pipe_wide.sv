@@ -1065,6 +1065,7 @@ module core_pipe_wide #(
         wire jn = s2_f == I_JOIN, lj = im[10], nj = im[26];
         wire [PB:0] j = {1'b1, jn ? s2_pc : im[16 +: PB]};
         reg [T-1:0] t, n;
+        reg [WARPS-1:0] st_q; always @(posedge clk) st_q <= start;   // am is taken a cycle after the start too: dispatch.sv sets thread_count at the start's edge
         always @(*) for (int l = 0; l < T; l = l + 1) begin t[l] = am[s2_w][l] && (s2_rs[l][0] ^ s2_f[0]); n[l] = am[s2_w][l] && !(s2_rs[l][0] ^ s2_f[0]); end
         wire same = cj[s2_w] == j, two = !jn && (|t) && (|n), kp = !lj && !nj;
         wire nw = two && (!same || (kp && cw[s2_w]));       // a level more
@@ -1077,7 +1078,7 @@ module core_pipe_wide #(
             if (s2_bi && nw) fa[{s2_w, ns}] <= {cw[s2_w], am[s2_w], cj[s2_w]};
             if (s2_bi && two && kp) fb[{s2_w, ns}] <= {n, s2_pc + PB'(1)};
             for (int w = 0; w < WARPS; w = w + 1)
-                if (reset || !running[w]) begin
+                if (reset || !running[w] || !st_q[w]) begin
                     for (int l = 0; l < T; l = l + 1) am[w][l] <= l < thread_count[w];
                     cj[w] <= '0; sp[w] <= '0; cw[w] <= 1'b0;
                 end else if (s2_bi && s2_w == WB'(w)) begin
@@ -1090,6 +1091,15 @@ module core_pipe_wide #(
         always @(posedge clk) if (!reset && s2_bi) $display("DV t=%0t w%0d pc=%0d f=%0d am=%b t=%b n=%b cj=%h cw=%b sp=%0d tk=%b to=%0d qa=%h qb=%h b%0d", $time, s2_w, s2_pc, s2_f, am[s2_w], t, n, cj[s2_w], cw[s2_w], sp[s2_w], dv_tk, dv_pc, qa, qb, block_id[s2_w]);
 `endif
 `ifdef TINYGPU_STATS
+        // no warp has started or ended for 100000 cycles while some run: what they are doing (4 times, 50 cycles apart: do they move?)
+        integer z_quiet = 0; reg [WARPS-1:0] z_run;
+        always @(posedge clk) begin
+            z_run <= running; z_quiet <= (reset || running != z_run || running == '0) ? 0 : z_quiet + 1;
+            if (z_quiet >= 100000 && z_quiet < 100200 && z_quiet % 50 == 0) begin
+                $display("ERROR core: no warp ended for 100000 cycles, t=%0t", $time);
+                for (int w = 0; w < WARPS; w = w + 1) $display("  DUMP warp %0d: running %b, block %0d, pc %0d, threads %b, meet at %0d (valid %b), others wait %b, level %0d", w, running[w], block_id[w], pc[w], am[w], cj[w][PB-1:0], cj[w][PB], cw[w], sp[w]);
+            end
+        end
         always @(posedge clk) if (!reset && s2_bi && nw && &sp[s2_w]) $display("SB_ERROR t=%0t too many levels of branches", $time);
         always @(posedge clk) if (!reset && s2_valid && s2_op == OP_RET && cj[s2_w][PB]) $display("SB_ERROR t=%0t RET while threads wait", $time);
 `endif
@@ -1648,7 +1658,8 @@ module core_pipe_wide #(
         reg [T-1:0] rf_mid /* synthesis syn_preserve = 1 */ = '0;
         if (RF2X) begin : ph
             always @(posedge clk) tg <= !tg;
-            always @(posedge clk2) begin tg2 <= tg; rf_mid <= {T{tg == tg2}}; end
+            wire tg_a /* synthesis syn_keep = 1 */ = ~tg, tg_b /* synthesis syn_keep = 1 */ = ~tg_a;       // two LUTs: at the shared edge the old tg is still there, however far apart clk and clk2 arrive
+            always @(posedge clk2) begin tg2 <= tg_b; rf_mid <= {T{tg_b == tg2}}; end
         end
         for (gl = 0; gl < T; gl = gl + 1) begin : lane
             assign iwd[gl] = wb_i ? s3_val[gl] : fp_iw ? fp_res[gl][D-1:0] : xi_v ? xi_d[gl] : tx_go ? tex_res[gl] : ld_i ? lsu_out[mw * T + gl] : preload_d[gl];

@@ -1,4 +1,4 @@
-// What the C++ that tools/spv/tocpp.py writes uses: vectors, memory, GLSL.std.450. For a core with 32-bit integers.
+// What the C++ that tools/shc/tocpp.py writes uses: vectors, memory, GLSL.std.450. For a core with 32-bit integers.
 // Everything here is ordinary instructions: no unit of the circuit for sin, sqrt, division, filtering.
 #pragma once
 typedef unsigned int uint;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The fastest in the circuit of several orders sim/order_loop.py finds for the loops of a frame's kernels -> tools/shc/orders.txt, which it takes them from after that: so an ordinary
+"""The fastest in the circuit of several orders sim/order_loop.py finds for the loops of a frame's kernels -> tools/shc/wide/orders.txt, which it takes them from after that: so an ordinary
 compile needs no simulator and gives the same programs every time. Again after a change of the compiler or of a shader: a loop whose question is not in the file is searched as if it did not exist.
-  [variables of syn/host/run_frame.py: SHC=1 POSE=.. VSORT=128 ..] python3 tools/shc/pick.py [-n 12] [-j 4] [-c POSE ..]
+  [variables of syn/host/run_frame.py: SHC=1 POSE=.. VSORT=128 ..] python3 tools/shc/wide/pick.py [-n 12] [-j 4] [-c POSE ..]
 -n: orders (seeds of the search) a loop, -j: simulations side by side (KONLY=1: the kernels alone), -c: other poses to compare what was picked with the search's own answer on.
 A run whose records are not the model's, or that stops, does not count. Logs: OUT/pick-*.txt"""
 import argparse
@@ -13,7 +13,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..", "..")
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..", "..", "..")
 
 
 def one(f):
@@ -72,7 +72,7 @@ def main():
             for n in min(R, key=lambda r: r["cyc"][at])["progs"][k][1]:
                 keep[key(n[0])] = text(n)
     with open(orders, "w") as f:
-        f.write("# tools/shc/pick.py: the orders of loops that were the fastest in the circuit. The question (order_loop.py) : the order : what goes before the loop\n" + "".join(keep.values()))
+        f.write("# tools/shc/wide/pick.py: the orders of loops that were the fastest in the circuit. The question (order_loop.py) : the order : what goes before the loop\n" + "".join(keep.values()))
     with ThreadPoolExecutor(a.j) as ex:                                                  # as an ordinary compile has it now, and as it had it before
         P = [os.environ.get("POSE", ""), *a.c]; list(ex.map(lambda x: run(f"{x[1]}-{x[0]}", POSE=P[x[0]], **({"SCHED_SEED": "1"} if x[1] == "search" else {})), [(i, w) for i in range(len(P)) for w in ("search", "picked")]))
 

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """The compiler against the hand-written programs of syn/host and sim/raster, for the same computation (shaders/same/*.cpp): instructions a loop (a quad), and a
-model's cycles: kernels: a turn of the 4 warps (sim/order_loop.py), the hand-written ones ordered by sim/sched.py, ours searched too; shaders: sim/sched.py's cost of a quad. python3 tools/shc/compare.py [-v] [NAME ..]   -v: by operation; -d DIR: writes the programs"""
+model's cycles: kernels: a turn of the 4 warps (sim/order_loop.py), the hand-written ones ordered by sim/sched.py, ours searched too; shaders: sim/sched.py's cost of a quad. python3 tools/shc/wide/compare.py [-v] [NAME ..]   -v: by operation; -d DIR: writes the programs"""
 import collections
 import multiprocessing
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__)); TOP = os.path.join(HERE, "..", "..")
+HERE = os.path.dirname(os.path.abspath(__file__)); TOP = os.path.join(HERE, "..", "..", "..")
 for k, v in dict(WARPS="4", FP_LANES="4", FP_FPIPE="3", LFP="10", FMA="1", FPRF="1", SB="2", FP16="0", FP_IREG="0", PAIRS="1", HASCMP="0", SUBMIT="0", LIST="1", VM="1").items():
     os.environ.setdefault(k, v)
-sys.path[:0] = [HERE] + [os.path.join(TOP, x) for x in ("sim", "sim/fpu", "sim/raster", "syn/host")]
+sys.path[:0] = [HERE, os.path.join(HERE, "..")] + [os.path.join(TOP, x) for x in ("sim", "sim/fpu", "sim/raster", "syn/host")]
 import asm
 import order_loop
 import run_raster as RR

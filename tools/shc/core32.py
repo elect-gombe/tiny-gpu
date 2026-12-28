@@ -38,14 +38,28 @@ class M:
         return [x for x in self.s if isinstance(x, V)] + ([self.d] if self.tied else [])
 
     def effect(self):
-        return self.op.split(".")[0] in ("ST", "ATOM", "CAS", "BARRIER", "KILL", "KILLIF", "EMIT", "BR", "BNZ", "BZ", "EXIT", "EMITR", "EMITRZ")
+        return self.op.split(".")[0] in ("ST", "ATOM", "CAS", "BARRIER", "KILL", "KILLIF", "EMIT", "BR", "BNZ", "BZ", "BRALL", "EXIT", "EMITR", "EMITRZ")
 
     def __repr__(self):
         return f"{self.op} {self.d} {self.s} {self.q or ''} {self.to or ''}"
 
 
+def seen_back(flow, t):
+    """the blocks that can be reached from t"""
+    seen, todo = set(), list(flow[t])
+    while todo:
+        x = todo.pop()
+        if x not in seen:
+            seen.add(x); todo += flow[x]
+    return seen
+
+
 class Select:
-    def __init__(self, r, fn):
+    raw = False                                             # True: a C++ shader (cpp.py): addresses in 16-bit words, the source says what a launch's numbers are
+
+    def __init__(self, r, fn, ahead=0):
+        """ahead: so many copies that one way out of a branch needs are made before it, by all threads: that way needs no block of its own then"""
+        self.ahead, self.early, self.test = ahead, set(), None
         self.r, self.blocks = r, self.sorted(r.function(fn)); self.nv = 0; self.val = {}; self.ptr = {}; self.frame = 0; self.out = []; self.code = []; self.words = []; self.at = {}; self.data = None; self.shorts = set(); self.fixed = set()      # fixed: what loads of read-only memory give
         self.ir = {i.name: i for _, l in self.blocks for i in l if i.name}; self.ty = {k: i.ty for k, i in self.ir.items()}
         self.preds = {}
@@ -228,6 +242,10 @@ class Select:
                 self.val[i.name] = e("CMP.eq", [v, G(c.a[1])])
             return
         t = i.ty; n = int(t[1:]) if isinstance(t, str) and t[0] == "i" and t != "i32" else 32
+        for j, x in enumerate(i.a):                         # (a narrow number has nothing above its bits, as a register that holds one)
+            w = i.ta[j] if j < len(i.ta) and op != "select" else t
+            if isinstance(x, tuple) and x[0] == "i" and w in ("i16", "i8"):
+                i.a[j] = "i", x[1] & (1 << int(w[1:])) - 1
         if t not in ("i32", "float", "void", "pair") and not (isinstance(t, str) and (t.startswith("ptr") or n < 32)):
             raise Err(f"a value of type {t} ({op})")
         # values that are operands, not instructions
@@ -494,13 +512,37 @@ class Select:
         return r
 
     def edge(self, b, t, many):
-        """-> the label to jump to"""
+        """a loop's copies for the next turn go before its branch, where the way out does not need the old values"""
+        i = next(l for n, l in self.blocks if n == b)[-1]
+        if many and i.op == "br" and len(i.x) == 2:
+            other = i.x[1 - i.x.index(t)]; seen, todo = set(), [other]; flow = {n: self.targets(l[-1]) for n, l in self.blocks}
+            while todo:
+                x = todo.pop()
+                if x != t and x not in seen:
+                    seen.add(x); todo += flow[x]
+            here = next(l for n, l in self.blocks if n == t); phi = {j.name for j in here if j.op == "phi"}
+            if other != t and self.back(b, t) and not any(j.op == "phi" and i.a[0] == j.name for j in here) and \
+                    not any(a in phi for n, l in self.blocks if n in seen for j in l for a in j.a):
+                c = self.copies(b, t)
+                if all(self.test is not m.d for m in c):
+                    self.out += c; return t
+            if self.ahead and other != t and b not in self.early and not self.back(b, t) and t not in seen_back(flow, t):
+                c = self.copies(b, t)
+                if 0 < len(c) <= self.ahead and all(self.test is not m.d for m in c) and not any(m.d in self.phis(other) for m in c):
+                    self.early.add(b); self.out += c; return t
         c = self.copies(b, t)
         if not c:
             return t
         if not many:
             self.out += c; return t
         n = f"{b}.{t}"; self.code.append((n, c + [M("BR", to=[t])])); return n
+
+    def phis(self, b):
+        return {self.val[j.name] for j in next(l for n, l in self.blocks if n == b) if j.op == "phi"}
+
+    def back(self, b, t):
+        """is b -> t a loop's way back? (the blocks are in reverse postorder)"""
+        n = [x for x, _ in self.blocks]; return n.index(t) <= n.index(b)
 
     def end(self, b, i):
         t = self.targets(i)
@@ -511,7 +553,7 @@ class Select:
         if i.op == "br":
             if isinstance(i.a[0], tuple):
                 x = i.x[0 if i.a[0][1] else 1]; self.edge(b, x, False); self.out.append(M("BR", to=[x])); return
-            c, yes = self.cond(i.a[0]); x = [self.edge(b, y, True) for y in i.x]
+            c, yes = self.cond(i.a[0]); self.test = c; x = [self.edge(b, y, True) for y in i.x]
             self.out.append(M("BNZ" if yes else "BZ", None, [c], to=x)); return
         v = self.reg(self.g(i.a[0])); lab = {y: self.edge(b, y, True) for y in t}      # a switch: one comparison after the other
         for k, (n, y) in enumerate(i.x[1]):
@@ -759,6 +801,11 @@ class Alloc:
                     if m.to[0] != nxt:
                         body.append(f"BR {lab(m.to[0])}"); used.add(m.to[0])
                     continue
+                if m.op == "BRALL":                         # (the whole warp goes one way: nobody waits for anybody)
+                    body += [f"VOTE {s[0]}", f"BRALL {lab(m.to[0])}"]; used.add(m.to[0])
+                    if m.to[1] != nxt:
+                        body.append(f"BR {lab(m.to[1])}"); used.add(m.to[1])
+                    continue
                 if m.op in ("BNZ", "BZ"):
                     a, c = m.to; op = m.op
                     if a == nxt:
@@ -878,36 +925,52 @@ def allocate(s, nreg, launch):
     return best[1]
 
 
+def lowered(text, fn, nreg, info, ahead, whole):
+    """one way to compile for the 138K core -> (Select, Alloc, Launch, the info for a driver), or None if it is no other than without ahead, whole"""
+    import k138
+    for spare in (0, 1):                                    # (1: a slot is left for the threads' own memory, if registers do not suffice)
+        launch = None
+        for extra in (6, 5, 4, 3, 2, 1, 0):                 # (how many slots turn out to be of no use shows at the end)
+            s = Select(Reader(text), fn, ahead); n = {**(info or {}), "extra": extra, "spare": spare}
+            if ahead and len(s.code) < 3:
+                return None
+            try:
+                launch = k138.legal(s, M, V, n)
+            except AssertionError as e:
+                if e.args[:1] != ("slots",) or not extra:
+                    raise
+            if launch:
+                break
+        if launch is None:
+            raise Err("more than 16 numbers for a launch")
+        if whole and not k138.once_for_all(s, V):
+            return None
+        try:
+            a = allocate(s, {I: min(nreg[0], k138.NREG[0]), F: min(nreg[1], k138.NREG[1])}, launch)
+            if len(launch.slots) <= 16:
+                n.pop("extra"); n.pop("spare"); return s, a, launch, n
+        except AssertionError as e:
+            if e.args[:1] != ("slots",) or spare:
+                raise
+    raise Err("more than 16 numbers for a launch")
+
+
 def compile_ir(text, fn="sh_main", nreg=(32, 32), info=None, target="full"):
     """-> (assembly, the constant arrays' words). target: "full": every instruction of docs/vulkan-shaders.md; "138k": only what k138.py leaves"""
     launch = None
-    if target != "138k":
-        s = Select(Reader(text), fn)
     if target == "138k":
-        import k138
-        for spare in (0, 1):                                # (1: a slot is left for the threads' own memory, if registers do not suffice)
-            for extra in (6, 5, 4, 3, 2, 1, 0):             # (how many slots turn out to be of no use shows at the end)
-                s = Select(Reader(text), fn); n = {**(info or {}), "extra": extra, "spare": spare}
-                try:
-                    launch = k138.legal(s, M, V, n)
-                except AssertionError as e:
-                    if e.args[:1] != ("slots",) or not extra:
-                        raise
-                if launch:
-                    break
-            if launch is None:
-                raise Err("more than 16 numbers for a launch")
+        s, a, launch, n = lowered(text, fn, nreg, info, 0, False)
+        for way in ((0, True), (1, False), (1, True)):      # (as cpp.py: the shortest of a few)
             try:
-                a = allocate(s, {I: min(nreg[0], k138.NREG[0]), F: min(nreg[1], k138.NREG[1])}, launch)
-                if len(launch.slots) <= 16:
-                    break
-            except AssertionError as e:
-                if e.args[:1] != ("slots",) or spare:
-                    raise
-            launch = None
-        n.pop("extra"); n.pop("spare"); (info if info is not None else {}).update(n)
+                x = lowered(text, fn, nreg, info, *way)
+            except (Err, AssertionError):
+                continue
+            if x and x[1].weight() < a.weight():
+                s, a, launch, n = x
+        if info is not None:
+            info.update(n)
     else:
-        a = allocate(s, {I: nreg[0], F: nreg[1]}, launch)
+        s = Select(Reader(text), fn); a = allocate(s, {I: nreg[0], F: nreg[1]}, launch)
     t = a.text()
     if info is not None:
         info.update(instructions=sum(a.count.values()), registers=(a.used[I], a.used[F]), frame=a.frame, spills=a.spills, data=s.words, blocks=len(a.code))

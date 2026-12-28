@@ -31,6 +31,8 @@ def fields(w):
         c = w >> 10 & 3; return [(18, I if c == 0 else F, 0), (23, I if c in (1, 2) else F, 1)], False
     if op == 0 and (w >> 8 & 15) in (1, 2, 10, 11, 12):     # TEX, EMIT, MIN, MAX, SHADE
         return [(18, I, 0), (13, I, 0)] + [(23, I, 1)] * (w >> 8 & 15 != 2), False
+    if op == 2:                                             # CMP: how all threads' numbers compare, for BR
+        return [(18, I, 0), (13, I, 0)], False
     if op in (1, 15):
         return [], False
     raise ValueError(f"sched32: {w:x}")
@@ -52,7 +54,7 @@ def goes(w, pc):
     if op == 15 or op == 0 and w >> 8 & 15 == 2:
         return []
     if op == 1:
-        return [(w >> 12 & 3) << 8 | w & 255]
+        return [(w >> 12 & 3) << 8 | w & 255] + [pc + 1] * (w >> 25 & 7 != 7)
     if op == 6 and k in (20, 21):
         return [w >> 32 & 1023, w >> 48 & 1023, pc + 1]
     return [pc + 1]
@@ -105,6 +107,9 @@ def block(ws, inn, out, P):
             # (the last store of a program stays the last: the shared memory takes it for the end of a record)
             if (m[0] or m0[0]) and m[1] == m0[1] and (not (b == b0 and m[3] != m0[3]) or m[0] and i == ms[-1][0] and ends(ws[-1]) and i == n - 2):
                 dep(i0, i, 1)
+    for i, w in enumerate(ws):                              # (BR looks at what the CMP before it left)
+        if w >> 28 & 15 == 2 and last < n:
+            dep(i, last, P["LVOTE"])
     path = [0] * n
     for i in reversed(range(n)):
         path[i] = max([P["STEP"]] + [l + path[j] for j, l in succ[i].items()])
@@ -176,7 +181,7 @@ def block(ws, inn, out, P):
 def schedule(words, env=os.environ, **over):
     if env.get("SCHED32", "1") == "0":
         return list(words)
-    P = {"STEP": 4, "LFP": 9, "LINT": 4, "LMEM": 40, "LTEX": 40, "REGS": 32, "RES": 1}; P.update({k: int(env["S32_" + k]) for k in P if "S32_" + k in env}); P.update(over); n = len(words)
+    P = {"STEP": 4, "LFP": 9, "LINT": 4, "LMEM": 40, "LTEX": 40, "LVOTE": 8, "REGS": 32, "RES": 1}; P.update({k: int(env["S32_" + k]) for k in P if "S32_" + k in env}); P.update(over); n = len(words)
     at = {0} | {i + 1 for i, w in enumerate(words) if ends(w)} | {t for i, w in enumerate(words) if ends(w) for t in goes(w, i)}; at = sorted(a for a in at if a < n); B = list(zip(at, at[1:] + [n])); no = {a: k for k, (a, _) in enumerate(B)}
     inn = [set() for _ in B]; out = [set() for _ in B]; ch = True
     while ch:

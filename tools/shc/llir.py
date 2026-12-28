@@ -1,11 +1,8 @@
 """Reads the text of clang's LLVM IR for a 32-bit target: one function, its allocas, the constant arrays."""
-import os
 import re
-import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shc"))
-from irread import fbits, split                             # noqa: E402
-from spirv import Err                                       # noqa: E402
+from irread import fbits, split
+from spirv import Err
 
 
 class Ins:

@@ -35,8 +35,14 @@ module ram_be2 #(
     always @(posedge clk) begin
         if (we[0]) m[wa][W-1:0] <= wd[W-1:0];
         if (we[1]) m[wa][2*W-1:W] <= wd[2*W-1:W];
+`ifdef BE_FAULT      // the GW2AR changes bits of the half that is not enabled (syn/gw2a/bram_be); here the worst case: all of them become what stands at the input
+        if (AB <= 9 && ^we) m[wa] <= wd;
+`endif
         qr <= m[ra];
     end
     assign q = qr;
+`ifdef BE_CHECK      // the 20K: one block RAM with an enable per half must always be written whole
+    always @(posedge clk) if (AB <= 9 && ^we) $display("ERROR ram_be2: only one half written, address %h, enables %b, t=%0t %m", wa, we, $time);
+`endif
 `endif
 endmodule
