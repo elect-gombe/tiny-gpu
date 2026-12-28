@@ -1,5 +1,6 @@
 #!/bin/sh
 # RVP=1: for rv_pipe.sv: "A.c B.c" linked together for the SDRAM (rvp.ld), up to 2046 words
+# MAXB (bytes, 8184 if not set): the most the program may be; over 16384, crt.S reads the part behind the first 16384 itself
 # mk.sh PROGRAM.c OUT.hex [-I dir ..]: a program for rv_min.sv; mk.sh boot.S boot.hex: the loader. GCC: RVCC (default: ESP-IDF's)
 set -e
 H=$(cd "$(dirname "$0")" && pwd); C=$1; O=$2; shift 2
@@ -7,6 +8,7 @@ G=${RVCC:-$(ls "$HOME"/.espressif/tools/riscv32-esp-elf/*/riscv32-esp-elf/bin/ri
 CXX=; case $C in *.cpp) G=${G%gcc}g++; CXX="-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit";; esac
 rm -f "$O" "$O.bin" "$O.elf"; AR=rv32i; [ "${RVP:-0}" = 0 ] || AR=rv32i_zmmul; L="-T $H/rom.ld $H/crt.S"; A=32; case $C in *boot*.S) L="-Wl,-Ttext=1920"; A=480;; *) [ $AR = rv32i ] || { L="-T $H/rvp.ld $H/crt.S"; A=0; };; esac
 [ $AR = rv32i ] || set -- -DRVP "$@"
+[ $AR = rv32i ] || [ "${MAXB:-0}" -le 16384 ] || set -- -DSECOND "$@"
 "$G" $CXX -march=$AR -mabi=ilp32 -Os -ffreestanding -nostdlib -nostartfiles -fno-builtin -fno-tree-loop-distribute-patterns -I"$H" "$@" $L -Wl,--build-id=none -Wl,--no-warn-rwx-segments $C -o "$O.elf"
 [ $AR != rv32i ] || ! "${B}objdump" -d "$O.elf" | grep -E '	(lb|lbu|lh|lhu|sb|sh|csr[a-z]*|ecall|fence[.i]*)	' || { echo "rv_min has no such instruction"; exit 1; }
 [ $AR = rv32i ] || ! "${B}objdump" -d "$O.elf" | grep -qE '	(sb|sh)	' || echo "note: $C has sb or sh: a circuit from before issue 19's fix spoils other bytes (docs/cpu-guide.md)"

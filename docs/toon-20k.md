@@ -32,7 +32,7 @@ python3 syn/host/mcu/demos/demo.py board toon syn/build/toon /dev/cu.usbserial-X
 
 ### flash から起動する
 
-`-DFLASH` を付けて作ったプログラムは、ローダ (`boot.S`) が開いたままの flash からモデルを続けて読みます。データは `RV20`、語数 4096、プログラム (0 で 16,384 バイトまで埋め、語ごとに上位バイトから)、`model.blob` の順です (踊りのデータは `model.blob` の終わりに入っています)。回路のローダを `patch_net.py` で `boot_rvp.hex` に替えて同じ配置で配線し、`flash_image.py` で 1 つにまとめて `prog.sh flash` で書きます (flash 全体を先頭から書き換えます)。
+`-DFLASH` を付けて作ったプログラムは、ローダ (`boot.S`) が開いたままの flash からモデルを続けて読みます。データは `RV20`、語数 4096、プログラム (16,384 バイトより短ければ 0 で埋める。長ければそのままで、後ろは [セカンドローダー](cpu-guide.md) が読む。語ごとに上位バイトから)、`model.blob` の順です (踊りのデータは `model.blob` の終わりに入っています)。回路のローダを `patch_net.py` で `boot_rvp.hex` に替えて同じ配置で配線し、`flash_image.py` で 1 つにまとめて `prog.sh flash` で書きます (flash 全体を先頭から書き換えます)。
 
 ```bash
 python3 syn/host/mcu/demos/demo.py watch toon syn/build/toon /dev/cu.usbserial-XXXX

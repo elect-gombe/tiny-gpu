@@ -15,7 +15,8 @@ import gpuasm
 from cubes import png
 W, H = 640, 480
 SIZE = 16384                             # what the demos' serial loader brings (END_PAGE 0x7F4; cubes.py's brings 8192)
-ENV16 = dict(os.environ, RVP="1", MAXB=str(SIZE - 8))
+MOST = 57344                             # a program's most: what is behind the first SIZE bytes, crt.S reads (the stack comes down from 0x7FFF00)
+ENV16 = dict(os.environ, RVP="1", MAXB=str(MOST))
 RASTER = ("knot_ps.s", "knot_ps", "knot_ps.h")
 PROGRAM = {"toon": ("toon_ps.s", "toon_ps", "toon_ps.h"), "model": RASTER, "dragon": RASTER, "knot": RASTER, "ridge": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h"), "mandel": ("mandel.s", "mandel_s", "mandel_h.h")}
 SHADERS = {"toon": ("toon_ps", "toon_vs", "toon_setup"), "model": ("model_vs", "model_setup"), "dragon": ("dragon_vs", "model_setup"), "knot": ("knot_vs", "knot_setup"), "ridge": ("knot_vs", "knot_setup"), "terrain": ("terrain_vs", "terrain_setup"), "waves": ("waves_vs",)}    # in the order of the demo's programs[]
@@ -51,18 +52,18 @@ def headers(name, out):
         open(f"{out}/{ {'ridge': 'knot', 'dragon': 'model'}.get(name, name)}_gpu.h", "w").write("".join(gpuasm.header(f"{HERE}/{source(p, out)}.s", p) for p in SHADERS[name] + LIGHT * shadow(name, out)))
 
 
-def build(name, out):
+def build(name, out, *flags):
     os.makedirs(out, exist_ok=True)
     if FROM.get(name):
         import mesh, toonmesh
         (toonmesh if name == "toon" else mesh).build(os.path.abspath(FROM[name]), out)
     headers(name, out)
-    subprocess.run([f"{HERE}/../mk.sh", program(name), f"{out}/{name}.hex", "-I", out, *(["-DNOWAIT"] if os.environ.get("NOWAIT") == "1" else [])], env=ENV16, check=True)
-    b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= SIZE, f"{size} bytes: the serial loader brings {SIZE}"
-    b += bytes(SIZE - len(b)); b = b"".join(b[i: i + 4][::-1] for i in range(0, SIZE, 4))     # (words, highest byte first)
+    subprocess.run([f"{HERE}/../mk.sh", program(name), f"{out}/{name}.hex", "-I", out, *flags, *(["-DNOWAIT"] if os.environ.get("NOWAIT") == "1" else [])], env=ENV16, check=True)
+    b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= MOST, f"{size} bytes: {MOST} at the most"
+    b += bytes(max(0, SIZE - size)); b = b"".join(b[i: i + 4][::-1] for i in range(0, len(b), 4))     # (words, highest byte first; behind SIZE: crt.S takes them)
     open(f"{out}/{name}.bin", "wb").write(bytes(64) + struct.pack(">I", 0x253) + b)
     subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/../bootser.S", f"{out}/bootserw.hex", "-DEND_PAGE=0x7F4"], env=dict(os.environ, RVP="1"), check=True)
-    print(f"program: {size} of {SIZE} bytes")
+    print(f"program: {size} bytes" + (f", {size - SIZE} of them behind the first {SIZE}" if size > SIZE else f" of {SIZE}"))
 
 
 def host(name, out, *args, built=set()):
@@ -169,7 +170,7 @@ def model(name, out, frame):
 
 def prof(name, out, frames=8):
     import collections, glob
-    build(name, out)
+    build(name, out, "-DPRELOADED")                              # (the emulator has the whole program in its memory)
     subprocess.run(["cc", "-O2", "-o", f"{out}/rvprof", f"{HERE}/../rvprof.c"], check=True)
     subprocess.run([f"{out}/rvprof", f"{out}/{name}.hex.bin", str(frames), f"{out}/prof.txt"], check=True)
     rows = [l.split() for l in open(f"{out}/prof.txt")]

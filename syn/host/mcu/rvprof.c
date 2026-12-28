@@ -14,7 +14,7 @@
 static uint32_t mem[1 << 21], x[32], buf[8], burst_at, tag[64];
 static int valid[64], dirty[64], counting, shown;
 typedef uint32_t u32;
-static unsigned long long cyc[1 << 13], ins[1 << 13], imiss[1 << 13], dmiss[1 << 13], io_bursts[1 << 13];
+static unsigned long long cyc[1 << 14], ins[1 << 14], imiss[1 << 14], dmiss[1 << 14], io_bursts[1 << 14];
 static int cache(uint32_t a, int write) {                  /* -> cycles lost */
     uint32_t l = a >> 5, i = l & 63; int c = 0;
     if (!valid[i] || tag[i] != l) { c = FILL + (valid[i] && dirty[i] ? WB : 0); valid[i] = 1; dirty[i] = 0; tag[i] = l; }
@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
     FILE *f = fopen(argv[1], "rb"); size_t got = fread((char *)mem + BASE, 1, 1 << 16, f); fclose(f); (void)got;
     int frames = atoi(argv[2]), frame = 0; uint32_t pc = BASE; int hazard = 0; unsigned long long n = 0, field = 0;
     while (frame <= frames) {
-        uint32_t k = ((pc - BASE) >> 2) & 8191, w = mem[pc >> 2], op = w & 127, rd = w >> 7 & 31, fn = w >> 12 & 7, r1 = w >> 15 & 31, r2 = w >> 20 & 31, a = x[r1], b = x[r2], v = 0, next = pc + 4;
+        uint32_t k = ((pc - BASE) >> 2) & 16383, w = mem[pc >> 2], op = w & 127, rd = w >> 7 & 31, fn = w >> 12 & 7, r1 = w >> 15 & 31, r2 = w >> 20 & 31, a = x[r1], b = x[r2], v = 0, next = pc + 4;
         int c = 1, m = cache(pc, 0), wr = 0, late = 0; int32_t I = (int32_t)w >> 20;
         if (m) { c += m; if (counting) imiss[k]++; }
         if (hazard && ((hazard == (int)r1 && op != 0x37 && op != 0x17 && op != 0x6F) || (hazard == (int)r2 && (op == 0x33 || op == 0x23 || op == 0x63)))) c++;
@@ -71,6 +71,6 @@ int main(int argc, char **argv) {
         pc = next;
     }
     f = fopen(argv[3], "w");
-    for (int k = 0; k < 8192; k++) if (ins[k]) fprintf(f, "%x %llu %llu %llu %llu %llu\n", BASE + 4 * k, cyc[k], ins[k], imiss[k], dmiss[k], io_bursts[k]);
+    for (int k = 0; k < 16384; k++) if (ins[k]) fprintf(f, "%x %llu %llu %llu %llu %llu\n", BASE + 4 * k, cyc[k], ins[k], imiss[k], dmiss[k], io_bursts[k]);
     return 0;
 }
