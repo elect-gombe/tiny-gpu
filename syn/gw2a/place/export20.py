@@ -80,10 +80,11 @@ def add_group(m, dx, empty=()):
 START = {}
 for z, leaves in chains(g):
     # slot 0 makes the first carry; a chain from slot 0 on would take slots 4 and 5 of the tile on
-    # its left. A carry that leaves takes one more slot, and only whole slices are taken
+    # its left. A carry that leaves takes one more slot, in the next tile when this one is full
+    # (Gowin refuses a chain whose carry would leave the last column), and only whole slices are taken
     dx = [(k + 1) // 6 for k in range(len(z))]
     START[z[0]] = 1
-    add_group(z, dx, [0] + [dx[-1]] * (leaves + (len(z) + 1 + leaves) % 2))
+    add_group(z, dx, [0] + [(len(z) + 1 + k) // 6 for k in range(leaves + (len(z) + 1 + leaves) % 2)])
 
 logic = {n: i for n, (i, pn) in drv.items() if pn in ('F', 'O')}
 
