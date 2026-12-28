@@ -18,7 +18,7 @@ SIZE = 16384                             # what the demos' serial loader brings 
 ENV16 = dict(os.environ, RVP="1", MAXB=str(SIZE - 8))
 RASTER = ("knot_ps.s", "knot_ps", "knot_ps.h")
 PROGRAM = {"toon": ("toon_ps.s", "toon_ps", "toon_ps.h"), "model": RASTER, "dragon": RASTER, "knot": RASTER, "ridge": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h"), "mandel": ("mandel.s", "mandel_s", "mandel_h.h")}
-SHADERS = {"toon": ("toon_ps", "toon_vs", "toon_setup"), "model": ("model_vs", "model_setup"), "dragon": ("dragon_vs", "model_setup"), "knot": ("knot_vs", "knot_setup"), "ridge": ("knot_vs", "knot_setup"), "terrain": ("terrain_vs", "terrain_setup"), "waves": ("waves_vs",)}    # in the order of the .c file's programs[]
+SHADERS = {"toon": ("toon_ps", "toon_vs", "toon_setup"), "model": ("model_vs", "model_setup"), "dragon": ("dragon_vs", "model_setup"), "knot": ("knot_vs", "knot_setup"), "ridge": ("knot_vs", "knot_setup"), "terrain": ("terrain_vs", "terrain_setup"), "waves": ("waves_vs",)}    # in the order of the demo's programs[]
 PMD = os.environ.get("PMD")               # model: the .pmd file; dragon: PLY (mesh.py)
 FROM = {"toon": PMD, "model": PMD, "dragon": os.environ.get("PLY")}
 LOADED = tuple(FROM)                      # the demos that take their model over the serial line
@@ -90,7 +90,7 @@ def records(name, out, frame):
 
 
 def model_records(name, out, frame):
-    """model.c: the constants from the C code, the data from model.blob (as the program receives it), the two shaders in sim32.py"""
+    """model.cpp: the constants from the C code, the data from model.blob (as the program receives it), the two shaders in sim32.py"""
     import sim32
     d = np.array([int(x, 16) for x in host(name, out, frame)[: 2000]], np.uint32)
     nl = int(d[1]); heads = d[2: 2 + 18 * nl].reshape(nl, 18); npair = int(d[0])
@@ -98,7 +98,7 @@ def model_records(name, out, frame):
     pad = lambda n: n + 7 & ~7
     blob = np.frombuffer(open(f"{out}/model.blob", "rb").read(), ">u4").astype(np.uint32)
     nv, nq = pad(sizes["NVERT"] * 4), pad(sizes["NQUAD"] * 2)
-    sim32.FAR = 0x200000 + 0xA0000                          # this demo's data is from word 0x0A0000 on (model.c)
+    sim32.FAR = 0x200000 + 0xA0000                          # this demo's data is from word 0x0A0000 on (model.cpp)
     far = np.zeros(0x150000, np.uint32)
     far[: nv] = blob[: nv]; far[0x20000: 0x20000 + nq] = blob[nv: nv + nq]; far[0x64000: 0x6B000] = 0x80007FFF
     codes = [sim32.parse(text(p + ".s")) for p in SHADERS[name]]
@@ -174,7 +174,7 @@ def prof(name, out, frames=8):
     subprocess.run([f"{out}/rvprof", f"{out}/{name}.hex.bin", str(frames), f"{out}/prof.txt"], check=True)
     rows = [l.split() for l in open(f"{out}/prof.txt")]
     a2l = sorted(glob.glob(os.path.expanduser("~/.espressif/tools/riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-addr2line")))[-1]
-    names = subprocess.run([a2l, "-f", "-i", "-a", "-e", f"{out}/{name}.hex.elf"], input="".join(r[0] + "\n" for r in rows), capture_output=True, text=True, check=True).stdout.splitlines()
+    names = subprocess.run([a2l, "-C", "-f", "-i", "-a", "-e", f"{out}/{name}.hex.elf"], input="".join(r[0] + "\n" for r in rows), capture_output=True, text=True, check=True).stdout.splitlines()
     first = {}                                                        # the innermost function at each address (inlined ones too)
     for i, l in enumerate(names):
         if l.startswith("0x"):

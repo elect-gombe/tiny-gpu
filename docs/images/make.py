@@ -152,7 +152,7 @@ def demos():
             subprocess.run([sys.executable, tool, "model", name, d, str(frame)], env=ENV, check=True, capture_output=True)
             shutil.copy(f"{d}/model.png", os.path.join(HERE, f"demo_{name}.png"))
         print(f"demo_{name}.png")
-    # model.c's: the mesh is made by mesh.py first (Spot from demos/assets; "knot": made by mesh.py itself)
+    # model.cpp's: the mesh is made by mesh.py first (Spot from demos/assets; "knot": made by mesh.py itself)
     for name, mesh_of, frame in (("spot", os.path.join(os.path.dirname(tool), "assets", "spot", "spot_quadrangulated.obj"), 30), ("uvknot", "knot", 30)):
         with tempfile.TemporaryDirectory() as d:
             sys.path.insert(0, os.path.dirname(tool))

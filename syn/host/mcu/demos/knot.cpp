@@ -88,8 +88,9 @@ static void project(int x, int y, int z, Scr *s) {
 
 #define NFLOOR (NF * NF)
 static const Program programs[NPROG] = {{knot_vs, sizeof knot_vs / 4}, {knot_setup, sizeof knot_setup / 4}};
+static Job jobs[NLAUNCH];
 static void setup(void) {
-    for (int l = 0; l < CHUNKS; l++) launches[l] = (Launch){0, 512}, launches[CHUNKS + l] = (Launch){1, 512};
+    for (int l = 0; l < CHUNKS; l++) jobs[l] = {0, 512}, jobs[CHUNKS + l] = {1, 512};
     make_rings();
     u32 w[8];
     Recip unit14 = {0x80000000u, 0, 17};                                    /* / 16384 */
@@ -137,3 +138,4 @@ static void cpu_pairs(u32 frame) {                                          /* t
     u32 none[8]; for (int i = 0; i < 8; i++) none[i] = NOLINES;
     for (u32 i = (npair + 7) & ~7u; i < NFLOOR; i += 8) burst(YTAB + i, none);
 }
+#include "gpumain.h"

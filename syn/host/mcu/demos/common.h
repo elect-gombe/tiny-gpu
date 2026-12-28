@@ -12,11 +12,15 @@ static void burst(u32 at, const u32 *w) { for (int i = 0; i < 8; i++) mem[at + i
 #define UN 180                          /* a serial bit is 6 + 3 * UN cycles: 115200 baud */
 #define SDELAY 179
 #include "../uart.h"
+#include "../gpu.hpp"
 /* (GCC calls it for copies of structures, which are whole words here; there is no C library). Words only */
 #ifdef __cplusplus
 extern "C"
 #endif
 void *memcpy(void *d, const void *s, unsigned n) { unsigned *a = (unsigned *)d; const unsigned *b = (const unsigned *)s; for (n >>= 2; n; n--) *a++ = *b++; return d; }
+#endif
+#ifdef HOST
+#include "../gpu.hpp"
 #endif
 #include "../cubes/sin.h"
 
@@ -69,7 +73,7 @@ static void send(u32 at, u32 a, u32 b) {
 /* after a frame: show it at 30 frames/s at the most; a byte on the serial line: send it */
 static void show(u32 fb, u32 f0, u32 a, u32 b) {
     while ((int)(status() ^ f0) >= 0);                                     /* (bit 31: the screen's fields) */
-    IO[134] = fb >> 16 | 32;                                               /* 32: 640 wide */
+    gpu::show_frame(fb);
     if (!(status() & 128)) {
         for (u32 q = 0; q < 1000000; q++) if (!(status() & 128)) q = 0;    /* 0.1 s of silence first: the board's USB bridge loses bytes when both ways are busy */
         send(fb, a, b);

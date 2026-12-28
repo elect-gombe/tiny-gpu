@@ -1,4 +1,4 @@
-; julia.c: thread i draws pixel i of one row of the Julia set (320 x 240, shown doubled: a word holds two pixels, two rows are written)
+; julia.cpp: thread i draws pixel i of one row of the Julia set (320 x 240, shown doubled: a word holds two pixels, two rows are written)
 ; C[16] x of the first pixel, C[17] step in x, C[18] the row's y, C[19] C[20] the set's c, C[22] 4.0; as integers: C[21] the row's address in the frame, C[23] the colours (16-bit halves)
     MUL R1, R29, #4
     ADD R1, R1, R31             ; i

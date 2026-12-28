@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A PMD (MikuMikuDance) model, or an ASCII PLY mesh (cut down to TRIS triangles, 48000 unless said) -> what model.c draws: quads (two triangles each), vertices, a 256 x 256 texture atlas. The model is not part of this repository.
+"""A PMD (MikuMikuDance) model, or an ASCII PLY mesh (cut down to TRIS triangles, 48000 unless said) -> what model.cpp draws: quads (two triangles each), vertices, a 256 x 256 texture atlas. The model is not part of this repository.
   mesh.py MODEL.pmd|MESH.ply OUT      -> OUT/model_data.h (the sizes), OUT/model.blob (what the PC sends to the program)"""
 import heapq, os, struct, sys
 import numpy as np
@@ -239,7 +239,7 @@ def build(path, out):
     else:
         read = {".ply": ply_mesh, ".obj": obj_mesh}.get(os.path.splitext(path)[1].lower(), pmd_mesh)
         p, last, quads, atlas, what = read(path)
-    nv, nq = len(p), len(quads); assert nv <= 24576 and nq <= 28000, (nv, nq)         # (the memory's layout, model.c)
+    nv, nq = len(p), len(quads); assert nv <= 24576 and nq <= 28000, (nv, nq)         # (the memory's layout, model.cpp)
     pad = lambda a: np.concatenate([a, np.zeros((-len(a)) % 8, np.uint32)]).astype(np.uint32)
     vw = np.zeros((nv, 4), np.uint32); vw[:, :3] = p.astype(np.float32).view(np.uint32); vw[:, 3] = last
     qw = np.array([(a | b << 16 | int(dbl) << 15, c | d << 16) for a, b, c, d, dbl in quads], np.uint32)

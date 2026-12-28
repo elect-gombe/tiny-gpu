@@ -1,7 +1,7 @@
 /* A Julia set that changes shape, computed for every pixel of every frame by the GPU (julia.s): a loop in floating point that ends at another turn in each
    thread. The CPU only writes a launch a row. 320 x 240, shown at 640 x 480. No host, no data. docs/demos.md */
 #include "common.h"
-#ifdef MANDEL                           /* mandel.c: the Mandelbrot set, falling into one of its valleys and out again */
+#ifdef MANDEL                           /* mandel.cpp: the Mandelbrot set, falling into one of its valleys and out again */
 #include "mandel_h.h"
 #define SHADER mandel_s
 #define NAME4 "mand"
@@ -50,8 +50,6 @@ static void constants(u32 frame, u32 row, u32 fb_halves, u32 pal_halves, u32 *c)
     c[5] = fb_halves + row * 2048; c[6] = fdiv(4, 1); c[7] = pal_halves;
 }
 #endif
-#define HALVES(word) (0x400000u | (word) * 2)    /* the GPU's address of an SDRAM word: in 16-bit halves, bit 22: anywhere */
-
 #ifdef HOST
 /* julia_host FRAME ROW FB_HALVES PAL_HALVES: the 16 constants of that row's launch; then the 72 colours' words */
 int main(int argc, char **argv) {
@@ -63,19 +61,21 @@ int main(int argc, char **argv) {
 #else
 int main(void) {
     u32 back = FRAME1, frame = 0;
-    for (u32 k = 0; k < sizeof SHADER / 4; k += 8) { u32 w[8]; for (u32 i = 0; i < 8; i++) w[i] = k + i < sizeof SHADER / 4 ? SHADER[k + i] : 0; burst(PROG_AT + k, w); }
+    const gpu::List list{LIST};
+    gpu::upload(PROG_AT, SHADER);
     palette();
     P4(NAME4); nl();
     for (;;) {
         u32 f0;
-        while (!(status() & 64) == !back);
+        gpu::free_to_draw(back != 0);
         f0 = status(); wait_idle();
-        for (u32 row = 0; row < ROWS; row++) {                              /* the list: 3: the last one, and 16 constants follow; 2: they follow */
-            u32 d[8] = {row == ROWS - 1 ? 3 : 2, COLS, PAL, PAL, PAL, PAL, PROG_AT, 0}, c[16], at = LIST + row * 24;
-            constants(frame, row, HALVES(back), HALVES(PAL), c);
-            burst(at, d); burst(at + 8, c); burst(at + 16, c + 8);
+        for (u32 row = 0; row < ROWS; row++) {                              /* a launch a row */
+            u32 c[16];
+            constants(frame, row, gpu::far(back), gpu::far(PAL), c);
+            list.put(row, {COLS, 0, {PAL, PAL, PAL, PAL}, PROG_AT}, row == ROWS - 1);
+            list.constants(row, c);
         }
-        run_list(LIST);
+        gpu::run(LIST);
         show(back, f0, frame, ROWS);
         if (!(frame & 31)) { put4('f'); hex(frame); nl(); }
         back ^= FRAME1; frame++;

@@ -2,7 +2,7 @@
    the turn. The model is not in the repository: mesh.py turns a .pmd file into model_data.h and model.blob, which the program takes over the serial line after it
    has started. No lighting: the colours of the model's own pictures. docs/demos.md */
 #include "model_data.h"                 /* NVERT, NQUAD */
-#ifdef DRAGON                           /* dragon.c: a mesh without a texture, lit by a picture of a ball */
+#ifdef DRAGON                           /* dragon.cpp: a mesh without a texture, lit by a picture of a ball */
 #define NAME4 "drgn"
 #else
 #define NAME4 "modl"
@@ -10,7 +10,7 @@
 #define CLEAR 0x2126
 #define FRAME1 0x40000u
 #define TEX_AT 0x90000u
-#define TEX_LOG (8 | 8 << 4)
+#define TEX_LOG gpu::log2_size(8, 8)
 #define DATA_AT 0xA0000u                /* (the layout: docs/demos.md; the addresses are in model_vs.s, dragon_vs.s, model_setup.s too) */
 #define RREC 0x110000u
 #define YTAB 0x104000u
@@ -49,9 +49,10 @@ static void receive(u32 at, u32 n) {    /* n words (a multiple of 8), highest by
     }
 }
 #endif
+static Job jobs[NLAUNCH];
 static void setup(void) {
-    for (int l = 0; l < VCHUNKS; l++) launches[l] = (Launch){0, l == VCHUNKS - 1 ? NVERT - 512 * l : 512};
-    for (int l = 0; l < QCHUNKS; l++) launches[VCHUNKS + l] = (Launch){1, l == QCHUNKS - 1 ? NQUAD - 512 * l : 512};
+    for (int l = 0; l < VCHUNKS; l++) jobs[l] = {0, u32(l == VCHUNKS - 1 ? NVERT - 512 * l : 512)};
+    for (int l = 0; l < QCHUNKS; l++) jobs[VCHUNKS + l] = {1, u32(l == QCHUNKS - 1 ? NQUAD - 512 * l : 512)};
 #ifndef HOST
     u32 none[8]; for (int i = 0; i < 8; i++) none[i] = NOLINES;
     for (u32 i = NQUAD & ~7u; i < NQUAD; i += 8) burst(YTAB + i, none);    /* the last 8 words of the y table: the ones past NQUAD stay empty */
@@ -71,3 +72,4 @@ static void prepare(u32 frame, u32 c[NLAUNCH][16]) {
     }
     for (int l = 0; l < QCHUNKS; l++) { u32 *k = c[VCHUNKS + l]; k[3] = l * 512; k[4] = itof(FRONT); }
 }
+#include "gpumain.h"

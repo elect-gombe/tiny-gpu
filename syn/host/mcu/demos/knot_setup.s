@@ -1,4 +1,4 @@
-; knot.c: thread q makes the record of the quad q of the knot (ring q >> C[16], corner q & C[17]; C[18] rings - 1, C[19] this launch's first quad: integers): the numbers knot_ps.s reads, the corners, the word of the y table
+; knot.cpp: thread q makes the record of the quad q of the knot (ring q >> C[16], corner q & C[17]; C[18] rings - 1, C[19] this launch's first quad: integers): the numbers knot_ps.s reads, the corners, the word of the y table
     MUL R1, R29, #4
     ADD R1, R1, R31
     LDK R2, #19

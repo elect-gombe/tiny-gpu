@@ -7,7 +7,7 @@
 | `knot` | 床の上で回る結び目形の立体。映り込みのある質感 | `webgl_materials_matcap` | 30 コマ/秒 |
 | `ridge` | `knot` の表面に溝を付けて 8 倍細かくしたもの (8,192 三角形) | | 15 コマ/秒 |
 | `model` | MMD のモデル (テクスチャ付き、約 2.1 万三角形) が回る。モデルは自分で用意 (下の節) | | 10 コマ/秒 |
-| `toon` | MMD のモデルをトゥーンと輪郭線付きで ([toon-20k.md](toon-20k.md)) | | 未計測 |
+| `toon` | MMD のモデルをトゥーンと輪郭線付きで ([toon-20k.md](toon-20k.md)) | | 30 コマ/秒 (踊り) |
 | `dragon` | Stanford のドラゴンが回る (47,794 三角形、下の節) | | 4.3 コマ/秒 |
 | `terrain` | 丘と湖の上を飛ぶ | `webgl_geometry_terrain` | 30 コマ/秒 |
 | `waves` | 波打つ球の群れ | `webgl_points_waves` | 30 コマ/秒 |
@@ -21,6 +21,10 @@
 | ![mandel](images/demo_mandel.png) | ![ridge](images/demo_ridge.png) |
 
 8 つとも、実機の画面の 1 コマが PC のモデルと全画素で一致しました (2026-12-27、深さが同じになる数画素を除く)。
+
+## 作り
+
+CPU のプログラムは C++ で、GPU を使う手順は [`gpu.hpp`](../syn/host/mcu/gpu.hpp) にまとめてあります (使い方は [cpu-guide.md](cpu-guide.md))。デモの間で共通の部分は、[`common.h`](../syn/host/mcu/demos/common.h) (割り算と小数、絵の送信)、[`raster.h`](../syn/host/mcu/demos/raster.h) (テクスチャと記録)、[`gpusetup.h`](../syn/host/mcu/demos/gpusetup.h) と [`gpumain.h`](../syn/host/mcu/demos/gpumain.h) (三角形を GPU が作るデモのメモリ配置とコマの繰り返し。`gpumain.h` はデモの最後で読みます) です。
 
 ## 動かす
 
@@ -118,7 +122,7 @@ python3 syn/host/mcu/demos/demo.py prof terrain syn/build/terrain
 
 ### `mandel`
 
-[`julia.c`](../syn/host/mcu/demos/julia.c) を `MANDEL` 付きでコンパイルします。シェーダ ([`mandel.s`](../syn/host/mcu/demos/mandel.s)) はループが同じで、始めの値と c が画素の位置になります。繰り返しは最大 128 回です。中央のハート形と左の丸の中の点は、ループの前の式で判定して飛ばします (全体の絵で 1.8 → 7.1 コマ/秒)。FP は仮数 18 ビットなので、拡大は約 430 倍で止めて戻ります。
+[`julia.cpp`](../syn/host/mcu/demos/julia.cpp) を `MANDEL` 付きでコンパイルします。シェーダ ([`mandel.s`](../syn/host/mcu/demos/mandel.s)) はループが同じで、始めの値と c が画素の位置になります。繰り返しは最大 128 回です。中央のハート形と左の丸の中の点は、ループの前の式で判定して飛ばします (全体の絵で 1.8 → 7.1 コマ/秒)。FP は仮数 18 ビットなので、拡大は約 430 倍で止めて戻ります。
 
 ### `model` (MMD のモデル)
 

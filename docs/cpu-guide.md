@@ -69,7 +69,7 @@ RVP=1 syn/host/mcu/mk.sh main.c out/main.hex -Isyn/host/mcu
 
 ### C++ で書く: `gpu.hpp`
 
-[`gpu.hpp`](../syn/host/mcu/gpu.hpp) は、GPU を使う手順をまとめたヘッダです。全部インライン関数で、標準ライブラリもコンストラクタも使いません。`mk.sh` は `.cpp` を `g++` (例外と RTTI なし) で作ります。使っている例は [`toon.cpp`](../syn/host/mcu/demos/toon.cpp) です。
+[`gpu.hpp`](../syn/host/mcu/gpu.hpp) は、GPU を使う手順をまとめたヘッダです。全部インライン関数で、標準ライブラリもコンストラクタも使いません。`mk.sh` は `.cpp` を `g++` (例外と RTTI なし) で作ります。[デモ](demos.md) はすべてこれを使っています。下は [`toon.cpp`](../syn/host/mcu/demos/toon.cpp) の書き方です。
 
 ```cpp
 #include "gpu.h"
@@ -93,7 +93,8 @@ screen.present(back);                            // 30 コマ/秒までで表示
 - どの待ちも画面を見ているので、表示を待つ間に CPU は次の仕事を続けられます。`-DNOWAIT` を付けると画面を待ちません (速さの測定用)。
 - CPU とシェーダが同じ SDRAM の番地を使う時は、1 つのヘッダに書いて両方で読みます ([`toon_layout.h`](../shaders/toon_layout.h))。
 - 今の `rvp.ld` と `crt.S` はコンストラクタを呼びません。`mk.sh` はコンストラクタのあるプログラムを断ります。
-- ほかのデモは C と [`gpu.h`](../syn/host/mcu/gpu.h) のままです。
+- `Screen` を使わない場合は、`gpu::run(列)`、`gpu::draw({..})` と `wait_idle()`、`gpu::free_to_draw(..)`、`gpu::show_frame(フレーム)` です。
+- `examples/` の小さいプログラムは C と [`gpu.h`](../syn/host/mcu/gpu.h) のままで、レジスタを直接使います。
 
 ## 4. キャッシュと GPU の共有
 

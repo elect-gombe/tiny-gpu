@@ -1,4 +1,4 @@
-; terrain.c: thread q makes the record of the quad whose first point is q (32 a row, the last of a row none): as knot_setup.s, but the kind of ground is one a quad
+; terrain.cpp: thread q makes the record of the quad whose first point is q (32 a row, the last of a row none): as knot_setup.s, but the kind of ground is one a quad
     MUL R1, R29, #4
     ADD R1, R1, R31             ; q
     MOV R2, #0

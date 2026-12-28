@@ -1,4 +1,4 @@
-; model.c with DRAGON: thread i turns vertex C[31] + i of the model and puts it on the screen
+; model.cpp with DRAGON: thread i turns vertex C[31] + i of the model and puts it on the screen
 ; C[16..24] the turn (rows x, y, z), C[25] the eye's distance, C[26] focal length (1/16 pixel), C[27] C[28] the screen's middle, C[29] the depth's factor,
 ; C[30] texels of the ball a unit of a normal's byte; as an integer C[31] this launch's first vertex. A vertex: place (3 floats), the normal (a byte each, 128 is 0)
     MUL R1, R29, #4

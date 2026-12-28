@@ -1,4 +1,4 @@
-; terrain.c: thread i makes the point i of the grid (row i >> 5, 32 a row) from the heights, and puts it on the screen
+; terrain.cpp: thread i makes the point i of the grid (row i >> 5, 32 a row) from the heights, and puts it on the screen
 ; C[16] z of the nearest row, C[17] x of the first column, C[18] a cell, C[19] focal length, C[20] C[21] the screen's middle and horizon, C[22] the eye's height, C[23] depth's factor, C[24] 32767
 ; data from 0x140000 (words): the heights, 64 a row (integers); from +2048 the water's ripple along x, from +2112 along z
     MUL R1, R29, #4

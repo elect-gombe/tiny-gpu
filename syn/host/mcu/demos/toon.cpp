@@ -1,6 +1,6 @@
 /* An MMD model with toon light and an outline, turning, at 640 x 480: about 20 thousand triangles. The model is not in the repository: toonmesh.py turns a .pmd or .pmx file into toon_data.h and
    model.blob, which the program takes over the serial line after it has started. The GPU does everything a frame needs (toon_vs.s, toon_setup.s, toon_ps.s: made from shaders/toon.cpp); the CPU gives it the turn: 16 numbers.
-   What makes it faster than model.c (docs/toon-20k.md): the vertices stay in the chip's vertex memory (launches in turn: some vertices, the pairs that have all of theirs), the records are made in
+   What makes it faster than model.cpp (docs/toon-20k.md): the vertices stay in the chip's vertex memory (launches in turn: some vertices, the pairs that have all of theirs), the records are made in
    the shared memory, and a triangle seen from behind is not thrown away but is the outline, so nothing is gone through twice. */
 #include "toon_data.h"                  /* NVERT, NQUAD, NREC, NLAUNCH, INK_U, INK_V, ZOFF, ZFAC, WX, WY, WCOLS, WROWS: the part of the screen that is drawn, in tiles; around it the background stays */
 #define FRAME1 0x40000u
@@ -69,7 +69,7 @@ static_assert(P8 && PAIR + 8 * NQUAD <= MOTION && MWORDS <= 0x20000u && NBONE <=
 static const u32 *from = mem + STAGE;
 #else
 static const u32 *from = (const u32 *)(STAGE * 4);
-static __attribute__((noinline)) u32 recv(void) {       /* a byte from the serial line (model.c) */
+static __attribute__((noinline)) u32 recv(void) {       /* a byte from the serial line (model.cpp) */
     u32 w = 0, t, n, d; volatile u32 *p = &IO[0];
     __asm__ volatile("1: lw %1, 0(%4)\n andi %1, %1, 128\n bnez %1, 1b\n li %2, 10\n li %3, 90\n j 3f\n2: lw %3, 0(%4)\n andi %3, %3, 128\n srli %1, %1, 1\n or %1, %1, %3\n li %3, 179\n"
                      "3: addi %3, %3, -1\n bnez %3, 3b\n addi %2, %2, -1\n bnez %2, 2b" : "=r"(w), "=&r"(t), "=&r"(n), "=&r"(d) : "r"(p));

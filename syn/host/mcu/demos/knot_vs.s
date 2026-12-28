@@ -1,4 +1,4 @@
-; knot.c: thread i turns vertex i of the mesh and puts it on the screen
+; knot.cpp: thread i turns vertex i of the mesh and puts it on the screen
 ; C[16..24] the turn (rows x, y, z), C[25] the eye's distance, C[26] focal length (1/16 pixel), C[27] C[28] the screen's middle, C[29] the depth's factor, C[30] texels of the ball, C[31] this launch's first vertex (an integer)
     MUL R1, R29, #4
     ADD R1, R1, R31

@@ -7,6 +7,7 @@
 //   screen.run(AT);                                            // the list's launches, to the end
 //   screen.draw({PIXEL_PROGRAM, size, target, records, ytab, count, clear});  screen.idle();
 //   screen.present(back);                                      // shown at the next free change, 30 a second at the most
+// Without a Screen: gpu::run(AT), gpu::draw({..}), wait_idle(), gpu::show_frame(back).
 #ifndef GPU_HPP
 #define GPU_HPP
 #ifndef HOST
@@ -17,9 +18,10 @@ namespace gpu {
 
 // ---- the SDRAM
 /* a program: whole bursts of 8 words, zeros behind its end */
-template <unsigned N> inline void upload(u32 at, const u32 (&p)[N]) {
-    for (u32 i = 0; i < N; i += 8) { u32 w[8]; for (u32 j = 0; j < 8; j++) w[j] = i + j < N ? p[i + j] : 0; burst(at + i, w); }
+inline void upload(u32 at, const u32 *p, u32 n) {
+    for (u32 i = 0; i < n; i += 8) { u32 w[8]; for (u32 j = 0; j < 8; j++) w[j] = i + j < n ? p[i + j] : 0; burst(at + i, w); }
 }
+template <unsigned N> inline void upload(u32 at, const u32 (&p)[N]) { upload(at, p, N); }
 /* a word address as a shader takes it (tgpu.h: sdram()) */
 constexpr u32 far(u32 word) { return 0x400000u | word * 2; }
 
@@ -37,6 +39,8 @@ struct List {
     }
     /* half 0: C[16 .. 23], 1: C[24 .. 31] */
     inline void constants(u32 i, u32 half, const u32 (&k)[8]) const { burst(at + 24 * i + 8 + 8 * half, k); }
+    /* all 16 */
+    inline void constants(u32 i, const u32 (&k)[16]) const { burst(at + 24 * i + 8, k); burst(at + 24 * i + 16, k + 8); }
 };
 
 // ---- drawing: the raster unit's registers
@@ -56,6 +60,24 @@ struct Draw {
 inline void leds(u32 v) { IO[133] = v; }
 inline void flash_end() { flash_cs(1); }
 
+// ---- running: what waits for what is the caller's
+inline void mode(Mode m) { reg(MODE, m); }
+inline void start(u32 list) { ctrl(7, list); }             // a list's launches
+inline void wait_done() { while (!(status() & DONE)); }     // ... to their end
+inline void run(u32 list) { start(list); wait_done(); }     // (in compute mode)
+/* a draw, started; idle() waits for the raster unit */
+template <class Idle> inline void draw(const Draw &d, Idle idle) {
+    ::program(d.program); reg(MODE, RASTER); reg(SIZE, d.size);
+    if (d.texture_size) { reg(TEXTURE, d.texture); reg(TEXTURE_SIZE, d.texture_size); reg(ENTRY, 0); }
+    reg(CLEAR_COLOUR, d.clear); reg(TARGET, d.target); reg(RECORDS, d.records); reg(YTABLE, d.ytab);
+    reg(COMMAND, 4); idle(); reg(COMMAND, d.count << 16 | 0x10); reg(COMMAND, 8);
+}
+inline void draw(const Draw &d) { draw(d, [] { wait_idle(); }); }
+/* the frame at `frame` is shown from the screen's next field on (640 wide) */
+inline void show_frame(u32 frame) { IO[134] = frame >> 16 | 32; }
+/* until the frame at 0 (second = false) or the other one is not on the screen any more */
+inline void free_to_draw(bool second) { while (!(status() & 64) == !second); }
+
 /* ---- the screen and the waits for the GPU. It changes over every two of its periods (30 frames/s) at the most; while a finished picture waits for that, the CPU goes on:
    every wait here looks after it. NOWAIT: at once, whatever is on the screen (to measure) */
 struct Screen {
@@ -67,17 +89,12 @@ struct Screen {
 #ifdef NOWAIT
         fields = 2;
 #endif
-        if (waits && fields >= 2) { IO[134] = ready >> 16 | 32; waits = 0; fields = 0; }      // (32: 640 wide)
+        if (waits && fields >= 2) { show_frame(ready); waits = 0; fields = 0; }
         return v;
     }
     void idle() { while (look() & (BUSY | 16)); }
     void run(u32 list) { reg(MODE, COMPUTE); ctrl(7, list); while (!(look() & DONE)); }
-    inline void draw(const Draw &d) {                   // starts it: idle() waits
-        ::program(d.program); reg(MODE, RASTER); reg(SIZE, d.size);
-        if (d.texture_size) { reg(TEXTURE, d.texture); reg(TEXTURE_SIZE, d.texture_size); reg(ENTRY, 0); }
-        reg(CLEAR_COLOUR, d.clear); reg(TARGET, d.target); reg(RECORDS, d.records); reg(YTABLE, d.ytab);
-        reg(COMMAND, 4); idle(); reg(COMMAND, d.count << 16 | 0x10); reg(COMMAND, 8);
-    }
+    inline void draw(const Draw &d) { gpu::draw(d, [this] { idle(); }); }       // starts it: idle() waits
     inline void flush() { while (waits) look(); }       // the waiting picture is on the screen
     /* until the frame at 0 (second = false) or the other one is not on the screen any more */
     inline void free_to_draw(bool second) {

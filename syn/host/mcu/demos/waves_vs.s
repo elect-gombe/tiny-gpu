@@ -1,4 +1,4 @@
-; waves.c: thread q makes the record of a half of the ball q (row q >> 5, 32 a row, the first 28 of them): a ball is a hexagon, two pairs of triangles
+; waves.cpp: thread q makes the record of a half of the ball q (row q >> 5, 32 a row, the first 28 of them): a ball is a hexagon, two pairs of triangles
 ; C[16] the half (+1: upper, -1: lower), C[17] C[18] cos sin of the turn, C[19] the eye's distance, C[20] its height (negative), C[21] C[22] cos sin of its look,
 ; C[23] focal length, C[24] C[25] the screen's middle, C[26] the depth's factor, C[27] 32767, C[28] as an integer: the half's first pair
 ; data from 0x140000 (words): the wave along x (32), along z (+32)

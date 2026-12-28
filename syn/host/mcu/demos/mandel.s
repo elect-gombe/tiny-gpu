@@ -1,4 +1,4 @@
-; julia.c with MANDEL: thread i draws pixel i of one row of the Mandelbrot set, at most 128 turns
+; julia.cpp with MANDEL: thread i draws pixel i of one row of the Mandelbrot set, at most 128 turns
 ; C[16] -160.0, C[17] the step from pixel to pixel, C[18] the row from the middle, C[19] C[20] the middle, C[22] 4.0; as integers: C[21] the row's address in the frame,
 ; C[23] the colours (16-bit halves)
     MUL R1, R29, #4

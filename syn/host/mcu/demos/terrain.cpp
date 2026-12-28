@@ -23,7 +23,7 @@ static int height(int ix, int iz) {     /* in 1/256, of the grid's point */
     h = (h >> 6) + 190; return h > 0 ? h + (h * h >> 11) : h + 170;             /* 1/16384 -> 1/256; peaks sharper */
 }
 static const Program programs[NPROG] = {{terrain_vs, sizeof terrain_vs / 4}, {terrain_setup, sizeof terrain_setup / 4}};
-static Launch launches[NLAUNCH] = {{0, 32 * (NZ + 1)}, {1, 32 * NZ}};
+static Job jobs[NLAUNCH] = {{0, 32 * (NZ + 1)}, {1, 32 * NZ}};
 static void setup(void) {}
 static void cpu_pairs(u32 frame) { (void)frame; }
 /* the frame's heights (one more row and column than points, for the light), the ripples, where the grid lies from the eye */
@@ -44,3 +44,4 @@ static void prepare(u32 frame, u32 c[NLAUNCH][16]) {
     c[0][0] = itof(CELL * 2 - zfrac); c[0][1] = itof(-16 * CELL - xfrac); c[0][2] = itof(CELL); c[0][3] = itof(400 * 16); c[0][4] = itof(W * 8);
     c[0][5] = itof(100 * 16); c[0][6] = itof(9 * ONE); c[0][7] = itof(-3 * ONE * 65535); c[0][8] = itof(32767);
 }
+#include "gpumain.h"

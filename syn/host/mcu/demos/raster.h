@@ -1,12 +1,12 @@
-/* The drawing that knot.c, terrain.c and waves.c share: records for knot_ps.s (depth, and a place in the texture, each a plane over the screen), the texture, and
-   making a record on the CPU (knot.c's floor; the others' records are made by the GPU, gpusetup.h). A demo gives texel(x, y) of its 128 x 64 texture */
+/* The drawing that knot.cpp, terrain.cpp and waves.cpp share: records for knot_ps.s (depth, and a place in the texture, each a plane over the screen), the texture, and
+   making a record on the CPU (knot.cpp's floor; the others' records are made by the GPU, gpusetup.h). A demo gives texel(x, y) of its 128 x 64 texture */
 #include "common.h"
 #include "knot_ps.h"
 
 #define PROG_AT 0x100000u
 #ifndef TEX_AT
 #define TEX_AT 0x90000u
-#define TEX_LOG (7 | 6 << 4)            /* the texture: 2^7 x 2^6 */
+#define TEX_LOG gpu::log2_size(7, 6)    /* the texture: 2^7 x 2^6 */
 #endif
 #define ONE 256
 #define MAXPAIRS 1800
@@ -61,10 +61,8 @@ static __attribute__((unused)) void quad(const Scr *v0, const Scr *v1, const Scr
 }
 
 #ifndef HOST
-static void frame_regs(u32 fb, u32 r, u32 a) {
-    reg(0, 5);
-    reg(2, 1u << 17 | (W > 512) << 16 | ((H - 1) & 63) << 8 | (H - 1) / 64 << 4 | (W - 1) / 64);
-    reg(26, TEX_AT); reg(27, TEX_LOG);
-    reg(24, 0); reg(23, CLEAR); reg(28, fb); reg(29, r); reg(31, a);
+/* the drawing of `count` pairs into the frame at fb: records at r, their y table at a */
+static gpu::Draw drawing(u32 fb, u32 r, u32 a, u32 count) {
+    return {PROG_AT, gpu::area((W + 63) / 64, (H + 63) / 64, H), fb, r, a, count, CLEAR, TEX_AT, TEX_LOG};
 }
 #endif

@@ -1,4 +1,4 @@
-; model.c: thread q makes the record of the quad C[19] + q of the model: as knot_setup.s, but the four corners are in a list, and a triangle seen from behind is left out
+; model.cpp: thread q makes the record of the quad C[19] + q of the model: as knot_setup.s, but the four corners are in a list, and a triangle seen from behind is left out
 ; (as integers: C[19] this launch's first quad; C[20] as a float: +1 or -1, which way round a front face goes). A quad in the list: i0 | i1 << 16, i2 | i3 << 16;
 ; bit 15 of i0: seen from both sides
     MUL R1, R29, #4
