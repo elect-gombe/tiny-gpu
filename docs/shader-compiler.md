@@ -10,7 +10,7 @@ One command for all shaders: C++ or Vulkan's SPIR-V in, the core's assembly out.
 | which instructions | `core32.py` (`Select`), `k138.py` (`legal`), `bits.py` | the same |
 | registers, branches | `core32.py` (`Alloc`) | the same |
 | their order | `order.py` | the same with `--order`, else the board's `sim/sched32.py` |
-| words, the model for tests | `k138.py`, `sim32.py` | the same |
+| words, the model for tests | `k138.py`, `sim32.py` (it runs in `sim32.cpp`) | the same |
 
 ```bash
 python3 tools/shc/shc.py shaders/toon.cpp -f toon_vs -o toon_vs.s -v       # C++; counts to stderr. --ir: clang's output, --no-order: without the search, -D X=1
@@ -34,7 +34,11 @@ python3 tools/shc/test.py [cpp programs spv wide]                          # all
 - SPIR-V programs keep their order unless `--order` is given, because the boards' `sim/sched32.py` orders them. `--order` refuses programs with ATOM, VOTE or BRALL. What it gains in cycles has not been measured.
 - `tools/spv` is a link to `tools/shc`, for scripts that import from there. `spv.py`, `cpp.py` have no command of their own any more.
 
-It needs clang (Apple's is enough) and Python with numpy.
+It needs clang (Apple's is enough) and Python with numpy. `sim32.cpp` and `order.cpp` are built into `syn/build/shc` when first used (`CXX` names another compiler).
+
+`sim32.cpp` runs a few million warp instructions a second; the Python it replaced ran some 40,000 to 70,000. Both gave the same memories, counts and outputs on 2,638 runs of the tests.
+
+Scripts that replaced `sim32.Warp.space` to map addresses give `Machine` the places instead: `flat=True` and `window`. The toon demo's `toonmodel.py` has such a replacement: `tools/shc/20k/sim32-cpp.patch` (checked on a small program, not on the demo's frame).
 
 # C++ shaders
 

@@ -1,11 +1,17 @@
-"""Runs core32.py's assembly: warps of threads, each with 32-bit registers; a branch may split a warp, its threads meet again where the branch says. Not a model of time."""
+"""Runs core32.py's assembly: warps of threads, each with 32-bit registers; a branch may split a warp, its threads meet again where the branch says. Not a model of time.
+Here: the program is read and a run set up; sim32.cpp runs it."""
+import ctypes
+import hashlib
 import math
+import os
 import re
 import struct
+import subprocess
 
 import numpy as np
 
 U, FL = np.uint32, np.float32
+HERE = os.path.dirname(os.path.abspath(__file__))
 FAR = 0x340000                                              # the word where Machine.far is (tb_i32.sv: 0x680000 in 16-bit words)
 np.seterr(all="ignore")
 
@@ -110,9 +116,9 @@ def parse(text):
 
 class Machine:
     """mem: global memory (words, by byte address); const: the constant memory's words; tri: words; sr(name) -> a number or an array for each thread of all warps"""
-    def __init__(self, text, mem, const=(), tri=(), shared=0, frame=0, fp18=False, texel=None, limit=2_000_000, nreg=(64, 64), k138=None):
+    def __init__(self, text, mem, const=(), tri=(), shared=0, frame=0, fp18=False, texel=None, limit=2_000_000, nreg=(64, 64), k138=None, flat=False):
         """k138: a Shader.info: the 138K core's rules: addresses of global memory in 16-bit words (18 bits), CMOV and branches look at bit 0, comparisons of F registers by order(); with fp18 its FPU, bit by bit; addresses from REGION on: what the driver sets up (launch)"""
-        self.far = np.zeros(0, U); self.k138 = k138
+        self.far = np.zeros(0, U); self.k138 = k138; self.flat = flat; self.window = (0, 0, 0, 0)      # (flat: every address is one of mem, or of far from FAR on: no other memories; window: (lo, hi, base, mask): words lo .. hi - 1 are mem[base | w & mask])
         self.code = parse(text) if isinstance(text, str) else text; self.mem = mem; self.const = np.zeros(1024, U); self.const[: len(const)] = np.asarray(const, U); self.tri = np.zeros(256, U); self.tri[: len(tri)] = np.asarray(tri, U)
         self.shared, self.frame, self.fp18, self.texel, self.limit, self.nreg = np.zeros(max(shared // 4, 1), U), frame, fp18, texel, limit, nreg; self.steps = 0; self.ran = 0; self.depth = 0
 
@@ -132,212 +138,82 @@ class Machine:
         self.emitted = [None] * n; self.shared[:] = 0
         if self.k138:
             self.launch(n, sr)
-        W = [Warp(self, k, min(k + warp, n), {a: np.broadcast_to(np.asarray(b), (n,))[k: k + warp] for a, b in sr.items()}) for k in range(0, n, warp)]
-        for w in W if self.k138 else ():                    # (what the core fills before the start)
-            w.R[29:32] = np.array([w.lo // warp & 255, warp | w.lo << 16 & 0xFFFFFFFF, 0], U)[:, None]; w.R[31] = np.arange(w.n)
-            for k, x, q in (("R", 2, "px"), ("R", 3, "py"), ("F", 0, "dx"), ("F", 1, "dy")):
-                if q in w.sr:
-                    getattr(w, k)[x] = cut(w.sr[q].astype(FL)) if k == "F" else w.sr[q].astype(np.int64).astype(U)
-        while any(w.stack for w in W):
-            for w in W:
-                w.wait = False
-            while any(w.stack and not w.wait for w in W):   # (a slice each, so that atomic operations of several warps mix)
-                for w in W:
-                    for _ in range(7):
-                        if w.stack and not w.wait:
-                            w.step()
+        each = {a: np.broadcast_to(np.asarray(b), (n,)) for a, b in sr.items()}
+        R = np.zeros((self.nreg[0], n), U); F = np.full((self.nreg[1], n), 0x7FC00000, U); priv = np.zeros((self.frame // 4 + 1, n), U)      # (nothing is 0 at the start; F: no number)
+        for k in range(0, n, warp):
+            r = np.random.default_rng(k); m = min(warp, n - k); R[:, k: k + m] = r.integers(0, 2 ** 32, (self.nreg[0], m), U); priv[:, k: k + m] = r.integers(0, 2 ** 32, (self.frame // 4 + 1, m), U)
+            if self.k138:                                   # (what the core fills before the start)
+                R[29:32, k: k + m] = np.array([k // warp & 255, warp | k << 16 & 0xFFFFFFFF, 0], U)[:, None]; R[31, k: k + m] = np.arange(m)
+        for kind, x, q in (("R", 2, "px"), ("R", 3, "py"), ("F", 0, "dx"), ("F", 1, "dy")) if self.k138 else ():
+            if q in each:
+                if kind == "F":
+                    F[x] = cut(each[q].astype(FL)).view(U)
+                else:
+                    R[x] = each[q].astype(np.int64).astype(U)
+        names = list(each); values = np.array([each[a].astype(np.float64) for a in names], np.float64).reshape(len(names), n)
+        emitted = np.zeros(n, np.uint8); colour = np.zeros(n, U); z = np.zeros(n); alive = np.zeros(n, np.uint8)
+        for a in (self.mem, self.far, self.shared, getattr(self, "r1", None)):
+            assert a is None or a.dtype == U and a.flags.c_contiguous, "a memory has to be an array of 32-bit words in one piece"
+        unit = getattr(self, "unit", None); unit = None if unit is None else np.ascontiguousarray(unit, U)
+        failed = []
+
+        def fetch(x, y, t):
+            try:
+                return int(self.texel(x, y, t)) & 0xFFFFFFFF
+            except BaseException as e:                      # (an exception does not pass through C++)
+                failed.append(e); return 0
+        at = lambda a: None if a is None else a.ctypes.data; size = lambda a: 0 if a is None else a.size; r1 = getattr(self, "r1", None); uni = getattr(self, "uni", None); uni = np.zeros(16, U) if uni is None else uni
+        run = Run(code=lines(self.code), n=n, warp=warp, k138=bool(self.k138), fp18=bool(self.fp18), flat=bool(self.flat), R=at(R), F=at(F), priv=at(priv), nr=len(R), nf=len(F), np=len(priv),
+                  mem=at(self.mem), far=at(self.far), r1=at(r1), shared=at(self.shared), nmem=size(self.mem), nfar=size(self.far), nr1=size(r1), nshared=size(self.shared), FAR=FAR,
+                  cst=at(self.const), tri=at(self.tri), uni=at(uni), unit=at(unit), unit_h=0 if unit is None else unit.shape[0] if unit.ndim == 2 else 1, unit_w=0 if unit is None else unit.shape[-1],
+                  texel=TEXEL(fetch) if self.texel else TEXEL(), sr=at(values), names=" ".join(names).encode(), steps=self.steps, ran=self.ran, limit=self.limit, depth=self.depth,
+                  emitted=at(emitted), colour=at(colour), z=at(z), alive=at(alive))
+        run.lo, run.hi, run.base, run.mask = self.window
+        library().sim_run(ctypes.byref(run)); self.steps, self.ran, self.depth = run.steps, run.ran, run.depth
+        if failed:
+            raise failed[0]
+        if run.error:
+            raise (AssertionError, RuntimeError, ValueError, IndexError, KeyError)[run.error - 1](run.message.decode())
+        self.emitted = [(int(colour[k]), float(z[k]), bool(alive[k])) if emitted[k] else None for k in range(n)]
         return self.emitted
 
 
-class Warp:
-    def __init__(self, m, lo, hi, sr):
-        self.m, self.lo, self.n, self.sr = m, lo, hi - lo, sr; n = self.n; r = np.random.default_rng(lo)
-        self.R = r.integers(0, 2 ** 32, (m.nreg[0], n), U); self.F = np.full((m.nreg[1], n), np.nan, FL)      # (nothing is 0 at the start)
-        self.priv = r.integers(0, 2 ** 32, (m.frame // 4 + 1, n), U); self.stack = [[0, None, np.ones(n, bool)]]; self.helper = np.zeros(n, bool); self.wait = False; self.cj = None; self.cw = False; self.lv = []
+TEXEL = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_int, ctypes.c_int, ctypes.c_int)
+P, I, L = ctypes.c_void_p, ctypes.c_int, ctypes.c_int64
 
-    def branch(self, h, a, top, pc):
-        """BNZ, BZ and JOIN of the 138K core as its circuit does them: am (top[2]) runs up to cj, cw: others wait to do so; a level: [cw, am, cj before, who waits, where]"""
-        am = top[2]
-        if h == "JOIN":
-            if self.cj != pc:
-                return
-            if self.cw:
-                top[2], top[0] = self.lv[-1][3:]; self.cw = False
+
+class Run(ctypes.Structure):                                # (sim32.cpp's Run: the same fields)
+    _fields_ = [("code", ctypes.c_char_p), ("n", I), ("warp", I), ("k138", I), ("fp18", I), ("flat", I), ("R", P), ("F", P), ("priv", P), ("nr", I), ("nf", I), ("np", I),
+                ("mem", P), ("far", P), ("r1", P), ("shared", P), ("nmem", L), ("nfar", L), ("nr1", L), ("nshared", L), ("FAR", L), ("cst", P), ("tri", P), ("uni", P), ("unit", P), ("unit_h", I), ("unit_w", I),
+                ("texel", TEXEL), ("sr", P), ("names", ctypes.c_char_p), ("steps", L), ("ran", L), ("limit", L), ("depth", I), ("emitted", P), ("colour", P), ("z", P), ("alive", P),
+                ("lo", L), ("hi", L), ("base", L), ("mask", L), ("error", I), ("message", ctypes.c_char * 200)]
+
+
+def lines(code):
+    """parse()'s program as sim32.cpp reads it"""
+    out = []
+    for op, a in code:
+        w = [op]
+        for x in a:
+            if x[0] == "m":
+                w.append(f"m {-1 if x[1] is None else x[1]} {x[2]}")
+            elif x[0] == "x":
+                w.append(f"x {-1 if x[1] is None else x[1]}")
             else:
-                self.cw, top[2], self.cj = self.lv.pop()[:3]; top[0] = pc if self.cj == pc else pc + 1
-            return
-        y = (self.R[a[0][1]] & U(1) != 0) == (h == "BNZ"); t, n = am & y, am & ~y; l, j = a[1][1], a[2][1]; two = t.any() and n.any(); keep = l != j and pc + 1 != j; more = two and (self.cj != j or keep and self.cw)
-        if t.any() and not (two and l == j):
-            top[0] = l
-        if two:
-            if more:
-                self.lv.append([self.cw, am, self.cj, None, None]); assert len(self.lv) <= 16, "more than 16 levels"; self.m.depth = max(self.m.depth, len(self.lv))
-            if keep:
-                self.lv[-1][3:] = [n, pc + 1]
-            top[2] = n if l == j else t; self.cj = j; self.cw = keep or self.cw and not more
+                w.append(f"{x[0]} {x[1]}")
+        out.append(" ".join(w))
+    return "\n".join(out).encode()
 
-    def step(self):
-        m = self.m; top = self.stack[-1]; pc, meet, on = top
-        if pc == meet or not on.any():
-            self.stack.pop(); return
-        m.steps += 1; m.ran += int(on.sum()); m.depth = max(m.depth, len(self.stack))
-        if m.steps > m.limit:
-            raise RuntimeError("does not end")
-        op, a = m.code[pc]; top[0] = pc + 1; h = op.split(".")[0]
-        if m.k138 and h in ("BNZ", "BZ", "JOIN"):
-            return self.branch(h, a, top, pc)
-        if h in ("BNZ", "BZ"):
-            y = self.true(self.R[a[0][1]]) == (h == "BNZ"); t, e = on & y, on & ~y; j = a[2][1]
-            if not e.any():
-                top[0] = a[1][1]
-            elif t.any():
-                if meet == j:
-                    self.stack.pop()
-                else:
-                    top[0] = j if j is not None else len(m.code)
-                if j is None and meet != j:                 # (they never meet: nothing is left for this entry)
-                    self.stack.pop()
-                self.stack += [[pc + 1, j, e], [a[1][1], j, t]]
-            return
-        if h == "VOTE":                                     # is the number (its lower 16 bits, with their sign) negative in all threads of the warp?
-            assert on.all(), "a vote while threads are elsewhere"; self.all = bool((self.R[a[0][1]] & U(0x8000) != 0).all()); return
-        if h == "BRALL":
-            if self.all:
-                top[0] = a[0][1]
-            return
-        if h == "BR":
-            top[0] = a[0][1]; return
-        if h == "EXIT":
-            assert self.cj is None, "EXIT while threads wait"
-            for s in self.stack:
-                s[2] = s[2] & ~on
-            return
-        if h == "BARRIER":
-            alive = np.logical_or.reduce([s[2] for s in self.stack])
-            assert (on == alive).all(), "a barrier that not all threads reach"
-            self.wait = True; return
-        if h in ("EMITR", "EMITRZ"):
-            assert self.cj is None and not any(m.emitted[self.lo + k] for k in range(self.n)), "EMITR while threads wait, or twice"; top[2] = on & False
-            for k in range(self.n):
-                z = (int(self.R[a[1][1]][k]) ^ (0x8000 if h[-1] == "Z" else 0)) & 0xFFFF; m.emitted[self.lo + k] = None if z == 0xFFFF else (int(self.R[a[0][1]][k]) & 0xFFFF, z / 65535, True)
-            return
-        if h == "KILL":
-            self.helper |= on; return
-        if h == "EMIT":
-            c, z = self.get(a[0]), self.get(a[1])
-            for k in np.nonzero(on)[0]:
-                m.emitted[self.lo + k] = (int(c[k]), float(z[k]), not self.helper[k])
-            return
-        if h in ("ST", "ATOM", "CAS"):
-            return self.memory(op, h, a, on)
-        d = a[0]
-        if op == "LDK":
-            k = a[1][1]; r = np.full(self.n, m.tri[k] if k < 16 else m.uni[k - 16] if k < 32 else m.tri[k - 16], U)
-        elif op in ("FCVTU", "FCVTS"):
-            x = self.R[a[1][1]] & U(0xFFFF); r = (x if op == "FCVTU" else I32(x << U(16)) >> 16).astype(FL)
-        elif op == "FCVTI":
-            r = np.clip(ftoi(self.F[a[1][1]], -2 ** 31, 2 ** 31 - 1).view(np.int32), -32768, 32767).astype(U) & U(0xFFFF)
-        elif op == "FMULI":                                 # FMUL and FCVTI in one
-            r = once(FLT["FMUL"](*(flush(self.F[a[k][1]]).astype(np.float64) for k in (1, 2)))) if m.fp18 else self.F[a[1][1]] * self.F[a[2][1]]; r = np.clip(ftoi(flush(r) if m.fp18 else r, -2 ** 31, 2 ** 31 - 1).view(np.int32), -32768, 32767).astype(U) & U(0xFFFF)
-        elif h == "SR":
-            n = a[1][1]; v = self.helper.astype(U) if n == "helper" else self.sr[n]; r = v.astype(FL) if op == "SR.F" else v.astype(np.int64).astype(U)
-        elif h == "LD":
-            q = self.addr(a[1], a[2][1]); assert not (q[on] & 3).any(), "an address that is no word's"; w = q >> 2; s = a[2][1]; r = np.zeros(self.n, U)
-            for k in np.nonzero(on)[0]:
-                r[k] = self.space(s, w[k], k)[0][self.space(s, w[k], k)[1]]
-        elif h == "LDC":
-            r = m.const[(self.addr(a[1]) >> 2) % 1024]
-        elif op == "TEX.L":                                 # m.unit: the raster unit's texture (h x w of 5-6-5); places in 1/256 texel, of which 16ths count
-            t = m.unit; u, v = (self.R[a[k][1]].astype(np.int64) & 0xFFFF for k in (1, 2)); x, y, fx, fy = u >> 8, v >> 8, u >> 4 & 15, v >> 4 & 15; H, W = t.shape
-            q = [(t[(y + j) % H, (x + i) % W].astype(np.int64), (fx if i else 16 - fx) * (fy if j else 16 - fy)) for j in (0, 1) for i in (0, 1)]
-            r = sum((sum((c >> k & n) * w for c, w in q) + 128 >> 8) << k for k, n in ((11, 31), (5, 63), (0, 31))).astype(U)
-        elif h == "TEX":                                    # m.unit: the raster unit's texture, 256 x 256 texels of 16 bits
-            r = m.unit.reshape(-1)[(self.R[a[2][1]] >> U(8) & U(255)) << U(8) | self.R[a[1][1]] >> U(8) & U(255)].astype(U)
-        elif h in ("MIN16", "MAX16"):                       # signed, of the lower halves; the upper one: what both have there (the circuit's)
-            x, y = (self.R[a[k][1]] for k in (1, 2)); r = (np.minimum if h == "MIN16" else np.maximum)(*(q.astype(np.uint16).view(np.int16) for q in (x, y))).view(np.uint16).astype(U) | x & y & U(0xFFFF0000)
-        elif h == "SHADE":                                  # where rt < 0 (16 bits): 1/4 less, 1/4 + 1/8 of green and blue
-            x = self.R[a[1][1]]; c = x & U(0xFFFF); r = np.where(self.R[a[2][1]] & U(0x8000), x - ((c >> U(2) & U(0x39E7)) + (c >> U(3) & U(0x00E3))), x)
-        elif h == "TEXEL":
-            x, y = self.get(a[1]), self.get(a[2]); r = np.array([m.texel(int(I32(x)[k]), int(I32(y)[k]), a[3][1]) if on[k] else 0 for k in range(self.n)], U)
-        elif h == "QUAD":
-            x = self.get(a[1]); k = np.arange(self.n); r = x[{"left": k & ~1, "right": k | 1, "upper": k & ~2, "lower": k | 2}[a[2][1]]]
-        else:
-            s = [self.get(x) for x in a[1:] if x[0] != "s"]
-            if h == "CMOV":
-                on = on & self.true(s[0]); r = s[1]
-            elif op in INT:
-                r = INT[op](*(x.view(U) for x in s))       # (the 138K core takes F registers here too)
-            elif op in FLT:
-                f = m.k138 and m.fp18 and op != "MOV.F"; r = frcp(s[0]) if f and op == "FRCP" else flush(once(FLT[op](*(flush(x).astype(np.float64) for x in s)))) if f else FLT[op](*s)
-            elif h == "CMPF":
-                r = CMPF[op[5:]](*(order(x) if m.k138 else x for x in s))
-            elif h in ("FMA", "FMAC", "FMAI") and m.k138:   # rs * C[k] + rt, or + C[k - 1]; C: t[0] .. t[15], c[16] .. c[31]
-                k = a[-1][1]; C = lambda k: cut(np.full(self.n, m.tri[k] if k < 16 else m.uni[k - 16] if k < 32 else m.tri[k - 16], U).view(FL)); x, y = self.F[a[1][1]], C(k - 1) if h == "FMAC" else self.F[a[2][1]]; assert h != "FMAC" or k % 16
-                g = lambda f, *s: flush(once(f(*(flush(z).astype(np.float64) for z in s)))) if m.fp18 else f(*s)
-                r = g(np.add, g(np.multiply, x, C(k)), y); r = np.clip(ftoi(r, -2 ** 31, 2 ** 31 - 1).view(np.int32), -32768, 32767).astype(U) & U(0xFFFF) if h == "FMAI" else r
-            elif h == "FMA":                                # (rounds twice, like the core's)
-                r = self.rnd(s[0] * s[1]) + s[2]
-            elif h in ("ITOF", "UTOF"):
-                r = (I32(s[0]) if h == "ITOF" else s[0]).astype(FL)
-            elif h == "FTOI":
-                r = ftoi(s[0], -2 ** 31, 2 ** 31 - 1)
-            elif h == "FTOU":
-                r = ftoi(s[0], 0, 2 ** 32 - 1)
-            elif h == "FLOOR":
-                r = ftoi(np.floor(s[0]), -2 ** 31, 2 ** 31 - 1)
-            elif h == "BITS":
-                r = s[0].view(FL if op == "BITS.F" else U)
-            else:
-                raise ValueError(op)
-        self.put(d, r, on)
 
-    def rnd(self, x):
-        x = x.astype(FL); return f18(x) if self.m.fp18 else x
+LIBRARY = []
 
-    def put(self, d, r, on):
-        if d[0] == "F":
-            r = r if r.dtype == FL else r.astype(U).view(FL); op = self.m.code[self.stack[-1][0] - 1][0]
-            r = cut(r) if self.m.k138 and self.m.fp18 and (op in INT or op.split(".")[0] in ("MOV", "CMOV", "BITS", "LD", "LDK")) else self.rnd(r); self.F[d[1]][on] = r[on]
-        else:
-            self.R[d[1]][on] = r.astype(U)[on]
 
-    def get(self, x):
-        k, v = x
-        if k == "R":
-            return self.R[v]
-        if k == "F":
-            return self.F[v]
-        w = v & 0xFFFFFFFF if k in "in" else int(self.m.const[v // 4]) if k == "c" else int(self.m.tri[v]); r = np.full(self.n, w, U)
-        return r if k == "i" or self.want == "R" else r.view(FL)
-
-    @property
-    def want(self):
-        """is a word of the constant memory an integer here? By the instruction"""
-        op = self.m.code[self.stack[-1][0] - 1][0]; h = op.split(".")[0]
-        return "R" if op in INT or h in ("ITOF", "UTOF") or op in ("CMOV", "BITS.F") else "F"
-
-    def true(self, x):
-        return (x & U(1) if self.m.k138 else x) != 0
-
-    def addr(self, x, space=""):
-        q = (self.R[x[1]] if x[1] is not None else np.zeros(self.n, U)) + U(x[2] & 0xFFFFFFFF); return (np.where(q & U(0x400000), q & U(0x7FFFFF), q & U(0x3FFFF)) << U(1)).astype(U) if self.m.k138 else q
-
-    def space(self, s, w, k):
-        if self.m.k138 and w >= 0x200000:                  # (bit 22 of the address: a place in the whole memory)
-            assert 0 <= w - FAR < len(self.m.far), "an address outside the memory"; return self.m.far, w - FAR
-        return (self.m.r1, w - 32768) if self.m.k138 and w >= 32768 else (self.m.mem, w) if s == "g" or self.m.k138 else (self.m.shared, w) if s == "s" else (self.priv[:, k], w)
-
-    def memory(self, op, h, a, on):
-        i = 0 if h == "ST" else 1; s = a[i + 2][1]; q = self.addr(a[i], s); v = self.get(a[i + 1]); on = on & ~self.helper if s != "p" else on; v = v.view(U); d = None if h == "ST" else self.R[a[0][1]]
-        assert not (q[on] & 3).any(), "an address that is no word's"
-        for k in np.nonzero(on)[0]:
-            b, w = self.space(s, q[k] >> 2, k); x = v[k]; o = b[w]; g = lambda y: int(np.int32(np.uint32(y).view(np.int32)))
-            if h == "ST":
-                b[w] = x
-            elif h == "CAS":
-                if o == d[k]:
-                    b[w] = x
-                d[k] = o
-            else:
-                y = {"add": lambda: o + x, "and": lambda: o & x, "or": lambda: o | x, "xor": lambda: o ^ x, "min": lambda: o if g(o) < g(x) else x, "max": lambda: o if g(o) > g(x) else x, "umin": lambda: min(o, x), "umax": lambda: max(o, x),
-                     "swap": lambda: x}[op[5:]](); b[w] = y; d[k] = o
+def library():
+    """sim32.cpp, built when it is not yet (as order.py does with order.cpp)"""
+    if not LIBRARY:
+        src = os.path.join(HERE, "sim32.cpp"); so = os.path.join(HERE, "..", "..", "syn", "build", "shc", "sim32-" + hashlib.sha256(open(src, "rb").read()).hexdigest()[:16] + ".so")
+        if not os.path.exists(so):
+            os.makedirs(os.path.dirname(so), exist_ok=True); tmp = f"{so}.{os.getpid()}"
+            subprocess.run([os.environ.get("CXX", "clang++"), "-O2", "-std=c++17", "-ffp-contract=off", "-shared", "-fPIC", "-o", tmp, src], check=True); os.replace(tmp, so)
+        LIBRARY.append(ctypes.CDLL(so)); LIBRARY[0].sim_run.restype = None; LIBRARY[0].sim_run.argtypes = [ctypes.POINTER(Run)]
+    return LIBRARY[0]

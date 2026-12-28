@@ -122,12 +122,8 @@ def inputs(rnd, n):
 
 def execute(text, words, n):
     """the program on n threads -> the memory from half word 0x10000 on"""
-    mem = np.zeros(65536 * 2, U); mem[: 4 * n] = np.array(words, U).ravel(); m = sim32.Machine(text, mem, fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in C])); m.r1 = None
-    space = sim32.Warp.space
-    try:
-        sim32.Warp.space = lambda self, s, w, k: (self.m.mem, w); m.run(n, {}, warp=4)
-    finally:
-        sim32.Warp.space = space
+    mem = np.zeros(65536 * 2, U); mem[: 4 * n] = np.array(words, U).ravel(); m = sim32.Machine(text, mem, fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in C]), flat=True); m.r1 = None
+    m.run(n, {}, warp=4)
     return mem, m
 
 

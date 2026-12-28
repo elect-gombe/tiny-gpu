@@ -1,0 +1,22 @@
+--- a/syn/host/mcu/demos/toonmodel.py
++++ b/syn/host/mcu/demos/toonmodel.py
+@@ -8,16 +8,16 @@
+ def launches(ram, nl, text, at=LIST, names=("toon_vs", "toon_setup")):
+     """what the compute shaders leave in the SDRAM; the DMA's work is done here"""
+     import sim32
+-    space = sim32.Warp.space; sim32.Warp.space = lambda self, s, w, k: (self.m.far, w - 0x200000) if w >= 0x200000 else (self.m.mem, 0x6000 | w & 0x7FF if 0x4000 <= w < 0x8000 else w); keep = sim32.FAR; sim32.FAR = 0x200000
++    keep = sim32.FAR; sim32.FAR = 0x200000
+     vs, ss = (sim32.parse(text(p + ".s")) for p in names); mem = np.zeros(0x20000, U); S = 0x10000; first = ram[at + 6]      # (slots of their own for all threads of a launch; a list starts with vertices)
+     for l in range(nl):
+-        d = ram[at + 24 * l:][:24]; n = int(d[1]) & 0x3FF; setup = d[6] != first; m = sim32.Machine(ss if setup else vs, mem, fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in d[8:24]])); m.far = ram
++        d = ram[at + 24 * l:][:24]; n = int(d[1]) & 0x3FF; setup = d[6] != first; m = sim32.Machine(ss if setup else vs, mem, fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in d[8:24]]), flat=True); m.far = ram; m.window = (0x4000, 0x8000, 0x6000, 0x7FF)
+         if setup and d[1] >> 30 & 1: mem[S + (np.arange(n)[:, None] * 32 + np.arange(8)).ravel()] = ram[d[3] + 8:][:8 * n].copy()      # (SREC = 2)
+         elif setup: mem[S + (np.arange(n)[:, None] * 32 + np.r_[0:8, 16:24]).ravel()] = ram[d[3] + 8:][:16 * n].copy()
+         else: mem[S + (np.arange(n)[:, None] * 16 + np.arange(8)).ravel()] = ram[d[3] + 8:][:8 * n]
+         m.run(n, {}, warp=n)
+         if setup: r = mem[S:][:32 * n].reshape(n, 32); on = r[:, 12] >> 16 & 1 == 1; to = int(d[4]); ram[to: to + 32 * n].reshape(n, 32)[on] = r[on]
+-    sim32.Warp.space, sim32.FAR = space, keep
++    sim32.FAR = keep
+ 
+ 
+ def draw(ram, text, ps, records, ytab, n, clear, size=(640, 480), atlas=None, ink=(0, 0), short8=False):

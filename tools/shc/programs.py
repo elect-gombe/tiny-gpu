@@ -73,11 +73,11 @@ CASES = {"first_vs": (first_vs, 252, "toon_first.cpp"), "first_setup": (first_se
 
 
 def run(text, mem, far, c, n, warp=4):
-    m = sim32.Machine(text, mem.copy(), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in c])); m.far = far.copy(); keep = sim32.Warp.space, sim32.FAR
+    m = sim32.Machine(text, mem.copy(), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in c])); m.far = far.copy(); keep = sim32.FAR; m.flat = True
     try:
-        sim32.FAR = FAR; sim32.Warp.space = lambda self, s, w, k: (self.m.far, w - FAR) if w >= FAR else (self.m.mem, w); m.run(n, {}, warp=warp)
+        sim32.FAR = FAR; m.run(n, {}, warp=warp)
     finally:
-        sim32.Warp.space, sim32.FAR = keep
+        sim32.FAR = keep
     return m
 
 
