@@ -1,4 +1,4 @@
-// The same computation as the hand-written programs, step by step: what tools/shc/compare.py measures the compiler with
+// The same computation as the hand-written programs, step by step: what tools/shc/wide/compare.py measures the compiler with
 // The setup program for pairs of triangles (v0, v1, v2), (v0, v2, v3): syn/host/run_setup.py kernel_p, for tools/shc
 #include "tgpu.h"
 // PART: 0 the triangles as they are, 1 the outline, 2 the shadow on the floor. CULL: 0 or 1: triangles whose area has this sign are not drawn; -1: all are.

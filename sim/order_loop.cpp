@@ -3,7 +3,7 @@
 //   of the warp's loads), write port reservations, the gap after multiplies, the branch, the instruction buffers and the one look-up a cycle that fills them, the LSUs (P, Q, R).
 // - dmem_sd.sv: which lanes are answered together, the cache's lines (what drives what out), the shared memory, the DMA that fills and empties it; sd_arb.sv, sdram_ctrl.sv.
 // The addresses are made up (scene): matrices as a host that sorts every 128 vertices by their matrix has them, vertices anywhere.
-// Not in it: instruction cache misses, the program before the loop, the display's reads. The pixel shaders' counterpart: tools/shc/order.cpp.
+// Not in it: instruction cache misses, the program before the loop, the display's reads. The pixel shaders' counterpart: tools/shc/wide/order.cpp.
 // Two things an order may do besides taking long: crowded(), and for a core without SMH (strict: core_pipe_wide.sv) a warp that runs too far ahead stops everything (lead())
 // stdin:  "evaluations seed strict nodes int-registers fp-registers", then a node a line: "class memory base offset file const nops ops.. nprec prec..", in a valid order.
 //         memory: 0 none, 1 the shared memory, 2 the vertex memory, entry by entry, 3 the same, any vertex, 4 a matrix, 5 a table (2 words an entry) and 6 a matrix that are written

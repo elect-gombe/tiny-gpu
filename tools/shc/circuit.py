@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Compiled operations on the 138K core itself, simulated: the words of k138.py on sim/i32/tb_i32.sv, every word of the memory against sim32.py. [T=16 W=8] python3 tools/spv/circuit.py [seeds]
-T138: the folder with that core (default ../tiny-gpu-138k); it is only read, a copy of its sources is built in tools/spv/build. What needs an instruction without a word yet is left out."""
+"""Compiled operations on the 138K core itself, simulated: the words of k138.py on sim/i32/tb_i32.sv, every word of the memory against sim32.py. [T=16 W=8] python3 tools/shc/circuit.py [seeds]
+T138: the folder with that core (default ../tiny-gpu-138k); it is only read, a copy of its sources is built in tools/shc/build. What needs an instruction without a word yet is left out."""
 import importlib.util
 import os
 import re
@@ -14,7 +14,7 @@ import numpy as np
 
 H = os.path.dirname(os.path.abspath(__file__)); T138 = os.environ.get("T138", os.path.join(H, "..", "..", "..", "tiny-gpu-138k")); T, W = int(os.environ.get("T", 4)), int(os.environ.get("W", 4)); B = os.path.join(H, "build", f"circuit{T}x{W}")
 sys.path[:0] = [H, os.path.join(T138, "sim")]
-spec = importlib.util.spec_from_file_location("spv_test", os.path.join(H, "test.py")); test = importlib.util.module_from_spec(spec); spec.loader.exec_module(test)      # (Python has a module "test" too)
+spec = importlib.util.spec_from_file_location("spv_test", os.path.join(H, "test_spv.py")); test = importlib.util.module_from_spec(spec); spec.loader.exec_module(test)      # (Python has a module "test" too)
 import asm
 import k138
 import sbann
@@ -91,7 +91,7 @@ def pixels(sh, mem, sr):
 def one(job):
     """-> [(name, what differs or which operation has no word, instructions)]"""
     k, seed = job; import random
-    if isinstance(k, str):                                  # a test of test.py: each of its runs that fills whole warps goes to the circuit too
+    if isinstance(k, str):                                  # a test of test_spv.py: each of its runs that fills whole warps goes to the circuit too
         res = []; made = []; comp = spv.compile
         def compiled(*a, **b):
             made.append(comp(*a, **{**b, "tri": 12})); return made[-1]      # (tb_i32.sv has 12 numbers a triangle)

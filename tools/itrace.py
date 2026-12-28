@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Where a pixel shader's cycles go: python3 tools/itrace.py itrace.txt [OTHER ..]     (XPX=-DITRACE=cycle of run_frame.py: the circuit; tools/shc/order.cpp -DTRACE: its model)
+"""Where a pixel shader's cycles go: python3 tools/itrace.py itrace.txt [OTHER ..]     (XPX=-DITRACE=cycle of run_frame.py: the circuit; tools/shc/wide/order.cpp -DTRACE: its model)
 For the time a quad always waits for a warp: cycles a quad, what a warp slot does, and for each address how long a warp needs from the instruction before to this one."""
 import collections, sys
 NAMES = {0: "not running", 1: "issues", 2: "instruction", 3: "memory", 4: "FP result", 5: "operand, TEX", 6: "port, branch, TEX unit", 7: "another warp", 8: "FP spacing", 9: "multiply spacing", 10: "memory", 11: "other"}

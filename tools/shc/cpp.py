@@ -1,34 +1,29 @@
-#!/usr/bin/env python3
-"""Shader compiler for the core with 32-bit integers (I32 = 1, the Tang Nano 20K build): C++ (tgpu.h) -> clang -O2 (LLVM IR, armv7) -> the core's 64-bit instructions.
+"""The C++ front end of shc.py: shaders in the language of tgpu.h, for the core with 32-bit integers (I32 = 1) -> clang -O2 (LLVM IR) -> the core's 64-bit instructions.
 
-  python3 tools/shc32/shc32.py FILE.cpp [-f NAME] [-D X=1] [-o out.s] [-v]     assembly for syn/host/mcu/gpuasm.py, in its final order; -v: counts to stderr
   compile_shader(path, name, defs) -> Program: text, words (without wait fields), info
 
-> clang: inlining, constant folding, common subexpressions, loops. This file: which instructions. tools/spv (used as it is): the reader of the IR (llir.py), registers and
+> clang: inlining, constant folding, common subexpressions, loops. This file: which instructions. Shared with SPIR-V: the reader of the IR (llir.py), registers and
   branches (core32.Alloc), the words (k138.py). order.py: the order.
 > Results are bit-exact to the source: no contraction or reassociation of floating point (FMA rounds twice, like a product and a sum).
 > What saves instructions here: only the bits of a number that somebody reads are made right (demand); FCVTI's and TEX's upper halves are known to be 0; a condition may be kept as
   its opposite or as bit 0 of a number; a shift that only brings a sign down goes; numbers added to an address go into the instruction."""
-import argparse
 import collections
 import math
 import os
 import struct
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..", "..")
-sys.path[:0] = [HERE, os.path.join(ROOT, "tools", "spv"), os.path.join(ROOT, "sim")]
+sys.path[:0] = [HERE, os.path.join(ROOT, "sim")]
+import clang                                                # noqa: E402
 import core32                                               # noqa: E402
 import k138                                                 # noqa: E402
 from core32 import F, I, M, V                               # noqa: E402
-from irread import Ins                                      # noqa: E402  (tools/shc: llir.py puts it on the path)
+from irread import Ins                                      # noqa: E402
 from llir import Reader                                     # noqa: E402
 from spirv import Err                                       # noqa: E402
 
-CLANG = os.environ.get("SHC_CLANG", "clang")
-FLAGS = ["--target=armv7-none-eabi", "-std=c++20", "-O2", "-ffreestanding", "-fno-exceptions", "-fno-rtti", "-fwrapv", "-ffp-contract=off", "-fno-math-errno", "-fno-vectorize", "-fno-slp-vectorize", "-fno-strict-aliasing",
-         "-fno-jump-tables", "-fno-finite-loops", "-fno-discard-value-names", "-mllvm", "-unroll-runtime=false", "-mllvm", "-replexitval=never", "-Wall", "-Wno-unknown-attributes", "-Wno-builtin-requires-header"]
+WARN = ["-fno-discard-value-names", "-Wall", "-Wno-unknown-attributes", "-Wno-builtin-requires-header"]
 LOOSE = ["-fassociative-math", "-freciprocal-math", "-fno-signed-zeros", "-fno-trapping-math"]          # --fast
 ALL, S31 = 0xFFFFFFFF, 0x80000000
 u32 = lambda x: x & ALL
@@ -806,16 +801,9 @@ class Program:
 
 def to_ir(path, defs=(), flags=()):
     import re
-    def clang(*a, text=None):
-        r = subprocess.run([CLANG, *FLAGS, *flags, "-S", "-emit-llvm", "-o", "-", *a], input=text, capture_output=True, text=True)
-        if r.returncode:
-            raise Err("clang: " + r.stderr[:3000])
-        if r.stderr:
-            print(r.stderr, file=sys.stderr)
-        return r.stdout
-    src = [*(f"-D{k}={v}" for k, v in dict(defs).items()), "-I", HERE, path]; ir = clang(*src)
+    src = [*WARN, *flags, *(f"-D{k}={v}" for k, v in dict(defs).items()), path]; ir = clang.llvm_ir(*src)
     if "reassoc arcp" in ir:                                # FAST: the pragma cannot say that the sign of 0 does not matter either, and without that clang leaves most sums alone
-        ir = clang("-x", "ir", "-", text=re.sub(r"\breassoc arcp\b", "reassoc nsz arcp", clang(*src, "-Xclang", "-disable-llvm-passes")))
+        ir = clang.llvm_ir(*WARN, *flags, "-x", "ir", "-", text=re.sub(r"\breassoc arcp\b", "reassoc nsz arcp", clang.llvm_ir(*src, "-Xclang", "-disable-llvm-passes")))
     return ir
 
 
@@ -888,22 +876,3 @@ def compile_shader(path, name=None, defs=(), slots=(), order=None, fast=False):
     if not f:
         raise Err(f"no shader {name or ''} in {path}: {[x[3:] for x in l]}")
     return compile_ir(ir, f[0], slots, order, to_ir(path, defs, LOOSE) if fast else None)
-
-
-def main():
-    p = argparse.ArgumentParser(description="C++ shaders for tiny-gpu with 32-bit integers"); p.add_argument("file"); p.add_argument("-f", "--name"); p.add_argument("-D", action="append", default=[]); p.add_argument("-o"); p.add_argument("--fast", action="store_true", help="sums and products may be taken in another order and 1 / x be shared (but in what the source marks EXACT)")
-    p.add_argument("--slots", default="", help="k of frame(k) that are free for the compiler, with commas"); p.add_argument("--ir", action="store_true"); p.add_argument("--no-order", action="store_true"); p.add_argument("-v", action="store_true")
-    a = p.parse_args(); defs = dict((x.split("=", 1) + ["1"])[:2] for x in a.D)
-    try:
-        if a.ir:
-            print(to_ir(a.file, defs)); return
-        r = compile_shader(a.file, a.name, defs, [int(x) for x in a.slots.split(",") if x], not a.no_order, a.fast)
-    except Err as e:
-        sys.exit(f"shc32: {e}")
-    if a.v:
-        print(r.info, file=sys.stderr)
-    open(a.o, "w").write(r.text) if a.o else print(r.text, end="")
-
-
-if __name__ == "__main__":
-    main()

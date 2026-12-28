@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of the shader compiler: every operation of the language, compiled, before and after order.py, run by tools/spv/sim32.py (the core's instructions, its 18-bit floating point) against Python
-on edge values and random ones; then the programs of shaders/ against the hand-written ones, word by word of the memory. python3 tools/shc32/test.py [random inputs, default 40]"""
+"""Tests of the shader compiler: every operation of the language, compiled, before and after order.py, run by tools/shc/sim32.py (the core's instructions, its 18-bit floating point) against Python
+on edge values and random ones; then the programs of shaders/ against the hand-written ones, word by word of the memory. python3 tools/shc/test_cpp.py [random inputs, default 40]"""
 import os
 import random
 import re
@@ -9,9 +9,9 @@ import tempfile
 from concurrent.futures import ProcessPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..", "..")
-sys.path[:0] = [HERE, os.path.join(ROOT, "tools", "spv"), os.path.join(ROOT, "sim")]
+sys.path[:0] = [HERE, os.path.join(ROOT, "sim")]
 import numpy as np                                          # noqa: E402
-import shc32 as shc                                               # noqa: E402
+import cpp as shc                                               # noqa: E402
 import sim32                                                # noqa: E402
 
 U, FL = np.uint32, np.float32

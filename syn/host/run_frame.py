@@ -28,7 +28,7 @@ import run_vtx as V
 import asm, sbann, sched
 RR = S.RR
 if os.environ.get("SHC") in ("1", "same"):          # the programs compiled from shaders/*.cpp; same: from shaders/same/*.cpp, the hand-written ones' own computation (tools/shc)
-    sys.path.insert(0, os.path.join(HERE, "..", "..", "tools", "shc"))
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "tools", "shc", "wide"))
     import port
     port.install(V, S, RR)
 

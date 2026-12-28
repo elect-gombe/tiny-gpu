@@ -1,4 +1,4 @@
-// The same computation as the hand-written programs, step by step: what tools/shc/compare.py measures the compiler with
+// The same computation as the hand-written programs, step by step: what tools/shc/wide/compare.py measures the compiler with
 // The pixel shaders of sim/raster/run_raster.py, for tools/shc
 #include "tgpu.h"
 

@@ -1,18 +1,18 @@
-# Vulkan shaders (tools/spv)
+# Vulkan shaders (SPIR-V in tools/shc)
 
 SPIR-V -> C++ (`tocpp.py`, `rt.h`) -> clang -O2 (32-bit target) -> LLVM IR -> `core32.py` -> assembly for a core **with 32-bit integer registers**.
 
 Programs for `--target 138k` run on two circuits, in simulation with every pixel compared: the 138K core (branch `tang-console-138k`) and the 20K board's with `I32=1` (branch `spirv-20k`). The full instruction list below (`--target full`) is still an assumption: only `sim32.py` runs it, which gives results, not times. What makes a shader short: [fast-shaders.md](fast-shaders.md).
-Today's core, `tools/shc` and the MMD shaders are not touched. For programs written in C++ for the 20K's 32-bit core: [shader-compiler-32.md](shader-compiler-32.md) (`tools/shc32`), which shares the registers and words of this one.
+The command, and what is shared with C++ shaders: [shader-compiler.md](shader-compiler.md). `--target 138k` is the default.
 
 ```bash
-python3 tools/spv/spv.py tools/spv/shaders/collatz.comp.spvasm -v     # assembly; to stderr what a driver needs. --cpp, --ir: the steps between
-python3 tools/spv/spv.py shader.spv -s state.json                     # a binary from glslang, dxc ...; what the pipeline knows (below)
-python3 tools/spv/test.py                                             # every operation, whole shaders, random programs against Python, for both targets: about 20 s
+python3 tools/shc/shc.py tools/shc/shaders/collatz.comp.spvasm -v     # assembly; to stderr what a driver needs. --cpp, --ir: the steps between
+python3 tools/shc/shc.py shader.spv -s state.json                     # a binary from glslang, dxc ...; what the pipeline knows (below)
+python3 tools/shc/test.py spv                                         # every operation, whole shaders, random programs against Python, for both targets: about 20 s
 ```
 
 It needs clang (Apple's is enough) and numpy for the tests. `.spvasm` is the text that `spirv-dis` writes; `spirv.py` assembles it, so the tests need neither glslang nor SPIRV-Tools.
-The files in `tools/spv/shaders` are written by hand in the form glslang gives (GLSL in the comments). **Output of a real glslang has not been tried yet.**
+The files in `tools/shc/shaders` are written by hand in the form glslang gives (GLSL in the comments). **Output of a real glslang has not been tried yet.**
 
 ## What it takes
 
@@ -73,7 +73,7 @@ Deliberately not asked for: units for division, square root, sine, logarithm, fi
 
 ## The 138K core (`--target 138k`, `k138.py`)
 
-The circuit is built in the branch `tang-console-138k`, in stages. This target writes only what that core will have. `python3 tools/spv/circuit.py` runs compiled operations on that core, simulated (`T138`: its folder, only read): every word of the memory against `sim32.py`; what needs an instruction without a word is left out.
+The circuit is built in the branch `tang-console-138k`, in stages. This target writes only what that core will have. `python3 tools/shc/circuit.py` runs compiled operations on that core, simulated (`T138`: its folder, only read): every word of the memory against `sim32.py`; what needs an instruction without a word is left out.
 
 - Registers: R0 .. R28 and F0 .. F31. R29: block, R30: threads of a warp, R31: thread.
 - Words of the first stage (`--words` shows them): `[63:32]` number, `[31:28]` 6, `[27:23]` rd, `[22:18]` rs, `[17:13]` rt, `[12]` the number instead of rt, `[11:7]` operation, `[6] [5] [4]` rs, rt, rd is an F register, `[3:0]` wait number.
@@ -82,7 +82,7 @@ The circuit is built in the branch `tang-console-138k`, in stages. This target w
 - A number or `c[k]`, `t[k]` as an operand of an FP instruction gets a MOV of its own, once a block.
 - No word yet: atomics, `BARRIER` where a work group is not in one warp (else it needs none), which side of the triangle, the place in a point.
 - Pixels, with ordinary instructions: one `EMITR` at the end (rgb565, depth 0 .. 65535); a discarded pixel gets the depth 0xFFFF, and in a shader with derivatives it goes on for its neighbours (`if (..) discard;`). Derivatives: each thread writes its number to its own memory and reads others' (one difference for the four pixels; `dFdxFine`: its own neighbour's). Texels: LD from rows of 32-bit words; linear filtering mixes with 8-bit parts (rgba8). A clamped coordinate becomes a 16-bit integer that stops at its ends (`FMAI`), times the side less 1: the texel above 16 bits, the way to the next one in them; an image of one row or column is followed by one of anything (read, but its part is 0). A pixel shader that writes to memory is refused: pixels outside the triangle would write too.
-- A triangle has 12 numbers, t[0] .. t[11]. More (`info["tri_pointer"]`): t[0] .. t[10] are the first 11, t[11] is the address, in 16-bit words, of all of them in memory. `info["derived"]`: numbers after the inputs' that the triangle's setup looks up in the constant memory (an array indexed by a flat input). `tools/spv/export.py` writes `toon` out for a simulation with the rasterizer.
+- A triangle has 12 numbers, t[0] .. t[11]. More (`info["tri_pointer"]`): t[0] .. t[10] are the first 11, t[11] is the address, in 16-bit words, of all of them in memory. `info["derived"]`: numbers after the inputs' that the triangle's setup looks up in the constant memory (an array indexed by a flat input). `tools/shc/export.py` writes `toon` out for a simulation with the rasterizer.
 - `info["scaled"]`: (k, factor, summand), 32-bit floats: the setup stores the plane of numbers k .. k + 2 times the factor, the summand added to the first (`sim32.scaled`). The shader's cut to an integer is then part of its last FMA (`FMAI`); the depth's plane is such a one. The summand may be a word of the constant memory times a number (`("expr", "FMUL", ("c", byte), ("f", bits))`: a comparison with a uniform), and a fourth item `"w"` says that the summand is times 1 / w, whose plane is 3 .. 5 (a perspective-correct input): `sim32.scaled(info, numbers, constants)`.
 - A plane of three numbers never starts at 15 (FMAC takes C[k] and C[k - 1], and t[16] is not next to t[15] there); a flat input may take that place.
 - The raster unit's own texture (256 x 256 texels of 16 bits, `TEX`): an image with `"at": (x, y), "size": (w, h)` in the state is a part of it. The nearest texel only, `"wrap": "inside"` (the shader keeps to 0 .. 1; nothing clamps; a place is 8 bits and a sign, so an image lies in one half of the 256 texels each way, or is all of them: at 128 for coordinates 0 .. 1, at 0 for -1/2 .. 1/2), `"format"`: `rgb565`, or `d15` (depth * 32767; what it is compared with is in 0 .. 1 too) for `sampler2DShadow`. A texel that is only multiplied by a factor stays packed: `SHADE` for (3/4, 5/8, 5/8) chosen by a condition, shifts for a chosen k/32 with one or two bits, else one integer product; these cut downwards, up to 2 steps of a channel off.

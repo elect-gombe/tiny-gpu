@@ -30,7 +30,7 @@ def fparts(b):
         rest = struct.unpack(">I", struct.pack(">f", fval(rest) - fval(rest & 0xFFFF0000)))[0]
 
 
-# tools/shc/order.cpp's classes
+# tools/shc/wide/order.cpp's classes
 CLASS = {"CMP": 2, "BR": 3, "FADD.32": 4, "FSUB.32": 4, "FRCP.32": 4, "FCVT.32, 0": 4, "FCVT.32, 1": 5, "FCVT.32, 2": 6, "FMUL.32": 7, "FMA.32": 7, "FMAC.32": 7, "FMAI.32": 8, "FMACI.32": 8,
          "TEX": 9, "EMITR": 10, "EMITRZ": 10, "CONST.F": 1, "LDC.F": 1}
 SEARCH = "; search"                        # one whose loop sim/sched.py searches an order for
@@ -41,7 +41,7 @@ def search(blocks, nodes, budget, seed=1, miss=(3, 55)):
     """the order of a pixel shader's instructions with the fewest cycles on the model of the core in order.cpp -> (cycles a 1000 quads before, after, per block: nodes).
     blocks: (parent, taken?, leaf or -1, weight); nodes: (class, class of its other form or -1, block, operands: nodes) -> also the nodes that take their other form"""
     here = os.path.dirname(os.path.abspath(__file__)); src = os.path.join(here, "order.cpp")
-    exe = os.path.join(here, "..", "..", "syn", "build", "shc", "order-" + hashlib.sha256(open(src, "rb").read()).hexdigest()[:16])
+    exe = os.path.join(here, "..", "..", "..", "syn", "build", "shc", "order-" + hashlib.sha256(open(src, "rb").read()).hexdigest()[:16])
     if not os.path.exists(exe):
         os.makedirs(os.path.dirname(exe), exist_ok=True)
         subprocess.run([os.environ.get("CXX", "clang++"), "-O3", "-std=c++20", "-o", f"{exe}.{os.getpid()}", src], check=True); os.replace(f"{exe}.{os.getpid()}", exe)

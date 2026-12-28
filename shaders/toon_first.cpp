@@ -1,4 +1,4 @@
-// The toon demo's first programs, which were written by hand (tools/shc32/same/first_vs.s, first_setup.s), the same computation step by step
+// The toon demo's first programs, which were written by hand (tools/shc/same/first_vs.s, first_setup.s), the same computation step by step
 #include "tgpu.h"
 
 // a vertex: turned, on the screen, its light, its place in the outline. frame(): 0 the eye's distance, 1 cos, 2 -sin, 3 sin, 4 5 middle and scale of x, 6 7 of y, 8 9 of the depth,

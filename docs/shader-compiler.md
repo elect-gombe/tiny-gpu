@@ -1,118 +1,152 @@
 # Shader compiler (tools/shc)
 
-For the wide core with 16-bit integers. The one for the 20K's core with 32-bit integers: [shader-compiler-32.md](shader-compiler-32.md) (`tools/shc32`).
+One command for all shaders: C++ or Vulkan's SPIR-V in, the core's assembly out.
 
-C++ shaders -> clang -O2 -> LLVM IR -> `tools/shc` -> the wide core's assembly -> `sim/sched.py` -> `sim/sbann.py`.
-It needs clang only (Apple's is enough; no LLVM installation). Target: the board build (FPRF = 1, FMA = 1).
+| | C++ (`tgpu.h`) | SPIR-V |
+|---|---|---|
+| to C++ | - | `spv.py`, `tocpp.py`, `rt.h` |
+| clang -O2, reading its LLVM IR | `clang.py`, `llir.py` | the same |
+| which instructions | `cpp.py` | `core32.py` (`Select`), `k138.py` |
+| registers, branches | `core32.py` (`Alloc`) | the same |
+| their order | `order.py` | the same with `--order`, else the board's `sim/sched32.py` |
+| words, the model for tests | `k138.py`, `sim32.py` | the same |
 
 ```bash
-python3 tools/shc/shc.py shaders/pixel.cpp -f gtoon -v      # assembly, counts to stderr; --ir: clang's output
-SHC=1 ... python3 syn/host/run_frame.py                     # a frame with the programs of shaders/*.cpp
-python3 tools/shc/test.py                                   # every operation and the frame's kernels against Python, about a minute
+python3 tools/shc/shc.py shaders/toon.cpp -f toon_vs -o toon_vs.s -v       # C++; counts to stderr. --ir: clang's output, --no-order: without the search, -D X=1
+python3 tools/shc/shc.py shader.spv -s state.json -o shader.s -v           # SPIR-V (or .spvasm); to stderr what a driver needs. --cpp: the step between
+python3 tools/shc/shc.py --target wide shaders/pixel.cpp -f gtoon          # C++ for the older core with 16-bit integers
+python3 tools/shc/test.py [cpp programs spv wide]                          # all tests, side by side
 ```
+
+| | |
+|---|---|
+| this page | the C++ language, what is done with it, the search for the order |
+| [vulkan-shaders.md](vulkan-shaders.md) | SPIR-V: what is supported, what a driver has to do |
+| [fast-shaders.md](fast-shaders.md) | what makes a shader short, for both |
+| [shader-compiler-wide.md](shader-compiler-wide.md) | the core with 16-bit integers: `tools/shc/wide` |
+
+- **Which instructions** is still decided in two places: `cpp.py` chooses for `tgpu.h`'s functions, bit by bit; `core32.py` and `k138.py` for SPIR-V's memory, matrices and launches. Everything after that, and the reading of clang's output before it, is one.
+- The wide core has another instruction set and 16-bit registers: its back end shares `irread.py` only. It is there for `syn/host/run_frame.py SHC=1`.
+- SPIR-V programs keep their order unless `--order` is given, because the boards' `sim/sched32.py` orders them. `--order` refuses programs with ATOM, VOTE or BRALL. What it gains in cycles has not been measured.
+- `tools/spv` is a link to `tools/shc`, for scripts that import from there. `spv.py`, `cpp.py` have no command of their own any more.
+
+It needs clang (Apple's is enough) and Python with numpy.
+
+# C++ shaders
+
+For the core with 32-bit integers (`I32 = 1`): 64-bit instructions, every thread its own way. The language is the wide core's but for `int`, which has 32 bits here.
+
+The order is final: `gpuasm.header` takes the program as it is and sets the wait fields (where it can order programs by `sim/sched32.py`, as the toon demo has it: with that switched off).
 
 ## The language
 
+`tools/shc/tgpu.h` has all of it, with a comment each.
+
 ```cpp
 #include "tgpu.h"
-PIXEL(gtoon)(float x, float y) {                // x, y from the triangle's first vertex; (…, int px, int py): the place on the screen too
-    int z = to_int(tri(0) + x * tri(1) + y * tri(2));
-    …
-    emit(shade(tex(u, v), below(light, THR)), z);
-}
-KERNEL(copy)() { mem<0, int> s(address); … s[i] … block_id(), thread_id() … }
+PIXEL(name)(float x, float y) { … emit(colour, depth); }      // x, y from the triangle's first vertex; (…, int px, int py): the place on the screen too
+KERNEL(name)() { mem<2, float> r(index() * 32); ring<int> out(framei(15) + index() * 8); … r.as<int>().done(12, 0x20000); }
 ```
 
-- `int` has 16 bits, `float` is FP32-18 on the core (the low 6 bits are not kept). Templates, structs, lambdas and inline functions cost nothing.
-- `mem<region, T> p(address)`: addresses count 16-bit words; `p[i]` with a constant `i` needs no instruction (offsets 0 .. 63).
-- The 4 threads of a warp go one way: a branch on `thread_id()` or on a pixel is refused with a message. `c ? a : b`, `min`, `max` and `below` work everywhere.
-- `shade(c, light)`: the RGB565 colour `c`, darker where `light < 0` (1/4 of red, 1/4 + 1/8 of green and of blue less): one instruction, SHADE. The parts are fixed in the circuit.
-- Accesses of one region keep their order at a store, and regions 0 and 1 count as one: read what is needed first, then write.
-- `UNROLL` / `NO_UNROLL` before a loop; clang unrolls short ones by itself. `do … while (--n != 0)` is the cheapest loop: the core compares for equality only.
-- Not there: division of integers, `long`, `double`, arrays in memory other than `mem`, recursion, function pointers, FP `==`.
+- `int` has 32 bits, `float` is FP32-18 on the core (the low 6 bits are not kept). Templates, structs, lambdas and inline functions cost nothing. Threads may go different ways: `if`, `switch` and loops work on anything.
+- `mem<region, T> p(address)`: addresses count 16-bit halves and are even; `p[i]` with a constant `i` needs no instruction. `ring<T>` is the vertex memory, `sdram(word)` an address in the whole SDRAM.
+  Accesses of the shared memory (`mem<2>`), the vertex memory and the rest may pass each other; `done(i, v)` is a store that stays behind all others.
+- `tri(k)`, `frame(k)`: numbers of the triangle and of the launch. A product with one of them and a sum after it are one instruction.
+- `keep(a)`: `a`, but clang does not see through it. For places where it would make two copies of the code.
+- `all_negative(a)`: a branch of the whole warp.
+- `FAST` first in a function or a `{ }`: sums and products of floats there may be taken in another order, `a / c` may share `1 / c`. `--fast` allows it in the whole file but where the source says `EXACT`.
+  Off by default. Put `EXACT` where neighbours have to agree: the corners' places, which side is seen.
+- Not there: division of integers, `double`, arrays in memory other than `mem`, 16-bit elements, recursion, function pointers.
 
 ## What the back end does
 
-- `a * tri(k) + b` becomes FMA, FMAC (`b` = `tri(k - 1)`) or FMAI (`to_int` around it). These round twice, so results do not change; nothing else is contracted or reordered.
-- Conditions without branches: signs and 0 / 1 factors. Exclusive or, arithmetic shifts, unsigned comparisons: 2 to 4 instructions.
-- `opt.py` rewrites integers with what clang does not know about this core (`SHC_OPT=0`: not; `SHC_OPT=slots,sums`: only these):
-  an address of region 2 needs no mask (the shared memory has 8192 words); masks made of signs become 0 / 1 factors; numbers that cancel between two sums go; two signs side by side
-  in a word take one instruction less; a loop with a known number of turns ends at a pointer's last value; a counter that is only read times 2^n is kept that way.
-  The last one relies on the hardware's limit of 8191 slots a run of a kernel (`dmem_sd.sv`): a loop that walks through region 2 may not go on for longer.
-- Sums and differences of a kernel are `x 1 + y` and `y (-1) + x` where the frame's constants have 1 and -1 (`port.py` puts them at `frame(14)`, `frame(15)`): a sum has to wait
-  while other warps multiply, a multiply does not. The results are the same.
-- `sim/sbann.py` keeps an instruction that waits for FP results from coming right after 8 multiplies: the core counts them with 3 bits, so 8 look like none.
-- Constants get registers set once a warp (pixels) or before the loop; between equal forms (`x - 6` or `x + 65530`, shift or product) it takes the one whose constant is there already.
-- Registers: graph colouring, copies joined. If they run out, constants move into the loop, then the order changes to one with few values alive.
-- Of the variants that fit it takes the one `sim/sched.py`'s estimate finds cheapest.
-- `frame(k)`: numbers the host writes once a frame. Of the source's own numbers those that save most instructions get the free places, in kernels too (`x * number + y` is one instruction then).
-- The order of a pixel shader: a search over orders, each run through a model of 4 warps that share the issue slot (`order.cpp`). `SHC_SEARCH=n`: 4 searches side by side, each with 1000 n runs of the model (8; 1 is quick), never a time, so that a busy computer gives the same program; results are kept in `syn/build`.
-- A loop's end is one conditional branch.
-- `while (all_differ(j, end))` ends a loop at a position, without a counter beside it: `j` and `end` differ between the threads, the answer must not.
-- `if (all_negative(k))` is taken when `k < 0` in all four threads: one comparison and one branch (`BRp`). For work that a warp may leave out because none of its threads needs it.
-  A loop with such a branch in it is ordered by `sim/sched.py` only; the search takes loops of one block.
-- A kernel's loop: `sim/sched.py` orders it as before, then `sim/order_loop.py` searches on: simulated annealing on a model of the core and its data memory, cycle by cycle, for a
-  whole launch of 4 warps (`sim/order_loop.cpp`: which warp issues, the LSUs, the cache's lines and what they drive out, the shared memory and the DMA that fills and empties it, the
-  SDRAM's requests). It also moves constants out of the loop where the order leaves a register free. `SCHED_SEARCH=n`: so many runs of the model (compiled programs: 3000; 0: off;
-  hand-written ones only when it is set), in 4 threads.
-  A pair's record has two slots of the shared memory: a load from either waits until both are filled (`syn/host/dmem_sd.sv`), so that a store into the second one may go
-  anywhere after a load from the first. Simulations report a store that comes too early (`ERROR dmem_sd: a store to slot`).
-  Answers are kept in `syn/build/shc`.
-  A warp 65 or more slots of the shared memory ahead issues no memory instruction (`SMH`, docs/speed.md 42); the model has that too, so orders that let the warps drift apart look as slow as
-  they are. For a circuit without it `SMH=0` in the environment makes the search strict: such a circuit stops when a warp gets 128 slots ahead, so only orders are taken that stay within 88
-  in 120 made-up launches of 1024 slots, half of them made to push the warps apart. That is a margin, not a proof: no order of a loop bounds the drift by itself. If there is none after 8
-  tries, the build fails.
-  Orders in which 8 FP instructions of a warp can be in flight before one that waits cost more, because `sim/sbann.py` puts a wait there.
-  A loop with an address whose cache lines the model does not know (`copy`) stays as `sim/sched.py` has it.
-- `tools/shc/pick.py`: the model does not see everything, so orders it finds equally good are up to 1 % (a frame's kernels) apart in the circuit. This finds several (`SCHED_SEED`), runs the
-  frame's kernels with each and keeps the fastest of every loop in `tools/shc/orders.txt`, where `sim/order_loop.py` looks first: an ordinary compile needs no simulator and gives the
-  same programs. A loop that is not in the file, because the compiler or the shader changed, is searched as ever; run `pick.py` again then.
-- Of the variants with different constants in registers, the best four are compared on that model.
-- The same source gives the same program every time, on a busy computer too.
-- `SHC_LINES=1`: `; @line,place` after each instruction: the line of the source it comes from (for a function of a header, the line that calls it) and, in a pixel shader, its place before the
-  search. The program itself does not change. `sim/sched.py`'s `schedule` returns the same for kernels: the old place of every instruction.
+- Results are bit-exact to the source (but where `FAST` or `--fast` allows more: both ways are compiled and the shorter one is taken with `--fast`): products and sums become FMA, FMAC, FMAI or FMULI, which round like the two instructions; nothing is reassociated.
+- Only the bits of a number that somebody reads are made right: masks, shifts and sign extensions that change no such bit fall away. FCVTI's and TEX's upper halves are known to be 0.
+- A condition is kept as it is cheapest: as its opposite, or as bit 0 of a number.
+- Copies at the end of a block go to where they cost least; each program is compiled in 8 ways and the one with the fewest instructions (those in loops count more) is taken.
 
-## Against the hand-written programs
+## The order of the instructions
 
-`python3 tools/shc/compare.py [-v] [-d DIR]` compiles `shaders/same/*.cpp`, the same computation step by step as the hand-written programs, and compares instructions a loop.
-What the shaders in `shaders/` compute differently is not in it (next section).
-`SHC=same … run_frame.py` runs these in the circuit, in place of the hand-written programs, for the same frame.
+`order.py` searches every block's order by simulated annealing on a model of the core (`order.cpp`): 4 warps, the issue rules, the write ports, the instruction buffers, the queue of the memory unit.
+The search only takes orders that fit the registers. The same source gives the same program each time; answers are kept in `syn/build/shc`.
 
-Cycles of a frame (4 warps, SHADE, `CULL=0`; fps at 63 MHz; every frame equals its reference model to the last pixel):
+| environment | |
+|---|---|
+| `SHC_SEARCH=n` | runs of the model a program, default 6000 (the toon demo's three programs: about 5 s), 0: no search |
+| `SHC_SEED=n` | another search. Vertices came out up to 2.3 % apart, the setup 1.6 % |
+| `ORDER_MEM=…` | the memories' cycles in the model |
 
-| | 25 s | 85 s |
+`order.assembly(text, cpp.NREG)` orders a program that was written elsewhere.
+
+### What the shared memory taught the model
+
+Vertex programs of nearly the same estimate took 18,400 or 23,000 cycles. The traces show why: four threads' loads from the shared memory take 2 cycles when the lanes are answered as (0, 2) (1, 3) and 4 as (0, 1) (2, 3),
+because with one slot a thread the bank is lane / 2 (`PAIRS`). Which one it is depends on the lane that was answered last. After a store it is always 4, and it goes back to 2 only when a load has had to wait for its
+slot to be filled. So a program that is a little ahead of the DMA is slower than one that waits for it. The model has this, the DMA and the one idle cycle between two accesses;
+the last choice among the orders found is made with them. With two slots a thread (the setup) the loads take 2 cycles always.
+
+The model is still a model: over 108 orders of the vertex program, many of them made worse on purpose, a straight line from its estimate to the circuit's cycles is right within about 4 % (standard deviation), and it does not know which of two good orders is better.
+
+## Against the other programs
+
+The toon demo's programs: vertices and pixels written by hand, the setup compiled from SPIR-V. `shaders/toon.cpp` computes the same step by step; the demo runs what shc makes of it (docs/toon-20k.md). Instructions, and what a warp runs of them:
+
+| | there | shc |
 |---|---|---|
-| hand-written | 2,133,824 (29.5) | 1,626,944 (38.7) |
-| the same computation, compiled (`SHC=same`) | 2,042,496 (30.8), -4.3 % | 1,578,528 (39.9), -3.0 % |
-| `shaders/`, computed differently too (`SHC=1`) | 1,620,624 (38.9), -24.1 % | 1,322,256 (47.6), -18.7 % |
-| hand-written, `CULL=1` | 1,655,312 (38.1) | 1,415,696 (44.5) |
-| `shaders/`, `CULL=1` | 1,323,840 (47.6) | 1,178,256 (53.5) |
+| vertices (by hand) | 56 | **54** |
+| setup (from SPIR-V) | 415, runs 355.1 | **412**, runs 352.8 |
+| pixels (by hand) | 11 | 11 |
+| the first vertices (by hand, `shaders/toon_first.cpp`) | 62 | **56** |
+| the first setup (by hand) | 431, runs 378.0 | **421**, runs 371.4 |
 
-## What the programs in shaders/ do differently from the hand-written ones
+Cycles on the simulated circuit (Verilator), four launches of an MMD model's frame, two of vertices and two of setup. All results are the same word by word.
+"Kept order": the best one of a long search on the circuit itself, with these very launches, as that demo has it. shc's orders come from the model alone.
 
-Bit-exact to a reference model each, but not to each other: depths and shadows are rounded differently, so a few pixels differ.
+| | vertices | setup |
+|---|---|---|
+| there, kept order | 19,706 | 57,544 |
+| there, ordered by this search (5 seeds) | 22,084 .. 23,882 | 56,459 .. 57,439 |
+| shc (5 seeds) | **19,052 .. 19,491** | **55,659 .. 56,557** |
 
-- Shadow texel: with `1 / depth` in proportion to the distance (the far plane at infinity) nothing is added first; the map's y does not depend on the pixel's X; the depth from the light is
-  one product (`AXIS`, picked by the host for a frame).
-- A triangle with its three vertices in the shade is marked by the setup program; its pixels take a way of 17 instructions instead of 34.
-- A pair with nothing to draw is not written out. The list's entry is laid out like the record, so some of its words stay where they are.
-- With `CULL=1`, and for shadows always, a warp whose four pairs have nothing to draw (turned away, off the screen, or without a pixel's centre in their box) skips the rest of the
-  setup (`SKIP` in `shaders/setup.cpp`; `EMPTY=0`: not). Not in the outline's setup: there the search's order is worth more than the skipping.
+(The programs there call every memory `@g`, so a search may move their accesses less. That is part of the difference in the second row.)
 
-  | Cycles of a frame, `CULL=1`, `VSORT=128` | 25 s | 85 s |
-  |---|---|---|
-  | `EMPTY=0` | 1,250,416 (50.4) | 1,105,552 (57.0) |
-  | skipped | 1,214,560 (51.9), -2.9 % | 1,078,480 (58.4), -2.4 % |
-- Matrices: the third row (depth) is not blended, depth comes from w. Launches are 4 long blocks.
-- `CULL=1` (`run_frame.py`, hand-written programs too): triangles seen from behind are left out, as mmd-idf does.
+Whole frames, display running, 0 pixels differ from the model of the drawing in each:
 
-## Finding what costs time
+| cycles | there, kept order | shc | |
+|---|---|---|---|
+| frame 40: vertices and setup | 265,488 | 259,440 | -2.3 % |
+| frame 40: drawing | 595,440 | 595,872 | +0.1 % |
+| frame 40: all | 860,928 | 855,312 | -0.7 % |
+| frame 100: vertices and setup | 254,256 | 248,928 | -2.1 % |
+| frame 100: drawing | 496,656 | 493,344 | -0.7 % |
+| frame 100: all | 750,912 | 742,272 | -1.2 % |
 
-```bash
-XPX=-DMON    ... | python3 tools/mon.py      # how busy each unit was, by launch
-XPX=-DKTRACE ... ; python3 tools/ktrace.py RUNDIR [d8]      # kernels cycle by cycle; with a program: a line an instruction
-XPX=-DITRACE=cycle ... ; python3 tools/itrace.py RUNDIR/itrace.txt     # drawing, 100,000 cycles
-XPX=-DQLOG   ... ; python3 tools/quads.py RUNDIR/quads.txt     # which quads are dark, lit, of one colour
-```
+The pixel program has the same 11 instructions in another order; the drawing's difference goes both ways.
 
-Simulator builds are kept by content (`sim/memo.py`, `syn/build/cache`): a second run with the same circuit starts at once.
+## What is left
+
+Counted in the circuit's traces of the four launches above, and on two frames of the model with all its triangles drawn (vertices and setup about a third of such a frame; more in larger models).
+
+- An instruction is issued in 70 % of the cycles. Waiting for the queue of the memories takes 9 to 15 %, for instructions 8 to 9 %, the multipliers' pace 2 to 5 %, the last records' way out 6 to 7 % of a setup launch.
+- With a perfect order the setup could be about 22 % shorter and the vertices 14 %. Fewer instructions do not get below that: the shared memory's DMA needs as long for its inputs and records.
+- **Orders chosen in the circuit**: moves kept because one launch got faster (-3.6 %) made another one slower (+1.5 %). Over whole frames 8 seeds' vertices and setup are within 0.3 % (standard deviation),
+  and the best of one frame is 0.4 to 0.6 % better than the default seed in most others, 0.4 % worse in one. So there is no tool for it here.
+- **A model of the whole program** with its branches, warps on different ways, all blocks searched together: 2.5 % slower than block by block with as many runs, 1.4 % with 10 times as many.
+- **`--fast`**: the setup has 408 instructions instead of 412 (the outline's slopes), vertices and pixels stay. 0 pixels differ in two frames, the frames are 0.03 and 0.1 % shorter. Only the outlines' depth slopes change.
+- **Leaving work out by a branch**: all lights of a warp's pairs on one side (their slopes could be 0): 22 to 25 % of the warps, 15 instructions saved there, 6 for the question in all: nothing is gained.
+  Pairs whose second triangle is not drawn: 13 % of the threads, but only 3 to 4 % of the warps have four such. A texture place that is the same all over: under 1 %.
+- **One body for the front and the outline**: only 1 warp in 7 to 10 runs both; what they would share costs the others more.
+
+## clang's versions
+
+What clang leaves differs from version to version: Apple's clang 21 keeps some comparisons of `lo16(x)` as 16-bit ones, which stopped the compiler. They are made 32-bit ones of the numbers shifted up (`Select.widen`); `test_cpp.py` writes such comparisons into clang's output itself, so it does not depend on the version.
+
+The toon demo itself (`syn/host/mcu/demos/toon.c`, not in this branch, nor is `docs/toon-20k.md`) does not link with ESP-IDF's GCC 13.2: `= {0}` for two arrays becomes a call of `memset`. `tools/shc/20k/toon-memset.patch`, against e86fb4f, uses the file's own `zero()`.
+
+## Not done
+
+- Nothing here has run on the board yet.
+- `opt.py`, `port.py`, `pick.py` and `orders.txt` (`tools/shc/wide`) are not used here. Most of `opt.py`'s work is done by the readers' bits now.
+- `shaders/pixel.cpp` (that branch's pixel shaders) compiles, but has not been drawn with on this build. FMULI, which some of its programs may use, was not part of the circuit runs above.
+- `frame(k)` places for the compiler's own numbers are only used when `--slots` names them.
+- The model takes each block for itself; what comes before and after it, and threads that go different ways, are not in it.

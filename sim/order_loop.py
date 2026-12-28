@@ -2,7 +2,7 @@
 SCHED_SEARCH=evaluations. What may pass what: values as in sched.py; memory: accesses of a region with the same base register and other offsets are independent, but
 nothing passes a shared-memory marker (region 2, words 25 and 57). A loop with a cached address the model
 does not know (graph's kind) stays as it is.
-A loop whose question is in tools/shc/orders.txt gets the order kept there: the fastest in the circuit of several the search found (tools/shc/pick.py)."""
+A loop whose question is in tools/shc/wide/orders.txt gets the order kept there: the fastest in the circuit of several the search found (tools/shc/wide/pick.py)."""
 import hashlib
 import os
 import subprocess
@@ -31,8 +31,8 @@ def region(w):
     return max(w >> 11 & 3, 1)
 
 
-KEPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "shc", "orders.txt")
-SEED = int(os.environ.get("SCHED_SEED", "0"))              # an order from another start of the search, whatever orders.txt has (tools/shc/pick.py)
+KEPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "shc", "wide", "orders.txt")
+SEED = int(os.environ.get("SCHED_SEED", "0"))              # an order from another start of the search, whatever orders.txt has (tools/shc/wide/pick.py)
 STRICT = int(os.environ.get("SMH", "1") == "0")            # for a core without SMH (before 2ac27e7), which stops when a warp gets 128 slots ahead in the shared memory
 NOTE = None                                                # a list: gets [question, order, what goes before the loop] of every loop
 
@@ -46,7 +46,7 @@ def key(text):
 
 
 def kept(key, file={}):
-    """the order of tools/shc/orders.txt for a question, a line each: "key : the order : what goes before the loop" """
+    """the order of tools/shc/wide/orders.txt for a question, a line each: "key : the order : what goes before the loop" """
     if KEPT not in file:
         file[KEPT] = {}
         if os.path.exists(KEPT):

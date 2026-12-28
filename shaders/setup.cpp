@@ -2,7 +2,7 @@
 #include "tgpu.h"
 // PART: 0 the triangles as they are, 1 the outline, 2 the shadow on the floor. CULL: 0 or 1: triangles whose area has this sign are not drawn; -1: all are.
 // FLAT: one texel, always in the shade: only the depth has a plane. HR, HB: the header's region and address. LIT: a fourth plane, the light (below 0: in the shade)
-// The list's entry (tools/shc/port.py pair_entry) is laid out as the record, whose place in the shared memory it comes to: u0 and v0 are where they stay, a flat
+// The list's entry (tools/shc/wide/port.py pair_entry) is laid out as the record, whose place in the shared memory it comes to: u0 and v0 are where they stay, a flat
 // triangle's zeros too; the vertices' addresses and the differences are in words that get their own numbers later.
 // MARK: a triangle with its three vertices in the shade gets -32768 as the light plane's first number, so that the pixel shader can tell (its slopes stay)
 // SKIP: a group of 4 pairs with nothing to draw (turned away, off the screen, no pixel's centre in the box) leaves the rest out. It is a branch, so sim/order_loop.py does not

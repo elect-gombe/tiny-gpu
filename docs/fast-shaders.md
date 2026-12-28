@@ -1,6 +1,6 @@
 # What makes a shader short on this core
 
-Lessons from taking the toon shader from 243 to 120 instructions (87 of them by the texture unit's bilinear texels, `TEX.L`) and the vertex shader from 631 to 424, written so that they can be used elsewhere: in hand-written programs, in `tools/shc`, on the 20K board. The compiler (`tools/spv`) does all of this by itself; the names in brackets are where.
+Lessons from taking the toon shader from 243 to 120 instructions (87 of them by the texture unit's bilinear texels, `TEX.L`) and the vertex shader from 631 to 424, written so that they can be used elsewhere: in hand-written programs, in `tools/shc`, on the 20K board. The compiler (`tools/shc`) does all of this by itself; the names in brackets are where.
 
 **First of all: count what a warp runs.** Where the warps keep the core busy, a pixel's time is the number of its instructions, and nothing else helped as much as having fewer. Where they wait (vertices: matrices from the SDRAM), fewer instructions help less; look at a trace before.
 
@@ -115,7 +115,7 @@ The pictures' sizes in the pipeline's state (`"size"`) take 30 instructions from
 
 ### 14. A corner's work belongs to the vertex
 
-The program that makes the triangles' numbers reads four corners a pair and works out the same for each: 1 / w, the place on the screen, every output / w. The model has 1.9 vertices a pair, not 4. With `"screen"` in the vertex shader's state (tools/spv/tocpp.py) the vertex's record has them: that program 500 -> 409 instructions, the vertex shader 453 -> 472.
+The program that makes the triangles' numbers reads four corners a pair and works out the same for each: 1 / w, the place on the screen, every output / w. The model has 1.9 vertices a pair, not 4. With `"screen"` in the vertex shader's state (tools/shc/tocpp.py) the vertex's record has them: that program 500 -> 409 instructions, the vertex shader 453 -> 472.
 
 A difference of two 16-bit integers that is wanted as a float: float(a) - float(b), one conversion for each corner, not 4 instructions for each difference (`apart`).
 
@@ -224,7 +224,7 @@ The vertex shader has 94 instructions now (136), the triangles' program 390 (419
 
 ### What 24 and 25 are worth
 
-The dance frame at 640 x 480 on the 20K (63 MHz), back faces left out, simulated from the sources of 0d832f0 and the 20K side's work of that day; no pixel, record or matrix different from the model. Not run on the board. The 20K side's part of it, against its 52f561c: `tools/spv/20k/palette64.patch`.
+The dance frame at 640 x 480 on the 20K (63 MHz), back faces left out, simulated from the sources of 0d832f0 and the 20K side's work of that day; no pixel, record or matrix different from the model. Not run on the board. The 20K side's part of it, against its 52f561c: `tools/shc/20k/palette64.patch`.
 
 | | matrices, vertices and triangles' numbers | pixels | frame | at 63 MHz |
 |---|---|---|---|---|
@@ -245,6 +245,6 @@ Instructions, `celshadow`: matrices 307 -> 197, vertex 121 -> 110, triangles' nu
 
 ## How to look for more
 
-1. Print the assembly (`python3 tools/spv/spv.py`) and mark every `MOV` of a number, every shift followed by a mask, every compare-and-choose pair.
+1. Print the assembly (`python3 tools/shc/shc.py`) and mark every `MOV` of a number, every shift followed by a mask, every compare-and-choose pair.
 2. For each ask: could the instruction after it do that for nothing? Could the driver?
 3. Test the change against a reference that works by itself (`test.py`), on the core (`circuit.py`), then on a whole frame: an estimate in instructions is not a result in cycles.
