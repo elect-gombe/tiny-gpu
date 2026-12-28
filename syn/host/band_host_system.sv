@@ -51,7 +51,8 @@ module band_host_system #(
     input wire clk2,
     input wire btn_reset,
     output wire f_sck, output wire f_mosi, output wire f_cs_n, input wire f_miso,      // the board's SPI flash (MCU)
-    output reg uart_tx, input wire uart_rx, output reg [1:0] mcu_led,        // (MCU) a serial line, bit by bit by the program; two lamps
+    output reg uart_tx, input wire uart_rx, output reg [5:0] mcu_led,        // (MCU) a serial line, bit by bit by the program; the lamps
+    output wire sd_clk_o, output wire sd_mosi, output wire sd_cs, input wire sd_miso, input wire btn_s2,     // (MCU) the SD card (spi_host.sv), the second button
     output wire led_done,
     output wire led_x,
     // host SPI (mode 0, SCLK <= clk / 8)
@@ -88,16 +89,16 @@ module band_host_system #(
     wire h_done = done_d && !dm_busy;
     wire cp_req, cp_we, cp_ack, cp_wn, cp_rv, cp_done; wire [20:0] cp_addr; wire [31:0] cp_wd;      // (RVP: the CPU's lines)
     wire f_busy; wire [31:0] f_q; wire [2:0] mb_a; wire mb_s;       // (mb: the CPU looks at a word of the buffer)
-    spi_host #(.MCU(MCU), .SREC(SREC)) host (.f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .f_busy(f_busy), .f_q(f_q), .clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
+    spi_host #(.MCU(MCU), .SREC(SREC)) host (.f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .f_busy(f_busy), .f_q(f_q), .sd_clk(sd_clk_o), .sd_mosi(sd_mosi), .sd_cs_n(sd_cs), .sd_miso(sd_miso), .clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
         .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .rec4(rec4), .hin(hin), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .mcu_run(mcu_run), .x_we(x_we), .x_a(x_a), .x_d(x_d), .k_done(h_done), .l_busy(l_busy));
-    generate if (MCU != 0) begin : mc           // stores: the commands of spi_host.sv, word addresses; a load: the status byte (bit 7: uart_rx, bit 6: the frame on the screen), from 128 on the word of the flash, from 136 on the buffer's words; stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on
-        wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [5:0] fl; assign flip = TILE ? fl[4:0] : {4'd0, fl[0]}; assign wide = fl[5];
+    generate if (MCU != 0) begin : mc           // stores: the commands of spi_host.sv, word addresses; a load: the status word (bit 9: the SD card's MISO, bit 8: S2, bit 7: uart_rx, bit 6: the frame on the screen), from 128 on the word of the flash, from 136 on the buffer's words; stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on
+        wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [5:0] fl; reg [1:0] s2_s; reg sd_q; assign flip = TILE ? fl[4:0] : {4'd0, fl[0]}; assign wide = fl[5];
         wire io_ready = x_b == 4'd0 && !reg_we && !reg_pend && !hm_busy && !f_busy;
-        wire [31:0] io_q = io_a[9] ? (io_a[5] ? rb_q : f_q) : {field, 23'd0, rx_s[1], |shown[20:16], h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
+        wire [31:0] io_q = io_a[9] ? (io_a[5] ? rb_q : f_q) : {field, 21'd0, sd_q, s2_s[1], rx_s[1], |shown[20:16], h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
         if (RVP != 0) begin : p
             rv_pipe #(.INIT(MCU_INIT)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(x_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(m_rdata), .m_done(cp_done));
@@ -109,12 +110,12 @@ module band_host_system #(
         always @(posedge clk) x_b <= {x_b[2:0], x_we || reg_we || hm_busy};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
         assign mb_a = io_a[4:2], mb_s = io_a[9];
         always @(posedge clk) begin
-            rx_s <= {rx_s[0], uart_rx};
-            if (btn_reset) begin uart_tx <= 1'b1; mcu_led <= 2'd0; fl <= {FB_W > 512, 5'd0}; end
-            else if (x_we && x_a[7:6] == 2'b10 && x_a[2]) begin if (x_a[1]) fl <= x_d[5:0]; else if (x_a[0]) mcu_led <= x_d[1:0]; else uart_tx <= x_d[0]; end
+            rx_s <= {rx_s[0], uart_rx}; s2_s <= {s2_s[0], btn_s2}; sd_q <= sd_miso;
+            if (btn_reset) begin uart_tx <= 1'b1; mcu_led <= 6'd0; fl <= {FB_W > 512, 5'd0}; end
+            else if (x_we && x_a[7:6] == 2'b10 && x_a[2]) begin if (x_a[1]) fl <= x_d[5:0]; else if (x_a[0]) mcu_led <= x_d[5:0]; else uart_tx <= x_d[0]; end
         end
         assign x_we = io_we && io_ready; assign x_a = io_a[9:2];
-    end else begin : nmc assign flip = 5'd0; assign wide = FB_W > 512; assign mb_a = 3'd0, mb_s = 1'b0; always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 2'd0; end assign x_we = 1'b0; assign x_a = 8'd0; assign x_d = 32'd0; end endgenerate
+    end else begin : nmc assign flip = 5'd0; assign wide = FB_W > 512; assign mb_a = 3'd0, mb_s = 1'b0; always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 6'd0; end assign x_we = 1'b0; assign x_a = 8'd0; assign x_d = 32'd0; end endgenerate
     wire g_reset = btn_reset || ctl_reset;
     assign led_done = !busy;
 

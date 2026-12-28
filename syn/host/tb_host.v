@@ -65,7 +65,7 @@ module tb;
     initial if (SCAN != 0) begin s_v = SCAN - 1; forever #12.5 pclk = ~pclk; end
     always @(posedge pclk) if (s_h == 799) begin s_h <= 0; s_v <= s_v == 524 ? 0 : s_v + 1; end else s_h <= s_h + 1;
     wire led_done, led_x; wire [15:0] fb_d;
-    band_host_system sys (.clk(clk), .clk2(clk), .btn_reset(rst), .f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .uart_tx(uart_tx), .uart_rx(u_rx), .mcu_led(), .led_done(led_done), .led_x(led_x),
+    band_host_system sys (.clk(clk), .clk2(clk), .btn_reset(rst), .f_sck(f_sck), .f_mosi(f_mosi), .f_cs_n(f_cs_n), .f_miso(f_miso), .uart_tx(uart_tx), .uart_rx(u_rx), .mcu_led(), .sd_clk_o(), .sd_mosi(), .sd_cs(), .sd_miso(1'b1), .btn_s2(1'b0), .led_done(led_done), .led_x(led_x),
         .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
         .pclk(SCAN ? pclk : clk), .preset(rst), .fb_x(sc_x), .fb_y(sc_y), .row_start(s_row), .frame_start(1'b0), .fb_d(fb_d),
         .sd_clk(sd_clk), .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),

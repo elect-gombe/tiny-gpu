@@ -57,7 +57,8 @@ struct Draw {
 };
 
 #ifndef HOST
-inline void leds(u32 v) { IO[133] = v; }
+inline void leds(u32 v) { set_leds(v); }          // bit n: LEDn (0 .. 5)
+inline bool s2() { return button() != 0; }          // the second button
 inline void flash_end() { flash_cs(1); }
 
 // ---- running: what waits for what is the caller's

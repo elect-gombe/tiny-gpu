@@ -50,9 +50,13 @@ module fpga_band_host #(
     input wire btn_reset,         // S1, high when pressed
     input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,   // host SPI (mode 0)
     output wire flash_clk, output wire flash_cs_n, output wire flash_mosi, input wire flash_miso,   // the board's SPI flash (MCU)
-    output wire uart_tx, input wire uart_rx, output wire [1:0] led_mcu_n,      // the board's USB serial port, two lamps (MCU)
-    output wire led_done_n,       // on when the drawing has finished
-    output wire led_lock_n,       // on when the PLL is locked
+    output wire uart_tx, input wire uart_rx, output wire [1:0] led_mcu_n,      // the board's USB serial port; lamps 2 and 3
+    // The lamps: with a CPU (MCU) all six are the program's, IO[133]'s bit n is LEDn (pins 15 to 20); without, 0 the drawing's end and 1 the PLL's lock
+    output wire [1:0] led_hi_n,   // lamps 4 and 5
+    output wire sd_clk, output wire sd_mosi, output wire sd_cs_n, input wire sd_miso,      // the SD card's slot (SPI mode)
+    input wire btn_s2,            // S2, high when pressed
+    output wire led_done_n,       // lamp 0
+    output wire led_lock_n,       // lamp 1
     output wire tmds_clk_p, output wire tmds_clk_n,
     output wire [2:0] tmds_d_p, output wire [2:0] tmds_d_n,
     output wire O_sdram_clk, output wire O_sdram_cke, output wire O_sdram_cs_n,
@@ -105,7 +109,7 @@ module fpga_band_host #(
     wire reset = rg[2];
 
     // gpu, SDRAM, host port, program memory, scan-out
-    wire done, unused_x; wire [1:0] led_mcu;
+    wire done, unused_x; wire [5:0] led_mcu;
     wire [9:0] fx, fy;
     wire row_start, frame_start;
     wire [15:0] fb_d;
@@ -116,15 +120,17 @@ module fpga_band_host #(
         .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .SREC(SREC), .I32(I32), .RF2X(RF2X), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
         .clk(clk_gpu), .clk2(clk_ser), .btn_reset(reset), .led_done(done), .led_x(unused_x),
         .f_sck(flash_clk), .f_mosi(flash_mosi), .f_cs_n(flash_cs_n), .f_miso(flash_miso), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(led_mcu),
+        .sd_clk_o(sd_clk), .sd_mosi(sd_mosi), .sd_cs(sd_cs_n), .sd_miso(sd_miso), .btn_s2(btn_s2),
         .spi_sclk(spi_sclk), .spi_mosi(spi_mosi), .spi_cs_n(spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(reset_pix), .fb_x(fx), .fb_y(fy), .row_start(row_start),
         .frame_start(frame_start), .fb_d(fb_d),
         .sd_clk(sd_clk_h), .sd_cke(O_sdram_cke), .sd_cs_n(O_sdram_cs_n), .sd_ras_n(O_sdram_ras_n), .sd_cas_n(O_sdram_cas_n),
         .sd_we_n(O_sdram_wen_n), .sd_addr(O_sdram_addr), .sd_ba(O_sdram_ba), .sd_dqm(O_sdram_dqm),
         .sd_dq_out(dq_o), .sd_dq_oe(), .sd_dq_oen(dq_oen), .sd_dq_in(IO_sdram_dq));
-    assign led_mcu_n = ~led_mcu;
-    assign led_done_n = !done;
-    assign led_lock_n = !lock;
+    assign led_done_n = MCU != 0 ? !led_mcu[0] : !done;
+    assign led_lock_n = MCU != 0 ? !led_mcu[1] : !lock;
+    assign led_mcu_n = ~led_mcu[3:2];
+    assign led_hi_n = ~led_mcu[5:4];
 
     // video
     wire [9:0] t0, t1, t2;

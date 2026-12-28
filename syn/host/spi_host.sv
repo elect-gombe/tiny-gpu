@@ -60,6 +60,9 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     // receives 32 (clk / 2; sr is the shift register, f_busy meanwhile);
     // 131 reads 8 words at its address into the buffer
     output wire f_sck, output wire f_mosi, output reg f_cs_n, input wire f_miso, output wire f_busy, output wire [31:0] f_q,
+    // the SD card (SPI mode) on the flash's shift register. 129's bits: 0 the flash's CS, 1 the card selected, and for a slow start by the program 2 the
+    // card's clock, 3 the program drives MOSI, 4 with this bit
+    output wire sd_clk, output wire sd_mosi, output wire sd_cs_n, input wire sd_miso,
     output reg mcu_run,                // set by CTRL 0 bit 2, with MCU = 2 from the start (from then on the SPI is to be left alone)
     input wire x_we, input wire [7:0] x_a, input wire [31:0] x_d,
     input wire k_done,                 // the kernel (and its write-back) is done
@@ -86,6 +89,9 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     wire [31:0] sr_n = {sr[30:0], s_mo[1]};
     reg [6:0] fc;                      // half bits of the flash to go; its data is taken when the clock falls, a whole bit after the flash was told to send it
     assign f_sck = fc[0], f_mosi = sr[31], f_busy = fc != 7'd0, f_q = sr;
+    reg sd_sel, sd_ck1, sd_man, sd_bit;
+    assign sd_cs_n = !sd_sel, sd_clk = (sd_sel & fc[0]) | sd_ck1, sd_mosi = sd_man ? sd_bit : sr[31];
+    wire f_in = sd_sel ? sd_miso : f_miso;
     assign wb_d = sr;
     assign wb_a = n[4:2] - 3'd2;       // word just finished (used a cycle after n advanced)
     assign rb_a = n[4:2] - 3'd1;       // word of the byte being sent
@@ -94,7 +100,7 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     always @(posedge clk) begin
         reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
-            bc <= 3'd0; n <= 6'd0; mcu_run <= MCU == 2; fc <= 7'd0; f_cs_n <= 1'b1; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; rec4 <= 1'b0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0;
+            bc <= 3'd0; n <= 6'd0; mcu_run <= MCU == 2; fc <= 7'd0; f_cs_n <= 1'b1; sd_sel <= 1'b0; sd_ck1 <= 1'b0; sd_man <= 1'b0; sd_bit <= 1'b1; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; rec4 <= 1'b0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0;
         end else begin
             if (s_cs[1]) begin bc <= 3'd0; if (!wdone && !wb_we) n <= 6'd0; end
             if (rise) begin
@@ -111,12 +117,12 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
                 end
             end
             if (f_busy) fc <= fc - 7'd1;
-            if (fc[0]) sr <= {sr[30:0], f_miso};
+            if (fc[0]) sr <= {sr[30:0], f_in};
             if (x_we) begin
                 sr <= x_d; wdone <= !x_a[7]; cmd <= x_a[6] ? 3'd3 : x_a[5] ? 3'd7 : 3'd1; n <= {{1'b0, x_a[2:0]} + 4'd2, 2'b00};
                 if (!x_a[6]) reg_addr <= x_a[4:0];
                 if (x_a[7] && !x_a[2]) case (x_a[1:0])
-                    2'd1: f_cs_n <= x_d[0];
+                    2'd1: begin f_cs_n <= x_d[0]; sd_sel <= x_d[1]; sd_ck1 <= x_d[2]; sd_man <= x_d[3]; sd_bit <= x_d[4]; end
                     2'd2: fc <= 7'd64;
                     default: begin m_addr <= x_d[20:0]; m_go <= x_a[0]; m_we <= 1'b0; end
                 endcase
