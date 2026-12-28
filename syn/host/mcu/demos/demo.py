@@ -4,7 +4,8 @@
   demo.py model NAME OUT FRAME       the picture of that frame by the computer (the C code compiled for it, the GPU program in tools/spv/sim32.py) -> OUT/model.png
   demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel
   demo.py watch NAME OUT PORT        the same with a board on which the demo runs already (started from the flash)
-  (toon: PMD=model.pmd or .pmx; NOWAIT=1 with build: it does not wait for the screen, to measure how fast it is; SHADOW=1: the model throws a shadow on itself; SREC=1, SREC=2: for the circuit with that SREC)
+  (toon: PMD=model.pmd or .pmx; NOWAIT=1 with build: it does not wait for the screen, to measure how fast it is; SHADOW=1: the model throws a shadow on itself; SREC=1, SREC=2: for the circuit with that SREC;
+   VMD=motion.vmd with SHADOW=1 SREC=2: it dances, COUNT=300 frames from FIRST=600 on, round and round)
   demo.py prof NAME OUT [FRAMES]     (knot, terrain, waves; the waits for the GPU do not count) where the CPU's cycles go: the program in ../rvprof.c, its cycles by function"""
 import os, select, struct, subprocess, sys, termios, time
 import numpy as np
@@ -33,6 +34,7 @@ def shadow(name, out):
 
 
 def source(p, out):
+    if p in ("toon_vs", "toon_light_vs") and "#define NBONE" in open(f"{out}/toon_data.h").read(): return p + "_dance"
     if p in ("toon_setup", "toon_light_setup") and "#define SREC" in (h := open(f"{out}/toon_data.h").read()): return p + "_srec" + "2" * ("#define SREC 2" in h)
     return "toon_vs_shadow" if p == "toon_vs" and shadow("toon", out) else p
 

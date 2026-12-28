@@ -185,3 +185,38 @@ KERNEL(toon_vs_shadow)() {
     out[3] = pack(to_int(qx * frame(13) + sx), to_int(sy - ny * frame(13)));
     r.as<int>().done(12, 0x20000);
 }
+
+// ---- A dance (VMD=, toonmesh.py): the CPU writes a matrix for each bone in every frame (MATS: 16 words, 12 used), a vertex goes with one bone or with two.
+// r[7]: the first bone's place (halves, 12 bits), the second one's (12), the share of that one (1 / 128). The camera stands still: no turn in the vertex programs
+enum { MATS = 0x1D4000 };
+struct Bones {
+    float m[12];
+    INL Bones(int b) {
+        EXACT
+        mem<0, float> p((b & 0xFFF) + sdram(MATS)), q((b >> 12 & 0xFFF) + sdram(MATS)); float t = to_float(b >> 24) * .0078125f;
+        UNROLL for (int k = 0; k < 12; k++) m[k] = p[k];
+        if (b >> 24) { UNROLL for (int k = 0; k < 12; k++) m[k] = (q[k] - m[k]) * t + m[k]; }
+    }
+    INL float turn(int r, vec3 v) const { return m[r * 4] * v.x + m[r * 4 + 1] * v.y + m[r * 4 + 2] * v.z; }
+    INL vec3 turn(vec3 v) const { return {turn(0, v), turn(1, v), turn(2, v)}; }
+    INL vec3 place(vec3 v) const { return {turn(0, v) + m[3], turn(1, v) + m[7], turn(2, v) + m[11]}; }
+};
+KERNEL(toon_vs_dance)() {
+    EXACT
+    int i = index(); mem<2, float> r(i * 32); ring<int> out(framei(15) + i * 8); Bones b(r.as<int>()[7]); vec3 p = b.place({r[0], r[1], r[2]}), n = b.turn({r[3], r[4], r[5]});
+    float w = rcp(p.z + 9.f), xw = p.x * w, yw = p.y * w, sx = xw * frame(5) + frame(4), sy = yw * frame(7) + frame(6);
+    out[0] = pack(to_int(sx), to_int(sy)); float light = n.x * frame(10) + n.y * frame(11) + n.z * frame(12);
+    float ax = n.x * frame(14) + p.x, ay = n.y * frame(14) + p.y, az = n.z * frame(14) + p.z, e = ax * frame(10) + az * frame(12), g = ay * frame(11), h = az * frame(10) - ax * frame(12);
+    int v = __tg_fcvti(h * frame(0) + 32.f), u = __tg_fcvti((g - e) * frame(0) + 64.f), t = u + (v << 10);
+    float d = to_float((uint)mem<0, int>((t & ~1) + sdram(MAP))[0] >> (t << 4 & 31)) + (e + g);
+    out[2] = bits_of(light) | (bits_of(d) & 0x80000000);
+    out[1] = pack(to_int(w * frame(9) + frame(8)), n.z + n.x * xw + n.y * yw < r[6]);
+    out[3] = pack(to_int(n.x * frame(13) + sx), to_int(sy - n.y * frame(13)));
+    r.as<int>().done(12, 0x20000);
+}
+KERNEL(toon_light_vs_dance)() {
+    EXACT
+    int i = index(); mem<2, float> r(i * 32); ring<int> out(framei(15) + i * 8); Bones b(r.as<int>()[3]); vec3 p = b.place({r[0], r[1], r[2]}); float x = p.x, y = p.y, z = p.z;
+    int v = to_int(z * frame(1) + frame(0) + x * frame(2)), u = to_int(z * frame(4) + frame(3) + x * frame(5) + y * frame(6));
+    out[0] = pack(u, v); out[1] = __tg_fcvti(z * frame(8) + frame(7) + x * frame(9) + y * frame(10)); r.as<int>().done(12, 0x20000);
+}

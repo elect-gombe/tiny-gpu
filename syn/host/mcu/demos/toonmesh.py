@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """An MMD model (.pmd or .pmx) -> what toon.c draws: vertices (place, normal), pairs of triangles with their places in a texture, a 256 x 256 atlas, the launches. The model is not part of this repository.
   toonmesh.py MODEL OUT      -> OUT/toon_data.h (the sizes), OUT/model.blob (what the PC sends to the program)
-env: SPLIT=1, LEAST=n, KEEP=1, SHADOW=1, SREC=1: docs/toon-20k.md"""
+env: SPLIT=1, LEAST=n, KEEP=1, SHADOW=1, SREC=1, VMD=, FIRST=, COUNT=: docs/toon-20k.md"""
 import os, struct, subprocess, sys
 import numpy as np
 from PIL import Image
@@ -101,22 +101,24 @@ def mesh_order(nb):
     return out
 
 
-def visible(p, n, t, kind, rad):
+def visible(p, n, t, kind, near, far, poses=None):
     """toonseen.c: pixels of each triangle, of its outline; each vertex's limit for the outline"""
     import ctypes, tempfile
     with tempfile.TemporaryDirectory() as d:
         subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-o", d + "/seen.so", os.path.join(os.path.dirname(os.path.abspath(__file__)), "toonseen.c"), "-lm"], check=True); f = ctypes.CDLL(d + "/seen.so").seen
     c = lambda a, ty: np.ascontiguousarray(a, ty).ctypes.data_as(ctypes.c_void_p); P, N, T, K = np.ascontiguousarray(p, float), np.ascontiguousarray(n, float), np.ascontiguousarray(t, np.int32), np.ascontiguousarray(kind, np.int32)
     body, line, limit = np.zeros(len(t), int), np.zeros(len(t), int), np.full(len(p), -2.); D = ctypes.c_double
-    f(len(p), c(P, float), c(N, float), len(t), c(T, np.int32), c(K, np.int32), D(DIST), D(22 / 16), D(1 / (DIST - rad)), D(1 / (DIST + rad)), D(48 / 65536), 256, c(body, int), c(line, int), c(limit, float))
+    f(len(p), c(P, float), c(N, float), len(t), c(T, np.int32), c(K, np.int32), D(DIST), D(22 / 16), D(1 / near), D(1 / far), D(48 / 65536), 256 if poses is None else len(poses), c(body, int), c(line, int), c(limit, float), None if poses is None else c(poses, np.float32))
     return body, line, limit
 
 
-def seen(p, n, limit, ix, flags, views=32):
+def seen(p, n, limit, ix, flags, views=32, poses=None):
     """what the setup program does with each pair in so many turns of the model: (pairs, views) x {the pair itself is drawn, its outline} as 0 or 1, as in shaders/toon.cpp"""
     body, line = [], []
     for k in range(views):
-        a = 2 * np.pi * (k + .5) / views; c, s = np.cos(a), np.sin(a); x, y, z = p[:, 0] * c + p[:, 2] * s, p[:, 1], p[:, 2] * c - p[:, 0] * s + DIST; sx, sy = 320 + 560 * x / z, 240 - 560 * y / z
+        a = 2 * np.pi * (k + .5) / views if poses is None else 0; c, s = np.cos(a), np.sin(a)
+        if poses is not None: q = poses[(2 * k + 1) * len(poses) // (2 * views)].astype(float); p, n = q[:, :3], q[:, 3:]
+        x, y, z = p[:, 0] * c + p[:, 2] * s, p[:, 1], p[:, 2] * c - p[:, 0] * s + DIST; sx, sy = 320 + 560 * x / z, 240 - 560 * y / z
         nx, nz = n[:, 0] * c + n[:, 2] * s, n[:, 2] * c - n[:, 0] * s; see = (nz + nx * x / z + n[:, 1] * y / z < np.minimum(limit, CAP) + MARGIN)[ix].any(1); X, Y = sx[ix], sy[ix]; dx, dy = X - X[:, :1], Y - Y[:, :1]
         ar = np.stack([dx[:, i] * dy[:, i + 1] - dy[:, i] * dx[:, i + 1] for i in (1, 2)], 1); empty = (np.ceil(X.min(1) - .5) > np.floor(X.max(1) - .5)) | (np.ceil(Y.min(1) - .5) > np.floor(Y.max(1) - .5))
         both = (flags & 1)[:, None] == 1; body.append(((ar > 0) | both).any(1) & ~empty); line.append(((ar < 0) & ~both & ((flags & 2)[:, None] == 2)).any(1) & see)
@@ -190,8 +192,28 @@ def load(path):
     return p, n / np.maximum(np.linalg.norm(n, axis=1), 1e-9)[:, None], uv, edge, idx, mats
 
 
+class Dance:
+    """the motion VMD=, COUNT= frames from FIRST= on, that go round (toonpose.py): where vertices are in each of them"""
+    def __init__(self, path, middle, scale):
+        import toonpose
+        frames, pose = toonpose.loop(path, os.environ["VMD"], int(os.environ.get("FIRST", 600)), int(os.environ.get("COUNT", 300))); vb = pose.vb
+        one = lambda a, b, w: (a, a, 0) if w >= 100 or a == b else (b, b, 0) if w == 0 else (a, b, min(127, max(1, round((100 - w) * 1.28)))); vb = np.array([one(*map(int, x)) for x in vb]); used = np.unique(vb[:, :2])
+        self.vb = np.stack([np.searchsorted(used, vb[:, 0]), np.searchsorted(used, vb[:, 1]), vb[:, 2]], 1); self.words, self.m = toonpose.bake(frames, pose, used, middle, scale)
+
+    def at(self, p, n, vb):
+        """-> (frames, vertices, 6): places and normals"""
+        w = vb[:, 2] / 128.; out = np.zeros((len(self.m), len(p), 6), np.float32); h = np.concatenate([p, np.ones((len(p), 1))], 1)
+        for k, m in enumerate(self.m): a = m[vb[:, 0]]; a = a + (m[vb[:, 1]] - a) * w[:, None, None]; out[k, :, :3] = np.einsum("nij,nj->ni", a, h); out[k, :, 3:] = np.einsum("nij,nj->ni", a[..., :3], n)
+        return out
+
+
+def word(vb): return (vb[:, 0] * 32 | vb[:, 1] * 32 << 12 | vb[:, 2] << 24).astype(np.uint32)     # (shaders/toon.cpp: Bones)
+
+
 def build(path, out):
     p, n, uv, edge, idx, mats = load(path); lo, hi = p[np.unique(idx)].min(0), p[np.unique(idx)].max(0); p = (p - (lo + hi) / 2) * (6.25 / (hi[1] - lo[1]))      # (6.25 high, the middle at 0; z away from the eye, as MMD has it)
+    dance = Dance(path, (lo + hi) / 2, 6.25 / (hi[1] - lo[1])) if os.environ.get("VMD") else None; vb = []
+    assert not dance or os.environ.get('SHADOW') == '1' and os.environ.get('SREC') == '2' and os.environ.get('SPLIT') != '1', 'VMD: with SHADOW=1 SREC=2'
     face = np.cross(p[idx[:, 1]] - p[idx[:, 0]], p[idx[:, 2]] - p[idx[:, 0]]); size = np.linalg.norm(face, axis=1); mat = np.repeat(np.arange(len(mats)), [m["n"] for m in mats]); assert len(mat) == len(idx)
     area = {}; colours = {(.12, .10, .16): 0}    # (the first one: the outline's ink)
     for k, m in enumerate(mats):
@@ -206,16 +228,18 @@ def build(path, out):
             c = []
             for i in idx[t]:
                 ni = n[i] if m["toon"] or m["edge"] else 0 * n[i]       # (a material without a toon texture, like a face, is never dark: without a normal the light is 0)
-                q = (*np.round(p[i], 5), *np.round(ni, 3), round(float(edge[i]), 2) if m["edge"] else 0)
-                if q not in key: key[q] = len(vp); vp.append(p[i]); vn.append(ni)
+                q = (*np.round(p[i], 5), *np.round(ni, 3), round(float(edge[i]), 2) if m["edge"] else 0, *(dance.vb[i] if dance else ()))
+                if q not in key: key[q] = len(vp); vp.append(p[i]); vn.append(ni); vb.append(dance.vb[i] if dance else 0)
                 c.append(key[q])
             if len(set(c)) < 3: continue
             if m["tex"]: a = uv[idx[t]]; a = a - np.floor(a.min(0) + 1e-6); a = atlas.place(m["tex"], np.clip(a, 0, 1))
             else: a = np.array([atlas.sw[m["col"]]] * 3)
             tris.append((c, np.round(a * 256).astype(int), m["both"] | (m["edge"] and edge[idx[t]].max() > 0) << 1, face[t] / size[t], size[t]))
     # triangles that never have a pixel of the picture in the whole turn are left out (KEEP=1: all stay; LEAST=n: also those with fewer than n pixels in its 256 places), and the outline where it is never seen
-    vp, vn = np.array(vp), np.array(vn); t = np.array([x[0] for x in tris]); kind = np.array([x[2] for x in tris]); rad = np.hypot(vp[:, 0], vp[:, 2]).max() + .05; body, line, limit = visible(vp, vn, t, kind, rad)
-    whole = vp.copy(), t; had = len(tris); least = int(os.environ.get("LEAST", 1))
+    vp, vn = np.array(vp), np.array(vn); t = np.array([x[0] for x in tris]); kind = np.array([x[2] for x in tris]); rad = np.hypot(vp[:, 0], vp[:, 2]).max() + .05; near, far = DIST - rad, DIST + rad; vb = np.array(vb); poses = None
+    if dance: poses = dance.at(vp, vn, vb); near, far = DIST + poses[..., 2].min() - .05, DIST + poses[..., 2].max() + .05
+    body, line, limit = visible(vp, vn, t, kind, near, far, poses)
+    whole = vp.copy(), t, vb.copy(), poses; had = len(tris); least = int(os.environ.get("LEAST", 1))
     if os.environ.get("KEEP") == "1": limit[:] = 1.
     else: tris = [(c, a, (f & 1) | 2 * int(line[k] >= least), nn, z) for k, (c, a, f, nn, z) in enumerate(tris) if body[k] >= least or line[k] >= least]
     print(f"{had} triangles, {len(tris)} of them seen in the turn; the outline is seen at {sum(x[2] >> 1 for x in tris)}")
@@ -240,12 +264,13 @@ def build(path, out):
     for t, (c, a, f, nn, _) in enumerate(tris):
         if not used[t]: pairs.append((c + [c[0]], list(a) + [a[0]], f, nn, 0.))
     # the vertices along the mesh, the pairs in the order in which their last vertex comes; a turn: as many vertices as the ring holds beside those still wanted, then all pairs that have theirs
-    used = sorted({x for q in pairs for x in q[0]}); new = {x: i for i, x in enumerate(used)}; vp, vn, limit = vp[used], vn[used], limit[used]; pairs = [([new[x] for x in q[0]], *q[1:]) for q in pairs]; nb = [set() for _ in vp]
+    used = sorted({x for q in pairs for x in q[0]}); new = {x: i for i, x in enumerate(used)}; vp, vn, limit, vb = vp[used], vn[used], limit[used], vb[used]; pairs = [([new[x] for x in q[0]], *q[1:]) for q in pairs]; nb = [set() for _ in vp]
     for q, *_ in pairs:
         for a in q: nb[a].update(b for b in q if b != a)
-    order = mesh_order(nb); new = np.empty(len(order), int); new[order] = np.arange(len(order)); vp, vn, limit = vp[order], vn[order], limit[order]
+    order = mesh_order(nb); new = np.empty(len(order), int); new[order] = np.arange(len(order)); vp, vn, limit, vb = vp[order], vn[order], limit[order], vb[order]
+    if dance: poses = dance.at(vp, vn, vb)
     ix = np.array([[new[x] for x in q[0]] for q in pairs]); o = np.lexsort((ix.min(1), ix.max(1))); ix = ix[o]; pairs = [pairs[j] for j in o]; nv, nq = len(vp), len(pairs); assert nv <= MAXV - 4 and nq <= MAXQ - 4, (nv, nq)
-    pad = -(-nv // W4) * W4; low = np.append(np.minimum.accumulate(ix[::-1].min(1))[::-1], pad); high = np.maximum.accumulate(ix.max(1)); launches = []; v = q0 = 0; seq = []; total = 0; body, line = seen(vp, vn, limit, ix, np.array([x[2] for x in pairs]))
+    pad = -(-nv // W4) * W4; low = np.append(np.minimum.accumulate(ix[::-1].min(1))[::-1], pad); high = np.maximum.accumulate(ix.max(1)); launches = []; v = q0 = 0; seq = []; total = 0; body, line = seen(vp, vn, limit, ix, np.array([x[2] for x in pairs]), poses=poses)
     while q0 < nq:
         t = min(pad, (int(low[q0]) + RING) // W4 * W4); e = nq if t == pad else int(np.searchsorted(high, t)) // W4 * W4; assert e > q0 and (t > v or t == pad), "the ring is too small for this order"
         if t > v: launches.append((0, v, t - v))
@@ -253,6 +278,11 @@ def build(path, out):
             left = np.arange(a, min(e, a + 504)); launches.append((1, len(seq), -(-len(left) // W4) * W4)); o, c = warps(body[left], line[left]); seq += [int(x) for x in left[o]]; total += c
             while len(seq) % W4: seq.append(None)
         v, q0 = t, e
+    if dance:                                   # inside a launch: those of one bone, those of two, neighbours with the same bones: a warp's threads do the same, and the matrices are in the cache
+        order = np.arange(nv)
+        cut = sorted({nv} | {x for k, a, m in launches if not k for x in (a, a + m - RING) if 0 <= x < nv})      # (a later launch overwrites what comes before its end - RING: that has to stay the same vertices)
+        for a, b in zip(cut, cut[1:]): q = np.arange(a, b); order[a: b] = q[np.lexsort((q, vb[q, 1], vb[q, 0], vb[q, 2] > 0))]
+        new = np.empty(nv, int); new[order] = np.arange(nv); vp, vn, limit, vb, poses, ix = vp[order], vn[order], limit[order], vb[order], poses[:, order], new[ix]
     n2 = len(seq); r0 = -(-n2 // 32) * 32
     # a second record for the pairs with an outline that lie across the model's edge in many views: the large ones with the sharpest bend
     want = [k for k, j in enumerate(seq) if j is not None and pairs[j][2] & 2 and pairs[j][4] > 0]; want = sorted(sorted(want, key=lambda k: -pairs[seq[k]][4])[:MAXR - r0]); two = {k: r0 + i for i, k in enumerate(want)}
@@ -262,9 +292,11 @@ def build(path, out):
         i, a, f = (np.full(4, ix[-1][0]), np.zeros((4, 2), int), 0) if j is None else (ix[j], np.array(pairs[j][1]), pairs[j][2]); r = 0xC000 + i % RING * 8; a = a - 32768 & 0xFFFF
         qw[k] = [r[0] | r[1] << 16, r[2] | r[3] << 16, *(a[:, 0] | a[:, 1] << 16), f | two.get(k, 0) << 2]
     img = atlas.img.astype(np.uint32); t = ((img[..., 0] >> 3) << 11 | (img[..., 1] >> 2) << 5 | img[..., 2] >> 3); t = np.roll(t, (128, 128), (0, 1)).reshape(32, 8, 32, 8).transpose(0, 2, 1, 3).reshape(1024, 32, 2); tw = (t[..., 0] | t[..., 1] << 16).ravel()
-    za, zb = 1 / (DIST - rad), 1 / (DIST + rad); fac = 64000 / (zb - za); f32 = lambda x: struct.unpack("<I", struct.pack("<f", x))[0]; assert rad < DIST * .8      # (depth: -32000 at the nearest, 32000 at the farthest)
+    za, zb = 1 / near, 1 / far; fac = 64000 / (zb - za); f32 = lambda x: struct.unpack("<I", struct.pack("<f", x))[0]; assert near > DIST * .2      # (depth: -32000 at the nearest, 32000 at the farthest)
     # the part of the screen that the model needs in the turn: whole tiles of 64 x 64, from a multiple of 64 pixels in x on (toon.c: WX, WY, WCOLS, WROWS)
     turn = np.arange(256) * 2 * np.pi / 256; c, s_ = np.cos(turn)[:, None], np.sin(turn)[:, None]; r = 560 / (vp[:, 2] * c - vp[:, 0] * s_ + DIST); x = 320 + (vp[:, 0] * c + vp[:, 2] * s_) * r; y = 240 - vp[:, 1] * r
+    if dance: r = 560 / (poses[..., 2] + DIST); x = 320 + poses[..., 0] * r; y = 240 - poses[..., 1] * r
+    print(f'on the screen: x {x.min():.0f} .. {x.max():.0f}, y {y.min():.0f} .. {y.max():.0f}')
     x0, x1, y0, y1 = max(0, x.min() - 4), min(639, x.max() + 4), max(0, y.min() - 4), min(479, y.max() + 4); assert x.min() > 0 and y.min() > 0 and x.max() < 639 and y.max() < 479, "the model does not fit the screen"
     wx = int(x0) // 64; cols = int(x1) // 64 + 1 - wx; rows = -(-(int(y1) + 1 - int(y0)) // 64); wy = min(int(y0), 480 - 64 * rows) if 64 * rows <= 480 else 0; rows = min(rows, 8)
     lw = np.array([(k << 31 | n_ << 16 | a) for k, a, n_ in launches], np.uint32); os.makedirs(out, exist_ok=True); ink = atlas.sw[(.12, .10, .16)]
@@ -272,11 +304,15 @@ def build(path, out):
     open(f"{out}/toon_data.h", "w").write(f"#define NVERT {pad}\n#define NQUAD {n2}\n#define NREC {r0 + len(two)}\n#define NLAUNCH {len(launches)}\n#define INK_U {int(ink[0] * 256) - 32768}\n#define INK_V {int(ink[1] * 256) - 32768}\n{SREC}#define ZOFF 0x{f32(-32000 - fac * za):08x}\n#define ZFAC 0x{f32(fac):08x}\n#define WX {wx * 64}\n#define WY {wy}\n#define WCOLS {cols}\n#define WROWS {rows}\n")
     p8 = lambda a: np.concatenate([a.ravel(), np.zeros(-a.size % 8, np.uint32)]); more = []
     if os.environ.get("SHADOW") == "1":         # the model's shadow on itself (docs/toon-20k.md): a coarse model of all its triangles, for the map of depths that is drawn from the light in every frame
-        lp, lt = coarse(*whole); lp, lq, ll = light_mesh(lp, lt); reach = (np.abs(whole[0][:, 1]) + np.hypot(whole[0][:, 0], whole[0][:, 2])).max(), np.hypot(whole[0][:, 0], whole[0][:, 2]).max()
+        lp, lt = coarse(*whole[:2]); lp, lq, ll = light_mesh(lp, lt); reach = (np.abs(whole[0][:, 1]) + np.hypot(whole[0][:, 0], whole[0][:, 2])).max(), np.hypot(whole[0][:, 0], whole[0][:, 2]).max()
+        lb = None
+        if dance:                               # (the coarse model's vertices are the model's own: their bones)
+            own = {}; [own.setdefault(tuple(a), b) for a, b in zip(np.round(whole[0], 4).tolist(), whole[2])]; lb = np.array([own[tuple(a)] for a in np.round(lp, 4).tolist()]); q = whole[3][..., :3]; e = (q[..., 0] * -115 + q[..., 2] * -141) / 182; reach = abs(q[..., 1] - e).max() + .06, abs(q[..., 2] * -115 + q[..., 0] * 141).max() / 182 + .06
         size = min(62.5 / reach[0], 30.5 / reach[1]) / 182; size = int(size * 4096) / 4096; assert len(lp) <= 12284 and len(lq) <= 12284, "the coarse model is too large: CELL"      # (texels of the map a unit times the light's length: it is 128 x 64)
-        more = [p8(np.array([(k << 31 | n_ << 16 | a) for k, a, n_ in ll], np.uint32)), p8(lp.astype(np.float32).view(np.uint32)), p8(np.array([[0xC000C000, 0xC000C000] if q is None else [0xC000C000 + int(q[0]) % RING * 8 + (int(q[1]) % RING << 19), 0xC000C000 + int(q[2]) % RING * 8 + (int(q[3]) % RING << 19)] for q in lq], np.uint32))]
+        more = [p8(np.array([(k << 31 | n_ << 16 | a) for k, a, n_ in ll], np.uint32)), p8(lp.astype(np.float32).view(np.uint32) if lb is None else np.concatenate([lp.astype(np.float32).view(np.uint32), word(lb)[:, None]], 1)), p8(np.array([[0xC000C000, 0xC000C000] if q is None else [0xC000C000 + int(q[0]) % RING * 8 + (int(q[1]) % RING << 19), 0xC000C000 + int(q[2]) % RING * 8 + (int(q[3]) % RING << 19)] for q in lq], np.uint32))]
         open(f"{out}/toon_data.h", "a").write(f"#define LNVERT {len(lp)}\n#define LNQUAD {len(lq)}\n#define LNLAUNCH {len(ll)}\n#define LSCALE {round(size * 4096)}\n"); print(f"shadow: {len(lt)} triangles, {len(lp)} vertices, {len(lq)} pairs, {len(ll)} launches; a texel of the map is {1 / size / 182:.3f}")
-    words = np.concatenate([p8(lw), p8(vw), p8(qw), tw, *more]).astype(np.uint32); open(f"{out}/model.blob", "wb").write(words.astype(">u4").tobytes()); Image.fromarray(atlas.img).save(f"{out}/atlas.png")
+    if dance: assert dance.words.size <= 0x20000, "too many frames: COUNT"; open(f"{out}/toon_data.h", "a").write(f"#define NBONE {dance.words.shape[1]}\n#define NPOSE {len(dance.words)}\n")
+    words = np.concatenate([p8(lw), p8(vw), p8(qw), tw, *([p8(np.append(word(vb), np.repeat(word(vb[-1:]), pad - nv)))] if dance else []), *more, *([p8(dance.words)] if dance else [])]).astype(np.uint32); open(f"{out}/model.blob", "wb").write(words.astype(">u4").tobytes()); Image.fromarray(atlas.img).save(f"{out}/atlas.png")
     print(f'instructions a pair on the turn: {(body * 110 + line * 150).sum() / nq / 32 + 57:.0f} by itself, {total * W4 / nq / 32 + 57:.0f} in warps')
     print(f"{os.path.basename(path)}: {len(tris)} triangles, {nv} vertices, {nq} pairs ({len(pairs) * 2 - len(tris)} of one triangle; {len(two)} of {sum(1 for x in pairs if x[2] & 2 and x[4] > 0)} with a second record), {len(launches)} launches, {len(area)} pictures, {len(colours)} colours; {len(words) * 4} bytes to send; {cols} x {rows} tiles are drawn, from {wx * 64}, {wy}")
 

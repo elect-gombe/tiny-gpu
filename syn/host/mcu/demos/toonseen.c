@@ -6,13 +6,14 @@
 #define W 640
 #define H 480
 /* p, n: vertices and their normals; t: triangles; kind: 1 both sides, 2 outline; width: the outline's, pixels; za, zb: 1 / distance of depth 0 and 1; bias: how much further away the outline is (0 .. 1)
+   poses: places and normals in every frame of a motion, (turns, nv, 6), drawn as they are; 0: the turn
    -> body, line: pixels in all places of the turn; limit[v]: how far a normal goes away from the eye where the outline beside it is seen (toon_vs.s) */
-void seen(int nv, const double *p, const double *n, int nt, const int *t, const int *kind, double dist, double width, double za, double zb, double bias, int turns, long *body, long *line, double *limit) {
+void seen(int nv, const double *p, const double *n, int nt, const int *t, const int *kind, double dist, double width, double za, double zb, double bias, int turns, long *body, long *line, double *limit, const float *poses) {
     double *s = malloc(nv * 7 * sizeof *s); float *z = malloc(W * H * sizeof *z); int *id = malloc(W * H * sizeof *id); char *had = malloc(nt);
     for (int f = 0; f < turns; f++) {
-        double a = 2 * M_PI * f / turns, c = cos(a), q = sin(a);
+        double a = poses ? 0 : 2 * M_PI * f / turns, c = cos(a), q = sin(a);
         for (int i = 0; i < nv; i++) {
-            const double *P = p + 3 * i, *N = n + 3 * i; double *S = s + 7 * i, X = P[0] * c + P[2] * q, Z = P[2] * c - P[0] * q + dist, r = 1 / Z, nx = N[0] * c + N[2] * q, nz = N[2] * c - N[0] * q;
+            double P[3], N[3]; const float *m = poses ? poses + ((size_t)f * nv + i) * 6 : 0; for (int j = 0; j < 3; j++) P[j] = m ? m[j] : p[3 * i + j], N[j] = m ? m[3 + j] : n[3 * i + j]; double *S = s + 7 * i, X = P[0] * c + P[2] * q, Z = P[2] * c - P[0] * q + dist, r = 1 / Z, nx = N[0] * c + N[2] * q, nz = N[2] * c - N[0] * q;
             S[0] = trunc(16 * (320 + 560 * X * r)); S[1] = trunc(16 * (240 - 560 * P[1] * r)); S[2] = (r - za) / (zb - za);
             S[3] = trunc(16 * (320 + 560 * X * r + nx * width)); S[4] = trunc(16 * (240 - 560 * P[1] * r - N[1] * width)); S[5] = nz + nx * X * r + N[1] * P[1] * r;
         }
