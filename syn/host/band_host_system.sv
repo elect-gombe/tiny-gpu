@@ -44,11 +44,13 @@ module band_host_system #(
     parameter PF1 = 1, parameter QF = 1, parameter HQB = 5, parameter SKIP = 1, parameter SREC = 0,    // raster, band_ctl (SREC: triangle records of 16, 24 or 32 words, band_ctl.sv; the memory writes them out: dmem_sd.sv)
     parameter RF2X = 0,             // I32: how the register files are built (clk2: twice clk, or clk itself for the model of rf_u2x.sv)
     parameter MCU = 0, parameter MCU_INIT = "",                   // 1: a small RISC-V gives the commands (mcu/rv_min.sv), its program from this file; 2: it starts by itself with the loader of mcu/boot.S
+    parameter RCPX = 0,             // 1: the reciprocals' table is in the HDMI table's block RAM (video_dvi.sv)
     parameter RCP1 = 1, parameter STQ = 1,                         // core_pipe_wide
     parameter FMA = 0               // with ATTR = 0: FMA with a triangle constant
 ) (
     input wire clk,
     input wire clk2,
+    output wire [6:0] rcp_a, input wire [9:0] rcp_q,       // RCPX
     input wire btn_reset,
     output wire f_sck, output wire f_mosi, output wire f_cs_n, input wire f_miso,      // the board's SPI flash (MCU)
     output reg uart_tx, input wire uart_rx, output reg [5:0] mcu_led,        // (MCU) a serial line, bit by bit by the program; the lamps
@@ -240,12 +242,12 @@ module band_host_system #(
 
     gpu #(
         .NUM_CORES(1), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
-        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(1), .RCP1(RCP1), .STQ(STQ), .PF1(PF1), .QF(QF), .HQB(HQB), .SKIP(SKIP), .SREC(SREC), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(1), .RCP1(RCP1), .RCPX(RCPX), .STQ(STQ), .PF1(PF1), .QF(QF), .HQB(HQB), .SKIP(SKIP), .SREC(SREC), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(I32 ? 512 : 256), .I32(I32), .RF2X(RF2X), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(DAB), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .TEXQ(TEXQ), .TILE(TILE), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
     ) gpu_instance (
-        .clk(clk), .clk2(clk2), .reset(g_reset), .start(ctl_start), .done(g_done),
+        .clk(clk), .clk2(clk2), .rcp_a(rcp_a), .rcp_q(rcp_q), .reset(g_reset), .start(ctl_start), .done(g_done),
         .device_control_write_enable(dcr_we), .device_control_data(dcr_d),
         .program_mem_read_valid(p_valid), .program_mem_read_address(p_addr),
         .program_mem_read_ready(p_ready), .program_mem_read_data(p_data_a),

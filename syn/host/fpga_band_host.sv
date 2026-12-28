@@ -115,10 +115,11 @@ module fpga_band_host #(
     wire [15:0] fb_d;
     wire [31:0] dq_o; wire [3:0] dq_oen;
     for (genvar i = 0; i < 32; i = i + 1) begin : pad assign IO_sdram_dq[i] = dq_oen[i / 8] ? 1'bz : dq_o[i]; end
-    band_host_system #(.TEXQ(TEXQ), .RVP(RVP), .TILE(TILE), .FB_W(FB_W), .FB_H(FB_H), .WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
+    wire [6:0] rcp_a; wire [9:0] rcp_q;
+    band_host_system #(.RCPX(RF2X == 2 && !HALF && FMA != 0 && RCP != 0), .TEXQ(TEXQ), .RVP(RVP), .TILE(TILE), .FB_W(FB_W), .FB_H(FB_H), .WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
         .MCU(MCU), .MCU_INIT(MCU_INIT), .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
         .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .SREC(SREC), .I32(I32), .RF2X(RF2X), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
-        .clk(clk_gpu), .clk2(clk_ser), .btn_reset(reset), .led_done(done), .led_x(unused_x),
+        .clk(clk_gpu), .clk2(clk_ser), .rcp_a(rcp_a), .rcp_q(rcp_q), .btn_reset(reset), .led_done(done), .led_x(unused_x),
         .f_sck(flash_clk), .f_mosi(flash_mosi), .f_cs_n(flash_cs_n), .f_miso(flash_miso), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(led_mcu),
         .sd_clk_o(sd_clk), .sd_mosi(sd_mosi), .sd_cs(sd_cs_n), .sd_miso(sd_miso), .btn_s2(btn_s2),
         .spi_sclk(spi_sclk), .spi_mosi(spi_mosi), .spi_cs_n(spi_cs_n), .spi_miso(spi_miso),
@@ -134,7 +135,7 @@ module fpga_band_host #(
 
     // video
     wire [9:0] t0, t1, t2;
-    video_dvi #(.FB_W(TILE ? 640 : FB_W), .FB_H(TILE ? 480 : FB_H), .SCALE(TILE ? 1 : 640 / FB_W)) vid (.clk(clk_pix), .reset(reset_pix), .fb_raddr(),
+    video_dvi #(.FB_W(TILE ? 640 : FB_W), .FB_H(TILE ? 480 : FB_H), .SCALE(TILE ? 1 : 640 / FB_W), .TAB(2)) vid (.clk(clk_pix), .clk5(clk_ser), .clk_gpu(clk_gpu), .rcp_a(rcp_a), .rcp_q(rcp_q), .reset(reset_pix), .fb_raddr(),
                    .fb_rdata(fb_d), .tmds0(t0), .tmds1(t1), .tmds2(t2), .frame_start(frame_start),
                    .fb_x(fx), .fb_y(fy), .row_start(row_start));
 

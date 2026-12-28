@@ -102,6 +102,8 @@ module core_pipe_wide #(
     parameter EVENF = 1,           // with WRD: LDR.F / STR.F addresses must be even (one access each)
     parameter I32 = 0,             // 1 (FPRF, 64-bit instructions): 32-bit integer registers and opcode 6 (is_i32 below); the 16-bit instructions
                                    //    stay as they are: they take operands below 65536 and give such results
+    parameter CM2X = 0,            // 1 (RF2X = 2): c_q is there for the first half of a cycle, c2_q for the second (cmem_2r in rf_u2x.sv)
+    parameter RCPX = 0,            // 1 (RCP1): the reciprocals' table is outside: rcp_a goes out, rcp_q is taken at the next edge
     parameter RCP1 = 0,            // 1 (FPRF, FMA, FP_FPIPE = 3): one reciprocal unit for all lanes; FRCP takes 4 cycles more, and no FP instruction issues in the 4 cycles after it
     parameter STQ = 0,             // SHLSU: 1: every memory op goes through the LSU's first register (P): a load asks the data memory from there, a store from Q
     parameter SIMT = 1,            // I32: a warp's threads may go different ways (BNZ, BZ, JOIN)
@@ -115,6 +117,7 @@ module core_pipe_wide #(
     input wire clk,
     input wire reset,
     input wire clk2,                           // RF2X
+    output wire [6:0] rcp_a, input wire [9:0] rcp_q,       // RCPX
     input wire ic_keep, input wire ic_ctx,     // ICK: in reset, the instruction cache keeps its words; which half of it the program uses
     input wire r_mode,                                     // fragment warps run (ISSP)
     input wire [WARPS-1:0] warp_reset,
@@ -878,8 +881,13 @@ module core_pipe_wide #(
         shade = {2'b0, c[15:13], 1'b0, 5'({1'b0, c[10:7]} + {2'b0, c[10:8]}), 1'b0, 4'({1'b0, c[4:2]} + {2'b0, c[4:3]})};
     endfunction
     wire s2_mhi = s2_nop && !s2_ins[8];                                  // of a multiply: SHR, MULHU
+    wire [31:0] c_qk [TG-1:0];                 // c_q for the integer side
+    wire c_mid; generate if (CM2X) begin : cmid clk_mid u (.clk(clk), .clk2(clk2), .mid(c_mid)); end else begin : ncmid assign c_mid = 1'b0; end endgenerate
+    generate for (gl = 0; gl < TG; gl = gl + 1) begin : cqk
+        if (CM2X) begin : m cap_mid u (.clk2(clk2), .mid(c_mid), .d(c_q[gl]), .q(c_qk[gl])); end else begin : d assign c_qk[gl] = c_q[gl]; end
+    end endgenerate
     wire [D-1:0] s2_cmn = (s2_op == OP_CONST) ? ((FR && s2_ins[22]) ? {D{1'b0}} : s2_ins[D-1:0]) :
-                          s2_ldc ? (s2_ins[13] ? c_q[0][31:16] : c_q[0][15:0]) : {D{1'b0}};
+                          s2_ldc ? (s2_ins[13] ? c_qk[0][31:16] : c_qk[0][15:0]) : {D{1'b0}};
     wire [D-1:0] alu [T-1:0];
     wire [D-1:0] alu_hi [T-1:0];
     // I32: a and b, a and not b, b and not a: AND, OR, XOR, MOV / CMOV
@@ -895,8 +903,8 @@ module core_pipe_wide #(
     wire s2_ldk = s2_i && s2_f == I_LDK; wire [15:0] s2_cml [TG-1:0];
     wire [15:0] s2_cmh [TG-1:0];               // CONST.F, LDC.F: the upper half
     generate for (gl = 0; gl < TG; gl = gl + 1) begin : cmh
-        assign s2_cmh[gl] = (s2_ins[15:0] & {16{s2_op == OP_CONST && s2_ins[22]}}) | (c_q[gl][31:16] & {16{(s2_ldc && s2_ins[12]) || s2_ldk}});
-        assign s2_cml[gl] = s2_cmn | (c_q[gl][15:0] & {16{s2_ldk}});
+        assign s2_cmh[gl] = (s2_ins[15:0] & {16{s2_op == OP_CONST && s2_ins[22]}}) | (c_qk[gl][31:16] & {16{(s2_ldc && s2_ins[12]) || s2_ldk}});
+        assign s2_cml[gl] = s2_cmn | (c_qk[gl][15:0] & {16{s2_ldk}});
     end endgenerate
     // the second operand when it is no register: the immediate, or a special number (the thread's own is added a lane)
     wire s1_im = is_i32(s1_ins) && s1_ins[12], s1_ts = !s1_im && !t_f(s1_ins) && spr(ft(s1_ins)), s1_ti = !s1_im && !t_f(s1_ins) && !spr(ft(s1_ins));
@@ -1077,7 +1085,7 @@ module core_pipe_wide #(
             s3_f <= wb_f(s2_ins);
             for (int l = 0; l < T; l = l + 1) begin
                 s3_val_hi[l] <= (I32 != 0) ? alu_hi[l] :
-                                (s2_op == OP_CONST) ? s2_ins[15:0] : c_q[l / 4][31:16];   // CONST.F / LDC.F
+                                (s2_op == OP_CONST) ? s2_ins[15:0] : c_qk[l / 4][31:16];   // CONST.F / LDC.F
                 s3_no[l] <= s2_i && (s2_ins[11:7] == I_CMOV) && !s2_rs[l][0];
             end
         end
@@ -1137,8 +1145,8 @@ module core_pipe_wide #(
             wire unused_busy;
             wire [31:0] cq_m [TG-1:0], c2q_m [TG-1:0];
             for (gl = 0; gl < TG; gl = gl + 1) begin : cm assign cq_m[gl] = c_q[gl] & {16'hFFFF, FMSK}; assign c2q_m[gl] = c2_q[gl] & {16'hFFFF, FMSK}; end
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .U16(I32), .ONLY32(!FP16), .FAST(RF2X == 2)) fp_exec_instance (
-                .clk(clk), .reset(reset),
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .U16(I32), .ONLY32(!FP16), .FAST(RF2X == 2), .CM2X(CM2X), .RCPX(RCPX)) fp_exec_instance (
+                .clk(clk), .clk2(clk2), .mid(c_mid), .rcp_a(rcp_a), .rcp_q(rcp_q), .reset(reset),
                 .start_p(s2_fpv), .w_p(s2_w), .op_p(s2_op), .fmt_p(s2_f32),
                 .sub_p(s2_ins[11:10]), .rd_p(fd(s2_ins)), .rs_p(a), .rt_p(b), .busy(unused_busy),
                 .mul_p(s2_op == OP_FMUL), .fma_p((s2_op == OP_FMUL) && s2_ins[11]), .cst_p(cq_m), .fmac_p(s2_ins[6]), .fmai_p(is_fmai(s2_ins)), .cst2_p(c2q_m), .ridx_e(ridx),
@@ -1146,6 +1154,7 @@ module core_pipe_wide #(
                 .done_wide(fp_done_wide), .res(fp_res), .lane_out(fp_lo), .done_nzp(fp_done_nzp));
         end else begin : nofpu
             assign fp_done_r = 1'b0;
+            assign rcp_a = 7'd0;
             assign fp_done_wide = 1'b0;
             assign fp_done_w = '0;
             assign fp_done_op = 4'd0;

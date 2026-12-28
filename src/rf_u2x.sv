@@ -39,3 +39,50 @@ module rf_u2x #(
     assign rd1 = q1; assign rd2 = q2;
 `endif
 endmodule
+
+// clk2's edges: mid = the next one is the one between two of clk (as rf_mid in core_pipe_wide.sv)
+module clk_mid (input wire clk, input wire clk2, output reg mid);
+    reg tg = 1'b0, tg2 = 1'b0;
+    initial mid = 1'b0;
+    always @(posedge clk) tg <= !tg;
+    wire tg_a /* synthesis syn_keep = 1 */ = ~tg, tg_b /* synthesis syn_keep = 1 */ = ~tg_a;
+    always @(posedge clk2) begin tg2 <= tg_b; mid <= tg_b == tg2; end
+endmodule
+
+// a value that is there only up to the edge between, kept until the next one. It must not change at the shared edge, where registers on clk take it:
+// the two clocks come over trees of their own, and the timing report takes them for equal (a placement with 0.41 ns of hold there drew wrong pictures)
+module cap_mid #(parameter N = 32) (input wire clk2, input wire mid, input wire [N-1:0] d, output wire [N-1:0] q);
+`ifdef TG_GOWIN
+    reg [N-1:0] cap /* synthesis syn_preserve = 1 */;
+    always @(posedge clk2) if (mid) cap <= d;
+    assign q = cap;
+`else
+    assign q = d;
+`endif
+endmodule
+
+// The constants of the triangles, 512 words, two read in a cycle from one block RAM: q, the word at ra, is there from the shared edge to the
+// edge between (take it with cap_mid), then q2, the one before it, to the end. full: words uw(0) .. uw(15) of slots 0 .. 3 are a row (raster.sv).
+// The model: both for the whole cycle.
+module cmem_2r (
+    input wire clk, input wire clk2,
+    input wire we, input wire [8:0] wa, input wire [31:0] wd,
+    input wire full, input wire [8:0] ra,
+    output wire [31:0] q, output wire [31:0] q2
+);
+    wire [8:0] prev = (full && ra[4:0] == 5'b11100) ? {ra[8:7], ra[6:5] - 2'd1, 5'b11111} : {ra[8:5], ra[4:0] - 5'd1};
+`ifdef TG_GOWIN
+    wire mid; clk_mid u_mid (.clk(clk), .clk2(clk2), .mid(mid));
+    reg [8:0] cmem2x_a;
+    always @(posedge clk) cmem2x_a <= prev;
+    wire [31:0] o; assign q = o; assign q2 = o;
+    wire [8:0] adb = mid ? cmem2x_a : ra;
+    SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(32), .BIT_WIDTH_1(32), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) cmem2x_r (
+        .DO(o), .DI(wd), .ADA({wa, 5'b01111}), .ADB({adb, 5'b00000}), .CLKA(clk), .CLKB(clk2), .CEA(we), .CEB(1'b1), .OCE(1'b0),
+        .RESETA(1'b0), .RESETB(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000));
+`else
+    reg [31:0] m [0:511]; reg [31:0] r, r2;
+    always @(posedge clk) begin if (we) m[wa] <= wd; r <= m[ra]; r2 <= m[prev]; end
+    assign q = r; assign q2 = r2;
+`endif
+endmodule

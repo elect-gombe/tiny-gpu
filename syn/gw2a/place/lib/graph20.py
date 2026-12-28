@@ -148,6 +148,13 @@ def cell_delays(g, par):
         elif ty[:4] == 'MULT' or ty == 'PADD18':
             multiplier(g, i, ins, out, pr, 0.467 if ty == 'PADD18' else 3.76)
 
+    # the constants' address has the whole cycle up to the shared edge (rf_u2x.sv, cmem_2r; band_host.sdc)
+    if HALF:
+        g.endp = [
+            (n, i, pn, su - PERIOD / 2 if 'cmem2x_' in g.cells[i][3] and base(pn) == 'ADB' else su)
+            for n, i, pn, su in g.endp
+        ]
+
 
 def multiplier(g, i, ins, out, pr, full):
     def on(*names):
@@ -166,7 +173,10 @@ def multiplier(g, i, ins, out, pr, full):
         if b in ('CE', 'RESET'):
             g.endp.append((n, i, pn, 0.42))
         elif b != 'CLK' and (in_reg or out_reg or pipe):
-            g.endp.append((n, i, pn, 0.25 if in_reg else 4.0))
+            # B alone may have its register (MULTADDALU18X18: ports B0 and B1, then the bit)
+            two = g.cells[i][1] == 'MULTADDALU18X18'
+            b_reg = b[0] == 'B' and on(pn[:2] + 'REG' if two else 'BREG')
+            g.endp.append((n, i, pn, 0.25 if in_reg or b_reg else 4.0))
 
 
 def in_order(arcs):

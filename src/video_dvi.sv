@@ -10,9 +10,13 @@ module video_dvi #(
     parameter FB_W = 128,
     parameter FB_H = 96,
     parameter SCALE = 5,
-    parameter TAB = 1                   // 1: blue and red are a block RAM (tmds_tab.sv), green logic; 0: all logic (260 LUTs)
+    parameter TAB = 1                   // 2: all three are one block RAM, read on clk5; 1: blue and red are a block RAM (tmds_tab.sv), green logic; 0: all logic (260 LUTs)
 ) (
     input wire clk,                     // pixel clock
+    input wire clk5,                    // TAB = 2: five times clk, from the same PLL (the serialisers' clock)
+    input wire clk_gpu,                 // TAB = 2: half of clk5, for the table of the reciprocals (fp_exec.sv, RCPX) that has its place here too:
+    input wire [6:0] rcp_a,             //          rcp_a from a register on clk_gpu, read at the clk5 edge between,
+    output wire [9:0] rcp_q,            //          rcp_q to a register on clk_gpu
     input wire reset,
     output reg [$clog2(FB_W*FB_H)-1:0] fb_raddr,
     input wire [15:0] fb_rdata,
@@ -78,7 +82,26 @@ module video_dvi #(
     wire [7:0] g = {fb_rdata[10:5], fb_rdata[10:9]};
     wire [7:0] b = {fb_rdata[4:0], fb_rdata[4:2]};
 
-    generate if (TAB) begin : tab
+    generate if (TAB == 2) begin : tab3
+        // A pixel is five cycles of clk5, edges 0 (clk's) to 4. Port A reads blue at edge 2 and green at edge 4. Port B reads for the GPU at
+        // every edge between two of clk_gpu, and red at edge 2 or 3, whichever is not one of those. The serialisers take all three with
+        // clk's next edge (one pixel earlier than TAB = 1). Colour and syncs have two cycles to the first read (band_host.sdc).
+        reg tp = 1'b0; reg [4:1] p = 4'd0; reg grn = 1'b0;
+        always @(posedge clk) tp <= !tp;
+        always @(posedge clk5) begin p <= {p[3:1], tp}; grn <= p[1] ^ p[3]; end      // grn: edges 2 to 4
+        wire rd_b = p[1] ^ p[2], rd_g = p[3] ^ p[4];                                // before edges 2 and 4
+        reg [14:0] qb = 15'd0, qr = 15'd0; reg [3:0] sg = 4'd0;                     // blue's and red's words; green's disparity
+        wire [14:0] qa, qo;
+        wire mid; clk_mid u_mid (.clk(clk_gpu), .clk2(clk5), .mid(mid));
+        wire rd_r = (p[1] ^ p[3]) && !mid; reg got_r = 1'b0;                        // before edges 2 and 3
+        always @(posedge clk5) begin got_r <= rd_r; if (got_r) qr <= qo; end
+        assign rcp_q = qo[9:0];
+        always @(posedge clk5) begin if (rd_g) qb <= qa; if (rd_b) sg <= qa[13:10]; end
+        wire [4:0] lo_b = {fb_rdata[4:2], de1 ? fb_rdata[1:0] : {vs1, hs1}};
+        tmds_tab3 t (.clk(clk5), .ce(rd_b || rd_g), .a(grn ? {de1 ? sg : 4'd13, fb_rdata[10] || !de1, fb_rdata[9:7], fb_rdata[6:5] & {2{de1}}} : {de1 ? qb[14:10] : 5'd27, lo_b}), .q(qa),
+                     .ce_b(mid || rd_r), .b(mid ? {3'b111, rcp_a} : {de1 ? qr[14:10] : 5'd27, fb_rdata[15:13], fb_rdata[12:11] & {2{de1}}}), .qb(qo));
+        assign tmds0 = qb[9:0]; assign tmds1 = qa[9:0]; assign tmds2 = qr[9:0];
+    end else if (TAB) begin : tab
         wire [13:0] q0, q2;
         tmds_tab #(.SIX(0)) t0 (.clk(clk), .rst(reset), .a({q0[13:10], !de1, de1 ? fb_rdata[4:0] : {3'd0, vs1, hs1}}), .q(q0),
                                 .rst_b(reset), .b({q2[13:10], !de1, de1 ? fb_rdata[15:11] : 5'd0}), .qb(q2));

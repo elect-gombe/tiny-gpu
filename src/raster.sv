@@ -55,6 +55,7 @@ module raster #(
     parameter T28 = 0,             // LIT: CTRL bit 5 (with bit 4): records of 28 numbers a triangle (band_ctl), numbers 16 .. 27 where c_t16 is high; and still the 16 constants of all triangles
     parameter LIT = 0,             // PAIRS: 12 constants a triangle, the last three the light's plane
     parameter SLB = PAIRS ? 4 : 3, // log2 constant slots (up to 5, a block RAM of 512 words)
+    parameter CM2X = 0,            // 1 (FPIN): the constants in one block RAM read twice a cycle (cmem_2r in rf_u2x.sv): c_q is there for the first half, c2_q for the second
     parameter SLW = LIT ? 5 : 4,   // log2 words of a slot (LIT: constants 16 .. 24 with CTRL bit 4; SLB + SLW: at most 9)
     parameter RQ = 2,              // band_ctl: triangle records read ahead (2 or 4)
     parameter BANDS12 = 1,         // with BAND, BHB = 3, 320 wide: 12 lines a band instead of 8, in the same block RAMs
@@ -71,6 +72,7 @@ module raster #(
                                    // them from the triangle's constants: preload R1 their base (LDC), R2 x, R3 y
 ) (
     input wire clk,
+    input wire clk2,                   // CM2X: twice clk
     input wire reset,
 
     input wire reg_we,
@@ -485,7 +487,11 @@ module raster #(
     wire cm_we = BAND ? bc_we || cf_we : cd_we;
     wire [SLB+SLW-1:0] cm_a = (cf_we && full) ? (SLB+SLW)'(uw(ck[3:0])) : cf_we ? (SLB+SLW)'({SREC ? 2'(ck >> 4) : 2'd0, 1'b1, ck[3:0]}) : {pslot + SLB'(BAND && bc_n), SLW'(BAND ? bc_k : {1'b0, ck[3:0]})};
     wire [31:0] cm_d = BAND && !cf_we ? bc_d : rw_wdata;
-    generate if (!ATTR) begin : cmemg
+    generate if (!ATTR && FPIN && CM2X) begin : cmem2
+        wire [31:0] q, q2;
+        cmem_2r m (.clk(clk), .clk2(clk2), .we(cm_we), .wa(9'(cm_a)), .wd(cm_d), .full(full), .ra(9'(c_ra[SLB+SLW-1:0])), .q(q), .q2(q2));
+        always @(*) begin c_q = q; c2_q = q2; end
+    end else if (!ATTR) begin : cmemg
         (* ram_style = "block", no_rw_check *) reg [31:0] cmem [0:(1 << (SLB + SLW))-1];     // (never the slot being written)
         always @(posedge clk) begin
             if (cm_we) cmem[cm_a] <= cm_d;

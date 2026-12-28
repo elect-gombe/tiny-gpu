@@ -11,11 +11,11 @@ P=$(cd "$(dirname "$0")" && pwd); V=$(cd "$(dirname "$1")" && pwd)/$(basename "$
 I=${EDA:-/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE}; export SECS=${SECS:-45} NT=${NT:-1} P W; cd "$W"; s0=$(date +%s)
 say() { echo "[$(( $(date +%s) - s0 )) s] $*"; }
 gw() { DYLD_FRAMEWORK_PATH=$I/lib DYLD_LIBRARY_PATH=$I/lib "$I/bin/gw_sh" run.tcl > run.log 2>&1; }
-# rq_a1: the register files are read at the edge between, so half a cycle from one clock to the other, no exceptions
+# rq_a1: the register files are read at the edge between, so half a cycle from one clock to the other, no exceptions but those for single pins
 export HALF=0; grep -q 'rq_a1' "$V" && HALF=1
 # The Education edition (V1.9.11.03) leaves the PLL's delay (5.329 ns) out of every clock, V1.9.12.04 only out of clk_sd and clk_pix; x.sdc makes up for that
 sdc() { case "$I" in *Standard*) cat "$P/data/x.sdc";; *) grep -v '^set_clock_latency' "$P/data/x.sdc" | sed 's/-offset 13.996/-offset 8.667/';; esac; }
-half() { [ "$HALF" = 1 ] && grep -v '^set_multicycle_path' || cat; }
+half() { [ "$HALF" = 1 ] && grep -vE '^set_multicycle_path.*clk_(gpu|ser)\}\] -to \[get_clocks \{clk_(gpu|ser)\}' || cat; }
 tcl() { sed 's/^run pnr/set_option -gen_text_timing_rpt 1\nrun pnr/' "$P/data/run.tcl"; }
 
 [ anneal20 -nt "$P/anneal20.cpp" ] || clang++ -O3 -std=c++17 -march=native -ffast-math -o anneal20 "$P/anneal20.cpp"

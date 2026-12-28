@@ -26,6 +26,16 @@ set_multicycle_path -hold -start 1 -from [get_clocks {clk_ser}] -to [get_clocks 
 // The serialisers' reset: their word counters leave reset at a rising edge of the serial clock (checked). At a falling edge only the
 // output register does, while the word in front of it is still 0: no need to arrive half a serial clock after clk_pix.
 set_false_path -from [get_clocks {clk_pix}] -fall_to [get_clocks {clk_ser}]
+// The TMDS table (video_dvi.sv, TAB = 2) reads two and four cycles of clk_ser after clk_pix; its outputs, and blue's register, change two cycles after clk_pix at the earliest
+set_multicycle_path -setup -end 2 -from [get_clocks {clk_pix}] -to [get_pins {vid/tab3.t/r/ADA[*] vid/tab3.t/r/ADB[*]}]
+set_multicycle_path -hold -end 1 -from [get_clocks {clk_pix}] -to [get_pins {vid/tab3.t/r/ADA[*] vid/tab3.t/r/ADB[*]}]
+set_multicycle_path -hold -start 1 -from [get_clocks {clk_ser}] -to [get_clocks {clk_pix}]
+// The constants (rf_u2x.sv, cmem_2r): the address has the whole cycle of clk_gpu up to the shared edge
+set_multicycle_path -setup -end 2 -from [get_clocks {clk_gpu}] -to [get_pins {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_r/ADB[*]}]
+set_multicycle_path -hold -end 1 -from [get_clocks {clk_gpu}] -to [get_pins {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_r/ADB[*]}]
+// (but cmem2x_a's is taken at the edge between)
+set_multicycle_path -setup -end 1 -from [get_regs {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_a_*}] -to [get_pins {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_r/ADB[*]}]
+set_multicycle_path -hold -end 0 -from [get_regs {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_a_*}] -to [get_pins {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_r/ADB[*]}]
 report_timing -setup -from_clock [get_clocks {clk_gpu}] -to_clock [get_clocks {clk_gpu}] -max_paths 3000 -max_common_paths 1
 report_timing -setup -from_clock [get_clocks {clk_gpu}] -to_clock [get_clocks {clk_sd}] -max_paths 10 -max_common_paths 1
 report_timing -setup -from_clock [get_clocks {clk_sd}] -to_clock [get_clocks {clk_gpu}] -max_paths 10 -max_common_paths 1

@@ -28,13 +28,17 @@ module fp_exec #(
     parameter FPIPE = 2,       // alu32f PIPE: 2 splits its first stage (one more cycle of latency)
     parameter ONLY32 = 0,      // 1: no FP16 format (all FP32-18)
     parameter FAST = 0,        // alu32f's
+    parameter CM2X = 0,        // 1 (IREG = 0, NFP = T): cst_p is there for the first half of a cycle only, cst2_p for the second
+    parameter RCPX = 0,        // 1 (RCP1): the reciprocals' table is outside, read at the edge between (video_dvi.sv)
     parameter FMA = 0          // 1: multiplies go through a multiplier in front of each lane, so
                                //    FMA (rd = rs * cst + rt) takes one lane slot; FMUL is FMA with
                                //    addend -0. Multiplies come out FMD cycles later, and the core
                                //    must not start a non-multiply in the FMD + P - 1 cycles after one.
 ) (
     input  wire clk,
+    input  wire clk2, input wire mid,        // CM2X: twice clk; its next edge is the one between
     input  wire reset,
+    output wire [6:0] rcp_a, input wire [9:0] rcp_q,       // RCPX: the table's index; its word is taken at the next edge
 
     input  wire start_p,
     input  wire [WB-1:0] w_p,
@@ -153,11 +157,14 @@ module fp_exec #(
             sh[2] <= y[31:6]; sh[1] <= sh[2]; sh[0] <= sh[1];
             lst <= {lst[2:0], rcl};
         end
-        frcp_tab u_tab (.clk(clk), .a(sx[0][16:10]), .q(r0), .b(7'd0), .qb());
+        assign rcp_a = sx[0][16:10];
+        if (RCPX) begin : x reg [9:0] rq; always @(posedge clk) rq <= rcp_q; assign r0 = rq; end
+        else begin : n frcp_tab u_tab (.clk(clk), .a(sx[0][16:10]), .q(r0), .b(7'd0), .qb()); end
         frcp #(.TABREG(1), .XREG(1)) u_rcp (.clk(clk), .fmt(1'b1), .x({sx[0], 6'd0}), .r0_in(r0), .y(y));
         for (genvar l = 0; l < 4; l = l + 1) begin : o assign sy[l] = l == 3 ? {y[31:6], 6'd0} : {sh[l % 3], 6'd0}; end
         assign sy_v = lst[3];
     end else begin : nrc1
+        assign rcp_a = 7'd0;
         for (genvar l = 0; l < NFP; l = l + 1) begin : o assign sy[l] = 32'd0; end
         assign sy_v = 1'b0;
     end endgenerate
@@ -199,9 +206,11 @@ module fp_exec #(
                     ad_d[0] <= mfma ? (mfmac ? mcst2 : b) : (f_fmt0 ? 32'h80000000 : 32'h00008000);
                     for (int i = 1; i < FMD; i = i + 1) ad_d[i] <= ad_d[i-1];
                 end
+                wire [31:0] mb;
+                if (CM2X) begin : m2 cap_mid u (.clk2(clk2), .mid(mid), .d(mfma ? mcst : b), .q(mb)); end else begin : m1 assign mb = mfma ? mcst : b; end
                 alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(1), .INTDIV(0), .INTOPS(0), .ONLY32(ONLY32)) u_m (
                     .clk(clk), .en(1'b1), .op(4'hC), .fmt(f_fmt0), .sub(2'd0),
-                    .rs(a), .rt(mfma ? mcst : b), .out(pm_out), .nzp());
+                    .rs(a), .rt(mb), .out(pm_out), .nzp());
                 assign la = mm ? pm_out : a;
                 assign lb = mm ? ad_d[FMD-1] : f_x0 ? 32'h80000000 : b;
             end else begin : nofm
