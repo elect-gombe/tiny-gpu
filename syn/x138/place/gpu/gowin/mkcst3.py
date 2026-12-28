@@ -5,7 +5,7 @@ import sys, os, re, collections, shutil
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + '/lib')
 from netlist import instances
 
-mods = instances('gw/f4/net.vg')
+mods = instances('work16/net.vg')
 inv = set()
 
 
@@ -39,6 +39,5 @@ for d in sys.argv[2:]:
     os.makedirs(d, exist_ok=True)
     open(d + '/x.cst', 'w').writelines(out)
     open(d + '/x.cst.slots', 'w').writelines(sl)
-    for n in ('net.vg', 'x138.sdc'):
-        shutil.copy('gw/f4/' + n, d)
+    shutil.copy('work16/net.vg', d)
 print('inverters in the netlist', len(inv), 'left out', dict(drop), 'lines', len(out))
