@@ -9,7 +9,12 @@ static void make(u32 frame, u32 c[NLAUNCH][16]) {
 /* NAME_host FRAME: NPAIR; the launches (their number; program, threads, 16 constants each); SDRAM from 0x140000 to 0x174000; the texture's 4096 words; the background */
 int main(int argc, char **argv) {
     u32 frame = strtoul(argv[1], 0, 0), c[NLAUNCH][16];
-    setup(); make_texture(); for (u32 i = 0; i < NPAIR; i++) mem[YTAB + i] = NOLINES;
+    setup(); make_texture();
+    if (argc > 2) {                                                         /* reel.py: the SDRAM before the first frame */
+        gpu::upload(PROG_AT, knot_ps); for (u32 k = 0; k < NPROG; k++) gpu::upload(PROG_WORDS(k), programs[k].w, programs[k].n);
+        FILE *f = fopen(argv[2], "wb"); fwrite(mem, 4, 1 << 21, f); fclose(f); return 0;
+    }
+    for (u32 i = 0; i < NPAIR; i++) mem[YTAB + i] = NOLINES;
     make(frame, c); cpu_pairs(frame);
     printf("%x\n%x\n", NPAIR, NLAUNCH);
     for (int l = 0; l < NLAUNCH; l++) { printf("%x\n%x\n", jobs[l].prog, jobs[l].threads); for (int i = 0; i < 16; i++) printf("%x\n", c[l][i]); }
@@ -21,10 +26,13 @@ int main(int argc, char **argv) {
 #else
 int main(void) {
     u32 back = FRAME1, frame = 0;
+#ifndef REEL
     gpu::upload(PROG_AT, knot_ps);                                          /* program 0 of the SDRAM: the pixel shader */
     for (u32 k = 0; k < NPROG; k++) gpu::upload(PROG_WORDS(k), programs[k].w, programs[k].n);
+    make_texture();
+#endif
     const gpu::List list{LIST};
-    make_texture(); setup();
+    setup();
     P4(NAME4); nl();
     for (;;) {
         u32 f0, c[NLAUNCH][16];

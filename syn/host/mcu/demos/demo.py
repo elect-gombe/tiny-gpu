@@ -18,7 +18,7 @@ SIZE = 16384                             # what the demos' serial loader brings 
 MOST = 57344                             # a program's most: what is behind the first SIZE bytes, crt.S reads (the stack comes down from 0x7FFF00)
 ENV16 = dict(os.environ, RVP="1", MAXB=str(MOST))
 RASTER = ("knot_ps.s", "knot_ps", "knot_ps.h")
-PROGRAM = {"toon": ("toon_ps.s", "toon_ps", "toon_ps.h"), "model": RASTER, "dragon": RASTER, "knot": RASTER, "ridge": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("julia.s", "julia_s", "julia_h.h"), "mandel": ("mandel.s", "mandel_s", "mandel_h.h")}
+PROGRAM = {"toon": ("toon_ps.s", "toon_ps", "toon_ps.h"), "model": RASTER, "dragon": RASTER, "knot": RASTER, "ridge": RASTER, "terrain": RASTER, "waves": RASTER, "julia": ("fractal.s", "julia_s", "julia_h.h"), "mandel": ("fractal.s", "mandel_s", "mandel_h.h")}
 SHADERS = {"toon": ("toon_ps", "toon_vs", "toon_setup"), "model": ("model_vs", "model_setup"), "dragon": ("dragon_vs", "model_setup"), "knot": ("knot_vs", "knot_setup"), "ridge": ("knot_vs", "knot_setup"), "terrain": ("terrain_vs", "terrain_setup"), "waves": ("waves_vs",)}    # in the order of the demo's programs[]
 PMD = os.environ.get("PMD")               # model: the .pmd file; dragon: PLY (mesh.py)
 FROM = {"toon": PMD, "model": PMD, "dragon": os.environ.get("PLY")}
@@ -45,8 +45,30 @@ def source(p, out):
     return "toon_vs_shadow" if p == "toon_vs" and shadow("toon", out) else p
 
 
+def fractal(name):
+    """fractal.s with its loops written out"""
+    turn = lambda x, y, x2, y2: f"FMUL F8, {x}, {x}|FMUL F9, {y}, {y}|{{}}FMUL F10, {x}, {y}|FMAC {y2}, F10, #19|FSUB F11, F8, F9|FADD {x2}, F11, F5|"      # z^2 + c
+    # the points of the big heart and of the round bulb left of it never leave: q (q + x - 1/4) <= y^2 / 4 with q = (x - 1/4)^2 + y^2, and (x + 1)^2 + y^2 <= 1/16
+    inside = ("MOV R9, #4|FCVTU F8, R9|FRCP F8, F8|FSUB F9, F3, F8|FMUL F10, F4, F4|FMUL F11, F9, F9|FADD F11, F11, F10|FADD F12, F11, F9|FMUL F12, F12, F11|FMUL F13, F10, F8|CMPF.le R10, F12, F13|"
+              "MOV R8, #1|FCVTU F1, R8|FADD F9, F3, F1|FMUL F9, F9, F9|FADD F9, F9, F10|FMUL F11, F8, F8|CMPF.le R14, F9, F11|OR R10, R10, R14|OR R12, R12, R10|MOV R8, #@TURNS|CMOV R13, R10, R8|")
+    exact = turn("F3", "F4", "F3", "F4").format("FADD F12, F8, F9|CMPF.le R9, F12, F7|AND R14, R14, R9|ADD R13, R13, R14|") * 4
+
+    def fast(x, y, k, x2, y2, k2):
+        l = [(x, y), ("F16", "F17"), ("F18", "F19"), ("F20", "F21"), (x2, y2)]
+        return "".join(turn(*a, *b).format("") for a, b in zip(l, l[1:])) + f"FMUL F8, {x2}, {x2}|FMUL F9, {y2}, {y2}|FADD F12, F8, F9|CMPF.le R9, F12, F7|OR R9, R9, R12|ADD {k2}, {k}, #4|MUL R9, R9, {k2}|VOTE R9|"
+    res = []
+    for l in open(f"{HERE}/fractal.s"):
+        l = l.split(";")[0].rstrip(); w = l.split()
+        if l[:1] == "@":
+            l = "|" + {"@INSIDE": inside if name == "mandel" else "", "@EXACT": exact, "@FAST": fast(*w[1:]) if len(w) > 1 else ""}[w[0]]
+        res += [("    " if l[0] == "|" else "") + x for x in l.split("|") if x.strip()] if l else []
+    return "\n".join(res).replace("@TURNS", "128" if name == "mandel" else "64") + "\n"
+
+
 def headers(name, out):
     src, array, header = PROGRAM[name]
+    if src == "fractal.s":
+        open(f"{out}/{name}.s", "w").write(fractal(name)); open(f"{out}/{header}", "w").write(gpuasm.header(f"{out}/{name}.s", array, True)); return
     open(f"{out}/{header}", "w").write(gpuasm.header(f"{HERE}/{src}", array))
     if name in SHADERS:                                  # its compute shaders
         open(f"{out}/{ {'ridge': 'knot', 'dragon': 'model'}.get(name, name)}_gpu.h", "w").write("".join(gpuasm.header(f"{HERE}/{source(p, out)}.s", p) for p in SHADERS[name] + LIGHT * shadow(name, out)))
@@ -62,13 +84,21 @@ def build(name, out, *flags):
     b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= MOST, f"{size} bytes: {MOST} at the most"
     b += bytes(max(0, SIZE - size)); b = b"".join(b[i: i + 4][::-1] for i in range(0, len(b), 4))     # (words, highest byte first; behind SIZE: crt.S takes them)
     open(f"{out}/{name}.bin", "wb").write(bytes(64) + struct.pack(">I", 0x253) + b)
-    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/../bootser.S", f"{out}/bootserw.hex", "-DEND_PAGE=0x7F4"], env=dict(os.environ, RVP="1"), check=True)
+    serial(out)
     print(f"program: {size} bytes" + (f", {size - SIZE} of them behind the first {SIZE}" if size > SIZE else f" of {SIZE}"))
+
+
+def serial(out):
+    """the loader for the serial line that takes SIZE bytes"""
+    subprocess.run([f"{HERE}/../mk.sh", f"{HERE}/../bootser.S", f"{out}/bootserw.hex", "-DEND_PAGE=0x7F4"], env=dict(os.environ, RVP="1"), check=True)
+
+
+HOSTFLAGS = []                                       # (reel.py)
 
 
 def host(name, out, *args, built=set()):
     if name not in built:
-        built.add(name); src = program(name); subprocess.run([*(["c++", "-std=gnu++20"] if src.endswith("cpp") else ["cc"]), "-O2", "-DHOST", "-I", out, "-o", f"{out}/{name}_host", src], check=True)
+        built.add(name); src = program(name); subprocess.run([*(["c++", "-std=gnu++20"] if src.endswith("cpp") else ["cc"]), "-O2", "-DHOST", *HOSTFLAGS, "-I", out, "-o", f"{out}/{name}_host", src], check=True)
     return subprocess.run([f"{out}/{name}_host", *map(str, args)], capture_output=True, text=True, check=True).stdout.split()
 
 
@@ -146,15 +176,10 @@ def model_raster(name, out, frame):
 def model_julia(name, out, frame):
     import sim32
     fb = 0x400000 | 2 * 0x140000; pal = fb + 2 * 512 * 480           # sim32's Machine.far: what bit 22 reaches
-    code = sim32.parse(text(name + ".s")); npal = 136 if name == "mandel" else 72; far = np.zeros(512 * 480 + npal, np.uint32)
-    for row in range(240):
-        d = [int(x, 16) for x in host(name, out, frame, row, fb, pal)] if row == 0 else d
-        if row:                                                       # (only two of the constants depend on the row)
-            d[2] = rows[row]; d[5] = fb + row * 2048
-        else:
-            rows = {r: int(host(name, out, frame, r, fb, pal)[2], 16) for r in range(1, 240)}
-            far[512 * 480:] = d[16:]
-        m = sim32.Machine(code, np.zeros(32768, np.uint32), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in d[:16]])); m.far = far        # (C[16 ..] are the launch's constants)
+    code = sim32.parse(fractal(name)); d = np.array([int(x, 16) for x in host(name, out, frame, fb, pal)], np.uint32); n = d[0]; far = np.zeros(512 * 480 + len(d) - 1 - 16 * n, np.uint32)
+    far[512 * 480:] = d[1 + 16 * n:]
+    for c in d[1: 1 + 16 * n].reshape(n, 16):
+        m = sim32.Machine(code, np.zeros(32768, np.uint32), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in c])); m.far = far        # (C[16 ..] are the launch's constants)
         m.run(320, {}, warp=320)
     img = far[: 512 * 480].reshape(480, 512)[:, :320].copy().view("<u2").reshape(480, 640)
     print(f"frame {frame}: {len(np.unique(img))} colours")
@@ -238,7 +263,11 @@ def board(name, out, port, wait=3.0, started=False):
         i = buf.find(b"f "); j = buf.find(b"\r\n", i); marks.append((time.time(), int(bytes(buf[i + 2: j]).split()[0], 16))); del buf[: j + 2]
     if len(marks) == 2:
         print(f"{(marks[1][1] - marks[0][1]) / (marks[1][0] - marks[0][0]):.1f} frames/s")
-    buf.clear(); send(bytes(20000 if name == "mandel" else 4000))          # (the program looks at the line once a frame: 0.35 s of start bits)
+    buf.clear()
+    for _ in range(5):                                                # the program looks at the line once a frame and may meet a stop bit (dragon, 4 frames/s: 7% of the times): ask again
+        send(bytes(20000 if name == "mandel" else 4000))              # (0.35 s of start bits)
+        if pump(3, lambda: b"PIC " in buf):
+            break
 
     def whole():
         i = buf.find(b"PIC ")

@@ -56,9 +56,11 @@ static void setup(void) {
 #ifndef HOST
     u32 none[8]; for (int i = 0; i < 8; i++) none[i] = NOLINES;
     for (u32 i = NQUAD & ~7u; i < NQUAD; i += 8) burst(YTAB + i, none);    /* the last 8 words of the y table: the ones past NQUAD stay empty */
+#ifndef REEL
     P4("load"); nl();
     for (u32 m = 0; m != 0x253;) m = (m << 8 | recv()) & 0xFFFF;
     receive(DATA_AT, PAD8(NVERT * 4)); receive(QUADS_AT, PAD8(NQUAD * 2)); receive(TEX_AT, 32768);
+#endif
 #endif
 }
 static void cpu_pairs(u32 frame) { (void)frame; }

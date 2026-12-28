@@ -155,6 +155,12 @@ static void programs(void) {
     gpu::upload(LPS_AT, toon_light_ps); gpu::upload(LVS_AT, toon_light_vs); gpu::upload(LSETUP_AT, toon_light_setup);
 #endif
 }
+#ifdef REEL                             /* what is beside the part that is drawn */
+static void beside(u32 at) {
+    u32 w[8]; for (int i = 0; i < 8; i++) w[i] = CLEAR | (u32)CLEAR << 16;
+    for (u32 y = 0; y < H; y++) for (u32 x = 0; x < W / 2; x += 8) if (y < WY || y >= WY + LINES || x < WX / 2 || x >= WX / 2 + WCOLS * 32) burst(at + y * 512 + x, w);
+}
+#endif
 static void background(void) { u32 w[8]; for (int i = 0; i < 8; i++) w[i] = CLEAR | (u32)CLEAR << 16; for (u32 a = 0; a < H * 512; a += 8) { burst(a, w); burst(FRAME1 + a, w); } }
 /* the launches: what does not change from frame to frame */
 static void lists(const u32 *launch) {
@@ -232,6 +238,13 @@ int main(int argc, char **argv) {
 static gpu::Screen screen;
 int main(void) {
     u32 back = FRAME1, frame = 0;
+#ifdef REEL
+#ifndef NBONE
+#error "REEL: only the dance (VMD=)"
+#endif
+    { u32 w[8]; for (int i = 0; i < 8; i++) w[i] = NOLINES; for (u32 n = 0; n < NREC; n += 8) burst(YTAB + n, w); }
+    beside(FRAME1);
+#else
 #ifndef PRELOADED                        /* (an emulator that has put the model there) */
     P4("load"); nl();
 #ifndef FLASH
@@ -246,12 +259,16 @@ int main(void) {
 #endif
 #endif
     load(launch); programs(); background(); lists(launch);
+#endif
 #ifdef SREC                                                             /* the numbers that shorter records do not have: 16 for each kind, after the 16 of a launch */
     wait_idle(); reg(gpu::MODE, gpu::RASTER);
     for (u32 i = 0; i < 64; i++) reg(gpu::TABLE, i == 16 + 9 || i == 48 + 9 ? 0x3F800000 : i == 32 + 9 ? 0xBF800000 : i == 48 + 3 ? itof(INK_U) : i == 48 + 6 ? itof(INK_V) : 0);
 #endif
 #ifdef NBONE
-    turn(0, launch); pose(0); u32 at = 0;                               /* (the camera stands still) */
+#ifndef REEL
+    turn(0, launch);
+#endif
+    pose(0); u32 at = 0;                               /* (the camera stands still) */
 #endif
     P4("toon"); nl();
     screen.start();
@@ -266,6 +283,9 @@ int main(void) {
 #endif
         screen.run(LIST);
         screen.flush(); screen.free_to_draw(back != 0);
+#ifdef REEL
+        if (frame == 1) beside(0);
+#endif
         screen.draw({PS_AT, SIZE, back + WY * 512 + WX / 2, RECS, YTAB, NREC, CLEAR, TEX_AT, gpu::log2_size(8, 8)});
 #ifdef NBONE
         if (++at == NPOSE) at = 0;
@@ -275,6 +295,9 @@ int main(void) {
         gpu::leds(frame); screen.present(back);
         if (!(status() & 128)) { screen.flush(); show(back, status() ^ 0x80000000u, SHOWN, NQUAD); screen.start(); }      /* (the PC wants the picture) */
         if (!(frame & 63)) { put4('f'); hex(frame); hex(NQUAD); nl(); }
+#ifdef REEL
+        if (!frame || (!back && frame >= REEL)) { screen.flush(); reel_end(back, frame); }
+#endif
         back ^= FRAME1; frame++;
     }
 }

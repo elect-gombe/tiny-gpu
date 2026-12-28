@@ -70,6 +70,16 @@ static void send(u32 at, u32 a, u32 b) {
         IO[131] = x; for (int i = 0; i < 8; i++) { u32 w = IO[136 + i]; for (int k = 0; k < 4; k++, w >>= 8) put(w); }
     }
 }
+/* REEL (reel.py): the demos one after the other without a pause. REEL is the frame after which this one ends. It ends with the frame at 0 on the screen, which stays
+   there while reel.cpp brings what the next one needs: every demo draws its first frame at FRAME1. What a demo works out once, before its first frame, is in the memory already */
+#ifdef REEL
+static void reel_end(u32 fb, u32 frame) {
+    if (!frame) { put4('b'); nl(); }                                       /* (the first frame is there: reel.py's clock) */
+    if (fb || frame < REEL) return;
+    gpu::free_to_draw(true); wait_idle(); put4('x'); nl();
+    __asm__ volatile("jr %0" : : "r"(0x7F8000)); __builtin_unreachable();
+}
+#endif
 /* after a frame: show it at 30 frames/s at the most; a byte on the serial line: send it */
 static void show(u32 fb, u32 f0, u32 a, u32 b) {
     while ((int)(status() ^ f0) >= 0);                                     /* (bit 31: the screen's fields) */
@@ -78,6 +88,9 @@ static void show(u32 fb, u32 f0, u32 a, u32 b) {
         for (u32 q = 0; q < 1000000; q++) if (!(status() & 128)) q = 0;    /* 0.1 s of silence first: the board's USB bridge loses bytes when both ways are busy */
         send(fb, a, b);
     }
+#ifdef REEL
+    reel_end(fb, a);
+#endif
 }
 #endif
 #endif

@@ -91,6 +91,9 @@ static const Program programs[NPROG] = {{knot_vs, sizeof knot_vs / 4}, {knot_set
 static Job jobs[NLAUNCH];
 static void setup(void) {
     for (int l = 0; l < CHUNKS; l++) jobs[l] = {0, 512}, jobs[CHUNKS + l] = {1, 512};
+#if defined REEL && !defined HOST
+    return;
+#endif
     make_rings();
     u32 w[8];
     Recip unit14 = {0x80000000u, 0, 17};                                    /* / 16384 */
