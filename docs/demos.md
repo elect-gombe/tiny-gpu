@@ -89,14 +89,20 @@ python3 syn/host/mcu/flash_image.py NET.bin syn/build/reel/flash.bin syn/build/r
 RUN=31 syn/host/mcu/prog.sh flash syn/build/reel/board.bin
 ```
 
-- **前の方だけ書く:** 書き込みは、渡したファイルの長さで止まり、後ろは残ります。データが同じでローダ (`reelload.cpp`) だけが変わった時は、前の 1,069,056 バイト (回路と 16 KB) を渡せば約 21 秒です。
+- **変わった所だけ書く:** `flashwrite.py` は、前回書いたファイルと比べ、違うセクタ (4 KB) だけをボードの CPU に書かせます。準備に約 7 秒、1 セクタに約 0.15 秒です (実機: 1 セクタで約 7 秒、64 セクタで 16 秒。うち消去は 1 セクタ 48 ms、書き込みは 5 ms)。約 400 セクタを超えるなら、全体を書く方が速いです。回路 (先頭の 1 MB) は書けません。終わると `LAST.bin` は新しい内容になり、ボードは起動し直します。
+
+```bash
+python3 syn/host/mcu/flashwrite.py syn/build/reel/board.bin LAST.bin /dev/cu.usbserial-XXXX
+```
+
+- **回路だけ変えた時:** `prog.sh flash` は、渡したファイルの長さで止まり、後ろは残ります。前の 1,069,056 バイトを渡せば約 21 秒です。
 - **PC から別のプログラムを送る:** 回路を替える必要はありません。`reelload.cpp` は起動の後 1.5 秒間 PC の合図を待ち、来ればシリアルのローダに替わります。次の後は、`demo.py board` や `reel.py board` がいつも通り使えます。
 
 ```bash
 python3 syn/host/mcu/demos/reel.py take /dev/cu.usbserial-XXXX
 ```
 
-動いている CPU からフラッシュに書くことは、今の回路ではできません。シフトレジスタが 32 ビット単位なのに、「書き込み許可」(06h) はちょうど 8 ビットでないと受け付けられませんでした (実機、2026-12-29、ID 0B4017)。
+フラッシュの「書き込み許可」(06h) は、ちょうど 8 ビットの転送でないと受け付けられません。`IO[138]` がその転送です ([`spi_host.sv`](../syn/host/spi_host.sv))。これがない前の回路では、`flashwrite.py` は何も書かずに止まります。
 
 つないだ版では、`julia` は 2 倍、`mandel` は 8 倍の速さで進めます。
 

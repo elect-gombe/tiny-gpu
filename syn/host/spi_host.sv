@@ -58,6 +58,7 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     // commands of the CPU on the chip (mcu/rv_min.sv), in the place of an SPI frame (the SPI is idle then): 0 .. 31 a raster register, 32 .. 39 CTRL 0 .. 7,
     // 64 .. 71 a word of the buffer, the last one writes it to the SDRAM, at the address that 128 has set; the board's SPI flash: 129 its CS, 130 sends 32 bits and
     // receives 32 (clk / 2; sr is the shift register, f_busy meanwhile);
+    // 138 sends (and receives, in the lowest byte) only 8 bits, the highest byte: the flash takes "write enable" only so;
     // 131 reads 8 words at its address into the buffer
     output wire f_sck, output wire f_mosi, output reg f_cs_n, input wire f_miso, output wire f_busy, output wire [31:0] f_q,
     // the SD card (SPI mode) on the flash's shift register. 129's bits: 0 the flash's CS, 1 the card selected, and for a slow start by the program 2 the
@@ -123,7 +124,7 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
                 if (!x_a[6]) reg_addr <= x_a[4:0];
                 if (x_a[7] && !x_a[2]) case (x_a[1:0])
                     2'd1: begin f_cs_n <= x_d[0]; sd_sel <= x_d[1]; sd_ck1 <= x_d[2]; sd_man <= x_d[3]; sd_bit <= x_d[4]; end
-                    2'd2: fc <= 7'd64;
+                    2'd2: fc <= {!x_a[3], 1'b0, x_a[3], 4'd0};      // 64 half bits; at 138 only 16
                     default: begin m_addr <= x_d[20:0]; m_go <= x_a[0]; m_we <= 1'b0; end
                 endcase
             end
