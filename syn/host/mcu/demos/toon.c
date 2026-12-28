@@ -64,7 +64,11 @@ static __attribute__((noinline)) u32 recv(void) {       /* a byte from the seria
 static void receive(u32 at, u32 n) {    /* n words (a multiple of 8), highest byte first */
     for (u32 i = 0; i < n; i += 8) {
         u32 w[8];
+#ifdef FLASH                             /* the loader (boot.S) left the flash reading: the model follows the program */
+        for (int k = 0; k < 8; k++) w[k] = flash_next();
+#else
         for (int k = 0; k < 8; k++) { u32 v = 0; for (int b = 0; b < 4; b++) v = v << 8 | recv(); w[k] = v; }
+#endif
         burst(at + i, w);
     }
 }
@@ -73,9 +77,9 @@ static u32 next(void) { return *from++; }
 
 static u32 fb(u32 b) { return itof((int)(b & 255) - 128); }
 static int s16(u32 v) { return (int)(v << 16) >> 16; }
+static void zero(u32 *w) { for (int i = 0; i < 8; i++) ((volatile u32 *)w)[i] = 0; }      /* (without volatile the compiler asks for a memset, which is not there) */
 #ifdef LNQUAD
 static u32 lights[LNLAUNCH];
-static void zero(u32 *w) { for (int i = 0; i < 8; i++) ((volatile u32 *)w)[i] = 0; }      /* (without volatile the compiler asks for a memset, which is not there) */
 static void load_light(void) {
     u32 w[8], n; zero(w);
     for (n = 0; n < ((LNLAUNCH + 7u) & ~7u); n++) { u32 v = next(); if (n < LNLAUNCH) lights[n] = v; }
@@ -124,7 +128,7 @@ static void background(void) { u32 w[8]; for (int i = 0; i < 8; i++) w[i] = CLEA
 static void lists(const u32 *launch) {
     Recip one = recip(1);
     for (u32 l = 0; l < NLAUNCH; l++) {
-        u32 at = LIST + 24 * l, set = launch[l] >> 31, n = launch[l] >> 16 & 0x7FFF, a = launch[l] & 0xFFFF; u32 w[8] = {0}, k[8] = {0};
+        u32 at = LIST + 24 * l, set = launch[l] >> 31, n = launch[l] >> 16 & 0x7FFF, a = launch[l] & 0xFFFF; u32 w[8], k[8]; zero(w); zero(k);
         w[0] = l == NLAUNCH - 1 ? 3 : 2; w[1] = n | (set ? 2 * n | P8 << 14 : n) << 16; w[2] = w[5] = RECS;
         w[3] = set ? PAIR + PW * a - 8 : VERT + 8 * a - 8; w[4] = RECS + 32 * a; w[6] = set ? SETUP_AT : VS_AT;
         burst(at, w);
@@ -168,8 +172,13 @@ int main(void) {
     u32 back = FRAME1, frame = 0;
 #ifndef PRELOADED                        /* (an emulator that has put the model there) */
     P4("load"); nl();
+#ifndef FLASH
     for (u32 m = 0; m != 0x253;) m = (m << 8 | recv()) & 0xFFFF;
+#endif
     receive(STAGE, WORDS);
+#ifdef FLASH
+    flash_cs(1);
+#endif
 #endif
     load(launch); put_program(PS_AT, toon_ps, sizeof toon_ps / 4); put_program(VS_AT, toon_vs, sizeof toon_vs / 4); put_program(SETUP_AT, toon_setup, sizeof toon_setup / 4);
 #ifdef LNQUAD

@@ -42,3 +42,9 @@ python3 syn/gw2a/bram_be/test.py wide
 ```
 
 `build.sh OUT SLOW INV KIND`: SLOW = 1 は 27 MHz、INV = 1 は逆のエッジ (`test.py 1 wide`)、KIND = 1 は SPX9 と DPX9B、KIND = 2 は x8 (`test.py x8`)。
+
+## シミュレーションで見つける
+
+`I32=1` の `syn/host/sim.sh` は、`ram_be2` の x36 のブロック RAM に半分だけ書くと `ERROR ram_be2: only one half written` を出します。`BE_FAULT=1` を付けると、書かない半分が全部入力の値になります (実際のチップより悪い、最悪の場合)。GPU の分岐スタックで起きた停止 (2026-12-28、`docs/toon-20k.md`) は、これで再現しました。
+
+ほかに、10 万サイクルの間どのワープも始まりも終わりもしなければ `ERROR core` と各ワープの PC、動いているスレッド、分岐の深さを、スレッドが消えて記録が書かれなければ `ERROR dmem_sd: all threads ended ..` を出します。

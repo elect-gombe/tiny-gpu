@@ -42,7 +42,9 @@ elif [ -n "${NET:-}" ]; then    # NET=prj.vo: the netlist of Gowin's place and r
             $(echo "-P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-}" | sed 's/-P tb\./-G/g') --Mdir $OUT/sim.vl -o "$(cd "$OUT" && pwd)/sim" $OUT/tb_net.v $OUT/net.v $OUT/pl.v $ROOT/sim/sdram/sdram_model.v > $OUT/vl.log 2>&1 || { grep '%Error' $OUT/vl.log; exit 1; }
     else iverilog -g2012 -s tb -P tb.TEST=${TEST:-0} ${XP:-} ${XPX:-} -o $OUT/sim $OUT/tb_net.v $OUT/net.v $OUT/prims.v $ROOT/sim/sdram/sdram_model.v 2>&1 | grep -iE "error" | grep . && exit 1; fi
 else
-yowasp-yosys -q -p "read_slang -j 1 -D TINYGPU_STATS ${STATS:+-D TINYGPU_QSTATS} --top band_host_system $G $SRC $H/spi_host.sv $H/mcu/rv_min.sv $H/mcu/rv_pipe.sv ${DMEM:-$H/dmem_sd.sv} $H/band_host_system.sv; hierarchy -top band_host_system; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/sys.v" || exit 1
+# ram_be2.sv: BE_CHECK: an ERROR where a block RAM is written half (I32: always looked at); BE_FAULT=1: such a write does what the GW2AR does
+[ "${I32:-0}" = 1 ] && BE_CHECK=1
+yowasp-yosys -q -p "read_slang -j 1 -D TINYGPU_STATS ${BE_CHECK:+-D BE_CHECK} ${BE_FAULT:+-D BE_FAULT} ${STATS:+-D TINYGPU_QSTATS} --top band_host_system $G $SRC $H/spi_host.sv $H/mcu/rv_min.sv $H/mcu/rv_pipe.sv ${DMEM:-$H/dmem_sd.sv} $H/band_host_system.sv; hierarchy -top band_host_system; proc; flatten; setundef -undriven -zero; bwmuxmap; opt_clean; write_verilog -noattr $OUT/sys.v" || exit 1
 $ROOT/sim/vcc -g2012 -P tb.TEST=${TEST:-0} -P tb.HALF=${HALF:-0} ${XP:-} ${XPX:-} -o $OUT/sim $H/tb_host.v $OUT/sys.v $SD/sdram_ctrl.sv $ROOT/sim/sdram/sdram_model.v || exit 1
 fi
 cd $OUT && { $ROOT/sim/vrun ./sim || echo "TIMEOUT/error: sim rc=$?"; } | grep -E "PROG|MARK|^QUAD|RESULT|RDBUF|TIMEOUT|rror|ERROR|KERNEL|KTEST|^C|^DBG"

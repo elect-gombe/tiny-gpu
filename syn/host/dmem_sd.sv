@@ -412,6 +412,13 @@ module dmem_sd #(
         end
     end
     assign busy = fbusy || (SM && (mk != 8'd0 || ds == D_OUT || ds == D_CLR || ds == D_IN || ds == D_W2 || ds == D_CHK2));
+`ifdef TINYGPU_STATS
+    integer z_left = 0;                   // the kernel is over, but records behind one that nobody finished wait
+    always @(posedge clk) begin
+        z_left <= (reset || run || mk == 8'd0 || ds == D_CLR) ? 0 : z_left + 1;
+        if (z_left == 20000) $display("ERROR dmem_sd: all threads ended, record %0d was never finished, %0d after it wait (a thread got lost), t=%0t", out_p, mk, $time);
+    end
+`endif
 
 `ifdef TINYGPU_STATS
     // trace: port a (gpu) writes / answered reads of the shared memory, port b (DMA) writes, DMA state

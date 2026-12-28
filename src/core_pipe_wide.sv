@@ -963,8 +963,9 @@ module core_pipe_wide #(
         wire up = jn && same && !cw[s2_w], ot = jn && same && cw[s2_w];     // all are here: back to what was before; the others' turn
         assign dv_tk = jn ? ot || (up && qa[PB:0] == j) : (|t) && !(two && lj);
         assign dv_pc = !jn ? im[PB-1:0] : ot ? qb[PB-1:0] : s2_pc;
-        ram_be2 #(.W(T + PB + 2), .AB(WB + SD)) f (.clk(clk), .we({s2_bi && two && kp, s2_bi && nw}), .wa({s2_w, ns}),
-            .wd({2'b00, n, s2_pc + PB'(1), cw[s2_w], am[s2_w], cj[s2_w]}), .ra({s1_w, sp[s1_w]}), .q({qb, qa}));
+        // (both halves are always written: the GW2AR's block RAM changes bits of a half that is not enabled, syn/gw2a/bram_be; no new level: fa as it was read)
+        ram_be2 #(.W(T + PB + 2), .AB(WB + SD)) f (.clk(clk), .we({2{s2_bi && two && (kp || nw)}}), .wa({s2_w, ns}),
+            .wd({2'b00, n, s2_pc + PB'(1), nw ? {cw[s2_w], am[s2_w], cj[s2_w]} : qa}), .ra({s1_w, sp[s1_w]}), .q({qb, qa}));
         always @(posedge clk) begin
             for (int w = 0; w < WARPS; w = w + 1)
                 if (reset || !running[w] || !st_q[w]) begin
@@ -980,6 +981,15 @@ module core_pipe_wide #(
         always @(posedge clk) if (!reset && s2_bi) $display("DV t=%0t w%0d pc=%0d f=%0d am=%b t=%b n=%b cj=%h cw=%b sp=%0d tk=%b to=%0d qa=%h qb=%h b%0d", $time, s2_w, s2_pc, s2_f, am[s2_w], t, n, cj[s2_w], cw[s2_w], sp[s2_w], dv_tk, dv_pc, qa, qb, block_id[s2_w]);
 `endif
 `ifdef TINYGPU_STATS
+        // no warp has started or ended for 100000 cycles while some run: what they are doing (4 times, 50 cycles apart: do they move?)
+        integer z_quiet = 0; reg [WARPS-1:0] z_run;
+        always @(posedge clk) begin
+            z_run <= running; z_quiet <= (reset || running != z_run || running == '0) ? 0 : z_quiet + 1;
+            if (z_quiet >= 100000 && z_quiet < 100200 && z_quiet % 50 == 0) begin
+                $display("ERROR core: no warp ended for 100000 cycles, t=%0t", $time);
+                for (int w = 0; w < WARPS; w = w + 1) $display("  DUMP warp %0d: running %b, block %0d, pc %0d, threads %b, meet at %0d (valid %b), others wait %b, level %0d", w, running[w], block_id[w], pc[w], am[w], cj[w][PB-1:0], cj[w][PB], cw[w], sp[w]);
+            end
+        end
         always @(posedge clk) if (!reset && s2_bi && nw && &sp[s2_w]) $display("SB_ERROR t=%0t too many levels of branches", $time);
         always @(posedge clk) if (!reset && s2_valid && s2_op == OP_RET && cj[s2_w][PB]) $display("SB_ERROR t=%0t RET while threads wait", $time);
 `endif

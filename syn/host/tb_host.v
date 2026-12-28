@@ -17,6 +17,7 @@ module tb;
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
     parameter integer KMAP = 0;        // a frame whose first 64 lines go to map.hex (run_frame.py SELF=1)
     parameter integer KMIX = 0, KMIXN = 0;    // TEST 4: SDRAM words to write to dmix.hex after the launches (the blended matrices)
+    parameter integer KREP = 1;        // TEST 4: the launch list so many times
     parameter integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
     parameter integer DUMP = 0;        // 1: all of the SDRAM to mem.hex at the end
@@ -322,8 +323,11 @@ module tb;
             frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
             t0 = cycles; n = 0;
             if (LISTM) begin
-                frame_begin(8'h07, 24'd7); word(LLIST); frame_end;
-                status; while (!st[5]) status;
+                for (q = 0; q < KREP; q = q + 1) begin
+                    frame_begin(8'h07, 24'd7); word(LLIST); frame_end;
+                    status; while (!st[5]) status;
+                    $display("KERNEL list %0d done, cycle %0d", q, cycles - t0);
+                end
             end else begin
                 a0 = LLIST; w1 = 0;
                 while (!w1[0]) begin
@@ -364,7 +368,7 @@ module tb;
         if (TEST == 2) begin vtest; $finish; end
         if (TEST == 3) begin stest; if (KONLY) $finish; end
         if (TEST == 5 && !FLASH) $readmemh("frame.hex", mem.mem);      // (run_spv.py: records, textures and numbers as the SDRAM has them)
-        if (TEST == 4) begin ftest; if (KONLY) $finish; end
+        if (TEST == 4) begin ftest; if (KONLY) begin if (DUMP) $writememh("mem.hex", mem.mem); $finish; end end
         // shader: hold the GPU in reset, write the program, release
         if (!FLASH) begin
         frame_begin(8'h07, 24'd0); word(32'd1); frame_end;
@@ -492,6 +496,7 @@ module tb;
 `endif
     initial begin
         #(SIMT); $display("TIMEOUT");
+        if (DUMP) $writememh("mem.hex", mem.mem);
         $display("TIMEOUT dmem ds=%0d in_p=%0d out_p=%0d mk=%0d run=%0d fbusy=%0d st=%0d", sys.\dmem.ds , sys.\dmem.in_p ,
             sys.\dmem.out_p , sys.\dmem.mk , sys.\dmem.run , sys.\dmem.fbusy , sys.\dmem.st );
         $finish;

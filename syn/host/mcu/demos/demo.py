@@ -3,6 +3,7 @@
   demo.py build NAME OUT             NAME_ps.s / NAME.s -> a header; OUT/NAME.bin, what bootser.S takes over the serial line (and OUT/bootserw.hex for patch_net.py)
   demo.py model NAME OUT FRAME       the picture of that frame by the computer (the C code compiled for it, the GPU program in tools/spv/sim32.py) -> OUT/model.png
   demo.py board NAME OUT PORT        send OUT/NAME.bin to a board with the serial loader, take the picture on the screen, compare it with the model's, pixel by pixel
+  demo.py watch NAME OUT PORT        the same with a board on which the demo runs already (started from the flash)
   (toon: PMD=model.pmd or .pmx; NOWAIT=1 with build: it does not wait for the screen, to measure how fast it is; SHADOW=1: the model throws a shadow on itself; SREC=1, SREC=2: for the circuit with that SREC)
   demo.py prof NAME OUT [FRAMES]     (knot, terrain, waves; the waits for the GPU do not count) where the CPU's cycles go: the program in ../rvprof.c, its cycles by function"""
 import os, select, struct, subprocess, sys, termios, time
@@ -184,7 +185,7 @@ def prof(name, out, frames=8):
         print(f"  {k:12} {100 * t[0] / frames / s[0]:6.1f}% {t[0] / frames / 63e3:5.1f} {t[2] / frames:14.0f} {t[3] / frames:12.0f}")
 
 
-def board(name, out, port, wait=3.0):
+def board(name, out, port, wait=3.0, started=False):
     f = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK); a = termios.tcgetattr(f)
     a[0] = a[1] = a[3] = 0; a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL; a[4] = a[5] = termios.B115200; termios.tcsetattr(f, termios.TCSANOW, a); termios.tcflush(f, termios.TCIOFLUSH)
     buf = bytearray()
@@ -211,12 +212,13 @@ def board(name, out, port, wait=3.0):
                 k += os.write(f, d[k: k + 1024])
         termios.tcdrain(f)
     mark = MARK[name] + b"\r\n"
-    send(open(f"{out}/{name}.bin", "rb").read())
-    if name in LOADED:                                                # the program has started and waits for the model
+    if not started:
+        send(open(f"{out}/{name}.bin", "rb").read())
+    if name in LOADED and not started:                                                # the program has started and waits for the model
         if not pump(10, lambda: b"load\r\n" in buf):
             sys.exit(f"the program did not start; the board said {bytes(buf[:80])!r}")
         t = time.time(); send(struct.pack(">I", 0x253) + open(f"{out}/model.blob", "rb").read()); print(f"model sent in {time.time() - t:.0f} s")
-    if not pump(10, lambda: mark in buf):
+    if not started and not pump(10, lambda: mark in buf):
         sys.exit(f"the program did not start; the board said {bytes(buf[:80])!r}")
     t0 = time.time(); pump(wait)
     for l in bytes(buf).split(b"\r\n"):
@@ -258,3 +260,5 @@ if __name__ == "__main__":
         prof(name, out, *map(int, sys.argv[4:5]))
     elif cmd == "board":
         sys.exit(board(name, out, sys.argv[4]))
+    elif cmd == "watch":
+        sys.exit(board(name, out, sys.argv[4], started=True))
