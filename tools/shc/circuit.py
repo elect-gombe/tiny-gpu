@@ -15,6 +15,7 @@ import numpy as np
 H = os.path.dirname(os.path.abspath(__file__)); T138 = os.environ.get("T138", os.path.join(H, "..", "..", "..", "tiny-gpu-138k")); T, W = int(os.environ.get("T", 4)), int(os.environ.get("W", 4)); B = os.path.join(H, "build", f"circuit{T}x{W}")
 sys.path[:0] = [H, os.path.join(T138, "sim")]
 spec = importlib.util.spec_from_file_location("spv_test", os.path.join(H, "test_spv.py")); test = importlib.util.module_from_spec(spec); spec.loader.exec_module(test)      # (Python has a module "test" too)
+sys.path.insert(0, os.path.join(T138, "sim"))              # (again: that core's asm.py and sbann.py, not those of this repository's sim)
 import asm
 import k138
 import sbann

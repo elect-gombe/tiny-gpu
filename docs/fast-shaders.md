@@ -198,6 +198,15 @@ z of a perspective projection is a function of w, and a place in a shadow map is
 `spv.link` gives an `affine` output that the pixel shader takes without perspective to the vertex shader: x a + y b + w c + d, four floats from the constant memory at `state["screen"]["clip"][key]`, the pixel shader's scale and summand already in them.
 Also: the pixel shader's factor moves through a clamp (`max(x a, b) p` is `max(x (a p), b p)` for a power of 2), and the plane of 1 / w is not stored where no input is perspective-correct.
 
+### 26. Only the bits that somebody reads
+
+`(x << 16) >> 16` before a store of the lower half, a mask before `FCVTS`, a sign brought down before `MIN16`: all for bits that the next instruction does not look at. The compiler asks each reader which bits it reads and drops what only changes others. For both languages [`bits.py`].
+Mind the other side: `BNZ`, `BZ` and `CMOV` read bit 0 and nothing else. `if (x & 6)` needs a comparison, `if (x & 1)` needs none.
+
+### 27. A number once, not in every block
+
+A constant that several blocks want is one `MOV` at the start, if a register can be spared for so long: `blur` 211 -> 203 instructions, `toon.frag` 277 -> 274 together with copies made before the branch. Both are tried, the shorter program is taken.
+
 ### What 17 to 20 are worth
 
 20K in simulation, the undivided MMD frame, `cel3d`, cycles; no pixel, record or vertex different from the model. The circuit with the launch list, `FMULI` and the DMA for vertices has not been synthesized yet, and sending the bones to the board is not counted.

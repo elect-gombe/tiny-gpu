@@ -6,7 +6,7 @@
   python3 tools/shc/shc.py --target wide shaders/pixel.cpp -f gtoon                 C++, for the older core with 16-bit integers (tools/shc/wide)
   compile(path, name, ...) -> text, info, ...: cpp.Program or spv.Shader
 
-> cpp.py and spv.py: the languages, and which instructions. Shared: clang.py, the reader of its output (llir.py), registers and branches (core32.Alloc), words (k138.py), the order (order.py; SPIR-V: --order), the model (sim32.py)."""
+> cpp.py and spv.py: the languages. Shared: clang.py, the reader of its output (llir.py), which instructions (core32.Select, k138.legal, bits.py), registers and branches (core32.Alloc), words (k138.py), the order (order.py; SPIR-V: --order), the model (sim32.py)."""
 import argparse
 import os
 import sys

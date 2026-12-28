@@ -99,6 +99,9 @@ LOOPS = [
     ("int n = framei(5) + (x & 1), s = y; do { int t = s; s = s * 3 + x; o[2] = t; } while (--n); o[0] = s;", lambda x, y: turns(x, y, 3 + (x & 1))),
     ("int n = framei(5), p = x, r = y, s = 0; do { int t = p * r + s; s = p; p = r; r = t; } while (--n); o[0] = p + s; o[1] = r;", lambda x, y: turn3(x, y)),
     ("int n = 0; while (n < framei(5) && (x >> n & 1)) n++; o[0] = n * 100 + (y & 7);", lambda x, y: next((k for k in range(3) if not x >> k & 1), 3) * 100 + (y & 7)),
+    ("switch (y & 3) { case 0: o[0] = x; break; case 1: o[0] = 5; break; case 2: o[0] = 9; break; default: o[0] = y; }", lambda x, y: [x, 5, 9, y][y & 3]),      # (a branch looks at bit 0 only: a number has to be compared with 0)
+    ("switch (y & 7) { case 0: o[0] = x; break; case 4: o[0] = 5; break; case 6: o[0] = 9; break; default: o[0] = y; }", lambda x, y: {0: x, 4: 5, 6: 9}.get(y & 7, y)),
+    ("switch (y) { case 0: o[0] = x; break; case 1: o[0] = 5; break; case -1: o[0] = 9; break; default: o[0] = y; }", lambda x, y: {0: x, 1: 5, -1: 9}.get(y, y)),
     ("o[0] = 5; if (x < y) return; o[0] = o[0] + x;", lambda x, y: 5 if x < y else 5 + x),
 ]
 BAD = [("KERNEL(t)() { mem<0, int> o(64); o[0] = o[1] / o[2]; }", "not supported"), ("KERNEL(t)() { mem<0, int> o(64); int a[4] = {1, 2, 3, 4}; a[o[1] & 3] = 9; o[0] = a[o[2] & 3]; }", "in memory"), ("KERNEL(t)() { mem<0, float> o(64); o[0] = frame(to_int(o[1])); }", "has to be known"),

@@ -6,7 +6,8 @@ One command for all shaders: C++ or Vulkan's SPIR-V in, the core's assembly out.
 |---|---|---|
 | to C++ | - | `spv.py`, `tocpp.py`, `rt.h` |
 | clang -O2, reading its LLVM IR | `clang.py`, `llir.py` | the same |
-| which instructions | `cpp.py` | `core32.py` (`Select`), `k138.py` |
+| what the language's functions are | `cpp.py` | `core32.py` |
+| which instructions | `core32.py` (`Select`), `k138.py` (`legal`), `bits.py` | the same |
 | registers, branches | `core32.py` (`Alloc`) | the same |
 | their order | `order.py` | the same with `--order`, else the board's `sim/sched32.py` |
 | words, the model for tests | `k138.py`, `sim32.py` | the same |
@@ -25,7 +26,10 @@ python3 tools/shc/test.py [cpp programs spv wide]                          # all
 | [fast-shaders.md](fast-shaders.md) | what makes a shader short, for both |
 | [shader-compiler-wide.md](shader-compiler-wide.md) | the core with 16-bit integers: `tools/shc/wide` |
 
-- **Which instructions** is still decided in two places: `cpp.py` chooses for `tgpu.h`'s functions, bit by bit; `core32.py` and `k138.py` for SPIR-V's memory, matrices and launches. Everything after that, and the reading of clang's output before it, is one.
+- **Which instructions** is decided in one place for both languages: `core32.Select` translates clang's output one by one, `k138.legal` turns that into what the core has and joins it (FMA, addresses, equal results), `bits.py` drops what nobody reads. A rule added there serves both.
+  Different by nature, and marked `raw` in `k138.py`: a C++ shader says itself what lies in `C[16 ..]` and gives addresses in 16-bit words. For SPIR-V the compiler chooses the launch's numbers, cuts matrices and textures up and moves factors through them (`pixels`, `packed`, `scaled`, `signs`, `unneeded`).
+- What that changed: no program of either language got longer. SPIR-V's took over what only C++ had: `blur` 211 -> 203 instructions, `collatz` 39 -> 33, `skin` 403 -> 397, `palette64` 197 -> 193. The toon demo's programs in C++ have as many as before.
+- It also mended an error of the C++ side: `switch` with a `case 0` branched on the number itself, but `BNZ` and `BZ` look at bit 0 only, so 2 or 4 went the way of 0. No shader in this repository has a `switch` left after clang. `test_cpp.py` has three such programs now.
 - The wide core has another instruction set and 16-bit registers: its back end shares `irread.py` only. It is there for `syn/host/run_frame.py SHC=1`.
 - SPIR-V programs keep their order unless `--order` is given, because the boards' `sim/sched32.py` orders them. `--order` refuses programs with ATOM, VOTE or BRALL. What it gains in cycles has not been measured.
 - `tools/spv` is a link to `tools/shc`, for scripts that import from there. `spv.py`, `cpp.py` have no command of their own any more.
@@ -63,7 +67,7 @@ KERNEL(name)() { mem<2, float> r(index() * 32); ring<int> out(framei(15) + index
 - Results are bit-exact to the source (but where `FAST` or `--fast` allows more: both ways are compiled and the shorter one is taken with `--fast`): products and sums become FMA, FMAC, FMAI or FMULI, which round like the two instructions; nothing is reassociated.
 - Only the bits of a number that somebody reads are made right: masks, shifts and sign extensions that change no such bit fall away. FCVTI's and TEX's upper halves are known to be 0.
 - A condition is kept as it is cheapest: as its opposite, or as bit 0 of a number.
-- Copies at the end of a block go to where they cost least; each program is compiled in 8 ways and the one with the fewest instructions (those in loops count more) is taken.
+- Copies at the end of a block go to where they cost least; each program is compiled in a few ways (C++ 8, SPIR-V 4: copies before the branch, a number once for the whole program or in every block that wants it) and the one with the fewest instructions (those in loops count more) is taken.
 
 ## The order of the instructions
 
@@ -98,6 +102,8 @@ The toon demo's programs: vertices and pixels written by hand, the setup compile
 | pixels (by hand) | 11 | 11 |
 | the first vertices (by hand, `shaders/toon_first.cpp`) | 62 | **56** |
 | the first setup (by hand) | 431, runs 378.0 | **421**, runs 371.4 |
+
+The cycles in this section were measured before the two languages shared the choice of instructions; the counts are the same since, and the model's estimate of the setup's blocks differs by less than 0.1 %.
 
 Cycles on the simulated circuit (Verilator), four launches of an MMD model's frame, two of vertices and two of setup. All results are the same word by word.
 "Kept order": the best one of a long search on the circuit itself, with these very launches, as that demo has it. shc's orders come from the model alone.
@@ -139,7 +145,7 @@ Counted in the circuit's traces of the four launches above, and on two frames of
 
 ## clang's versions
 
-What clang leaves differs from version to version: Apple's clang 21 keeps some comparisons of `lo16(x)` as 16-bit ones, which stopped the compiler. They are made 32-bit ones of the numbers shifted up (`Select.widen`); `test_cpp.py` writes such comparisons into clang's output itself, so it does not depend on the version.
+What clang leaves differs from version to version: Apple's clang 21 keeps some comparisons of `lo16(x)` as 16-bit ones, which stopped the compiler. `core32.Select` clears what lies above a narrow number's bits, in constants too; `test_cpp.py` writes such comparisons into clang's output itself, so it does not depend on the version.
 
 The toon demo itself (`syn/host/mcu/demos/toon.c`, not in this branch, nor is `docs/toon-20k.md`) does not link with ESP-IDF's GCC 13.2: `= {0}` for two arrays becomes a call of `memset`. `tools/shc/20k/toon-memset.patch`, against e86fb4f, uses the file's own `zero()`.
 
