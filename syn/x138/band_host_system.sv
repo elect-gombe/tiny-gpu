@@ -41,13 +41,16 @@ module band_host_system #(
     parameter WRD = 1,              // dmem answers both words of an even address (LDR.F in one access)
     parameter HASCMP = 1,
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
-    parameter FMA = 0               // with ATTR = 0: FMA with a triangle constant
+    parameter FMA = 0,              // with ATTR = 0: FMA with a triangle constant
+    parameter MCU = 0               // 1: a RISC-V (mcu/rv_pipe.sv) gives the commands; it runs from the SDRAM at byte 0x7F0000 once the host has written its program there and set CTRL 0 bit 2
 ) (
     input wire clk2,                // twice clk, rising edges together: the register files
     input wire clk,
     input wire btn_reset,
     output wire led_done,
     output wire led_x,
+    // (MCU) a serial line, bit by bit by the program; the lamps
+    output reg uart_tx, input wire uart_rx, output reg [5:0] mcu_led,
     // host SPI (mode 0, SCLK <= clk / 8)
     input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,
     // video side
@@ -70,6 +73,10 @@ module band_host_system #(
     wire hm_go, hm_we; wire [20:0] hm_addr;
     wire ctl_reset, ctl_start, dcr_we, g_done; wire [9:0] dcr_d; wire [20:0] dbase, dbase1, dbase2, dbase3;
     reg hm_busy;
+    wire mcu_run, cpu_we; wire [7:0] cpu_a; wire [31:0] cpu_d;
+    wire cp_req, cp_we, cp_ack, cp_wn, cp_rv, cp_done; wire [20:0] cp_addr; wire [31:0] cp_wd;      // the CPU's cache lines
+    wire [2:0] mb_a; wire mb_s;                  // the CPU looks at a word of the host buffer
+    wire [20:0] flip, shown; wire field;         // the frame that goes to the screen
     wire [12:0] n_ent;
     wire l_req, l_ack, l_we, l_end, l_busy; wire [17:0] l_addr; wire [31:0] m_rdata;                 // (instructions and the launch list)
     // the cache is dropped when a kernel starts and written back when it is done: the host sees
@@ -82,7 +89,7 @@ module band_host_system #(
     wire h_done = done_d && !dm_busy;
     wire [1:0] nx_md; wire k_rec4;
     wire nx_new, nx_rec, nx_take, l_go, l_ok, l_ybusy; wire [12:0] nx_ent; wire [20:0] nx_b1;
-    spi_host_x host (.clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
+    spi_host_x #(.MCU(MCU)) host (.mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
@@ -90,6 +97,26 @@ module band_host_system #(
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .k_done(done_d && l_ok), .l_busy(l_busy), .l_keep(l_keep), .l_first(l_first),
         .nx_new(nx_new), .nx_rec(nx_rec), .nx_md(nx_md), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .l_idle(!dm_busy), .pf_idle(!(pf_busy && !pf_l)));
     wire g_reset = btn_reset || ctl_reset;
+    wire [31:0] s_rdata [5:0];                      // the narrow ports' read data (2: the host buffer and the CPU)
+    // the CPU. Stores above bit 31: spi_host_x.sv's commands, word addresses; a load: the status word (bit 31: the screen's frames, bit 7: uart_rx, bit 6: the frame at 0x1A0000 is on the
+    // screen), from word 136 on the host buffer's. Stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on (its word address / 65536)
+    generate if (MCU != 0) begin : mc
+        wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [4:0] fl;
+        wire io_ready = x_b == 4'd0 && !reg_we && !reg_pend && !hm_busy;
+        wire [31:0] io_q = io_a[9] ? rb_q : {field, 23'd0, rx_s[1], |shown[20:16], h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
+        rv_pipe #(.BOOT(64), .START(23'h7F0000)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
+            .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
+        always @(posedge clk) x_b <= {x_b[2:0], cpu_we || reg_we || hm_busy};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
+        always @(posedge clk) begin
+            rx_s <= {rx_s[0], uart_rx};
+            if (btn_reset) begin uart_tx <= 1'b1; mcu_led <= 6'd0; fl <= 5'd0; end
+            else if (cpu_we && cpu_a[7:6] == 2'b10 && cpu_a[2]) begin if (cpu_a[1]) fl <= cpu_d[4:0]; else if (cpu_a[0]) mcu_led <= cpu_d[5:0]; else uart_tx <= cpu_d[0]; end
+        end
+        assign cpu_we = io_we && io_ready, cpu_a = io_a[9:2], mb_a = io_a[4:2], mb_s = io_a[9], flip = {fl, 16'd0};
+    end else begin : nmc
+        assign cpu_we = 1'b0, cpu_a = 8'd0, cpu_d = 32'd0, mb_a = 3'd0, mb_s = 1'b0, flip = 21'd0, cp_req = 1'b0, cp_we = 1'b0, cp_addr = 21'd0, cp_wd = 32'd0;
+        always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 6'd0; end
+    end endgenerate
     assign led_done = !busy;
 
     // program memory in SDRAM (pbase, written by the host with MEMWR): an instruction cache miss
@@ -116,7 +143,6 @@ module band_host_system #(
     wire [31:0] s_wdata [5:0];
     // old client numbers (0 scan-out, 1 -, 2 host, 3 data cache, 4 instructions) -> ports
     function automatic integer pn(input integer c); pn = c == 0 ? 0 : c + 4; endfunction
-    wire [31:0] s_rdata [5:0];
     for (genvar c = 0; c < 5; c = c + 1) if (c != 1) begin : pm
         localparam P = c == 0 ? 0 : c + 4;
         assign x_req[P] = s_req[c]; assign x_we[P] = s_we[c]; assign x_addr[21*P +: 21] = s_addr[c]; assign x_nb[6*P +: 6] = s_nb[c]; if (c != 3) assign x_wdata[128*P +: 128] = {96'd0, s_wdata[c]};
@@ -169,34 +195,41 @@ module band_host_system #(
     (* ram_style = "distributed" *) reg [31:0] hbuf [0:7];
     reg [2:0] hw_k, hr_k;
     reg h_req;
-    wire hb_we = wb_we || s_rd_valid[2];
-    wire [2:0] hb_wa = s_rd_valid[2] ? hr_k : wb_a;
-    wire [31:0] hb_wd = s_rd_valid[2] ? s_rdata[2] : wb_d;
-    wire [2:0] hb_ra = hm_busy ? hw_k : rb_a;
+    reg p_on, p_cpu;                    // the port (6) is taken; by the CPU (MCU)
+    wire h_ack = s_ack[2] && !p_cpu, h_wn = s_wr_next[2] && !p_cpu, h_rv = s_rd_valid[2] && !p_cpu, h_fin = s_done[2] && !p_cpu;
+    assign cp_ack = s_ack[2] && p_cpu, cp_wn = s_wr_next[2] && p_cpu, cp_rv = s_rd_valid[2] && p_cpu, cp_done = s_done[2] && p_cpu;
+    always @(posedge clk) begin
+        if (btn_reset || s_done[2]) p_on <= 1'b0; else if (!p_on && (h_req || cp_req)) p_on <= 1'b1;
+        if (MCU == 0) p_cpu <= 1'b0; else if (!p_on) p_cpu <= !h_req && cp_req;
+    end
+    wire hb_we = wb_we || h_rv;
+    wire [2:0] hb_wa = h_rv ? hr_k : wb_a;
+    wire [31:0] hb_wd = h_rv ? s_rdata[2] : wb_d;
+    wire [2:0] hb_ra = hm_busy ? hw_k : mb_s ? mb_a : rb_a;
     reg [31:0] hb_q; reg wrn_d;
     wire [31:0] h_wd = wrn_d ? hb_q : 32'd0;          // 0 except the cycle after wr_next
     assign rb_q = hb_q;                               // SPI reads it once the burst is done
     always @(posedge clk) begin
         if (hb_we) hbuf[hb_wa] <= hb_wd;
         hb_q <= hbuf[hb_ra];
-        wrn_d <= s_wr_next[2];
+        wrn_d <= h_wn;
         if (btn_reset) begin h_req <= 1'b0; hm_busy <= 1'b0; end
         else begin
             if (hm_go) begin h_req <= 1'b1; hm_busy <= 1'b1; hw_k <= 3'd0; hr_k <= 3'd0; end
-            if (s_ack[2]) h_req <= 1'b0;
-            if (s_done[2]) hm_busy <= 1'b0;
-            if (s_wr_next[2]) hw_k <= hw_k + 3'd1;
-            if (s_rd_valid[2]) hr_k <= hr_k + 3'd1;
+            if (h_ack) h_req <= 1'b0;
+            if (h_fin) hm_busy <= 1'b0;
+            if (h_wn) hw_k <= hw_k + 3'd1;
+            if (h_rv) hr_k <= hr_k + 3'd1;
         end
     end
     reg hm_we_r; reg [20:0] hm_addr_r;
     always @(posedge clk) if (hm_go) begin hm_we_r <= hm_we; hm_addr_r <= hm_addr; end
-    assign s_req[2] = h_req; assign s_we[2] = hm_we_r; assign s_addr[2] = {hm_addr_r[20:3], 3'b000};
-    assign s_nb[2] = 6'd1; assign s_wdata[2] = h_wd;
+    assign s_req[2] = p_on && (p_cpu ? cp_req : h_req); assign s_we[2] = p_cpu ? cp_we : hm_we_r; assign s_addr[2] = p_cpu ? cp_addr : {hm_addr_r[20:3], 3'b000};
+    assign s_nb[2] = 6'd1; assign s_wdata[2] = p_cpu ? cp_wd : h_wd;
     wire sc_req;
     assign s_req[0] = sc_req;
     assign s_wdata[0] = 32'd0;
-    fb_scan #(.FB_W(FB_W), .FB_H(FB_H)) scan (.clk(clk), .reset(btn_reset), .base(21'd0),
+    fb_scan #(.FB_W(FB_W), .FB_H(FB_H)) scan (.clk(clk), .reset(btn_reset), .base(flip), .shown(shown), .field(field),
         .m_req(sc_req), .m_we(s_we[0]), .m_addr(s_addr[0]), .m_nb(s_nb[0]), .m_ack(s_ack[0]),
         .m_rd_valid(s_rd_valid[0]), .m_rdata(s_rdata[0]), .m_done(s_done[0]),
         .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),

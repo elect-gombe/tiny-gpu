@@ -30,7 +30,10 @@
 //             (clears the instruction cache) and starts the kernel. Do not write CTRL 0..6 until it is done.
 // spi_host_x (Tang Console 138K): the launch list is read ahead. While a kernel runs, the next descriptor is already here (nx_*), and the data memory
 // fetches its list; the kernel starts as soon as the last one has finished, while that one's records still go out. Kernels start only through the list.
-module spi_host_x (
+//
+// MCU = 1: a CPU on the chip (mcu/rv_pipe.sv) gives the same commands, x_we / x_a / x_d (a store a command, as in the 20K's spi_host.sv): x_a 0..31 REG,
+// 32..39 CTRL, 64..71 MEMWR's words (the eighth starts the burst; the address: a store to 128), 131 MEMRD. CTRL 0 bit 2 from the SPI lets the CPU go.
+module spi_host_x #(parameter MCU = 0) (
     input wire clk,
     input wire reset,
     input wire sclk, input wire mosi, input wire cs_n,
@@ -54,6 +57,8 @@ module spi_host_x (
     // launch list: a read of 8 words at l_addr (l_req until l_ack); words on l_we / l_d
     output reg l_req, output reg [17:0] l_addr, input wire l_ack,
     input wire l_we, input wire [31:0] l_d, input wire l_end,
+    output reg mcu_run,
+    input wire x_we, input wire [7:0] x_a, input wire [31:0] x_d,
     input wire k_done,                 // the kernel (and its write-back) is done
     output wire l_busy,
     output reg l_first,                // a list's first launch or one of the host's: the data cache drops its lines (the host may have written)
@@ -93,9 +98,9 @@ module spi_host_x (
     always @(posedge clk) begin
         reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
-            bc <= 3'd0; n <= 6'd0; l_c <= 2'd0; l_first <= 1'b1; ic_v <= 2'b00; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0; l_keep <= 1'b0; f_act <= 1'b0; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; nx_last <= 1'b0; l_go <= 1'b0;
+            bc <= 3'd0; n <= 6'd0; l_c <= 2'd0; l_first <= 1'b1; ic_v <= 2'b00; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0; l_keep <= 1'b0; mcu_run <= 1'b0; f_act <= 1'b0; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; nx_last <= 1'b0; l_go <= 1'b0;
         end else begin
-            if (s_cs[1]) begin bc <= 3'd0; n <= 6'd0; end
+            if (s_cs[1]) begin bc <= 3'd0; if (MCU == 0 || !wdone && !wb_we) n <= 6'd0; end      // (the CPU's commands count with no chip select)
             if (rise) begin
                 sr <= sr_n;
                 bc <= bc + 3'd1;
@@ -109,6 +114,14 @@ module spi_host_x (
                     if (n[1:0] == 2'd3 && n != 6'd3) wdone <= 1'b1;
                 end
             end
+            if (MCU != 0 && x_we) begin
+                sr <= x_d; wdone <= !x_a[7]; cmd <= x_a[6] ? 3'd3 : x_a[5] ? 3'd7 : 3'd1; n <= {{1'b0, x_a[2:0]} + 4'd2, 2'b00};
+                if (!x_a[6]) reg_addr <= x_a[4:0];
+                if (x_a[7] && !x_a[2]) case (x_a[1:0])
+                    2'd0, 2'd3: begin m_addr <= x_d[20:0]; m_go <= x_a[0]; m_we <= 1'b0; end
+                    default: ;
+                endcase
+            end
             if (wdone) begin
                 case (cmd)
                     3'd1: begin reg_wdata <= sr; reg_pend <= 1'b1; end
@@ -117,7 +130,7 @@ module spi_host_x (
                 endcase
             end
             if (c_we) case (c_a)
-                3'd0: begin l_keep <= 1'b0; l_first <= 1'b1; ctl_reset <= c_d[0]; ctl_start <= c_d[1]; end
+                3'd0: begin l_keep <= 1'b0; l_first <= 1'b1; ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (MCU != 0 && c_d[2]) mcu_run <= 1'b1; end
                 3'd1: begin dcr_we <= 1'b1; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; end        // (a list's: written after the reset)
                 3'd2: dbase <= {c_d[20:3], 3'b000};
                 3'd3: dbase1 <= {c_d[20:3], 3'b000};
