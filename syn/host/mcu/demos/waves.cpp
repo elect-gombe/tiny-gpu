@@ -37,7 +37,7 @@ static void prepare(u32 frame, u32 c[NLAUNCH][16]) {
     for (int h = 0; h < 2; h++) {
         u32 *k = c[h];
         k[0] = itof(h ? -1 : 1); k[1] = over(isin(turn + 64), &q); k[2] = over(isin(turn), &q); k[3] = itof(18 * ONE); k[4] = itof(-9 * ONE);
-        k[5] = over(CS, &q); k[6] = over(SN, &q); k[7] = itof(600 * 16); k[8] = itof(W * 8); k[9] = itof(H * 8); k[10] = itof(-3 * ONE * 65535); k[11] = itof(32767);
+        k[5] = over(CS, &q); k[6] = over(SN, &q); k[7] = itof(W * 15); k[8] = itof(W * 8); k[9] = itof(H * 8); k[10] = itof(-3 * ONE * 65535); k[11] = itof(32767);
         k[12] = h * 32 * NZ;
     }
 }

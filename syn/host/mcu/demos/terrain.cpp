@@ -41,7 +41,7 @@ static void prepare(u32 frame, u32 c[NLAUNCH][16]) {
         for (int k = 0; k < 8; k++) w[k] = isin((iz0 + i + k) * 51 + frame * 7) >> 12;
         burst(DATA_AT + 2112 + i, w);
     }
-    c[0][0] = itof(CELL * 2 - zfrac); c[0][1] = itof(-16 * CELL - xfrac); c[0][2] = itof(CELL); c[0][3] = itof(400 * 16); c[0][4] = itof(W * 8);
-    c[0][5] = itof(100 * 16); c[0][6] = itof(9 * ONE); c[0][7] = itof(-3 * ONE * 65535); c[0][8] = itof(32767);
+    c[0][0] = itof(CELL * 2 - zfrac); c[0][1] = itof(-16 * CELL - xfrac); c[0][2] = itof(CELL); c[0][3] = itof(W * 10); c[0][4] = itof(W * 8);
+    c[0][5] = itof(H * 10 / 3); c[0][6] = itof(9 * ONE); c[0][7] = itof(-3 * ONE * 65535); c[0][8] = itof(32767);
 }
 #include "gpumain.h"

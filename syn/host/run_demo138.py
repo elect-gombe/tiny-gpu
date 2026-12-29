@@ -54,7 +54,7 @@ import sim32
 far = data.copy(); codes = [sim32.parse(demo_text(f"{out}/{p}.s")) for p in demo.SHADERS[name]]
 for prog, threads, *const in heads:
     m = sim32.Machine(codes[prog], np.zeros(32768, np.uint32), fp18=True, k138=dict(local=None, shared=0, slots=[("num", v) for v in const])); m.far = far
-    m.run(int(threads), {}, warp=int(threads))
+    m.run(int(threads), {}, warp=32)
 rec = far[RREC - DATA_AT: RREC - DATA_AT + 32 * npair].reshape(npair, 32); lines = far[YTAB - DATA_AT: YTAB - DATA_AT + npair]; on = lines != 0x80007FFF
 demo.W, demo.H = FBW, FBH; demo.records = lambda *a: (rec[on].ravel(), tex, clear)
 cb = demo.model_raster(name, out, frame)[0]; tie = demo.model_raster(name, out, frame)[1]; demo.png(cb, f"{out}/model.png"); np.save(f"{out}/model.npy", cb)

@@ -32,9 +32,13 @@ KERNEL(waves_vs)() {
     ri[13] = pack(x0, y0); ri[14] = pack(x1, y1); ri[15] = pack(x2, y1); ri[16] = pack(x3, y0);
     ri[12] = ((to_int(depth) - 2) & 0xFFFF) | (int)0xC0000000;                        // both triangles turn the same way
     float hx = mx + r, lx = mx - r, hy = my + r, ly = my - r;
-    bool seen = (8.0f < hx) & (8.0f < hy) & (lx < 10240.0f) & (ly < 7680.0f) & (20.0f < r) & (1024.0f < away) & (col < 28);    // on the screen, big enough, not at the eye
+    bool seen = (8.0f < hx) & (8.0f < hy) & (lx < (float)SCREEN_X) & (ly < (float)SCREEN_Y) & (20.0f < r) & (1024.0f < away) & (col < 28);    // on the screen, big enough, not at the eye
     int right = min(to_int(hx), 16368), left = max(to_int(lx), 0), bottom = min(to_int(hy), 16368), top = max(to_int(ly), 0);
+#ifdef X138
+    int lines = ((bottom - 8) & 0xFFF0) << 16 | top;
+#else
     int lines = ((right - 8) & 0xFC00) << 10 | ((bottom - 8) & 0xFC00) << 16 | (top & 0xFC00) | (left & 0xFC00) >> 6;
+#endif
     mem<0, int> yt(sdram(YTAB));
     yt[pair] = seen ? lines : (int)NOLINES;
 }

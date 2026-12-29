@@ -9,7 +9,9 @@ static u32 mem[1 << 21];
 static void burst(u32 at, const u32 *w) { for (int i = 0; i < 8; i++) mem[at + i] = w[i]; }
 #else
 #include "../gpu.h"
+#ifndef UN
 #define UN 180                          /* a serial bit is 6 + 3 * UN cycles: 115200 baud */
+#endif
 #define SDELAY 179
 #include "../uart.h"
 #include "../gpu.hpp"
@@ -27,9 +29,11 @@ void *memcpy(void *d, const void *s, unsigned n) { unsigned *a = (unsigned *)d; 
 #ifdef X138                             /* Tang Console 138K: the raster unit draws 320 x 240 */
 #define W 320
 #define H 240
+#define ROW 256u                        /* words a line of the frame */
 #else
 #define W 640
 #define H 480
+#define ROW 512u
 #endif
 #ifndef FRAME1
 #define FRAME1 0x1A0000u                /* SDRAM words: the two frames are at 0 and here */
@@ -71,7 +75,7 @@ static int isin(int a) { a &= 255; int i = a & 63, v = a & 64 ? SIN[64 - i] : SI
 /* the picture at SDRAM word `at`: "PIC", two numbers, 640 x 480 x 2 bytes */
 static void send(u32 at, u32 a, u32 b) {
     P4("PIC "); hex(a); hex(b); nl();
-    for (u32 y = at; y < at + H * 512; y += 512) for (u32 x = y; x < y + W / 2; x += 8) {
+    for (u32 y = at; y < at + H * ROW; y += ROW) for (u32 x = y; x < y + W / 2; x += 8) {
         IO[131] = x; for (int i = 0; i < 8; i++) { u32 w = IO[136 + i]; for (int k = 0; k < 4; k++, w >>= 8) put(w); }
     }
 }
