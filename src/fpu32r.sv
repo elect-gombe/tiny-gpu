@@ -1,5 +1,12 @@
 `default_nettype none
 `timescale 1ns/1ns
+// TG_SHLUT: the FP unit's shifts (alignment, normalization, conversions) in LUTs, not in DSPs
+`ifdef TG_SHLUT
+`define TG_SHLUT_D 1
+`else
+`define TG_SHLUT_D 0
+`endif
+
 `ifdef TG_BIG
 
 // 18 x 18 bits without a sign in one DSP: GW5A's multiplier is 27 x 18 with a sign, so a's top bit goes round it, through the DSP's
@@ -17,10 +24,16 @@ endmodule
 
 // FP32-18 -> int16, toward zero, saturating, NaN -> 0 (core_pipe_wide's f2i16; the FP unit makes one NaN only, 7FC00000), the shift and the sign in one DSP: 45 LUTs, not 125.
 // The 16 bits of the significand times 2^k, k = exponent - 126 = 1 .. 15, less than nothing if negative; 2^16 - 1 more then: toward zero.
-module f2i16d (input wire [31:0] f, output wire [15:0] y);
+module f2i16d #(parameter SHLUT = `TG_SHLUT_D) (input wire [31:0] f, output wire [15:0] y);
     wire [3:0] k = f[26:23] + 4'd2; wire s = f[31];
     wire lo = f[30:23] < 8'd127 || (&f[30:22]), hi = f[30:23] >= 8'd142;
-    wire [15:0] b = 16'd1 << k; wire [15:0] p;
+    wire [15:0] p;
+    generate if (SHLUT) begin : g_lut
+        // (sig << k) >> 16 = sig >> (16 - k), then the sign
+        wire [15:0] m = {1'b1, f[22:8]} >> (5'd16 - {1'b0, k});
+        assign p = s ? -m : m;
+    end else begin : g_dsp
+    wire [15:0] b = 16'd1 << k;
 `ifdef TG_GW5A
     wire [47:0] d; assign p = d[31:16];
     MULTALU27X18 #(.C_SEL(1'b1), .DYN_ADD_SUB_0("TRUE"), .ADD_SUB_1(1'b0), .CASI_SEL(1'b0), .ACC_SEL(1'b0), .A_SEL(1'b0), .P_SEL(1'b0)) m (
@@ -29,6 +42,7 @@ module f2i16d (input wire [31:0] f, output wire [15:0] y);
 `else
     wire [31:0] u = {1'b1, f[22:8]} * b; assign p = s ? 16'(({16'd0, {16{s}}} - u) >> 16) : u[31:16];
 `endif
+    end endgenerate
     assign y = (p & {16{!lo && !hi}}) | ({s, {15{!s}}} & {16{hi && !lo}});
 endmodule
 `endif
@@ -69,6 +83,7 @@ module alu32f #(
 `else
     parameter ONLY32 = 0,    // 1 (with HAS32): every value is FP32-18 (no FP16 format)
 `endif
+    parameter SHLUT = `TG_SHLUT_D,   // 1: the alignment, normalization and conversion shifts in LUTs, not as DSP multiplies
     parameter FAST = 0       // 1: the same results with fewer LUTs in a row: the operands' order from a carry chain, the leading zeros from nm_oh
 ) (
     input  wire clk,
@@ -205,7 +220,7 @@ module alu32f #(
 `ifdef TG_BIG
     wire [SW-1:0] al_sg = u_sig(yy_b, f32_b);
     wire [2*SW-1:0] q_al;
-    generate if (!HASADD) begin : g_al0 assign q_al = '0;
+    generate if (!HASADD || SHLUT) begin : g_al0 assign q_al = '0;
     end else if (DSP1) begin : g_al1 mul18u u_al (.a(al_oh), .b(al_sg), .y(q_al));
     end else begin : g_al2 assign q_al = al_sg * al_oh; end endgenerate
 `else
@@ -215,7 +230,22 @@ module alu32f #(
     wire [2:0] al_far_sh = dc_b - 5'(SW - 1);             // 1 .. 4 (AW = SW + 3)
     wire [2:0] al_top_r = al_far ? (al_top >> al_far_sh) : al_top;
     wire al_top_st = al_far && ((al_far_sh >= 3'd3) ? (|al_top) : (al_far_sh == 3'd2) ? (|al_top[1:0]) : al_top[0]);
-    wire [AW-1:0] my_al = zy_b ? '0 : {q_al[2*SW-2:SW], al_top_r, (|q_al[SW-4:0]) | al_top_st};
+    wire [AW-1:0] my_al;
+    generate if (SHLUT && HASADD) begin : g_al_lut
+        // {sig, 000} >> dc, everything shifted out ORed into bit 0
+        reg [AW-1:0] x; reg st;
+        always @(*) begin
+            x = {u_sig(yy_b, f32_b), 3'b000}; st = 1'b0;
+            if (dc_b[4]) begin st = st | (|x[15:0]); x = x >> 16; end
+            if (dc_b[3]) begin st = st | (|x[7:0]);  x = x >> 8;  end
+            if (dc_b[2]) begin st = st | (|x[3:0]);  x = x >> 4;  end
+            if (dc_b[1]) begin st = st | (|x[1:0]);  x = x >> 2;  end
+            if (dc_b[0]) begin st = st | x[0];       x = x >> 1;  end
+        end
+        assign my_al = zy_b ? '0 : {x[AW-1:1], x[0] | st};
+    end else begin : g_al_dsp
+        assign my_al = zy_b ? '0 : {q_al[2*SW-2:SW], al_top_r, (|q_al[SW-4:0]) | al_top_st};
+    end endgenerate
     wire [AW-1:0] mx_al = zx_b ? '0 : {u_sig(xx_b, f32_b), 3'b000};
 
     // ---- conversions into the adder's second stage
@@ -227,9 +257,13 @@ module alu32f #(
     wire i2f_s = rs_b[15] && !(U16 != 0 && rs_b[16]);
     wire [15:0] i2f_a = i2f_s ? -rs_b[15:0] : rs_b[15:0];
     wire [4:0] i2f_lz = lzc16(i2f_a);
-    wire [31:0] i2f_p = i2f_a * (16'd1 << i2f_lz[3:0]);         // lz = 16 only for a = 0
+    wire [31:0] i2f_p;                                            // lz = 16 only for a = 0
+    generate if (SHLUT) begin : g_i2f_lut assign i2f_p = {16'd0, i2f_a << i2f_lz[3:0]};
+    end else begin : g_i2f_dsp assign i2f_p = i2f_a * (16'd1 << i2f_lz[3:0]); end endgenerate
     wire signed [10:0] f2i_e = $signed({1'b0, u_e(rs_b, f32_b)}) - $signed(11'(BIAS));
-    wire [SW+15:0] f2i_p = u_sig(rs_b, f32_b) * (16'd1 << f2i_e[3:0]);
+    wire [SW+15:0] f2i_p;
+    generate if (SHLUT) begin : g_f2i_lut assign f2i_p = (SW+16)'(u_sig(rs_b, f32_b)) << f2i_e[3:0];
+    end else begin : g_f2i_dsp assign f2i_p = u_sig(rs_b, f32_b) * (16'd1 << f2i_e[3:0]); end endgenerate
     always @(*) begin
         reg [15:0] a;
         reg [4:0] lz;
@@ -400,7 +434,19 @@ module alu32f #(
             assign q2 = q; assign a_sum = c_sum; assign nm_oh = c_oh;
         end
     endgenerate
-    wire [2*(AW-3)-1:0] nm_p = a_sum[AW-3:2] * nm_oh;
+    wire [2*(AW-3)-1:0] nm_p;                                // (only bits AW-5:0 are used)
+    generate if (SHLUT) begin : g_nm_lut
+        // sum[AW-3:2] << j, j the one bit set in nm_oh (none: 0)
+        reg [4:0] j;
+        always @(*) begin
+            j = 5'd0;
+            for (int k = 0; k < AW - 3; k = k + 1) if (nm_oh[k]) j = j | 5'(k);
+        end
+        wire [AW-5:0] sh = a_sum[AW-3:2] << j;
+        assign nm_p = (2*(AW-3))'(sh & {(AW-4){|nm_oh}});
+    end else begin : g_nm_dsp
+        assign nm_p = a_sum[AW-3:2] * nm_oh;
+    end endgenerate
     // With ONLY32 such a result has at most AW - 4 bits and needs no rounding, so it goes around the
     // rounding adder (far: lz >= 2, far_r: its packed value; 0 when the exponent runs out).
 `ifdef TG_BIG

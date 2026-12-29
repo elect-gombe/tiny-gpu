@@ -134,7 +134,7 @@ module ddr_ports #(
     wire [18:0] ch = cq[cr[3:0]]; wire [127:0] wq = wf[wr[3:0]];
     wire ofree = (!ov || cmd_ready) && (!od || wr_rdy);
     wire w_1 = wany && !hv, w_2 = wany && hv && cany && ch[18] && ofree, cgo = cany && ofree && (!ch[18] || w_2);
-    assign cmd_en = ov, cmd = {2'b00, !oc[18]}, wr_en = od, wr_data = owd;
+    assign cmd_en = ov && cmd_ready, cmd = {2'b00, !oc[18]}, wr_en = od && wr_rdy, wr_data = owd;      // only together with the readies: an enable that waits for its ready locks up the controller (seen on the board)
     assign c_addr = {1'b0, oc[9:7], 7'd0, oc[17:10], oc[6:0], 3'b000};          // rank, bank, row, column: the next 1,024 words are in the next bank
     always @(posedge ck) begin
         cwg1 <= cwg; cwg2 <= cwg1; wwg1 <= wwg; wwg2 <= wwg1;

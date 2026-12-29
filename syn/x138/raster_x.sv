@@ -416,7 +416,7 @@ module raster_x #(
     end
     wire [1:0] q_hid; wire [1:0] qt = zq_v2 & ~q_hid; (* keep *) wire quad_take = |qt; (* keep *) wire quad_two = &qt; (* keep *) wire z_two = &z_go2;
     // constant memory: 2 banks, the even words and the odd ones, filled 4 words at a time (a record's words 0 .. 11 and 17 .. 27, 29: slot, slot + 1), two in each half
-    // of the cycle (cm_ram); each quad of a warp has a copy, and reads its word and the one before it from different banks
+    // of the cycle (cm_ram); every two quads of a warp have a copy, and a quad reads its word and the one before it from different banks
     wire bw_we; wire [3:0] bw_k; wire [127:0] bw_d;
     wire cm_we = bw_we;
     // the frame's constants 16 .. 31, the same for all triangles: host register 12 writes them one after the other, from 16 on after a write to CTRL,
@@ -504,7 +504,11 @@ module raster_x #(
     // the next warp's quads are gathered here; it starts when they are G, or nothing has come for NQ cycles, or the band has no more.
     // QX places more: quads that come while no warp is free, moved down when one takes the first G
     localparam QX = 4;
-    reg [QE-1:0] qh [G+QX-1:0];
+    // (one plain vector, not an array: Gowin's synthesis takes an array with several writes a cycle for a memory and gets
+    // the writes of the entries from 4 on wrong)
+    reg [(G+QX)*QE-1:0] qh_r;
+    wire [QE-1:0] qh [G+QX-1:0];
+    generate for (genvar e = 0; e < G + QX; e = e + 1) begin : qhe assign qh[e] = qh_r[e*QE +: QE]; end endgenerate
     reg [3:0] qn; reg [4:0] q_age;
     (* keep *) wire full = qn >= 4'(G);
     wire qf_any = qn != '0;
@@ -514,6 +518,7 @@ module raster_x #(
     always @(posedge clk) begin free_any <= free_c && !accept && !reset; free_w <= free_cw; end
     wire [3:0] q_tk = full ? 4'(G) : qn;
     wire [3:0] q_base = accept ? qn - q_tk : qn;
+    wire [3:0] q_base1 = q_base + 4'(qt[0]);
     wire [SLB-1:0] qh_slot = qh[0][QE-33 -: SLB];
     assign z_room = 5'(qn) + 5'(zq_v2[0]) + 5'(zq_v2[1]) + 5'd2 <= 5'(G + QX);
     always @(posedge clk) begin
@@ -523,9 +528,9 @@ module raster_x #(
             q_age <= (!qf_any || accept || quad_take) ? 5'd0 : (&q_age) ? q_age : q_age + 5'd1;
         end
         for (int q = 0; q < G + QX; q = q + 1) begin
-            if (accept && q < QX) qh[q] <= qh[q + G];
-            if (qt[0] && q_base == 4'(q)) qh[q] <= qi_d[0];
-            if (qt[1] && q_base + 4'(qt[0]) == 4'(q)) qh[q] <= qi_d[1];
+            if (qt[1] && q_base1 == 4'(q)) qh_r[q*QE +: QE] <= qi_d[1];
+            else if (qt[0] && q_base == 4'(q)) qh_r[q*QE +: QE] <= qi_d[0];
+            else if (accept && q < QX) qh_r[q*QE +: QE] <= qh_r[((q + G) % (G + QX))*QE +: QE];
         end
     end
     reg [SLB-1:0] wt_slot [WARPS-1:0][G-1:0]; reg [G-1:0] wt_sv [WARPS-1:0];
@@ -704,7 +709,7 @@ module raster_x #(
         for (genvar q = 0; q < G; q = q + 1) begin : d
             assign ed[q*EB +: EB] = {ex[q], ey[q], em[4*q +: 4], emit_z[4*q+3], emit_z[4*q+2], emit_z[4*q+1], emit_z[4*q], emit_color[4*q+3], emit_color[4*q+2], emit_color[4*q+1], emit_color[4*q]};
         end
-        eq_ram #(.EB(EB), .EA(EA)) m (.clk(clk), .we(emit_valid), .wa(ew[EA-1:0]), .d(ed), .ra(eh), .rq(3'(egi)), .q(eo));
+        eq_ram #(.EB(EB), .EA(EA)) m (.clk(clk), .clk2(clk2), .we(emit_valid), .wa(ew[EA-1:0]), .d(ed), .ra(eh), .rq(3'(egi)), .q(eo));
     end else begin : eql assign eo = eqo[egi]; end
     for (genvar q = 0; q < G; q = q + 1) if (!EQB) begin : eqr
         (* ram_style = "distributed" *) reg [EB-1:0] eq [0:(1<<EA)-1];
@@ -904,25 +909,33 @@ endmodule
 
 // 8 words of EB bits written together, one read (a cycle later): a block RAM for every 4 bits, 32 bits wide at its write port
 module eq_ram #(parameter EB = 144, parameter EA = 4, parameter NL = 16) (
-    input wire clk, input wire we, input wire [EA-1:0] wa, input wire [8*EB-1:0] d, input wire [EA-1:0] ra, input wire [2:0] rq, output wire [EB-1:0] q
+    input wire clk, input wire clk2, input wire we, input wire [EA-1:0] wa, input wire [8*EB-1:0] d, input wire [EA-1:0] ra, input wire [2:0] rq, output wire [EB-1:0] q
 );
 `ifdef TG_GOWIN
-    // (16 bits to write, 2 to read: Gowin's P&R makes two block RAMs of one that is 32 wide, and says so only there)
+    // (16 bits to write, 4 to read: Gowin's P&R makes two block RAMs of one that is 32 wide, and says so only there)
+    // (written twice in a cycle of clk, on clk2: quads 0 .. 3 at the edge between, 4 .. 7 at the common edge; half the block RAMs)
     // (the top NL bits in LUT RAMs, one for each word, 8 block RAMs less for 16 bits: the DDR3 controller has its own)
-    localparam EM = EB - NL, N = (EM + 1) / 2; wire [2*N-1:0] o; assign q[EM-1:0] = o[EM-1:0];
+    localparam EM = EB - NL, N = (EM + 3) / 4; wire [4*N-1:0] o; assign q[EM-1:0] = o[EM-1:0];
     wire [NL-1:0] lo [7:0]; reg [NL-1:0] lq; assign q[EB-1:EM] = lq; always @(posedge clk) lq <= lo[rq];
+    reg tg = 1'b0, tg2 = 1'b0, mid = 1'b0; always @(posedge clk) tg <= !tg; always @(posedge clk2) begin tg2 <= tg; mid <= tg == tg2; end      // mid: the next clk2 edge is the one between
+    // (at the common edge we and wa change on clk while clk2 takes them, and the timing report knows no skew between the two: so that write uses copies)
+    reg weh = 1'b0; reg [EA-1:0] wah; always @(posedge clk2) if (mid) begin weh <= we; wah <= wa; end
+    wire wen = mid ? we : weh; wire [EA-1:0] wan = mid ? wa : wah;
     for (genvar w = 0; w < 8; w = w + 1) begin : l
         (* ram_style = "distributed" *) reg [NL-1:0] m [0:(1<<EA)-1]; assign lo[w] = m[ra];
         always @(posedge clk) if (we) m[wa] <= d[w*EB + EM +: NL];
     end
     for (genvar i = 0; i < N; i = i + 1) begin : b
-        wire [15:0] di; wire [31:0] dn; assign o[2*i +: 2] = dn[1:0];
-        for (genvar w = 0; w < 8; w = w + 1) begin : n
-            for (genvar k = 0; k < 2; k = k + 1) begin : t if (2 * i + k < EM) assign di[2*w+k] = d[w*EB + 2*i + k]; else assign di[2*w+k] = 1'b0; end
+        wire [15:0] di0, di1; wire [31:0] dn; assign o[4*i +: 4] = dn[3:0];
+        for (genvar w = 0; w < 4; w = w + 1) begin : n
+            for (genvar k = 0; k < 4; k = k + 1) begin : t
+                if (4 * i + k < EM) begin : u assign di0[4*w+k] = d[w*EB + 4*i + k], di1[4*w+k] = d[(w+4)*EB + 4*i + k]; end
+                else begin : z assign di0[4*w+k] = 1'b0, di1[4*w+k] = 1'b0; end
+            end
         end
-        SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(16), .BIT_WIDTH_1(2), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
-            .DO(dn), .CLKA(clk), .CEA(we), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
-            .ADA({10'(wa), 4'b0011}), .DI({16'd0, di}), .ADB({13'({ra, rq}), 1'b0}));
+        SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(16), .BIT_WIDTH_1(4), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+            .DO(dn), .CLKA(clk2), .CEA(wen), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
+            .ADA({9'(wan), !mid, 4'b0011}), .DI({16'd0, mid ? di0 : di1}), .ADB({12'({ra, rq}), 2'b00}));
     end
 `else
     reg [8*EB-1:0] m [0:(1<<EA)-1]; reg [EB-1:0] r; assign q = r;
@@ -930,30 +943,38 @@ module eq_ram #(parameter EB = 144, parameter EA = 4, parameter NL = 16) (
 `endif
 endmodule
 
-// One bank of the constants, a copy for every quad: two words written in one cycle of clk (one on each edge of clk2, twice clk), one read a copy
+// One bank of the constants, a copy for every two quads: two words written in one cycle of clk (one on each edge of clk2, twice clk), two read a copy:
+// the even quad's at the common edge (cap keeps it from the edge between to the next one), the odd quad's at the edge between. Both are there for registers on
+// clk to take at the next common edge, as from a block RAM of their own on clk.
+// ra has the whole cycle: rbq and the block RAM's address are taken at common edges only (x138_cmb.sdc)
 module cm_ram #(parameter AB = 10, parameter G = 8) (
     input wire clk, input wire clk2,
     input wire we0, input wire [AB-1:0] wa0, input wire [31:0] wd0, input wire we1, input wire [AB-1:0] wa1, input wire [31:0] wd1,
     input wire [AB-1:0] ra [G-1:0], output wire [31:0] q [G-1:0]
 );
 `ifdef TG_GOWIN
-    reg tg = 1'b0, tg2 = 1'b0, mid = 1'b0; always @(posedge clk) tg <= !tg; always @(posedge clk2) begin tg2 <= tg; mid <= tg == tg2; end      // mid: the next clk2 edge is the one between
+    reg tg = 1'b0, tg2 = 1'b0; always @(posedge clk) tg <= !tg; always @(posedge clk2) tg2 <= tg;
     reg v0, v1; reg [AB-1:0] a0, a1; reg [31:0] d0, d1;
     always @(posedge clk) begin v0 <= we0; v1 <= we1; a0 <= wa0; a1 <= wa1; d0 <= wd0; d1 <= wd1; end
-    // (what is written, a copy for every two quads' block RAMs: they lie all over the chip and there is half a cycle)
-    localparam GC = (G + 1) / 2; wire [GC-1:0] wc; wire [AB-1:0] ac [GC-1:0]; wire [31:0] dc [GC-1:0];
+    // (what is written, and mid, once for every two quads' block RAMs: they lie all over the chip and there is half a cycle)
+    localparam GC = (G + 1) / 2;
     for (genvar g = 0; g < GC; g = g + 1) begin : cc
+        reg mid /* synthesis syn_preserve = 1 */ = 1'b0; always @(posedge clk2) mid <= tg == tg2;      // mid: the next clk2 edge is the one between
         reg w /* synthesis syn_preserve = 1 */; reg [AB-1:0] a /* synthesis syn_preserve = 1 */; reg [31:0] d /* synthesis syn_preserve = 1 */;
         always @(posedge clk2) begin w <= mid ? v0 : v1; a <= mid ? a0 : a1; d <= mid ? d0 : d1; end
-        assign wc[g] = w; assign ac[g] = a; assign dc[g] = d;
-    end
-    for (genvar g = 0; g < G; g = g + 1) begin : c
-        wire [AB-1:0] ag = ac[g / 2]; wire [31:0] dg = dc[g / 2]; wire [AB-1:0] rg = ra[g];
+        wire [AB-1:0] rae = ra[2*g]; reg [AB-1:0] rbq; reg [31:0] cap; wire [31:0] o;
+        if (2 * g + 1 < G) begin : odd
+            wire [AB-1:0] rao = ra[2*g+1]; always @(posedge clk2) if (!mid) rbq <= rao;
+            assign q[2*g+1] = o;
+        end else begin : one always @(posedge clk2) rbq <= '0; end
+        always @(posedge clk2) if (mid) cap <= o;
+        assign q[2*g] = cap;
+        wire [AB-1:0] rg = mid ? rbq : rae;
         for (genvar h = 0; h < 2; h = h + 1) begin : n
-            wire [31:0] o; assign q[g][16*h +: 16] = o[15:0];
+            wire [31:0] oh; assign o[16*h +: 16] = oh[15:0];
             SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(16), .BIT_WIDTH_1(16), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
-                .DO(o), .CLKA(clk2), .CEA(wc[g / 2]), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
-                .ADA({10'(ag), 4'b0011}), .DI({16'd0, dg[16*h +: 16]}), .ADB({10'(rg), 4'b0000}));
+                .DO(oh), .CLKA(clk2), .CEA(w), .CLKB(clk2), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
+                .ADA({10'(a), 4'b0011}), .DI({16'd0, d[16*h +: 16]}), .ADB({10'(rg), 4'b0000}));
         end
     end
 `else
