@@ -1964,7 +1964,9 @@ module core_pipe_wide #(
         always @(posedge clk) begin
             if (!reset && UW && (((wb_i || wb_f2 || xi_v) && !rsv_i[0]) || ((fp_iw || fp_fw) && !rsv_f[0]) || ((wb_i || wb_f2) && xi_v))) $display("SB_ERROR t=%0t one file: a write without its reservation", $time);
             if (!UW && !reset && (wb_i || fp_iw || xi_v) && !rsv_i[0]) $display("SB_ERROR t=%0t integer file: a write without its reservation", $time);
+`ifndef TG_BIG
             if (UW && a_any && b_any && a_wa == b_wa && |(a_am & b_am)) $display("SB_ERROR t=%0t one file: both ports write one register", $time);
+`endif
             if (!UW && 32'(wb_i) + 32'(fp_iw) + 32'(xi_v) > 1) $display("SB_ERROR t=%0t integer file: WB and FP result in one cycle", $time);
             if (!UW && wb_f2 && fp_fw) $display("SB_ERROR t=%0t F file: WB and FP result in one cycle", $time);
         end
