@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""rv_pipe.sv against a model: random programs (rv32i_zmmul, jumps go forward) whose data shares the cache's lines with the code; at the end the program itself stores its registers and
+"""rv_pipe.sv against a model: random programs (rv32i_zmmul and the floats (FPU=0: without), jumps go forward) whose data shares the cache's lines with the code; at the end the program itself stores its registers and
 sends every line back, then the SDRAM is compared. The SDRAM and the outside answer after random times. python3 syn/host/mcu/test_pipe.py [N programs, default 300]"""
 import os, random, subprocess, sys
-H = os.path.dirname(os.path.abspath(__file__)); W = os.path.join(H, "../../build/mcu/p" + (sys.argv[2] if len(sys.argv) > 2 else "1")); os.makedirs(W, exist_ok=True); M = 0xFFFFFFFF; s = lambda x: x - (1 << 32) if x >> 31 else x
+H = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, H); import rvf; FP = os.environ.get("FPU", "1") == "1"; W = os.path.join(H, "../../build/mcu/p" + (sys.argv[2] if len(sys.argv) > 2 else "1")); os.makedirs(W, exist_ok=True); M = 0xFFFFFFFF; s = lambda x: x - (1 << 32) if x >> 31 else x
 START = 0x1000; NW = 8192; DATA = [0x0000, 0x0800, 0x4000, 0x4800]; REGS = 0x5000; END = 0x6000
 TB = """`timescale 1ns/1ns
 module tb; reg clk = 0; always #5 clk = !clk; reg rst = 1; wire iw, ir; wire [9:0] ia; wire [31:0] id; reg [31:0] io [0:255]; reg [31:0] mem [0:8191]; reg [3:0] r = 1; integer i, n, p, f; reg [255:0] nm; reg [31:0] ioq; always @(posedge clk) ioq <= io[ia[9:2]];
 always @(posedge clk) r <= {r[2:0], r[3] ^ r[2]}; wire rdy = r[0] & r[1];
 wire rq, we; wire [20:0] ad; reg ack = 0, wn = 0, wn1 = 0, rv = 0, dn = 0; wire [31:0] wd; reg [31:0] rd; reg [12:0] b, wb; reg bw; reg [5:0] c = 0; reg go = 0; reg fin = 0; integer fills = 0, wbs = 0;
-rv_pipe #(.START(23'h1000), .BOOT(64)) u (.clk(clk), .reset(rst), .io_we(iw), .io_re(ir), .io_a(ia), .io_d(id), .io_q(ioq), .io_ready(rdy),
+rv_pipe #(.START(23'h1000), .BOOT(64), .FPU(`FPU)) u (.clk(clk), .reset(rst), .io_we(iw), .io_re(ir), .io_a(ia), .io_d(id), .io_q(ioq), .io_ready(rdy),
   .m_req(rq), .m_we(we), .m_addr(ad), .m_ack(ack), .m_wr_next(wn), .m_wdata(wd), .m_rd_valid(rv), .m_rdata(rd), .m_done(dn));
 always @(posedge clk) if (iw && rdy) begin if (ia == 10'h3FC) fin <= 1; else io[ia[9:2]] <= id; end
 always @(posedge clk) begin ack <= 0; wn <= 0; rv <= 0; dn <= 0; rd <= 32'hx; wn1 <= wn; if (wn1) begin mem[wb] <= wd; wb <= wb + 1; end
@@ -27,7 +27,28 @@ def program(rng):
     for r in range(5, 32):
         v = rng.choice([0, 1, M, 1 << 31, rng.getrandbits(32), rng.getrandbits(5)]); lui(r, v + 0x800 & M); addi(r, r, v)
     n = rng.choice([100, 400, 900]); J = []; JR = []; SEC = set()       # jumps still to be written: none may land between an AUIPC and its JALR
+    LF = [0]; share = rng.choice([0, .3, .7]) if FP else 0; FR = lambda: LF[0] if rng.random() < .35 else rng.randrange(32)
+    if FP:
+        for r in range(32): v = rvf.num(rng); lui(5, v + 0x800 & M); addi(5, 5, v); c.append(0xF0000053 | 5 << 15 | r << 7)
+    n += len(c)
     while len(c) < n:
+        if rng.random() < share:
+            k = rng.randrange(16); a, b, d, e = FR(), FR(), rng.randrange(32), FR(); g, h = R(), D(); w = lambda f5, f3, rs2=None, rs1=None, rd=None: c.append(f5 << 27 | (b if rs2 is None else rs2) << 20 | (a if rs1 is None else rs1) << 15 | f3 << 12 | (d if rd is None else rd) << 7 | 0x53)
+            if k < 3: w(rng.randrange(2), 7); LF[0] = d
+            elif k < 5: w(2, 7); LF[0] = d
+            elif k < 7: c.append(e << 27 | b << 20 | a << 15 | 7 << 12 | d << 7 | 0x43 | rng.randrange(4) << 2); LF[0] = d
+            elif k == 7: w(4, rng.randrange(3)); LF[0] = d
+            elif k == 8: w(rng.randrange(2), 7); LF[0] = d
+            elif k == 9: w(20, rng.randrange(3), rd=h); LAST[0] = h or 5
+            elif k == 10: w(24, 1, rng.randrange(2), rd=h); LAST[0] = h or 5
+            elif k == 11: w(26, 7, rng.randrange(2), g); LF[0] = d
+            elif k == 12: w(28, 0, 0, rd=h); LAST[0] = h or 5
+            elif k == 13: w(30, 0, 0, g); LF[0] = d
+            else:
+                B = rng.choice([1, 1, 3]); i = rng.randrange(511) << 2
+                if k == 14: c.append(i << 20 | B << 15 | 2 << 12 | d << 7 | 0x07); LF[0] = d
+                else: c.append((i >> 5 & 127) << 25 | a << 20 | B << 15 | 2 << 12 | (i & 31) << 7 | 0x27)
+            continue
         k = rng.randrange(14); a, b, d = [LAST[0] if rng.random() < .4 else R() for _ in range(2)] + [D()]; LAST[0] = d or a
         if k < 4:
             f = rng.randrange(8); m = rng.random() < .3 and f < 4
@@ -51,13 +72,15 @@ def program(rng):
         else: e = c[at + 1:]; del c[at:]; br(a, b, f, i); c += e
     lui(3, REGS)
     for r in [1, 2, *range(4, 32)]: st(r, 3, 4 * r)
+    if FP:
+        for r in range(32): i = 128 + 4 * r; c.append(i >> 5 << 25 | r << 20 | 3 << 15 | 2 << 12 | (i & 31) << 7 | 0x27)
     lui(1, 0x40000000); lui(3, 0x40000000 + END); st(0, 1, 0); addi(1, 1, 32); br(1, 3, 1, -8); st(0, 2, 0x3FC); c.append(0x6F)
     m = [0] * NW; m[START // 4:START // 4 + len(c)] = c
     for x in DATA:
         for i in range(512): m[x // 4 + i] = rng.getrandbits(32)
     return m
 def run(m):
-    m = list(m); x = [0] * 32; io = [i * 0x01010101 & M for i in range(255)]; pc = START; n = 0
+    m = list(m); x = [0] * 32; fr = [0] * 32; io = [i * 0x01010101 & M for i in range(255)]; pc = START; n = 0
     while 1:
         w = m[pc >> 2]; op, rd, f, a, b = w & 127, w >> 7 & 31, w >> 12 & 7, x[w >> 15 & 31], x[w >> 20 & 31]; I = (w >> 20) - (w >> 31 << 12); v = None; nx = pc + 4; n += 1
         if op == 0x33 and w >> 25 == 1: v = [a * b, s(a) * s(b) >> 32, s(a) * b >> 32, a * b >> 32][f]
@@ -80,13 +103,27 @@ def run(m):
             o = (w >> 25 & 63) << 5 | (w >> 8 & 15) << 1 | (w >> 7 & 1) << 11; o -= (w >> 31) << 12
             if [a == b, a != b, 0, 0, s(a) < s(b), s(a) >= s(b), a < b, a >= b][f]: nx = pc + o
         elif op == 0x6F: v = pc + 4; o = (w >> 31) << 20 | (w >> 12 & 255) << 12 | (w >> 20 & 1) << 11 | (w >> 21 & 1023) << 1; nx = pc + o - (o >> 20 << 21)
+        elif op == 0x07: fr[rd] = m[(a + I & 0x7FFFFF) >> 2]
+        elif op == 0x27: m[(a + ((w >> 25) - (w >> 31 << 7) << 5 | w >> 7 & 31) & 0x7FFFFF) >> 2] = fr[w >> 20 & 31]
+        elif op & 0x73 == 0x43: fr[rd] = rvf.fma(fr[w >> 15 & 31], fr[w >> 20 & 31], fr[w >> 27], op >> 3 & 1, op >> 2 & 1)
+        elif op == 0x53:
+            k = w >> 27; r2 = w >> 20 & 31; p, q = fr[w >> 15 & 31], fr[r2]
+            if k < 2: fr[rd] = rvf.fma(p, 0x3F800000, q, 0, k)
+            elif k == 2: fr[rd] = rvf.fma(p, q, 0, mul=1)
+            elif k == 4: fr[rd] = rvf.sgn(p, q, f)
+            elif k == 20: v = [rvf.key(p) <= rvf.key(q), rvf.key(p) < rvf.key(q), rvf.key(p) == rvf.key(q)][f]
+            elif k == 24: v = rvf.ftoi(p)
+            elif k == 26: fr[rd] = rvf.itof(a, r2)
+            elif k == 28: v = p
+            elif k == 30: fr[rd] = a
+            else: assert 0
         elif op == 0x67: v = pc + 4; nx = a + I & 0x7FFFFC
         if v is not None and rd: x[rd] = int(v) & M
         pc = nx; assert n < 20000
 if __name__ == "__main__":
     N = int(sys.argv[1]) if len(sys.argv) > 1 else 300; rng = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1); ps = [program(rng) for _ in range(N)]
     for i, p in enumerate(ps): open(f"{W}/q{i}.hex", "w").write("\n".join(f"{x:08x}" for x in p))
-    open(f"{W}/tbp.v", "w").write(TB); subprocess.run(["iverilog", "-g2012", f"-DN={N}", "-o", f"{W}/tp.vvp", f"{W}/tbp.v", f"{H}/rv_pipe.sv"], check=True); subprocess.run(["vvp", "tp.vvp"], cwd=W, check=True, timeout=900)
+    open(f"{W}/tbp.v", "w").write(TB); subprocess.run(["iverilog", "-g2012", f"-DN={N}", f"-DFPU={int(FP)}", "-o", f"{W}/tp.vvp", f"{W}/tbp.v", f"{H}/rv_pipe.sv"], check=True); subprocess.run(["vvp", "tp.vvp"], cwd=W, check=True, timeout=900)
     bad = cyc = ins = fi = wb = 0
     for i, (p, l) in enumerate(zip(ps, open(f"{W}/outp.txt"))):
         l = l.split(); g = [int(x, 16) if "x" not in x else -1 for x in l[:NW + 255]]; m, io, n = run(p); cyc += int(l[-3]); fi += int(l[-2]); wb += int(l[-1]); ins += n; d = [(k, x, y) for k, (x, y) in enumerate(zip(g, m + io)) if x != y]
