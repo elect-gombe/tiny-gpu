@@ -146,3 +146,8 @@ IO_LOC "tmds_d_p[1]" J15,H15;
 IO_PORT "tmds_d_p[1]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
 IO_LOC "tmds_d_p[2]" K17,J17;
 IO_PORT "tmds_d_p[2]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
+// the USB serial line (BL616): the pins of litex-boards' sipeed_tang_console
+IO_LOC "uart_tx" U15;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC "uart_rx" V14;
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;

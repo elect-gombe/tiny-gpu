@@ -14,7 +14,7 @@ module ae350_apb (
 );
     reg got;                                    // the read was taken: its data is here now
     wire acc = psel && penable;
-    assign io_we = acc && pwrite, io_re = acc && !pwrite && !got, io_a = paddr[9:0], io_d = pwdata;
+    assign io_we = acc && pwrite, io_re = acc && !pwrite && !got, io_a = psel ? paddr[9:0] : 10'd0, io_d = pwdata;
     assign pready = pwrite ? io_ready : got, prdata = io_q;
     always @(posedge clk) got <= !reset && io_re && io_ready;
 endmodule

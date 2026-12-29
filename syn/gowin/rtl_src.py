@@ -7,7 +7,7 @@ os.makedirs(out, exist_ok=True)
 TOP = os.environ.get('TOP', 'syn/host/fpga_band_host.sv')
 STY = {'ram_style = "block"': 'syn_ramstyle="block_ram"', 'ram_style = "distributed"': 'syn_ramstyle="distributed_ram"',
        'rom_style = "block"': 'syn_romstyle="block_rom"'}
-X = ['syn/x138/' + n + '.sv' for n in (('ddr_ports',) if 'top_ddr' in TOP else ()) + ('dcache_dp', 'dmem_mb', 'tex_cache_w', 'tri_setup', 'raster_x', 'band_host_system')] if os.environ.get('X138') else ['syn/host/band_host_system.sv']
+X = ['syn/x138/' + n + '.sv' for n in (('ddr_ports',) if 'top_ddr' in TOP else ()) + ('dcache_dp', 'dmem_mb', 'tex_cache_w', 'tri_setup', 'raster_x', 'band_host_system') + (('ae350_apb', 'ae350_mem', 'ae350_cpu') if par.get('MCU') == '2' else ())] if os.environ.get('X138') else ['syn/host/band_host_system.sv']
 for f in sorted(glob.glob('src/*.sv')) + [('syn/x138/spi_host_x.sv' if n == 'spi_host' and os.environ.get('X138') else 'syn/host/' + n + '.sv') for n in ('spi_host', 'dmem_sd')] + (['syn/host/mcu/rv_min.sv', 'syn/host/mcu/rv_pipe.sv'] if par.get('MCU', '0') != '0' else []) + X + [TOP]:
     t = open(f).read()
     def conv(m):

@@ -13,9 +13,12 @@ module top_ddr #(
     parameter I32 = 0,
     parameter CRW = 0,
     parameter LEAN = 0,
-    parameter DUAL = 0
+    parameter DUAL = 0,
+    parameter MCU = 0,              // 1: the soft RISC-V (mcu/rv_pipe.sv); 2: the chip's own (ae350_cpu.sv), its program CPU_ROM
+    parameter CPU_ROM = ""
 ) (
     input wire clk, input wire rst_n, output reg dout,             // dout: the memory is set up
+    output wire uart_tx, input wire uart_rx,                       // (MCU) the board's USB serial line
     output wire tmds_clk_p, output wire tmds_clk_n, output wire [2:0] tmds_d_p, output wire [2:0] tmds_d_n,
     input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,
     output wire [14:0] ddr_addr, output wire [2:0] ddr_bank, output wire ddr_cs, output wire ddr_ras, output wire ddr_cas, output wire ddr_we, output wire ddr_ck, output wire ddr_ck_n,
@@ -30,6 +33,18 @@ module top_ddr #(
         .ODSEL0(7'd0), .ODSEL0_FRAC(3'd0), .ODSEL1(7'd0), .ODSEL2(7'd0), .ODSEL3(7'd0), .ODSEL4(7'd0), .ODSEL5(7'd0), .ODSEL6(7'd0),
         .DT0(4'd0), .DT1(4'd0), .DT2(4'd0), .DT3(4'd0), .ICPSEL(6'd0), .LPFRES(3'd0), .LPFCAP(2'd0), .PSSEL(3'd0), .PSDIR(1'b0), .PSPULSE(1'b0),
         .ENCLK0(1'b1), .ENCLK1(1'b1), .ENCLK2(stop), .ENCLK3(1'b1), .ENCLK4(1'b1), .ENCLK5(1'b1), .ENCLK6(1'b1), .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'd0), .SSCMDSEL_FRAC(3'd0));
+    // the chip's CPU: its core clock has to be CLKOUT1 of the PLL at PLL_R[0] (MUG1031); 50 MHz x 16 / 1 = 800 MHz, asynchronous to the buses
+    wire core_clk;
+    if (MCU == 2) begin : gc
+        PLL #(.FCLKIN("50"), .IDIV_SEL(1), .FBDIV_SEL(1), .MDIV_SEL(16), .ODIV1_SEL(1), .CLKOUT1_EN("TRUE")) cpu_pll (
+            .CLKIN(clk), .CLKFB(1'b0), .CLKFBOUT(), .LOCK(), .CLKOUT0(), .CLKOUT1(core_clk), .CLKOUT2(), .CLKOUT3(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+            .RESET(1'b0), .PLLPWD(1'b0), .RESET_I(1'b0), .RESET_O(1'b0), .FBDSEL(6'd0), .IDSEL(6'd0), .MDSEL(7'd0), .MDSEL_FRAC(3'd0),
+            .ODSEL0(7'd0), .ODSEL0_FRAC(3'd0), .ODSEL1(7'd0), .ODSEL2(7'd0), .ODSEL3(7'd0), .ODSEL4(7'd0), .ODSEL5(7'd0), .ODSEL6(7'd0),
+            .DT0(4'd0), .DT1(4'd0), .DT2(4'd0), .DT3(4'd0), .ICPSEL(6'd0), .LPFRES(3'd0), .LPFCAP(2'd0), .PSSEL(3'd0), .PSDIR(1'b0), .PSPULSE(1'b0),
+            .ENCLK0(1'b1), .ENCLK1(1'b1), .ENCLK2(1'b1), .ENCLK3(1'b1), .ENCLK4(1'b1), .ENCLK5(1'b1), .ENCLK6(1'b1), .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'd0), .SSCMDSEL_FRAC(3'd0));
+    end else begin : nc
+        assign core_clk = 1'b0;
+    end
     wire ck, calib, ddr_rst;                                      // the controller's own clock, 100 MHz
     reg [2:0] rs, cs; always @(posedge clk_g) rs <= {rs[1:0], !(rst_n && lock && calib)}; always @(posedge ck) cs <= {cs[1:0], !(rst_n && lock && calib) || ddr_rst};
     wire [XN-1:0] rq, we, ax, wn, rv, dn; wire [21*XN-1:0] ad; wire [6*XN-1:0] nb; wire [128*XN-1:0] wd, rd; wire [15:0] fb;
@@ -54,8 +69,8 @@ module top_ddr #(
             .PCLK(clk_pix), .FCLK(clk_ser), .RESET(rvo[i]));
     end
     ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
-    band_host_system #(.TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(0), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
-        .clk(clk_g), .clk2(clk2x), .btn_reset(rs[2]), .led_done(), .led_x(), .spi_sclk(spi_sclk), .spi_mosi(spi_mosi), .spi_cs_n(spi_cs_n), .spi_miso(spi_miso),
+    band_host_system #(.TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(0), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
+        .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(), .btn_reset(rs[2]), .led_done(), .led_x(), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd));
     // (ports 12 and 13 are the DMA's second pair: dmem_mb PN = 2)

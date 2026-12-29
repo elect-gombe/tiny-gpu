@@ -43,7 +43,9 @@ module band_host_system #(
     parameter HASCMP = 1,
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter FMA = 0,              // with ATTR = 0: FMA with a triangle constant
-    parameter MCU = 0               // 1: a RISC-V (mcu/rv_pipe.sv) gives the commands; it runs from the SDRAM at byte 0x7F0000 once the host has written its program there and set CTRL 0 bit 2
+    parameter MCU = 0,              // 1: a RISC-V (mcu/rv_pipe.sv) gives the commands; it runs from the SDRAM at byte 0x7F0000 once the host has written its program there and set CTRL 0 bit 2
+    parameter CPU_ROM = "",             // (MCU = 2) the chip's RISC-V: its program, and 2^CPU_RSTW cycles before it starts
+    parameter CPU_RSTW = 23
 ) (
     input wire clk2,                // twice clk, rising edges together: the register files
     input wire clk,
@@ -52,6 +54,7 @@ module band_host_system #(
     output wire led_x,
     // (MCU) a serial line, bit by bit by the program; the lamps
     output reg uart_tx, input wire uart_rx, output reg [5:0] mcu_led,
+    input wire core_clk,                // (MCU = 2)
     // host SPI (mode 0, SCLK <= clk / 8)
     input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,
     // video side
@@ -105,8 +108,13 @@ module band_host_system #(
         wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [4:0] fl;
         wire io_ready = x_b == 4'd0 && !reg_we && !reg_pend && !hm_busy;
         wire [31:0] io_q = io_a[9] ? rb_q : {field, 23'd0, rx_s[1], |shown[20:16], h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
-        rv_pipe #(.BOOT(64), .START(23'h7F0000)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
-            .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
+        if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
+            ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW)) cpu (.clk(clk), .core_clk(core_clk), .reset(btn_reset), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
+                .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
+        end else begin : rvp
+            rv_pipe #(.BOOT(64), .START(23'h7F0000)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
+                .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
+        end
         always @(posedge clk) x_b <= {x_b[2:0], cpu_we || reg_we || hm_busy};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
         always @(posedge clk) begin
             rx_s <= {rx_s[0], uart_rx};

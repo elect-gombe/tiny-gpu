@@ -1,0 +1,2 @@
+// MCU = 2: the CPU's core clock can only come from this PLL (top_ddr.sv)
+INS_LOC "gc.cpu_pll" PLL_R[0];
