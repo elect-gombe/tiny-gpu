@@ -313,11 +313,7 @@ module core_pipe_wide #(
         is_fmai = (FMA != 0) && (FPRF != 0) && (ins[31:28] == OP_FMUL) && ins[5];
     endfunction
     function automatic [3:0] l_fpf(input [IW-1:0] ins);     // ... to an F register
-`ifdef TG_BIG
         l_fpf = 4'(((FMA != 0) && ins[31:28] == OP_FMUL) ? L_FPM : (RCS && ins[31:28] == OP_FCVT && ins[11:10] == 2'd3) ? L_FP + 4 : L_FP);
-`else
-        l_fpf = 4'(is_fmul(ins) ? L_FPM : (RCS && ins[31:28] == OP_FCVT && ins[11:10] == 2'd3) ? L_FP + 4 : L_FP);
-`endif
     endfunction
     // write-back of an FP instruction whose result goes to the integer file
     function automatic [3:0] l_fpi(input [IW-1:0] ins);
@@ -769,11 +765,7 @@ module core_pipe_wide #(
                 wire [IW-1:0] in = ibuf[gw];
                 assign st_op[gw] = 1'b0; assign st_fpw[gw] = 1'b0; assign st_mem[gw] = 1'b0;
                 wire port_fr = FR && ((w_int(in) && (wb_f(in) ? rsv_f[L_INT] : rsv_i[L_INT])) ||
-`ifdef TG_BIG
                                       (w_fp(in) && (fp_i(in) ? rsv_i[l_fpi(in)] : rsv_f[l_fpf(in)])));
-`else
-                                      (w_fp(in) && (fp_i(in) ? rsv_i[l_fpi(in)] : rsv_f[is_fmul(in) ? L_FPM : L_FP])));
-`endif
                 assign sb_ok[gw] = 1'b1;
                 assign fetch_target[gw] = inflight[gw] ? pc[gw] + PB'(1) : pc[gw];
                 assign can_issue[gw] = running[gw] && !inflight[gw] && ibuf_valid[gw] && (ibuf_pc[gw] == pc[gw]) && !port_fr;
@@ -796,11 +788,7 @@ module core_pipe_wide #(
         // Issue lets two ops past it that have not finished Q (mu_cnt), so P always has room.
         // A load answered while R still holds the op before is not taken: its request stays and
         // is answered again.
-`ifdef TG_BIG
         localparam EVF = EVENF && WRD && FR, PQ = (RF2X == 2) && !MEMQ;
-`else
-        localparam EVF = EVENF && WRD && FR;
-`endif
         reg [1:0] mu_cnt;
         reg p_v, p_two, p_ld, q_v, q_two, q_ld, r_v;
         reg [WB-1:0] p_w, q_w, mu_w;                        // mu_w: R's warp
@@ -1206,19 +1194,12 @@ module core_pipe_wide #(
     wire k_un = s2_f == I_LTU, k_fc = s2_f == I_FEQ || s2_f == I_FLT || s2_f == I_FLE;
     wire n_ab = k_ab || s2_and || s2_or || s2_mm, n_anb = k_anb || s2_or, n_bna = k_bna || s2_or;
     wire n_p0 = k_pl || (s2_mul && !s2_mhi), n_p32 = k_ph || (s2_lsh && s2_mhi), n_p16 = s2_mul && s2_mhi && !s2_lsh;
-`ifdef TG_BIG
     wire s2_wr = (s2_op == OP_ADD) || (s2_op == OP_SUB) || (s2_op == OP_MUL) || (s2_op == OP_DIV && !is_i32b(s2_ins)) || (s2_op == OP_CONST) || is_logic(s2_ins) || s2_ldc;      // writes a register in WB
-`endif
     wire s2_ldk = s2_i && s2_f == I_LDK; wire [15:0] s2_cml [TG-1:0];
     wire [15:0] s2_cmh [TG-1:0];               // CONST.F, LDC.F: the upper half
     generate for (gl = 0; gl < TG; gl = gl + 1) begin : cmh
-`ifdef TG_BIG
         assign s2_cmh[gl] = (s2_ins[15:0] & {16{s2_op == OP_CONST && s2_ins[22]}}) | (c_q[gl][31:16] & {16{(s2_ldc && s2_ins[12]) || s2_ldk}});
         assign s2_cml[gl] = s2_cmn | (c_q[gl][15:0] & {16{s2_ldk}});
-`else
-        assign s2_cmh[gl] = (s2_ins[15:0] & {16{s2_op == OP_CONST && s2_ins[22]}}) | (c_qk[gl][31:16] & {16{(s2_ldc && s2_ins[12]) || s2_ldk}});
-        assign s2_cml[gl] = s2_cmn | (c_qk[gl][15:0] & {16{s2_ldk}});
-`endif
     end endgenerate
     // the second operand when it is no register: the immediate, or a special number (the thread's own is added a lane)
     wire s1_im = is_i32(s1_ins) && s1_ins[12], s1_ts = !s1_im && !t_f(s1_ins) && spr(ft(s1_ins)), s1_ti = !s1_im && !t_f(s1_ins) && !spr(ft(s1_ins));
@@ -1308,13 +1289,9 @@ module core_pipe_wide #(
     generate if (I32 != 0 && SIMT != 0) begin : dv
         localparam SD = 4;                     // log2 of the levels
         reg [PB:0] cj [WARPS-1:0]; reg [SD-1:0] sp [WARPS-1:0]; reg [WARPS-1:0] cw;
-`ifdef TG_BIG
         (* ram_style = "block", no_rw_check *) reg [T+PB+1:0] fa [0:(WARPS<<SD)-1];
         (* ram_style = "block", no_rw_check *) reg [T+PB-1:0] fb [0:(WARPS<<SD)-1];
         reg [T+PB+1:0] qa; reg [T+PB-1:0] qb;
-`else
-        wire [T+PB+1:0] qa, qb;                // one block RAM for both: they are read together and written at one place
-`endif
         wire [31:0] im = imm(s2_ins);
         wire jn = s2_f == I_JOIN, lj = im[10], nj = im[26];
         wire [PB:0] j = {1'b1, jn ? s2_pc : im[16 +: PB]};
@@ -1435,13 +1412,8 @@ module core_pipe_wide #(
             s2_pc <= s1_pc;
             for (int l = 0; l < T; l = l + 1) begin
                 if (FR) begin
-`ifdef TG_BIG
-                    s2_rs[l] <= s_f(s1_ins) ? f_rs[l][15:0] : (spr(fs(s1_ins))) ? special(s1_ws, l, fs(s1_ins)) : i_rs[l];
-                    s2_rt[l] <= t_f(s1_ins) ? f_rt[l][15:0] : (spr(ft(s1_ins))) ? special(s1_ws, l, ft(s1_ins)) : i_rt[l];
-`else
                     s2_rs[l] <= s_f(s1_ins) ? f_rs[l][15:0] : (spr(fs(s1_ins))) ? special(s1_w, l, fs(s1_ins)) : i_rs[l];
                     s2_rt[l] <= t_f(s1_ins) ? f_rt[l][15:0] : (spr(ft(s1_ins))) ? special(s1_w, l, ft(s1_ins)) : i_rt[l];
-`endif
                     s2_rs_hi[l] <= f_rs[l][31:16];
                     s2_rt_hi[l] <= f_rt[l][31:16];
                     if (I32 != 0) begin
@@ -1489,11 +1461,7 @@ module core_pipe_wide #(
             s3_f <= wb_f(s2_ins);
             for (int l = 0; l < T; l = l + 1) begin
                 s3_val_hi[l] <= (I32 != 0) ? alu_hi[l] :
-`ifdef TG_BIG
                                 (s2_op == OP_CONST) ? s2_ins[15:0] : c_q[l / 4][31:16];   // CONST.F / LDC.F
-`else
-                                (s2_op == OP_CONST) ? s2_ins[15:0] : c_qk[l / 4][31:16];   // CONST.F / LDC.F
-`endif
                 s3_no[l] <= s2_i && (s2_ins[11:7] == I_CMOV) && !s2_rs[l][0];
             end
         end
@@ -1574,11 +1542,7 @@ module core_pipe_wide #(
             // FRCP table index of each thread's rs, from READ (fp_exec reads its table a cycle early)
             wire [6:0] ridx [T-1:0];
             for (gl = 0; gl < T; gl = gl + 1) begin : rix
-`ifdef TG_BIG
-                assign ridx[gl] = (FP32 && (r_ins[12] || !FP16)) ? rf_rs_hi[r_w * T + gl][6:0] : rf_rs[r_w * T + gl][9:3];
-`else
                 assign ridx[gl] = (FP32 && (s1_ins[12] || !FP16)) ? rf_rs_hi[s1_w * T + gl][6:0] : rf_rs[s1_w * T + gl][9:3];
-`endif
             end
             wire unused_busy;
             wire [31:0] cq_m [TG-1:0], c2q_m [TG-1:0];
@@ -1600,9 +1564,7 @@ module core_pipe_wide #(
                 .done_wide(fp_done_wide), .res(fp_res), .lane_out(fp_lo), .done_nzp(fp_done_nzp));
         end else begin : nofpu
             assign fp_done_r = 1'b0;
-`ifndef TG_BIG
             assign rcp_a = 7'd0;
-`endif
             assign fp_done_wide = 1'b0;
             assign fp_done_w = '0;
             assign fp_done_op = 4'd0;
@@ -1861,11 +1823,7 @@ module core_pipe_wide #(
     always @(*) begin
         ic_release = {WARPS{1'b0}};
         ic_deliver = {WARPS{1'b0}};
-`ifdef TG_BIG
-        ic_pfd = {WARPS{1'b0}}; {dv_1, dv_2, dv_e0, dv_e1, dv_t, dv_et} = '0; dv_p = '0;
-`else
         ic_pfd = {WARPS{1'b0}};
-`endif
         if (lk_valid) begin
             // a hit ends the lookup; a miss either starts the refill or retries later
             if (lk_hit) begin
@@ -1978,23 +1936,14 @@ module core_pipe_wide #(
         wire iw_rsv = rsv_i[0];
         wire tx_go = RASTER && tex_done && !iw_rsv;
         wire ld_any = mem_complete[mw] && ml_ld[mw];
-`ifdef TG_BIG
-        wire ld_i = ld_any && !ml_f[mw] && ((UW && !LDA) ? !rsv_f[0] : !iw_rsv && !tx_go);
-        wire ld_f = ld_any && ml_f[mw] && (LDA ? !iw_rsv && !tx_go : !rsv_f[0]);       // (the reservation, a register, instead of wb_f2 || fp_fw: timing)
-`else
         wire ld_i = ld_any && !ml_f[mw] && !iw_rsv && !tx_go;
         wire ld_f = ld_any && ml_f[mw] && (UW ? !iw_rsv && !tx_go : !rsv_f[0]);       // (the reservation, a register, instead of wb_f2 || fp_fw: timing)
-`endif
         wire pl_any = RASTER && (|preload_we);
         wire pl_go = pl_any && preload_ok;
         reg [WB-1:0] pl_w;
         always @(*) begin pl_w = 0; for (int w = 0; w < WARPS; w = w + 1) if (preload_we[w]) pl_w = w[WB-1:0]; end
         assign tr_ready = !iw_rsv;
-`ifdef TG_BIG
-        assign preload_ok = !iw_rsv && !tx_go && !(ld_i && !UW) && !(LDA && ld_any) && !(preload_f_we && (rsv_f[0] || (!LDA && (ld_f || (ld_i && UW)))));
-`else
         assign preload_ok = !iw_rsv && !tx_go && !(UW ? ld_any : ld_i) && !(preload_f_we && (rsv_f[0] || (!UW && ld_f)));
-`endif
         wire pl_f = pl_go && preload_f_we;
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wt
             assign tex_wr[gw] = tx_go && (tex_w == gw);
@@ -2015,9 +1964,7 @@ module core_pipe_wide #(
         always @(posedge clk) begin
             if (!reset && UW && (((wb_i || wb_f2 || xi_v) && !rsv_i[0]) || ((fp_iw || fp_fw) && !rsv_f[0]) || ((wb_i || wb_f2) && xi_v))) $display("SB_ERROR t=%0t one file: a write without its reservation", $time);
             if (!UW && !reset && (wb_i || fp_iw || xi_v) && !rsv_i[0]) $display("SB_ERROR t=%0t integer file: a write without its reservation", $time);
-`ifndef TG_BIG
             if (UW && a_any && b_any && a_wa == b_wa && |(a_am & b_am)) $display("SB_ERROR t=%0t one file: both ports write one register", $time);
-`endif
             if (!UW && 32'(wb_i) + 32'(fp_iw) + 32'(xi_v) > 1) $display("SB_ERROR t=%0t integer file: WB and FP result in one cycle", $time);
             if (!UW && wb_f2 && fp_fw) $display("SB_ERROR t=%0t F file: WB and FP result in one cycle", $time);
         end
@@ -2105,15 +2052,9 @@ module core_pipe_wide #(
                 wire [31:0] q1, q2;
                 assign i_rs[gl] = q1[D-1:0]; assign i_rt[gl] = q2[D-1:0]; assign i_rs_hi[gl] = q1[31:16]; assign i_rt_hi[gl] = q2[31:16];
                 if (XW < 32) begin : z assign q1[31:XW] = '0; assign q2[31:XW] = '0; end
-`ifdef TG_BIG
                 rf_2x #(.SWAP(SWAP), .WIDTH(XW), .AB(AB)) irf (
                     .clk(clk), .clk2(clk2), .mid(rf_mid[gl]), .we(ien[gl]), .wa({iw_w, iw_r}), .wd(XW'({iwd_hi[gl], iwd[gl]})), .rd_early_en(issue_fire || issue_f),
                     .ra1_early(iss_a1), .ra2_early(iss_a2), .ra1_q(rq_a1), .ra2_q(rq_a2), .rd1(q1[XW-1:0]), .rd2(q2[XW-1:0]));
-`else
-                rf_2x #(.WIDTH(XW), .AB(AB)) irf (
-                    .clk(clk), .clk2(clk2), .mid(rf_mid[gl]), .we(ien[gl]), .wa({iw_w, iw_r}), .wd(XW'({iwd_hi[gl], iwd[gl]})), .rd_early_en(issue_fire),
-                    .ra1_early(iss_a1), .ra2_early(iss_a2), .rd1(q1[XW-1:0]), .rd2(q2[XW-1:0]));
-`endif
             end else if (gl % 2 == 0 && gl + 1 < T) begin : irf2     // two lanes a block RAM pair
                 rf_shared2 #(.WIDTH(D), .AB(AB)) irf (
                     .clk(clk), .we(ien[gl+1:gl]), .wa({iw_w, iw_r}), .wd0(iwd[gl]), .wd1(iwd[gl+1]), .rd_early_en(issue_fire),
@@ -2130,15 +2071,9 @@ module core_pipe_wide #(
             if (RF2X == 2) begin : frfu
                 assign f_rs[gl][31:FLO] = uq1[31:FLO]; assign f_rt[gl][31:FLO] = uq2[31:FLO];
             end else if (RF2X) begin : frfx
-`ifdef TG_BIG
                 rf_2x #(.SWAP(SWAP), .WIDTH(32 - FLO), .AB(AB)) frf (
                     .clk(clk), .clk2(clk2), .mid(rf_mid[gl]), .we(fen), .wa({fw_w, fw_r}), .wd(fwd[31:FLO]), .rd_early_en(issue_fire || issue_f),
                     .ra1_early(DUAL != 0 ? iss_b1 : iss_a1), .ra2_early(DUAL != 0 ? iss_b2 : iss_a2), .ra1_q(rq_b1), .ra2_q(rq_b2),
-`else
-                rf_2x #(.WIDTH(32 - FLO), .AB(AB)) frf (
-                    .clk(clk), .clk2(clk2), .mid(rf_mid[gl]), .we(fen), .wa({fw_w, fw_r}), .wd(fwd[31:FLO]), .rd_early_en(issue_fire),
-                    .ra1_early(iss_a1), .ra2_early(iss_a2),
-`endif
                     .rd1(f_rs[gl][31:FLO]), .rd2(f_rt[gl][31:FLO]));
             end else begin : frf1
             rf_shared #(.WIDTH(32 - FLO), .AB(AB)) frf (

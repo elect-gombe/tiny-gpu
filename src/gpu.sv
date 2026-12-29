@@ -28,10 +28,8 @@ module gpu #(
     parameter LOGIC = 0,                     // with WIDE: AND / OR / SHL / SHR
     parameter RCP = 1,                       // with FP_LANES: FRCP
     parameter I32 = 0,                       // core_pipe_wide: 32-bit integer registers
-`ifdef TG_BIG
     parameter DUAL = 0,                      // core_pipe_wide
     parameter LEAN = 0,                      // core_pipe_wide: RCP1, DSP1
-`endif
     parameter RF2X = 0,                      // core_pipe_wide: register files on clk2 (twice clk)
     parameter ICK = 0,                       // core_pipe_wide: the instruction cache may stay over a reset (ic_keep)
     parameter ICACHE_LINES = 64,             // instruction cache lines (one instruction each)
@@ -54,11 +52,9 @@ module gpu #(
     parameter RF_BRAM_RT = 0,                // with WIDE + FP32: rt read port in BSRAM for this many warps
     parameter FP_IREG = 1,                   // FP unit input register (0: one cycle less, longer paths)
     parameter FP_FPIPE = 2,                  // alu32f PIPE (1: one cycle less)
-`ifndef TG_BIG
     parameter PF1 = 0, parameter QF = 2, parameter HQB = 5, parameter SKIP = 1, parameter SREC = 0,      // raster
     parameter RCP1 = 0,                      // core_pipe_wide: one reciprocal unit
     parameter STQ = 0,                       // core_pipe_wide: every memory op through the LSU's first register
-`endif
     parameter SMH = 0,                       // core_pipe_wide: sm_out holds back a warp that is too far ahead in the shared memory
     parameter SB = 0,                        // core_pipe_wide scoreboard
     parameter SBX = 0,
@@ -75,18 +71,14 @@ module gpu #(
     parameter HALF = 0,                      // the SDRAM runs at half of clk (its answers take longer: band_ctl asks earlier)
     parameter TEXUP = 1,                     // TEXC: 0 no texture upload through the raster registers
     parameter SUBMIT = 1,                    // BAND: 0 no host triangle submit (records from a GPU program)
-`ifndef TG_BIG
     parameter RCPX = 0,                      // RCP1: its table is outside (rcp_a, rcp_q), core 0's
-`endif
     parameter ATTR = 1                       // with RASTER: 1 the scanner interpolates z / u / v; 0 the shader
                                              // computes them from triangle constants (LDC)
 ) (
     input wire clk,
     input wire reset,
     input wire clk2,                         // RF2X
-`ifndef TG_BIG
     output wire [6:0] rcp_a, input wire [9:0] rcp_q,    // RCPX
-`endif
     input wire ic_keep, input wire ic_ctx,   // ICK
 
     // Kernel Execution
@@ -307,13 +299,8 @@ module gpu #(
         .clk(clk),
         .reset(reset),
         .start(start),
-`ifdef TG_BIG
         .sm_out(sm_out), .sm_rec4(sm_rec4),
         .thread_count(thread_count),
-`else
-        .thread_count(thread_count),
-        .sm_out(sm_out), .sm_rec4(SMH != 0 && sm_rec4),
-`endif
         .core_done(core_done),
         .core_start(core_start),
         .core_reset(core_reset),
@@ -379,11 +366,7 @@ module gpu #(
             wire r_tq_valid, r_tq_pop, r_tr_valid, r_tr_ready, r_pl_ok;
             wire [WBI-1:0] r_tq_w, r_tr_w;
             wire [RB-1:0] r_tq_rd, r_tr_rd;
-`ifdef TG_BIG
             wire [15:0] r_tq_a [THREADS_PER_BLOCK-1:0]; wire r_tq_l; wire [7:0] r_tq_f [THREADS_PER_BLOCK-1:0];     // (TEX.L: raster_x only)
-`else
-            wire [15:0] r_tq_a [THREADS_PER_BLOCK-1:0];
-`endif
             wire [DATA_MEM_DATA_BITS-1:0] r_tr_d [THREADS_PER_BLOCK-1:0];
             wire r_emit_valid, r_emit_ok, r_emit_pre;
             wire [WBI-1:0] r_emit_pre_w;
@@ -391,11 +374,9 @@ module gpu #(
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_z [THREADS_PER_BLOCK-1:0];
             localparam TG = (THREADS_PER_BLOCK + 3) / 4;
-`ifndef TG_BIG
             localparam CM2X = (RF2X == 2) && !XM && !ATTR && FPRF && (FMA != 0) && FP_IREG == 0;       // raster.sv
             wire [6:0] rcp_ai;
             if (i == 0) begin : rcpo assign rcp_a = rcp_ai; end
-`endif
             wire r_c_t16;
             wire [10:0] r_c_raddr [TG-1:0]; wire [31:0] r_c_q [TG-1:0], r_c2_q [TG-1:0];
             wire r_pf_we; wire [RB-1:0] r_pf_a; wire [31:0] r_pf_d [THREADS_PER_BLOCK-1:0];
@@ -403,15 +384,9 @@ module gpu #(
                 assign gfx_req = 1'b0; assign gfx_we = 1'b0; assign gfx_addr = 21'd0; assign gfx_nb = 6'd1; assign gfx_wdata = 32'd0; assign vm_q = 16'd0; assign vm_q2 = 16'd0;
                 raster_x #(.RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
-`ifdef TG_BIG
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
                     .clk(clk), .clk2(clk2), .reset(reset),
-`else
-                         .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
-                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
-                    .clk(clk), .reset(reset),
-`endif
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
                     .warp_reset(r_reset), .warp_start(r_start), .warp_pc(r_pc), .warp_done(warp_done),
@@ -419,11 +394,7 @@ module gpu #(
                     .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi), .preload_ok(r_pl_ok),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
-`ifdef TG_BIG
                     .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_l(r_tq_l), .tq_f(r_tq_f), .tq_pop(r_tq_pop),
-`else
-                    .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_pop(r_tq_pop),
-`endif
                     .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d), .tr_ready(r_tr_ready),
                     .x_req(gx_req), .x_we(gx_we), .x_addr(gx_addr), .x_nb(gx_nb), .x_wdata(gx_wdata), .x_wdata2(gx_wdata2), .x_ack(gx_ack), .x_wr_next(gx_wr_next), .x_wr_next2(gx_wr_next2),
                     .x_rd_valid(gx_rd_valid), .x_rdata(gx_rdata), .x_done(gx_done), .reg_ready(reg_ready),
@@ -431,25 +402,15 @@ module gpu #(
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
                     .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata),
-`ifdef TG_BIG
                     .c_t16(r_c_t16), .c_raddr(r_c_raddr), .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d));
-`else
-                    .c_raddr(r_c_raddr), .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d));
-`endif
             end else if (RA) begin : rast
                 assign gx_req = 6'd0; assign gx_we = 6'd0; assign gx_wdata = 32'd0; assign gx_wdata2 = 32'd0;
                 for (genvar q = 0; q < 6; q = q + 1) begin : gz assign gx_addr[q] = 21'd0; assign gx_nb[q] = 6'd1; end
                 raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
-`ifdef TG_BIG
-                         .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
-                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXQ(TEXQ), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .T28(I32 != 0 && PAIRS != 0 && LIT != 0), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
-                    .clk(clk), .reset(reset),
-`else
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXQ(TEXQ), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .PF1(PF1), .QF(QF), .HQB(HQB), .SKIP(SKIP), .SREC(SREC), .T28(I32 != 0 && PAIRS != 0 && LIT != 0), .FPIN(FPRF && (FMA != 0) && !ATTR), .CM2X(CM2X)) raster_instance (
                     .clk(clk), .clk2(clk2), .reset(reset),
-`endif
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
                     .warp_reset(r_reset), .warp_start(r_start), .warp_pc(r_pc), .warp_done(warp_done),
