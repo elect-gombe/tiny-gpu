@@ -1,23 +1,24 @@
 // band_host_system with MCU = 1: the SDRAM from frame.hex (data, textures, GPU programs, and the CPU's program at word 0x1FC000), the SPI only lets the CPU go (CTRL 0 bit 2).
-// A screen is faked (ROW cycles a line) so that the frames change. A change of the lamps is a frame done (the demos: gpu::leds(frame)); at LEDS all of the SDRAM
+// A screen is faked (ROW cycles a line, VT lines; the circuit with TILE = 1) so that the frames change. A change of the lamps is a frame done (the demos: gpu::leds(frame)); at LEDS all of the SDRAM
 // goes to mem.hex. The serial line is printed as it comes (UBIT cycles a bit: the program built with -DUN=(UBIT - 6) / 3).
 `timescale 1ns/1ns
 module tb;
     parameter integer TEST = 0, WN = 8, LAT = 24, BW = 4, CRW = 0, DDRP = 0, DL = 22, TRB = 0;
-    parameter integer ROW = 300, UBIT = 54, LEDS = 1, SIMT = 2000000000;
+    parameter integer ROW = 700, VT = 490, UBIT = 54, LEDS = 1, SIMT = 2000000000;
     localparam XN = 14;
     reg clk = 0; reg rst = 1; always #5 clk = ~clk;
     reg sclk = 0, mosi = 0, cs_n = 1; wire miso;
     wire [15:0] fb_d; wire led_done, led_x, tx; wire [5:0] leds;
-    reg [9:0] fb_y = 0; reg row_start = 0; integer col = 0;
+    reg [9:0] fb_x = 0, fb_y = 0; integer col = 0, row = 0;         // (TILE's scan-out: fb_x stays at 640 beside a line, fb_y at 480 below the picture)
     always @(posedge clk) begin
-        row_start <= col == 0; col <= col == ROW - 1 ? 0 : col + 1;
-        if (col == ROW - 1) fb_y <= fb_y == 10'd239 ? 10'd0 : fb_y + 10'd1;
+        col <= col == ROW - 1 ? 0 : col + 1;
+        if (col == ROW - 1) row <= row == VT - 1 ? 0 : row + 1;
+        fb_x <= col < 640 ? col : 10'd640; fb_y <= row < 480 ? row : 10'd480;
     end
     wire [XN-1:0] xq, xw, xa, xn, xv, xd; wire [XN*21-1:0] xad; wire [XN*6-1:0] xnb; wire [XN*128-1:0] xwd, xrd;
     band_host_system sys (.clk(clk), .btn_reset(rst), .led_done(led_done), .led_x(led_x), .uart_tx(tx), .uart_rx(1'b1), .mcu_led(leds),
         .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
-        .pclk(clk), .preset(rst), .fb_x(10'd0), .fb_y(fb_y), .row_start(row_start), .frame_start(1'b0), .fb_d(fb_d),
+        .pclk(clk), .preset(rst), .fb_x(fb_x), .fb_y(fb_y), .row_start(1'b0), .frame_start(1'b0), .fb_d(fb_d),
         .x_req(xq), .x_we(xw), .x_addr(xad), .x_nb(xnb), .x_wdata(xwd), .x_ack(xa), .x_wr_next(xn), .x_rd_valid(xv), .x_done(xd), .x_rdata(xrd));
     ddr_model #(.XN(XN), .LAT(LAT), .BW(BW), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000))) ddr (.clk(clk), .rst(rst), .req(xq), .we(xw), .addr(xad), .nb(xnb), .wdata(xwd),
         .ack(xa), .wr_next(xn), .rd_valid(xv), .done(xd), .rdata(xrd));

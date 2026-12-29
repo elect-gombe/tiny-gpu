@@ -17,6 +17,7 @@ module raster_x #(
     parameter PAIR = 0,            // 1: register files take a pair write (preload 2 registers a cycle)
     parameter QSKIP = 0,           // 1: look at the next quad too and step over two empty quads at once
     parameter TEXC = 0,            // 1: texture in SDRAM behind tex_cache.sv (up to 256 x 256)
+    parameter TILE = 0,            // 1 (BAND, BHB = 3, T = 32): tiles of 64 x 64 pixels (band_ctl.sv), FB_W x FB_H up to 1024 x 1024
     parameter BAND = 0,            // 1: band rendering (band_ctl.sv): frame in SDRAM, FB_W x FB_H up to 1023
     parameter PAIRS = 0,           // band_ctl: a record is two triangles (two constant slots)
     parameter RNB = 5,
@@ -110,8 +111,11 @@ module raster_x #(
     localparam CB = BAND ? 10 : 8;     // coordinate bits
     localparam XB = $clog2(FB_W);
     // BANDS12: bands of 12 lines (BHB = 3). A bank then holds its 6 x 160 pixels without gaps, in the 1024 words that 8 lines of 256 took
-    localparam H12 = BAND && BANDS12 && (BHB == 3) && (FB_W == 320);
-    localparam YB = BAND ? (H12 ? 4 : BHB) : $clog2(FB_H);
+    localparam H12 = BAND && BANDS12 && (BHB == 3) && (FB_W == 320) && !TILE;
+    localparam YB = BAND ? (TILE ? 6 : H12 ? 4 : BHB) : $clog2(FB_H);
+    localparam XL = TILE ? 6 : XB;                             // columns in the buffer
+    localparam HX = H12 || TILE, CELLS = TILE ? 1024 : 960;    // a bank's words without gaps
+    localparam RW = TILE ? 5 : 3;                              // the walker's row in the band
     localparam N = FB_W * FB_H;
     localparam AB = $clog2(N);
 
@@ -216,7 +220,7 @@ module raster_x #(
     wire tk_go = sg_v && (&c_free) && (sg_l == sg_pl || !(|c_busy));                     // (the two kinds take turns: they come out at different times)
     wire tk_last = tk == (sg_l ? 4'(4 * KQ - 1) : 4'(KQ - 1));
     wire [1:0] tk_q = sg_l ? tk[3:2] : tk[1:0];
-    assign x_we[1:0] = 2'b00; assign x_we[5] = 1'b1; assign x_nb[5] = FB_W / 16;
+    assign x_we[1:0] = 2'b00; assign x_we[5] = 1'b1; assign x_nb[5] = TILE ? 6'd4 : 6'(FB_W / 16);
     assign tq_pop = tk_go && tk_last;
     always @(posedge clk) begin
         if (tq_valid) begin
@@ -307,12 +311,12 @@ module raster_x #(
     wire ts_v, ts_ready; wire [CB-1:0] ts_x0, ts_x1, ts_y0, ts_y1; wire signed [EW-1:0] ts_e [0:2]; wire signed [15:0] ts_a [0:2], ts_b [0:2];
     wire [31:0] ts_org; wire [15:0] ts_z; wire [SLB-1:0] ts_slot;
     wire rt_v, rt_ready, rt_neg; wire [31:0] rt_p0, rt_p1, rt_p2; wire [15:0] rt_z;
-    wire [CB-1:0] band_y0;
+    wire [CB-1:0] band_y0, band_x0;
     wire band_set;                     // the band buffer of the band being walked
     wire slot_ok;                      // no warp holds the constant slot the next record goes to
     wire rec_got, rec_take;
     reg [SLB-1:0] pslot, n_slot;       // slot of the record being read; of the next triangle taken
-    tri_setup #(.CB(CB), .EW(EW), .SLB(SLB), .FB_W(FB_W), .FB_H(FB_H)) setup (.clk(clk), .reset(reset), .band_y0(band_y0),
+    tri_setup #(.CB(CB), .EW(EW), .SLB(SLB), .FB_W(FB_W), .FB_H(FB_H), .TILE(TILE), .BH(TILE ? 64 : 12)) setup (.clk(clk), .reset(reset), .band_y0(band_y0), .band_x0(band_x0),
         .i_v(rt_v), .i_ready(rt_ready), .i_p0(rt_p0), .i_p1(rt_p1), .i_p2(rt_p2), .i_neg(rt_neg), .i_z(rt_z), .i_slot(n_slot),
         .o_v(ts_v), .o_ready(ts_ready), .o_x0(ts_x0), .o_x1(ts_x1), .o_y0(ts_y0), .o_y1(ts_y1), .o_e(ts_e), .o_a(ts_a), .o_b(ts_b), .o_org(ts_org), .o_z(ts_z), .o_slot(ts_slot),
         .busy(tri_busy), .near_s(pslot), .near_n(SLB'(2 * RQ + 1)), .near(tz_near));
@@ -324,7 +328,7 @@ module raster_x #(
         end
     // the walker
     reg scanning; wire tri_pend = ts_v;
-    reg [CB-1:0] wx, wy, sx0, sx1, sy1; reg [2:0] w_row;
+    reg [CB-1:0] wx, wy, sx0, sx1, sy1; reg [RW-1:0] w_row;
     reg signed [EW-1:0] ec [0:2], er [0:2], sdx [0:2], sdy [0:2];     // edge values at the window's first pixel, at the next row's start; steps
     reg [31:0] s_org; reg [15:0] s_z; reg [SLB-1:0] s_slot;
     wire [4*WQ-1:0] wcov;
@@ -347,7 +351,7 @@ module raster_x #(
         assign wcov[4*(gl/2) + gl%2] = in && n0 == 3'd0;
         assign wcov[4*(gl/2) + 2 + gl%2] = in && n1 == 3'd0 && wy != sy1;
     end
-    localparam WE = 16 + 32 + SLB + 3 + 2 * CB + 4 * WQ;
+    localparam WE = 16 + 32 + SLB + RW + 2 * CB + 4 * WQ;
     reg [2:0] wf_w, wf_r; wire [2:0] wf_n = wf_w - wf_r; wire wf_any = wf_n != 3'd0;
     reg wp_v; reg [WE-1:0] wp;                      // a window on its way into wf, a cycle after the walk (timing: coverage first, then whether any)
     wire wp_go = wp_v && (|wp[4*WQ-1:0]);
@@ -367,13 +371,13 @@ module raster_x #(
         wp <= {s_z, s_org, s_slot, w_row, wy, wx, wcov};
         if (wp_go) wf[wf_w[1:0]] <= wp;
         if (ts_ready) begin
-            wx <= ts_x0; wy <= ts_y0; sx0 <= ts_x0; sx1 <= ts_x1; sy1 <= ts_y1; w_row <= 3'((ts_y0[3:0] - band_y0[3:0]) >> 1); s_org <= ts_org; s_z <= ts_z; s_slot <= ts_slot;
+            wx <= ts_x0; wy <= ts_y0; sx0 <= ts_x0; sx1 <= ts_x1; sy1 <= ts_y1; w_row <= RW'((ts_y0[RW:0] - band_y0[RW:0]) >> 1); s_org <= ts_org; s_z <= ts_z; s_slot <= ts_slot;
             for (int i = 0; i < 3; i = i + 1) begin
                 sdx[i] <= EW'(ts_a[i]); sdy[i] <= EW'(ts_b[i]); ec[i] <= ts_e[i]; er[i] <= ts_e[i] + EW'(ts_b[i]) + EW'(ts_b[i]);
             end
         end else if (w_adv) begin
             if (w_lastx) begin
-                wx <= sx0; wy <= wy + 2; w_row <= w_row + 3'd1;
+                wx <= sx0; wy <= wy + 2; w_row <= w_row + 1'b1;
                 for (int i = 0; i < 3; i = i + 1) begin ec[i] <= er[i]; er[i] <= er[i] + (sdy[i] <<< 1); end
             end else begin
                 wx <= wx + 2 * WQ;
@@ -383,8 +387,8 @@ module raster_x #(
     end
     // quads out of the windows
     wire [WE-1:0] wh = wf[wf_r[1:0]];
-    wire [4*WQ-1:0] wh_c = wh[4*WQ-1:0]; wire [CB-1:0] wh_x = wh[4*WQ +: CB], wh_y = wh[4*WQ+CB +: CB]; wire [2:0] wh_row = wh[4*WQ+2*CB +: 3];
-    wire [SLB-1:0] wh_slot = wh[4*WQ+2*CB+3 +: SLB];
+    wire [4*WQ-1:0] wh_c = wh[4*WQ-1:0]; wire [CB-1:0] wh_x = wh[4*WQ +: CB], wh_y = wh[4*WQ+CB +: CB]; wire [RW-1:0] wh_row = wh[4*WQ+2*CB +: RW];
+    wire [SLB-1:0] wh_slot = wh[4*WQ+2*CB+RW +: SLB];
     // two quads a cycle: one of an even and one of an odd quad column (x[1]), whose depths lie in different memories
     reg [WQ-1:0] w_done, w_left, w_tk; reg [2:0] w_sel [1:0]; reg [1:0] w_av;
     wire z_room; wire [1:0] z_hazard;
@@ -467,11 +471,11 @@ module raster_x #(
     reg [CB-1:0] b_x [G-1:0], b_y [G-1:0];             // buffered quads
     reg [T-1:0] b_mask; reg [SLB-1:0] b_slot [G-1:0]; reg [15:0] b_fx [G-1:0], b_fy [G-1:0];
     // per warp: quad origins, for the ROP
-    wire [XB+YB-1:0] wt_xy [G-1:0]; wire wt_we;
+    wire [XL+YB-1:0] wt_xy [G-1:0]; wire wt_we;
     for (genvar q = 0; q < G; q = q + 1) begin : wtr
-        (* ram_style = "distributed" *) reg [XB+YB-1:0] m [0:WARPS-1];
+        (* ram_style = "distributed" *) reg [XL+YB-1:0] m [0:WARPS-1];
         assign wt_xy[q] = m[emit_pre_w];
-        always @(posedge clk) if (wt_we) m[pl_w] <= {b_x[q][XB-1:0], YB'(b_y[q][YB-1:0] - band_y0[YB-1:0])};
+        always @(posedge clk) if (wt_we) m[pl_w] <= {b_x[q][XL-1:0], YB'(b_y[q][YB-1:0] - band_y0[YB-1:0])};
     end
     reg [WARPS-1:0] wt_set;            // the band buffer its quads go to
     wire [2:0] pl_last = (npre == 3'd2) ? 3'd1 : 3'd2;
@@ -540,12 +544,12 @@ module raster_x #(
             end
         if (scanning && near(s_slot)) held = 1'b1;
         if (tz_near) held = 1'b1;
-        if (wp_v && near(wp[4*WQ+2*CB+3 +: SLB])) held = 1'b1;
+        if (wp_v && near(wp[4*WQ+2*CB+RW +: SLB])) held = 1'b1;
         if (wf_any && near(wh_slot)) held = 1'b1;
         if (zq_v && near(q_slot)) held = 1'b1;
         if (qf_any && near(qh_slot)) held = 1'b1;     // (the oldest quad waiting)
         if (scanning && s_slot == pslot) wr_held = 1'b1;
-        if (wp_v && wp[4*WQ+2*CB+3 +: SLB] == pslot) wr_held = 1'b1;
+        if (wp_v && wp[4*WQ+2*CB+RW +: SLB] == pslot) wr_held = 1'b1;
     end
     always @(posedge clk) begin
         if (accept) for (int q = 0; q < G; q = q + 1) begin wt_slot[free_w][q] <= qh[q][QE-33 -: SLB]; wt_sv[free_w][q] <= 4'(q) < q_tk; end
@@ -656,13 +660,14 @@ module raster_x #(
     // ROP and the colour / Z buffers, 4 banks each (bank = lane = {y & 1, x & 1})
     // ------------------------------------------------------------------
     // BAND: a bank holds {set (PP), y_local >> 1, x >> 1} with 256 columns
-    localparam BA = BAND ? ((PP ? 1 : 0) + (BHB - 1) + 8) : AB - 2;   // bank address bits
+    localparam BA = BAND ? ((PP ? 1 : 0) + (TILE ? 10 : (BHB - 1) + 8)) : AB - 2;   // bank address bits
     localparam BN = BAND ? (1 << BA) : N / 4;                         // entries per bank
     // a quad's word in its band: row r (of two lines), x / 2
-    localparam RB = H12 ? 3 : BAND ? BHB - 1 : 1;
-    localparam CLB = H12 ? 10 : RB + 8;
+    localparam RB = TILE ? 5 : H12 ? 3 : BAND ? BHB - 1 : 1;
+    localparam CLB = HX ? 10 : RB + 8;
     function automatic [CLB-1:0] cell_a(input [RB-1:0] r, input [7:0] x);
         if (H12) cell_a = CLB'({5'(r * 3'd5) + {2'b00, x[7:5]}, x[4:0]});      // 160 r + x
+        else if (TILE) cell_a = CLB'({r, x[4:0]});
         else cell_a = CLB'({r, x});
     endfunction
     reg clearing;
@@ -675,8 +680,8 @@ module raster_x #(
     assign emit_ok = BAND ? eq_room : (!clearing && !clear_go);
 
     // R stage: the EMITs wait in a queue (a warp has one at a time); a quad a cycle goes on, empty ones are left out
-    localparam EB = XB + YB + 4 + 128;
-    reg [XB-1:0] ex [G-1:0]; reg [YB-1:0] ey [G-1:0]; reg [T-1:0] em;
+    localparam EB = XL + YB + 4 + 128;
+    reg [XL-1:0] ex [G-1:0]; reg [YB-1:0] ey [G-1:0]; reg [T-1:0] em;
     localparam EA = $clog2(2 * WARPS);
     reg [G-1:0] eqv [0:(1<<EA)-1];
     reg [EA:0] ew, er_; wire [EA-1:0] eh = er_[EA-1:0];
@@ -707,7 +712,7 @@ module raster_x #(
         always @(posedge clk) if (emit_valid)
             eq[ew[EA-1:0]] <= {ex[q], ey[q], em[4*q +: 4], emit_z[4*q+3], emit_z[4*q+2], emit_z[4*q+1], emit_z[4*q], emit_color[4*q+3], emit_color[4*q+2], emit_color[4*q+1], emit_color[4*q]};
     end
-    wire [XB-1:0] ox = eo[EB-1 -: XB]; wire [YB-1:0] oy = eo[131+YB:132]; wire [3:0] omask = eo[131:128];
+    wire [XL-1:0] ox = eo[EB-1 -: XL]; wire [YB-1:0] oy = eo[131+YB:132]; wire [3:0] omask = eo[131:128];
     always @(posedge clk) begin
         if (emit_pre) begin em <= wt_mask[emit_pre_w]; e_set <= wt_set[emit_pre_w]; for (int q = 0; q < G; q = q + 1) {ex[q], ey[q]} <= wt_xy[q]; end
         if (emit_valid) for (int q = 0; q < G; q = q + 1) eqv[ew[EA-1:0]][q] <= |em[4*q +: 4];
@@ -722,8 +727,8 @@ module raster_x #(
     end
     wire [BA-1:0] r_addr;
     if (BAND) begin : rab
-        if (PP) assign r_addr = {r_set, cell_a(oy[YB-1:1], ox[8:1])};
-        else assign r_addr = cell_a(oy[YB-1:1], ox[8:1]);
+        if (PP) assign r_addr = {r_set, cell_a(oy[YB-1:1], 8'(ox[XL-1:1]))};
+        else assign r_addr = cell_a(oy[YB-1:1], 8'(ox[XL-1:1]));
     end else begin : ran
         assign r_addr = {oy[YB-1:1], ox[XB-1:1]};
     end
@@ -736,14 +741,15 @@ module raster_x #(
     // (a memory for the even, one for the odd quad columns: 80 r + x / 4)
     wire [15:0] ez_rd [1:0][0:3];
     localparam EZA = 9;
-    function automatic [EZA-1:0] cell_e(input [2:0] r, input [6:0] x);
-        cell_e = {5'(r * 3'd5) + {2'b00, x[6:4]}, x[3:0]};
+    function automatic [EZA-1:0] cell_e(input [RB-1:0] r, input [6:0] x);       // x: a pixel's column / 4
+        if (TILE) cell_e = EZA'({r, x[3:0]});
+        else cell_e = {5'(r[2:0] * 3'd5) + {2'b00, x[6:4]}, x[3:0]};
     endfunction
     wire [EZA:0] ez_addr [1:0]; reg [EZA:0] w_ea; reg w_ep;     // of the quads tested; of the ROP's quad and its column's parity
     assign zr_addr = r_addr[ZBA-1:0];
     for (genvar p = 0; p < 2; p = p + 1) begin : ezp
         wire [3:0] q_far;
-        assign ez_addr[p] = {band_set, cell_e(wh_row, w_qx[p][8:2])};
+        assign ez_addr[p] = {band_set, cell_e(RB'(wh_row), 7'(w_qx[p][XL-1:2]))};
         for (genvar b = 0; b < 4; b = b + 1) begin : ezb assign q_far[b] = q_z >= ez_rd[p][b]; end
         assign q_hid[p] = &(~covq[p] | q_far);
         assign z_hazard[p] = (|w_mask) && w_ep == 1'(p) && w_ea == ez_addr[p];
@@ -796,7 +802,7 @@ module raster_x #(
                 (* no_rw_check *) reg [15:0] zbuf [0:ZBN-1]; reg [15:0] zr;
                 wire zc = clr_step && c_addr[BA-1] == 1'(s);        // lines 0 .. 5 here, 6 .. 11 through the read port
                 wire zw = zc || (w_pass[gb] && w_addr[BA-1] == 1'(s));
-                wire [ZBA-1:0] zwa = zc ? c_addr[ZBA-1:0] : w_addr[ZBA-1:0], zra = zc ? c_addr[ZBA-1:0] + ZBA'(480) : zr_addr;
+                wire [ZBA-1:0] zwa = zc ? c_addr[ZBA-1:0] : w_addr[ZBA-1:0], zra = zc ? c_addr[ZBA-1:0] + ZBA'(CELLS / 2) : zr_addr;
                 always @(posedge clk) if (zw) zbuf[zwa] <= zc ? 16'hFFFF : w_z[gb];
                 always @(posedge clk) begin
                     if (zc) zbuf[zra] <= 16'hFFFF;
@@ -815,7 +821,7 @@ module raster_x #(
             end
             if (BAND) begin : fc
                 // (the clear writes its second half of the lines through this port: nothing is read then)
-                wire [BA-1:0] fa = clr_step ? c_addr + BA'(480) : gb >= 2 ? f_addr2 : f_addr;
+                wire [BA-1:0] fa = clr_step ? c_addr + BA'(CELLS / 2) : gb >= 2 ? f_addr2 : f_addr;
                 always @(posedge clk) begin
                     if (clr_step) cbuf[fa] <= clear_color;
                     fr <= cbuf[fa];
@@ -829,7 +835,7 @@ module raster_x #(
     always @(posedge fb_clk) f_bank <= {fb_raddr[XB], fb_raddr[0]};
     // BAND clear: rows of the band buffer, the columns that are on screen
     localparam CW = BAND ? (FB_W / 2) : 1;
-    wire c_last = H12 ? (c_addr[CLB-1:0] == CLB'(479)) : BAND ? (c_addr[BA-(PP ? 2 : 1):8] == {(BHB - 1){1'b1}} && c_addr[7:0] == CW - 1) : (c_addr == BN - 1);
+    wire c_last = HX ? (c_addr[CLB-1:0] == CLB'(CELLS / 2 - 1)) : BAND ? (c_addr[BA-(PP ? 2 : 1):8] == {(BHB - 1){1'b1}} && c_addr[7:0] == CW - 1) : (c_addr == BN - 1);
     always @(posedge clk) begin
         if (reset) begin
             w_mask <= 4'd0;
@@ -840,7 +846,7 @@ module raster_x #(
             lw_addr <= w_addr;
             for (int l = 0; l < 4; l = l + 1) lw_z[l] <= w_z[l];
             w_mask <= r_v ? omask : 4'd0;
-            w_addr <= r_addr; w_ea <= {r_set, cell_e(oy[YB-1:1], ox[8:2])}; w_ep <= ox[1];
+            w_addr <= r_addr; w_ea <= {r_set, cell_e(oy[YB-1:1], 7'(ox[XL-1:2]))}; w_ep <= ox[1];
             for (int l = 0; l < 4; l = l + 1) begin
                 w_z[l] <= eo[64 + 16*l +: 16];
                 w_color[l] <= eo[16*l +: 16];
@@ -852,7 +858,7 @@ module raster_x #(
                 clearing <= 1'b1;
                 c_addr <= PP ? {clr_set, {(BA - 1){1'b0}}} : 0;
             end else if (clr_step) begin
-                if (BAND && !H12 && c_addr[7:0] == CW - 1) c_addr <= {c_addr[BA-1:8] + 1'b1, 8'd0};
+                if (BAND && !HX && c_addr[7:0] == CW - 1) c_addr <= {c_addr[BA-1:8] + 1'b1, 8'd0};
                 else c_addr <= c_addr + 1'b1;
                 if (c_last) clearing <= 1'b0;
             end
@@ -876,7 +882,7 @@ module raster_x #(
         wire tri_go_nc, rec_start, bc_we; wire [4:0] bc_k; wire [31:0] bc_d; wire [15:0] cur_id, b_zmin;
         wire [20:0] ba [2:0]; wire [5:0] bn [2:0];
         for (genvar q = 0; q < 3; q = q + 1) begin : bx assign x_addr[2+q] = ba[q]; assign x_nb[2+q] = bn[q]; end
-        band_ctl #(.XM(1), .LIT(1), .CORES(CORES), .CORE(CORE), .CB(CB), .BHB(BHB), .H12(H12), .RQ(RQ), .PAIRS(PAIRS), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(0), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
+        band_ctl #(.XM(1), .LIT(1), .CORES(CORES), .CORE(CORE), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(0), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
             .clk(clk), .reset(reset), .ext(1'b0), .full(r28), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
@@ -884,7 +890,7 @@ module raster_x #(
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
             .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .bc_we(bc_we), .bc_k(bc_k), .bc_n(), .bc_d(bc_d), .rec_got(rec_got), .rec_take(rec_take), .box_we(box_we), .box(box), .org(bc_org), .eg_we(eg_we), .eg_i(eg_i), .eg_a(eg_a), .eg_b(eg_b), .eg_e(eg_e), .slot_ok(slot_ok), .tri_go(tri_go_nc), .tri_pend(1'b0), .back_busy(back_busy), .band_fin(band_fin), .pipe_idle(pipe_idle),
-            .band_y0(band_y0), .band_set(band_set),
+            .band_y0(band_y0), .band_x0(band_x0), .band_set(band_set),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(), .zclr_busy(1'b0),
             .m_req(), .m_we(), .m_addr(), .m_nb(), .m_ack(1'b0), .m_wr_next(1'b0), .m_wdata(), .m_rd_valid(1'b0), .m_rdata(32'd0), .m_done(1'b0),

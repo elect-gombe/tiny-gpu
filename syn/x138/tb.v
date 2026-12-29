@@ -390,7 +390,7 @@ module tb;
         if (DUMP) $writememh("mem.hex", mem.mem);
         f = $fopen("fb.hex", "w");
         for (i = 0; i < NPIX; i = i + 1) begin
-            d = mem.mem[(i / FBW) * 256 + (i % FBW) / 2];
+            d = mem.mem[(i / FBW) * (FBW > 320 ? 512 : 256) + (i % FBW) / 2];
             $fdisplay(f, "%h", (i % 2) ? d[31:16] : d[15:0]);
         end
         $fclose(f);

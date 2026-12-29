@@ -1,7 +1,8 @@
 `default_nettype none
 // The Tang Console 138K: one core, its memory ports (ddr_ports.sv) and Gowin's DDR3 controller (32 bits at 400 MHz; made by syn/x138/ddr3ip.sh from the IDE's own files).
-// The picture (320 x 240, every pixel 2 x 2) goes out by the HDMI socket as DVI, 640 x 480 at 60 Hz. The host is SPI.
+// The picture (TILE = 1: 640 x 480; 0: 320 x 240, every pixel 2 x 2) goes out by the HDMI socket as DVI, 640 x 480 at 60 Hz. The host is SPI.
 module top_ddr #(
+    parameter TILE = 1,
     parameter T = 8,
     parameter WARPS_PER_CORE = 8,
     parameter FP_LANES = 8,
@@ -42,7 +43,7 @@ module top_ddr #(
         .DT0(4'd0), .DT1(4'd0), .DT2(4'd0), .DT3(4'd0), .ICPSEL(6'd0), .LPFRES(3'd0), .LPFCAP(2'd0), .PSSEL(3'd0), .PSDIR(1'b0), .PSPULSE(1'b0),
         .ENCLK0(1'b1), .ENCLK1(1'b1), .ENCLK2(1'b1), .ENCLK3(1'b1), .ENCLK4(1'b1), .ENCLK5(1'b1), .ENCLK6(1'b1), .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'd0), .SSCMDSEL_FRAC(3'd0));
     always @(posedge clk_pix) rv_ <= {rv_[1:0], !(rst_n && vlock && lock && calib)};
-    video_dvi #(.FB_W(320), .FB_H(240), .SCALE(2)) vid (.clk(clk_pix), .reset(rp), .fb_raddr(), .fb_rdata(fb), .tmds0(sym[0]), .tmds1(sym[1]), .tmds2(sym[2]),
+    video_dvi #(.FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .SCALE(TILE ? 1 : 2)) vid (.clk(clk_pix), .reset(rp), .fb_raddr(), .fb_rdata(fb), .tmds0(sym[0]), .tmds1(sym[1]), .tmds2(sym[2]),
         .frame_start(frame_start), .fb_x(fx), .fb_y(fy), .row_start(row_start));
     assign sym[3] = 10'b0000011111;                                // the pixel clock on the clock pair
     // the reset of each serializer from a register of its own beside its pads: it has to be there within half a cycle of clk_ser (3.8 ns), and one for all four was up to 2.2 ns late
@@ -53,7 +54,7 @@ module top_ddr #(
             .PCLK(clk_pix), .FCLK(clk_ser), .RESET(rvo[i]));
     end
     ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
-    band_host_system #(.T(T), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(0), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
+    band_host_system #(.TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(0), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
         .clk(clk_g), .clk2(clk2x), .btn_reset(rs[2]), .led_done(), .led_x(), .spi_sclk(spi_sclk), .spi_mosi(spi_mosi), .spi_cs_n(spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd));
