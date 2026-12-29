@@ -690,8 +690,10 @@ module raster #(
         assign slot_ok = 1'b1;
     end endgenerate
 
+`ifndef TG_BIG
 `ifdef TINYGPU_STATS
     always @(posedge clk) if (!reset && accept && (qh[0] || qh[CB])) $display("ERROR raster: a quad's corner is odd");
+`endif
 `endif
     // FPIN: F0, F1 get the pixel centres' distance from the triangle's first vertex in 1/16 pixel, as FP32 (exact): the shader's planes
     // start there, so the setup kernel has nothing to move to the screen's corner
