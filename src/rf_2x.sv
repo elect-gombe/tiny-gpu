@@ -7,10 +7,8 @@
 // each way (x138.sdc).
 module rf_2x #(
     parameter WIDTH = 16,
-`ifdef TG_BIG
     parameter SWAP = 0,             // 1: reads at the edge between, from addresses the core holds in registers (ra1_q, ra2_q), writes at the shared edge. As many cycles for the instructions; the choice of the
                                     // warp and the way over the chip are in two cycles then, the read data has half a cycle, and no path needs a multicycle exception
-`endif
     parameter AB = 8                // address bits, up to 10
 ) (
     input wire clk, input wire clk2,
@@ -18,9 +16,7 @@ module rf_2x #(
     input wire we, input wire [AB-1:0] wa, input wire [WIDTH-1:0] wd,
     input wire rd_early_en,         // simulation check only: an instruction issues now
     input wire [AB-1:0] ra1_early, input wire [AB-1:0] ra2_early,
-`ifdef TG_BIG
     input wire [AB-1:0] ra1_q, input wire [AB-1:0] ra2_q,       // SWAP: the same a clk later
-`endif
     output wire [WIDTH-1:0] rd1, output wire [WIDTH-1:0] rd2
 );
 `ifdef TG_GOWIN

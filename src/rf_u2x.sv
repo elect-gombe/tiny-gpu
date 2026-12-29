@@ -5,9 +5,7 @@
 // one through each port. Same cycles as rf_shared; no bypass.
 // All addresses have the file's half in their top bit: 0 integers, 1 F. (Either write port writes both; never the same register at a time.)
 module rf_u2x #(
-`ifdef TG_BIG
     parameter SWAP = 0,             // 1: rf_2x's: reads at the edge between, from addresses the core holds in registers (ra1_q, ra2_q), writes at the shared edge
-`endif
     parameter AB = 7                // address bits of one half, up to 9
 ) (
     input wire clk, input wire clk2,
@@ -16,9 +14,7 @@ module rf_u2x #(
     input wire wef, input wire [AB:0] waf, input wire [31:0] wdf,
     input wire [AB:0] ra1_early, input wire [AB:0] ra2_early,
     input wire [AB:0] ra1_q, input wire [AB:0] ra2_q,           // SWAP: the same a clk later
-`ifdef TG_BIG
     input wire [AB:0] wai_q, input wire [AB:0] waf_q,           // SWAP: wai, waf a clk later
-`endif
     output wire [31:0] rd1, output wire [31:0] rd2
 );
 `ifdef TG_GOWIN

@@ -122,22 +122,11 @@ module tex_cache #(
     // ------------------------------------------------------------------
     // memories
     // ------------------------------------------------------------------
-`ifdef TG_BIG
-    (* no_rw_check *) reg [D-1:0] dmem [0:4095];
-    (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
-    (* ram_style = "block", no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
-    reg [11:0] da_a, da_b;
-    reg [D-1:0] dq_a, dq_b;
-    reg [D-1:0] dw_a, dw_b;
-    reg dwe, dwe_a;
-    assign vm_q = dq_a; assign vm_q2 = dq_b;
-`else
     (* ram_style = "distributed", no_rw_check *) reg [TWB-1:0] tag0 [0:(1 << SB) - 1];      // lanes 0 (port A), 1 (port B)
     (* ram_style = "distributed", no_rw_check *) reg [TWB-1:0] tag1 [0:(1 << SB) - 1];      // lanes 2 (port A), 3 (port B)
     reg [11:0] da_a, da_b;
     reg [D-1:0] dw_a, dw_b;
     reg dwe, dwe_a;
-`endif
     wire dwe_b = vm_sel ? vm_we2 : dwe;
     reg [SB-1:0] ta [0:3];
     reg [TWB-1:0] tq0, tq1, tq2, tq3;      // the block RAMs' output registers
@@ -146,16 +135,6 @@ module tex_cache #(
     reg [TWB-1:0] tw_d;
     reg [SB-1:0] tw_a;
     reg twe;
-`ifdef TG_BIG
-    always @(posedge clk) begin
-        if (dwe_a) dmem[da_a] <= dw_a;
-        dq_a <= dmem[da_a];
-    end
-    always @(posedge clk) begin
-        if (dwe_b) dmem[da_b] <= dw_b;
-        dq_b <= dmem[da_b];
-    end
-`else
     // Even addresses in dm0, odd ones in dm1, the ports the other way round there: a word of 32 bits (a fill, a vertex's store) goes in through both memories' first port.
     // The second port of a 4096 x 4 block RAM wrote single bits wrong, in some words of 10^4, while the first one wrote (Tang Nano 20K, at 45 MHz as well, 10 ns of slack; with the
     // ports exchanged the errors moved to the other half)
@@ -165,7 +144,6 @@ module tex_cache #(
     always @(posedge clk) begin oa <= da_a[0]; ob <= da_b[0]; end
     wire [D-1:0] dq_a = oa ? q1b : q0a, dq_b = ob ? q1a : q0b;
     assign vm_q = dq_a; assign vm_q2 = dq_b;
-`endif
     wire [SB-1:0] t0a = twe ? tw_a : ta[0];
     wire [SB-1:0] t1a = twe ? tw_a : ta[2];
     always @(posedge clk) begin
@@ -397,7 +375,6 @@ module tex_cache #(
     assign busy = clearing || filling || any_s;
 endmodule
 
-`ifndef TG_BIG
 // 2048 x 16 with two ports, two block RAMs. Nobody reads what the other port writes in the same cycle, or what a port itself writes (written like this for syn/gowin/rtl_src.py)
 module tc_bank (
     input wire clk,
@@ -414,5 +391,3 @@ module tc_bank (
         qb <= m[b];
     end
 endmodule
-
-`endif

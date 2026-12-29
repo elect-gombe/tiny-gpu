@@ -48,11 +48,9 @@ module band_ctl #(
     parameter PAIRS = 0,            // 1 (ATTR = 0, SUBMIT = 0): a record is two triangles, v0 v1 v2 and v0 v2 v3 (24 words, 32 apart):
                                     // 0..8 the first one's constants, 9..11, 13 the vertices, 12 {bit 31, 30: the areas' signs, depth},
                                     // 14..22 the second one's constants. v3 = v0: no second one. The y table has a word a pair
-`ifndef TG_BIG
     parameter SREC = 0,            // LIT and TILE: a pair's kind in bits 1:0 of its y word: 1, 2: 24 words, no light (1: light, 2: dark all over): 9, 10 are the second one's
                                     // numbers 7, 8; 3: 16 words, only the depth: 9 .. 11 the second one's, 3 v0, 13 v3, 14 v1, 15 v2
                                     // SREC = 2: 3: 8 words, 8 .. 15: 8 the depth at v0, 9 the first one's slopes, 10 the second one's (the upper halves of the numbers: x << 16 | y), 11 v0, 12 .. 15 the same
-`endif
     parameter LIT = 0,              // PAIRS: 1: a fourth plane a triangle (the light at the vertices), 32 words: 0 .. 11 the first one's constants,
                                     // 12 the signs and the depth, 13 .. 16 the vertices v0 .. v3, 17 .. 27 and 29 the second one's constants.
                                     // ext (host register 0, bit 4): 24 words more are read, three planes more a triangle: the record after it (its own
@@ -77,9 +75,7 @@ module band_ctl #(
     input wire [20:0] r_base,
     input wire [20:0] b_base,       // unused (kept for the host register map)
     input wire [20:0] a_base,       // y table
-`ifndef TG_BIG
     input wire [17:0] size,         // TILE
-`endif
     input wire cmd_bin,
     input wire cmd_frame,
     input wire cmd_render,
@@ -102,11 +98,7 @@ module band_ctl #(
     output wire rec_start,                       // a record's words 0.. come next
     // ATTR = 0: a record's constants (words 0 .. 8), its end (word 12), the edge unit takes it: raster.sv moves its slot numbers
     output reg bc_we, output reg [4:0] bc_k, output reg bc_n, output reg [31:0] bc_d,
-`ifdef TG_BIG
-    output reg rec_got, output wire rec_take,
-`else
     output reg rec_got, output reg rec_got2, output wire rec_take, output wire ty_we, output wire [1:0] ty_d,
-`endif
     // ATTR = 0: the drawn box and an edge a cycle, straight to the shadow registers
     output wire box_we, output wire [4*CB-1:0] box,
     output wire [31:0] org,                      // ... and its first vertex {y, x}
@@ -124,9 +116,7 @@ module band_ctl #(
     // band buffers: write-out read port (data a cycle after the address) and clear
     output reg fl_set,
     output reg [(TILE ? 6 : H12 ? 4 : BHB)-1:0] fl_line,
-`ifdef TG_BIG
     output wire [CB-1:0] band_x0,                 // TILE: the drawn tile's first column
-`endif
     output reg [7:0] fl_k,
     input wire [31:0] fl_rdata,
     output reg clr_go,
@@ -152,11 +142,7 @@ module band_ctl #(
     // XM: triangles for tri_setup.sv, the second line of the write-out
     output wire rt_v, input wire rt_ready, output wire [31:0] rt_p0, output wire [31:0] rt_p1, output wire [31:0] rt_p2, output wire rt_neg, output wire [15:0] rt_z,
     output wire o_req, output wire [20:0] o_addr, input wire o_ack, input wire o_wr_next, input wire o_done, output reg [7:0] o_k,
-`ifdef TG_BIG
     output reg bw_we, output reg [3:0] bw_k, output reg [127:0] bw_d,       // XM: a record's words 4 k .. 4 k + 3
-`else
-    output reg bw_we, output reg [2:0] bw_k, output reg [127:0] bw_d,       // XM: a record's words 4 k .. 4 k + 3
-`endif
 
     (* keep *) output reg [31:0] n_tri_bands,    // statistics: triangle-band loads
     (* keep *) output reg [31:0] n_carry         // statistics: always 0 now
@@ -249,11 +235,7 @@ module band_ctl #(
     reg fl_clr;
     reg o_r; reg [1:0] o_dn;
     wire fl_dn = XM ? (&(o_dn | {o_done, c_done[2]})) : c_done[2];
-`ifdef TG_BIG
     assign o_req = o_r; assign o_addr = fb_base + (TILE ? 21'({f_ty, 6'(fl_line) | 6'd1, f_tx, 5'd0}) : 21'({fl_y0 + fl_line + 1'b1, 8'd0}));
-`else
-    assign o_req = o_r; assign o_addr = fb_base + {fl_y0 + fl_line + 1'b1, 8'd0};
-`endif
 
     always @(*) begin
         c_req[0] = 1'b0; c_we[0] = 1'b0; c_addr[0] = 21'd0; c_nb[0] = 6'd1; c_wdata[0] = 32'd0;
@@ -279,10 +261,8 @@ module band_ctl #(
     end
 
     // 1: record fetch
-`ifndef TG_BIG
     localparam S8 = SREC >= 2 && TILE != 0;       // (kind 3 has 8 words, 8 .. 15)
     wire [1:0] r_ty;                             // kind of the queue head
-`endif
     wire [15:0] cur_tri;                         // id at the head of the hit queue
     reg c2_req;
     reg rf_ahead;                                // the queue head's record is asked for already
@@ -370,13 +350,8 @@ module band_ctl #(
     wire he_end = he[16+2*QB-1:2*QB] == next_id;
     wire hq_end = cur_tri == next_id;
     wire [CB-1:0] shift = (band_y0 > t_by0) ? (band_y0 - t_by0) : {CB{1'b0}};
-`ifdef TG_BIG
-    wire [CB-1:0] new_by0 = (band_y0 > t_by0) ? band_y0 : t_by0;
-    wire [CB-1:0] new_by1 = ({1'b0, t_by1} > band_last) ? band_last[CB-1:0] : t_by1;
-`else
     wire [CB-1:0] new_by0 = (!TILE && band_y0 > t_by0) ? band_y0 : t_by0;            // (TILE: R_BY clipped them)
     wire [CB-1:0] new_by1 = (!TILE && {1'b0, t_by1} > band_last) ? band_last[CB-1:0] : t_by1;
-`endif
 
     // corrected words 1..7 which are written back over the streamed record. Words 2..7: the
     // head of the shift registers plus step * shift; the low EW bits of an edge and the 32
@@ -595,11 +570,7 @@ module band_ctl #(
     wire signed [12:0] ly1 = $signed({yr[31], yr[31:20]});
     wire signed [12:0] y0_n = ly0[12] ? 13'sd0 : {ly0[12:1], 1'b0};
     wire signed [12:0] y1_n = (ly1 > FB_H - 1) ? FB_H - 1 : ly1;
-`ifdef TG_BIG
-    reg [3:0] yq_z;
-`else
     reg [3:0] yq_z; reg [1:0] yq_ty;
-`endif
     reg yq_ne;                                   // not empty
     reg [4:0] rid, yq_id;                        // low id bits of the word arriving, of yq
     wire [CB:0] wy1 = {1'b0, wy0} + BH - 1;
@@ -630,9 +601,7 @@ module band_ctl #(
     wire sk_out = TILE ? !t_in(16'(cs_q), w_ty, w_tx) : (cs_q[NBB-1:0] > wband) || (cs_q[2*NBB-1:NBB] < wband);
     reg [15:0] tq, tn;
     wire [15:0] tn_n = !yq_ne ? tn : {tq[15:12] > tn[15:12] ? tq[15:12] : tn[15:12], tq[11:8] < tn[11:8] ? tq[11:8] : tn[11:8], tq[7:4] > tn[7:4] ? tq[7:4] : tn[7:4], tq[3:0] < tn[3:0] ? tq[3:0] : tn[3:0]};
-`ifndef TG_BIG
     wire tc = size[17];
-`endif
     wire yq_t = yq_v && yq_id == wtri[4:0] && wtri != next_id;
     wire yq_hit = TILE ? yq_ne && t_in(tq, w_ty, w_tx) : yq_ne && ({1'b0, yq[CB-1:0]} <= wy1) && ({1'b0, yq[2*CB-1:CB]} >= {1'b0, wy0});
     wire w_end = wrun && !ybusy && wtri == next_id;                 // this band's walk is over
@@ -731,11 +700,7 @@ module band_ctl #(
     end
     wire hq_we = hq_push || yb_rec || sc_mv;
     wire [HQB-1:0] hq_wa = yb_rec ? {{(HQB-3){1'b0}}, next_id[2:0]} : hq_push ? hq_w[HQB-1:0] : sc_b;
-`ifdef TG_BIG
     wire [2*QB-1:0] hq_wy = TILE ? '0 : yb_rec ? (2*QB)'({rec_word[16+CB-1:16], rec_word[CB-1:0]}) : (2*QB)'(yq);
-`else
-    wire [2*QB-1:0] hq_wy = TILE ? (2*QB)'(SREC ? yq_ty : 2'd0) : yb_rec ? {rec_word[16+CB-1:16], rec_word[CB-1:0]} : yq;
-`endif
     always @(posedge clk) if (hq_we) hq[hq_wa] <= (sc_mv && !hq_push) ? he : {yq_z, wtri, hq_wy};
 
     // the queue's head is given back once its record is here, or when its end mark is used

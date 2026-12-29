@@ -219,11 +219,7 @@ module fp_exec #(
     // FRCP's table: one block ROM with two ports for every two lanes
     localparam TABR = (RCP != 0) && !RCP1 && (FPIPE >= 2 || TABX);
     wire [6:0] rt_a [NFP-1:0]; wire [9:0] rt_q [NFP-1:0];
-`ifdef TG_BIG
     genvar g; wire [3:0] gop [(T+7)/8-1:0]; wire [1:0] gsub [(T+7)/8-1:0];
-`else
-    genvar g;
-`endif
     generate
         for (g = 0; g < NFP; g = g + 2) begin : rtab
             if (TABR && g + 1 < NFP) begin : two
