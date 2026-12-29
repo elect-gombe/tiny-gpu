@@ -830,17 +830,18 @@ module core_pipe_wide #(
     (* syn_keep = 1 *) wire [31:0] mul_a [T-1:0];
     generate for (gl = 0; gl < T; gl = gl + 1) begin : gma assign mul_a[gl] = {s2_rs_hi[gl], s2_rs[gl]}; end endgenerate
     always @(*) begin
-        reg [4:0] n; reg [7:0] q; reg [3:0] o4;
-        n = '0; q = '0; o4 = '0;
+        reg [2:0] h; reg [7:0] qa, qb; reg [3:0] o4;
+        h = '0; qa = '0; qb = '0; o4 = '0;
         for (int l = 0; l < T; l = l + 1) begin
             mb32[l] = '0; prod32[l] = '0;
             if (I32 != 0) begin
-                // a shift by n: 2^n or 2^(32 - n), decoded in two parts (they are 0 for a multiply, rt for a shift)
-                n = {s2_rt[l][4] && s2_i, s2_rt[l][3:0]};
-                if (op_shr) n = 5'd0 - n;
-                q = 8'(op_shl || op_shr) << n[4:2]; o4 = 4'd1 << n[1:0];
-                for (int k = 0; k < 32; k = k + 1) mb32[l][k] = (o4[k % 4] && q[k / 4] && !(k == 0 && op_shr)) || (k < 16 ? s2_rt[l][k % 16] : s2_rt_hi[l][k % 16]) && !(op_shl || op_shr);
-                mb32[l][32] = op_shr && n == 5'd0;
+                // a shift by n: 2^n or 2^(32 - n), decoded in two parts, n's lower two bits (o4: 0 for a multiply) and its upper three. 32 - n is not computed: it is the same bits the other way
+                // round, and its upper part is 8 - h where the lower one is 0 (qa: bits 0, 4, 8 ..), else 7 - h (qb). Two or three LUTs from rt to the multiplier.
+                h = {s2_rt[l][4] && s2_i, s2_rt[l][3:2]};
+                for (int k = 0; k < 4; k = k + 1) o4[k] = (op_shl && s2_rt[l][1:0] == 2'(k)) || (op_shr && s2_rt[l][1:0] == 2'(4 - k));
+                for (int k = 0; k < 8; k = k + 1) begin qa[k] = h == (op_shr ? 3'(8 - k) : 3'(k)); qb[k] = h == (op_shr ? 3'(7 - k) : 3'(k)); end
+                for (int k = 0; k < 32; k = k + 1) mb32[l][k] = (o4[k % 4] && (k % 4 == 0 ? qa[k / 4] : qb[k / 4]) && !(k == 0 && op_shr)) || (k < 16 ? s2_rt[l][k % 16] : s2_rt_hi[l][k % 16]) && !(op_shl || op_shr);
+                mb32[l][32] = op_shr && o4[0] && qa[0];
                 prod32[l] = mul_a[l] * mb32[l];
                 mb[l] = '0; prod[l] = '0;
             end else begin
@@ -932,8 +933,12 @@ module core_pipe_wide #(
             // the 16-bit instructions share all this: their operands' upper halves are 0, so a logic result's is too, a sum's or product's is masked
             wire [15:0] lgl = (a[15:0] & b[15:0] & {16{n_ab}}) | (a[15:0] & ~b[15:0] & {16{n_anb || tks}}) | (~a[15:0] & b[15:0] & {16{n_bna || tkt}});
             wire [15:0] lgh = (a[31:16] & b[31:16] & {16{n_ab}}) | (a[31:16] & ~b[31:16] & {16{n_anb}}) | (~a[31:16] & b[31:16] & {16{n_bna}});
-            assign alu_hi[gl] = (ash & {D{k_as}}) | (prod32[gl][31:16] & {D{k_pl}}) | (prod32[gl][63:48] & {D{k_ph}}) | lgh | s2_cmh[gl / 4];
-            assign alu[gl] = (as & {D{s2_add || k_as}}) | (prod32[gl][15:0] & {D{n_p0}}) | (prod32[gl][47:32] & {D{n_p32}}) | (prod32[gl][31:16] & {D{n_p16}}) | lgl | s2_cml[gl / 4] | D'(i_c);
+            // (kept apart: the product comes last, so it goes through the last two LUTs only)
+            (* syn_keep = 1 *) wire [D-1:0] oth_h, oth_l;
+            assign oth_h = (ash & {D{k_as}}) | lgh | s2_cmh[gl / 4];
+            assign oth_l = (as & {D{s2_add || k_as}}) | lgl | s2_cml[gl / 4] | D'(i_c);
+            assign alu_hi[gl] = (prod32[gl][31:16] & {D{k_pl}}) | (prod32[gl][63:48] & {D{k_ph}}) | oth_h;
+            assign alu[gl] = (prod32[gl][15:0] & {D{n_p0}}) | (prod32[gl][47:32] & {D{n_p32}}) | (prod32[gl][31:16] & {D{n_p16}}) | oth_l;
         end else begin : a16
             addsub #(.W(D)) u_as (.a(s2_rs[gl]), .b(sb), .sub(s2_sub), .y(as));
             assign ash = '0; assign i_c = 1'b0; assign alu_hi[gl] = '0; assign alu[gl] = alu0;

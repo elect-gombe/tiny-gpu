@@ -114,7 +114,11 @@ On the board (2026-12-26, 72.8 MHz build, data over the serial line, volatile me
 
 A sum that is not the model's need not be an error: where two triangles are equally deep the circuit may show the other one, and at a few pixels which one depends on the moment (frame 11 gave one of two sums in turn). `anim_fetch.py` tells such pixels from wrong ones.
 
-**No violation is not enough.** One build with 0 violations and 1.17 ns to spare within `clk_gpu` (68.0 MHz) drew wrong pixels in some frames, with right records; and a longer motion stopped half way; the same placement, routed again for 45 MHz, ran the self-test of one still frame 464 times without a wrong one. That points to timing, it does not prove it. The builds that were right on the board had 1.75, 2.13 and 2.85 ns to spare (70.8, 72.8, 76.8 MHz). One board, few builds: take the placement with the most to spare, and compare whole frames on the board ("640 x 480" below has more on it: 1.84 ns was not enough either).
+**No violation is not enough, and one reason is very likely found (2026-12-29).** Circuits without a violation drew wrong pixels, or stopped, with some placements and not with others. The same placement and routing, run slower (`margin.py route`: only the PLL's numbers change), was right: 63 MHz wrong, 49.5 MHz right. So it is a delay the report does not show.
+
+Gowin puts nets with many pins on the clock lines that the clocks leave free: a multiplier's enable, the select between sum and product (`fm.mm`), and so on. Such a net's way to the clock lines and through them seems to take longer than its report says (inferred from the faults, not measured). They went with the nets: with a lane's select there, single pixels of that lane were wrong; with that net kept off and the CPU's `h_v` and `p_63_9` in its place, whole frames were wrong and the program stopped; with no data net there at all, both failing placements were right, at the same places (63 MHz, 28 frames of `mandel` and 76 of `ridge` each; routed anew, so the other wires moved too). `local20.py` writes the constraints (`CLOCK_LOC .. LOCAL_CLOCK`) and `mac20.sh` adds them: only clocks and resets are on the clock network now.
+
+`syn/host/mcu/demos/margin.py` tests a circuit on the board: demos that send check sums of every frame, compared with those of a good circuit, at 63 MHz and above. One board only.
 
 ## 640 x 480
 

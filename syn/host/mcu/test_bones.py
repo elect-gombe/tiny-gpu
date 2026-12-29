@@ -12,7 +12,7 @@ always @(posedge clk) begin n <= n + 1; if (u.d_go && !u.jump) ins <= ins + 1; a
   if (iw && ia == 4 && id == 1) begin t0 = n; i0 = ins; f0 = fills; end
   if (iw && ia == 4 && id == 2) $display("%0d %0d %0d", n - t0, ins - i0, fills - f0);
   if (iw && ia == 10'h3FC || n > 2000000) begin f = $fopen("mem.txt", "w"); for (i = 0; i < 8192; i = i + 1) $fwrite(f, "%08x\\n", mem[i]); $fclose(f); $finish; end end
-initial begin $readmemh("m.hex", mem); for (i = 0; i < 64; i = i + 1) begin u.tag_a[i] = 0; u.tag_b[i] = 0; end #22 rst = 0; end endmodule"""
+initial begin $readmemh("m.hex", mem); for (i = 0; i < 64; i = i + 1) begin u.tag0[i] = 0; u.tag1[i] = 0; u.ct0[i] = 0; u.ct1[i] = 0; end #22 rst = 0; end endmodule"""
 def nrm(q): l = math.sqrt(sum(x * x for x in q)); return [x / l for x in q]
 def mul(a, b): x, y, z, w = a; p, q, r, s = b; return [w*p + x*s + y*r - z*q, w*q - x*r + y*s + z*p, w*r + x*q - y*p + z*s, w*s - x*p - y*q - z*r]
 def mat(q): x, y, z, w = q; return [[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)], [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)], [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]]

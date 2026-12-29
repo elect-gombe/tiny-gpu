@@ -84,6 +84,14 @@ static void reel_end(u32 fb, u32 frame) {
 static void show(u32 fb, u32 f0, u32 a, u32 b) {
     while ((int)(status() ^ f0) >= 0);                                     /* (bit 31: the screen's fields) */
     gpu::show_frame(fb);
+#ifdef SUM                              /* a check sum of every frame instead, to compare circuits (the picture itself takes a minute) */
+    u32 s[4] = {0, 0, 0, 0}, r[4] = {0, 0, 0, 0};     /* a lane's own (x % 4): the sum, and the sum of the sums: one wrong pixel can be found from them */
+    for (u32 y = fb; y < fb + H * 512; y += 512) for (u32 x = y; x < y + W / 2; x += 8) {
+        IO[131] = x;
+        for (int i = 0; i < 8; i++) { u32 v = IO[136 + i], l = (i & 1) * 2; s[l] += v & 0xffff; r[l] += s[l]; s[l + 1] += v >> 16; r[l + 1] += s[l + 1]; }
+    }
+    put4('s'); hex(a); for (int l = 0; l < 4; l++) { hex(s[l]); hex(r[l]); } nl(); return;
+#endif
     if (!(status() & 128)) {
         for (u32 q = 0; q < 1000000; q++) if (!(status() & 128)) q = 0;    /* 0.1 s of silence first: the board's USB bridge loses bytes when both ways are busy */
         send(fb, a, b);

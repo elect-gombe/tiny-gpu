@@ -56,7 +56,7 @@ def chip():
     s.box("uart", 15, 90, 110, 44, "off", "USB serial")
     s.box("flash", 15, 180, 110, 44, "off", "SPI flash")
     s.box("spi", 15, 270, 110, 44, "off", "SPI host", "(optional)")
-    s.box("cpu", 190, 80, 190, 70, "cpu", "rv_pipe", "RISC-V rv32i_zmmul", "cache 2 KB")
+    s.box("cpu", 190, 80, 190, 70, "cpu", "rv_pipe", "RISC-V rv32i_zmmul", "caches 4 KB + 4 KB")
     s.box("host", 190, 200, 190, 70, "io", "spi_host", "registers, host port", "buffer 8 words")
     s.box("gpu", 510, 80, 290, 190, "gpu", "gpu", "4 warps x 4 threads", "raster unit (64x64 tiles)")
     s.box("dmem", 510, 330, 290, 70, "mem", "dmem_sd", "data cache 8 KB, shared memory,", "vertex memory, DMA")

@@ -36,6 +36,12 @@ set_multicycle_path -hold -end 1 -from [get_clocks {clk_gpu}] -to [get_pins {sys
 // (but cmem2x_a's is taken at the edge between)
 set_multicycle_path -setup -end 1 -from [get_regs {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_a_*}] -to [get_pins {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_r/ADB[*]}]
 set_multicycle_path -hold -end 0 -from [get_regs {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_a_*}] -to [get_pins {sys/gpu_instance/cores[0].rast.raster_instance/cmem2.m/cmem2x_r/ADB[*]}]
+// 1.2 ns are kept in reserve: the report gives every register the same clock arrival and takes nothing off for it. One routing without this reserve, run faster and faster on a Tang Nano 20K,
+// made its first errors where the report still had 0.3 to 0.7 ns left. A violation of less than 1.2 ns is one of the reserve, not of the clock. (Not against data on the clock network: local20.py.)
+set_clock_uncertainty 1.2 -setup -from [get_clocks {clk_gpu}] -to [get_clocks {clk_gpu}]
+set_clock_uncertainty 1.2 -setup -from [get_clocks {clk_gpu}] -to [get_clocks {clk_ser}]
+set_clock_uncertainty 1.2 -setup -from [get_clocks {clk_ser}] -to [get_clocks {clk_gpu}]
+set_clock_uncertainty 1.2 -setup -from [get_clocks {clk_ser}] -to [get_clocks {clk_ser}]
 report_timing -setup -from_clock [get_clocks {clk_gpu}] -to_clock [get_clocks {clk_gpu}] -max_paths 3000 -max_common_paths 1
 report_timing -setup -from_clock [get_clocks {clk_gpu}] -to_clock [get_clocks {clk_sd}] -max_paths 10 -max_common_paths 1
 report_timing -setup -from_clock [get_clocks {clk_sd}] -to_clock [get_clocks {clk_gpu}] -max_paths 10 -max_common_paths 1

@@ -111,6 +111,7 @@ module sdram_ctrl #(
         sd_cs_n <= 1'b0;
         sd_dq_oe <= 1'b0; sd_dq_oen <= 4'hF;
         sd_dqm <= 4'b0000;
+        sd_dq_out <= wd;                 // always (only sd_dq_oen lets it out): an enable would hang on the request's address, all the way to 32 pads
         // read capture
         rd_valid_q <= rd_pipe[0];
         rdata <= sd_dq_in;
@@ -194,7 +195,7 @@ module sdram_ctrl #(
                     if (!r_we && bw == 3'd7 && r_left == 6'd0) last_pipe[CL-1] <= 1'b1;
                     if (r_we) begin
                         sd_dq_oe <= 1'b1; sd_dq_oen <= 4'h0;
-                        sd_dq_out <= wd; sd_dqm <= {4{HALF ? wskip_h : wskip}};
+                        sd_dqm <= {4{HALF ? wskip_h : wskip}};
                         if (wreq_left != 0) begin wr_next_q <= 1'b1; wreq_left <= wreq_left - 1'b1; end
                     end
                     bw <= bw + 3'd1;

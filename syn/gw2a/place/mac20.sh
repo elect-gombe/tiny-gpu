@@ -40,7 +40,9 @@ one() { n=s$1; export XM=${XM:-$([ $HALF = 1 ] && echo .5 || echo 2)} XN=${XN:-$
 export -f one slots; rm -f s*.score s*.best; printf '%s\n' ${SEEDS:-1 2 3 4} | xargs -P ${J:-4} -I{} bash -c 'one {}'
 sort -rn s*.best > scores; say "placed"; sed 's/^/    /' scores
 
+# only clocks and resets on the clock network: Gowin fills it with enables and selects, whose way there seems to take longer than its report says
+(echo; python3 "$P/local20.py" net.vg | sed 's, //.*,,') > local.cst
 head -$N scores | while read -r _ n _; do
-    rm -rf r_$n; mkdir r_$n; cp net.vg r_$n/; sdc | half > r_$n/x.sdc; cp $n.cst r_$n/x.cst; tcl > r_$n/run.tcl
+    rm -rf r_$n; mkdir r_$n; cp net.vg r_$n/; sdc | half > r_$n/x.sdc; cat $n.cst local.cst > r_$n/x.cst; tcl > r_$n/run.tcl
     (cd r_$n; gw) || true; say "routed $n"; python3 "$P/report20.py" r_$n | sed 's/^/    /'
 done

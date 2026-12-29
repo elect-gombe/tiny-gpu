@@ -1,4 +1,4 @@
-// sb, sh and sw in random order against a copy kept with sw alone (issue 19): 8 KB of data, four times the cache. RVP=1 syn/host/mcu/mk.sh syn/host/mcu/examples/stores.c out/stores.hex -Isyn/host/mcu
+// sb, sh and sw in random order against a copy kept with sw alone (issue 19): 8 KB of data, twice the data cache. RVP=1 syn/host/mcu/mk.sh syn/host/mcu/examples/stores.c out/stores.hex -Isyn/host/mcu
 // out, a line a round: the round, sb + sh done, wrong words, first wrong word, its value, the value it should have
 #include "gpu.h"
 #define UN 180

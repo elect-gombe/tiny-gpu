@@ -160,7 +160,8 @@ def multiplier(g, i, ins, out, pr, full):
     def on(*names):
         return any(v.endswith('1') for k, v in pr.items() if k.startswith(names))
 
-    in_reg, pipe, out_reg = on('AREG', 'A0REG', 'A1REG'), on('PIPE'), on('OUT_REG')
+    # (MULT36X36 calls its output registers OUT0_REG and OUT1_REG: without them the paths before and behind it were one)
+    in_reg, pipe, out_reg = on('AREG', 'A0REG', 'A1REG'), on('PIPE'), on('OUT_REG', 'OUT0_REG', 'OUT1_REG')
     for o in out.values():
         if out_reg or pipe or in_reg:
             g.launch[o] = (0.25 if out_reg else 2.2 if pipe else full, i)

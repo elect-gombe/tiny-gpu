@@ -1,6 +1,6 @@
 /* SECOND (mk.sh adds it when MAXB is over 16384): the loader brings only the first FIRST bytes of the program. Before main, what is behind them is read from
    where the program came from: the serial line (bootser.S's loop; the sender just goes on) or, with -DFLASH, the flash that boot.S left reading. Highest byte first,
-   in words. rv_pipe.sv's cache holds code and data together, so what is stored here can be run. PRELOADED: it is all in the memory already (an emulator) */
+   in words. rv_pipe.sv's code cache follows what is stored, so it can be run. PRELOADED: it is all in the memory already (an emulator) */
 #ifndef FIRST
 #define FIRST 0x4000
 #endif
