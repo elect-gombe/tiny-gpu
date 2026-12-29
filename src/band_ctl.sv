@@ -167,19 +167,17 @@ module band_ctl #(
     localparam FWB = TILE ? 4 : FB_W / 16;       // bursts per line
     localparam QB = TILE ? 1 : CB;               // the queue's line numbers (TILE: not needed)
     localparam CSW = TILE ? 16 : 2 * NBB;        // a chunk's note
-`ifdef TG_BIG
-    localparam [3:0] LTX = 4'((FB_W - 1) / 64), LTY = 4'((FB_H - 1) / 64);
-    // TILE: column and row of the tile that is drawn, written out, looked for
-    reg [3:0] b_tx, b_ty, f_tx, f_ty, w_tx, w_ty;
-    wire b_lx = b_tx == LTX, b_ly = b_ty == LTY, w_lx = w_tx == LTX, w_ly = w_ty == LTY;
-    assign band_x0 = TILE ? CB'({b_tx, 6'd0}) : '0;
-`else
     // TILE: column and row of the tile that is drawn, written out, looked for
     reg [3:0] b_tx, b_ty, f_tx, f_ty, w_tx, w_ty;
     reg [7:0] te_m [0:15]; reg [4:0] te_w, te_r;                      // tiles without a triangle, to be written
     wire te_any = te_w != te_r, te_full = te_w[3:0] == te_r[3:0] && te_w[4] != te_r[4];
     reg fl_e;                                    // such a one is written: nothing to clear behind it
     wire te_put;
+`ifdef TG_BIG
+    localparam [3:0] LTX = 4'((FB_W - 1) / 64), LTY = 4'((FB_H - 1) / 64);
+    wire b_lx = b_tx == LTX, b_ly = b_ty == LTY, w_lx = w_tx == LTX, w_ly = w_ty == LTY;
+    assign band_x0 = TILE ? CB'({b_tx, 6'd0}) : '0;
+`else
     wire b_lx = b_tx == size[3:0], b_ly = b_ty == size[7:4], w_lx = w_tx == size[3:0], w_ly = w_ty == size[7:4];
 `endif
 
@@ -321,18 +319,15 @@ module band_ctl #(
     // ------------------------------------------------------------------
     localparam R_IDLE = 4'd0, R_CLR = 4'd1, R_BAND = 4'd2, R_FETCH = 4'd3,
                R_CHK = 4'd4, R_WR = 4'd5, R_END = 4'd6, R_NEXT = 4'd7, R_DONE = 4'd8,
-`ifdef TG_BIG
-               R_WAITNOPP = 4'd9, R_BX = 4'd11, R_ZW = 4'd12, R_CY = 4'd13, R_BY = 4'd14;      // (R_CY, R_BY: PAIRS)
+               R_WAITNOPP = 4'd9, R_TZ = 4'd10, R_BX = 4'd11, R_ZW = 4'd12, R_CY = 4'd13, R_BY = 4'd14;      // (R_CY, R_BY: PAIRS)
     localparam ZSE = ZS && PP;                  // R_NEXT goes through a Z clear (R_ZW)
-    localparam [3:0] R_GO = (ZSE && !XM) ? R_ZW : R_NEXT;       // (XM: the walker waits for the Z clear, not the records)
+    localparam [3:0] R_GO = TILE ? R_TZ : (ZSE && !XM) ? R_ZW : R_NEXT;       // (XM: the walker waits for the Z clear, not the records)
+`ifdef TG_BIG
     reg [3:0] rs;
     reg [NBB-1:0] band, lastb;
     reg go_render;
     localparam HQB = 5;                         // log2 entries of the hit queue
 `else
-               R_WAITNOPP = 4'd9, R_TZ = 4'd10, R_BX = 4'd11, R_ZW = 4'd12, R_CY = 4'd13, R_BY = 4'd14;      // (R_CY, R_BY: PAIRS)
-    localparam ZSE = ZS && PP;                  // R_NEXT goes through a Z clear (R_ZW)
-    localparam [3:0] R_GO = TILE ? R_TZ : (ZSE && !XM) ? R_ZW : R_NEXT;       // (XM: the walker waits for the Z clear, not the records)
     reg [3:0] rs;
 `ifdef TINYGPU_STATS
     (* keep *)                                   // (tb_host.v looks at it)
@@ -744,13 +739,9 @@ module band_ctl #(
     always @(posedge clk) if (hq_we) hq[hq_wa] <= (sc_mv && !hq_push) ? he : {yq_z, wtri, hq_wy};
 
     // the queue's head is given back once its record is here, or when its end mark is used
-`ifdef TG_BIG
-    assign hq_pop = (ATTR ? (rs == R_CHK) : (c2_req && c_ack[1])) || (rs == R_END && !fl_busy && !fl_pend);
-`else
     assign hq_pop = (ATTR ? (rs == R_CHK) : (c2_req && c_ack[1])) || (rs == R_END && !fl_busy && !fl_pend) || te_put;
     assign te_put = TILE && rs == R_TZ && hq_any && hq_end && nf == '0 && nc == '0 && !te_full;
     always @(posedge clk) if (te_put) te_m[te_w[3:0]] <= {b_ty, b_tx};
-`endif
     assign band_fin = XM && rs == R_BAND && hq_any && hq_end && nf == '0 && nc == '0;
     assign rec_start = ATTR && c_ack[1];
 `ifdef TINYGPU_STATS
@@ -774,11 +765,7 @@ module band_ctl #(
             band_set <= 1'b0; band <= 0; band_y0 <= 0;
             n_tri_bands <= 0; n_carry <= 0;    // statistics: counted only with TINYGPU_STATS (simulation)
             rk <= 5'd0; fk <= 6'd0; wk <= 4'd0; ph <= 2'd0;
-`ifdef TG_BIG
-            ywr <= 1'b0; y_flush <= 1'b0; kset <= 1'b0; rf_ahead <= 1'b0;
-`else
             ywr <= 1'b0; y_flush <= 1'b0; kset <= 1'b0; rf_ahead <= 1'b0; te_w <= 5'd0; te_r <= 5'd0; fl_e <= 1'b0;
-`endif
         end else begin
             // ---------------- submit phase: one record per cmd_bin ----------------
             case (bs)
@@ -831,7 +818,7 @@ module band_ctl #(
                 fl_k <= 8'd0; o_k <= 8'd0;
 `ifdef TG_BIG
                 if (TILE ? 6'(fl_line) == (f_ty == LTY ? 6'((FB_H - 1) % 64 - 1) : 6'd62) : fl_line == BH - (XM ? 2 : 1) || fl_y0 + fl_line == FB_H - 1) begin
-                    fl_clr <= 1'b1; clr_go <= 1'b1; clr_set <= fl_set;
+                    fl_clr <= 1'b1; clr_go <= !fl_e; clr_set <= fl_set;
 `else
                 if (TILE ? 6'(fl_line) == (f_ty == size[7:4] ? size[13:8] : 6'd63) : fl_line == BH - (XM ? 2 : 1) || fl_y0 + fl_line == FB_H - 1) begin
                     fl_clr <= 1'b1; clr_go <= !fl_e; clr_set <= fl_set;
@@ -841,13 +828,12 @@ module band_ctl #(
                 end
             end
             if (fl_busy && fl_clr && !clr_go && !clr_busy) begin fl_busy <= 1'b0; fl_clr <= 1'b0; end
-`ifndef TG_BIG
 
-            if (TILE && te_any && !fl_busy && rs != R_END) begin
+            if (TILE && te_any && !fl_busy && (XM == 0 || !fl_pend) && rs != R_END) begin
                 te_r <= te_r + 5'd1; fl_busy <= 1'b1; fl_req <= 1'b1; fl_e <= 1'b1; fl_set <= !band_set;
                 {f_ty, f_tx} <= te_m[te_r[3:0]]; fl_line <= 0; fl_k <= 0;
+                if (XM != 0) begin o_r <= 1'b1; o_k <= 0; end
             end
-`endif
 
             // ---------------- render ----------------
             if (c2_req && c_ack[1]) c2_req <= 1'b0;
@@ -883,18 +869,17 @@ module band_ctl #(
                 end
                 R_CLR: if (!clr_go && !clr_busy) begin
                     if (PP && !clr_set) begin clr_go <= 1'b1; clr_set <= 1'b1; end
-`ifdef TG_BIG
-                    else begin rs <= R_GO; zclr_go <= ZSE; end
-`else
                     else begin rs <= R_GO; zclr_go <= ZSE && !TILE; end
                 end
                 R_TZ: if (nf != '0 || nc != '0 || hq_any) begin              // TILE: the first pair (or none) is known
                     if (nf != '0 || nc != '0 || !hq_end) begin zclr_go <= 1'b1; rs <= R_ZW; end
                     else if (te_put) begin
                         te_w <= te_w + 5'd1; b_tx <= b_lx ? 4'd0 : b_tx + 4'd1; if (b_lx) b_ty <= b_ty + 4'd1;
+`ifdef TG_BIG
+                        if (b_lx) band_y0 <= band_y0 + CB'(64);        // (the setup clips by it)
+`endif
                         if (b_lx && b_ly) rs <= R_DONE;
                     end
-`endif
                 end
                 R_NEXT: rs <= R_BAND;
                 R_BAND: if (rec_take) begin
@@ -946,6 +931,7 @@ module band_ctl #(
                     if (ek == 2'd2) rs <= R_BAND;
                 end
                 R_END: if (!fl_busy && !fl_pend) begin
+                    fl_e <= 1'b0;
                     if (XM) fl_pend <= 1'b1; else begin fl_busy <= 1'b1; fl_req <= 1'b1; end
 `ifdef TG_BIG
                     fl_set <= band_set; fl_y0 <= band_y0; f_tx <= b_tx; f_ty <= b_ty; fl_line <= 0; fl_k <= 0; o_k <= 0;
@@ -956,7 +942,7 @@ module band_ctl #(
                         b_tx <= b_lx ? 4'd0 : b_tx + 4'd1; if (b_lx) b_ty <= b_ty + 4'd1;
                         if (PP) begin band_set <= !band_set; rs <= R_GO; zclr_go <= ZSE; end
 `else
-                    fl_e <= 1'b0; fl_set <= band_set; fl_y0 <= band_y0; f_tx <= b_tx; f_ty <= b_ty; fl_line <= 0; fl_k <= 0; o_k <= 0;
+                    fl_set <= band_set; fl_y0 <= band_y0; f_tx <= b_tx; f_ty <= b_ty; fl_line <= 0; fl_k <= 0; o_k <= 0;
                     if (TILE ? b_lx && b_ly : 32'(band) + CORES > 32'(lastb)) rs <= R_DONE;
                     else begin
                         band <= band + NBB'(CORES); band_y0 <= band_y0 + CB'(CORES * BH);
@@ -968,11 +954,7 @@ module band_ctl #(
                 end
                 R_WAITNOPP: if (!fl_busy && !fl_req) rs <= R_NEXT;
                 R_ZW: if (!zclr_go && !zclr_busy) rs <= R_NEXT;
-`ifdef TG_BIG
-                R_DONE: if (!fl_busy && !fl_req && !fl_pend) rs <= R_IDLE;
-`else
                 R_DONE: if (!fl_busy && !fl_req && !fl_pend && !(TILE && te_any)) rs <= R_IDLE;
-`endif
                 default: rs <= R_IDLE;
             endcase
         end
