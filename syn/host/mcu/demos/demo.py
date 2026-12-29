@@ -58,6 +58,9 @@ def build(name, out, *flags):
         import mesh, toonmesh
         (toonmesh if name == "toon" else mesh).build(os.path.abspath(FROM[name]), out)
     headers(name, out)
+    if os.environ.get("AE350") == "1":                   # the chip's RISC-V: the program goes into its block RAM with the bit file, no serial loader
+        subprocess.run([f"{HERE}/../../ae350/mk.sh", program(name), f"{out}/{name}.hex", "-I", out, "-DNOWAIT", *flags], check=True)
+        return
     subprocess.run([f"{HERE}/../mk.sh", program(name), f"{out}/{name}.hex", "-I", out, *flags, *(["-DNOWAIT"] if os.environ.get("NOWAIT") == "1" else [])], env=ENV16, check=True)
     b = open(f"{out}/{name}.hex.bin", "rb").read(); size = len(b); assert size <= MOST, f"{size} bytes: {MOST} at the most"
     b += bytes(max(0, SIZE - size)); b = b"".join(b[i: i + 4][::-1] for i in range(0, len(b), 4))     # (words, highest byte first; behind SIZE: crt.S takes them)
