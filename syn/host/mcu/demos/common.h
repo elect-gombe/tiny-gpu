@@ -26,15 +26,9 @@ void *memcpy(void *d, const void *s, unsigned n) { unsigned *a = (unsigned *)d; 
 #endif
 #include "../cubes/sin.h"
 
-#ifdef X138                             /* Tang Console 138K: the raster unit draws 320 x 240 */
-#define W 320
-#define H 240
-#define ROW 256u                        /* words a line of the frame */
-#else
 #define W 640
 #define H 480
 #define ROW 512u
-#endif
 #ifndef FRAME1
 #define FRAME1 0x1A0000u                /* SDRAM words: the two frames are at 0 and here */
 #endif

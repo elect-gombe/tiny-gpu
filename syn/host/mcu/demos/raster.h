@@ -35,11 +35,7 @@ static void put_pair(u32 *r, const Scr *p[4], int mind, int neg0, int neg1) {
     for (int i = 0; i < 4; i++) r[13 + i] = (p[i]->x & 0xFFFF) | (u32)p[i]->y << 16;
     for (int i = 0; i < 4; i++) burst(rbase + npair * 32 + i * 8, r + i * 8);
     if (minx < 0) minx = 0; if (miny < 0) miny = 0; if (maxx > 1023 * 16) maxx = 1023 * 16; if (maxy > 1023 * 16) maxy = 1023 * 16;
-#ifdef X138                             /* {max y - 8 (low 4 bits: the depth class), min y}, 12.4 */
-    ytab[npair & 7] = (u32)((maxy - 8) & 0xFFF0) << 16 | (miny & 0xFFFF);
-#else
     ytab[npair & 7] = (u32)((maxy - 8) & 0xFC00) << 16 | (u32)((maxx - 8) & 0xFC00) << 10 | (miny & 0xFC00) | (minx & 0xFC00) >> 6;
-#endif
     npair++; if (!(npair & 7)) burst(abase + npair - 8, ytab);
 }
 static int area_of(const Scr *a, const Scr *b, const Scr *c) { return (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x); }

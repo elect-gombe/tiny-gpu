@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """run_demo138.py DEMO FRAME OUT: one frame of a demo (knot, terrain, waves) on the Tang Console 138K's circuit, simulated; the host stands in for the CPU.
-The SDRAM as the demo's C code (compiled for the computer, -DX138) and its shaders (shaders/demos, -D X138) see it -> OUT/frame.hex, the draw's registers -> OUT/cmds.txt,
+The SDRAM as the demo's C code (compiled for the computer) and its shaders (shaders/demos) see it -> OUT/frame.hex, the draw's registers -> OUT/cmds.txt,
 then syn/x138/sim.sh of the circuit's tree (X138_TREE, default this one; branch tang-console-138k). -> OUT/fb.npy, OUT/gpu.png. NOSIM=1: stop before the simulator."""
 import os, re, subprocess, sys
 import numpy as np
@@ -13,19 +13,18 @@ name, frame, out = sys.argv[1], int(sys.argv[2]), os.path.abspath(sys.argv[3]); 
 assert name in ("knot", "terrain", "waves"), name
 TREE = os.path.abspath(os.environ.get("X138_TREE", ROOT))
 demo_text = lambda p: "".join(l.split(";")[0].rstrip() + "\n" for l in open(p) if l.split(";")[0].strip())
-PROG_AT, TEX_AT, LIST, DATA_AT, YTAB, RREC, FBW, FBH = 0x100000, 0x90000, 0x101800, 0x140000, 0x172000, 0x150000, 320, 240
+PROG_AT, TEX_AT, LIST, DATA_AT, YTAB, RREC, FBW, FBH = 0x100000, 0x90000, 0x101800, 0x140000, 0x172000, 0x150000, 640, 480
 src = os.path.join(ROOT, "shaders/demos", name + ".cpp")
 
 # the shaders for 32 threads a warp and the 138K's records
 words = {}
 for p in (*demo.SHADERS[name], "knot_ps"):
     f = src if p != "knot_ps" else os.path.join(ROOT, "shaders/demos/knot.cpp")
-    subprocess.run([sys.executable, os.path.join(ROOT, "tools/shc/shc.py"), f, "-f", p, "-D", "X138=1", "-D", "TG_LANES=32", "-o", f"{out}/{p}.s"], check=True)
+    subprocess.run([sys.executable, os.path.join(ROOT, "tools/shc/shc.py"), f, "-f", p, "-D", "TG_LANES=32", "-o", f"{out}/{p}.s"], check=True)
     words[p] = [x for w in gpuasm.words(f"{out}/{p}.s") for x in (w & 0xFFFFFFFF, w >> 32)]
 # the demo's C code on the computer: the data, the CPU's records, the launches
 open(f"{out}/knot_ps.h", "w").write(gpuasm.header(f"{out}/knot_ps.s", "knot_ps"))
 open(f"{out}/{name}_gpu.h", "w").write("".join(gpuasm.header(f"{out}/{p}.s", p) for p in demo.SHADERS[name]))
-demo.HOSTFLAGS[:] = ["-DX138"]
 d = np.array([int(x, 16) for x in demo.host(name, out, frame)], np.uint32)
 npair, nl = int(d[0]), int(d[1]); heads = d[2: 2 + 18 * nl].reshape(nl, 18); w = d[2 + 18 * nl:]
 data, tex, clear = w[: 0x34000], w[0x34000: -1], int(w[-1])
@@ -63,7 +62,7 @@ if os.environ.get("NOSIM"):
 for x in ("fb.hex", "mem.hex") if not os.environ.get("REUSE") else ():
     if os.path.exists(f"{out}/{x}"):
         os.remove(f"{out}/{x}")
-env = dict(os.environ, TEST="5", XP="-P tb.DUMP=1 -P tb.SIMT=600000000", X138="1", T="32", FP_LANES="32", WARPS="8", SLW="10", IX="8", IW="64", I32="1", BW="8", CRW="2", LEAN="1", SB="2")
+env = dict(os.environ, TEST="5", XP="-P tb.DUMP=1 -P tb.SIMT=2000000000 -P tb.FBW=640 -P tb.NPIX=307200", X138="1", TILE="1", T="32", FP_LANES="32", WARPS="8", SLW="10", IX="8", IW="64", I32="1", BW="8", CRW="2", LEAN="1", SB="2")
 if not os.environ.get("REUSE"):   # (REUSE=1: only compare the last run's files)
     r = subprocess.run([os.path.join(TREE, "syn/x138/sim.sh"), out, out], env=env, capture_output=True, text=True)
     print("\n".join(l for l in r.stdout.split("\n") if "launch " not in l))
