@@ -7,6 +7,10 @@
 // each way (x138.sdc).
 module rf_2x #(
     parameter WIDTH = 16,
+`ifdef TG_BIG
+    parameter SWAP = 0,             // 1: reads at the edge between, from addresses the core holds in registers (ra1_q, ra2_q), writes at the shared edge. As many cycles for the instructions; the choice of the
+                                    // warp and the way over the chip are in two cycles then, the read data has half a cycle, and no path needs a multicycle exception
+`endif
     parameter AB = 8                // address bits, up to 10
 ) (
     input wire clk, input wire clk2,
@@ -14,14 +18,25 @@ module rf_2x #(
     input wire we, input wire [AB-1:0] wa, input wire [WIDTH-1:0] wd,
     input wire rd_early_en,         // simulation check only: an instruction issues now
     input wire [AB-1:0] ra1_early, input wire [AB-1:0] ra2_early,
+`ifdef TG_BIG
+    input wire [AB-1:0] ra1_q, input wire [AB-1:0] ra2_q,       // SWAP: the same a clk later
+`endif
     output wire [WIDTH-1:0] rd1, output wire [WIDTH-1:0] rd2
 );
 `ifdef TG_GOWIN
     localparam N = (WIDTH + 15) / 16;
     reg we_r; reg [AB-1:0] wa_r; reg [WIDTH-1:0] wd_r;
+`ifdef TG_BIG
+    if (SWAP) begin : w1 always @(posedge clk) begin we_r <= we; wa_r <= wa; wd_r <= wd; end end
+    else begin : w0 always @(posedge clk2) if (!mid) begin we_r <= we; wa_r <= wa; wd_r <= wd; end end
+    wire rdn = (SWAP != 0) ? mid : !mid;         // this clk2 edge reads
+    wire [9:0] a = 10'(!rdn ? wa_r : (SWAP != 0) ? ra1_q : ra1_early), b = 10'((SWAP != 0) ? ra2_q : ra2_early);
+    wire cea = rdn || we_r, wea = !rdn && we_r, ceb = rdn;
+`else
     always @(posedge clk2) if (!mid) begin we_r <= we; wa_r <= wa; wd_r <= wd; end
     wire [9:0] a = 10'(mid ? wa_r : ra1_early), b = 10'(ra2_early);
     wire cea = !mid || we_r, wea = mid && we_r, ceb = !mid;
+`endif
     wire [16*N-1:0] qa, qb;
     wire [16*N-1:0] d; assign d = wd_r;
     assign rd1 = qa[WIDTH-1:0]; assign rd2 = qb[WIDTH-1:0];

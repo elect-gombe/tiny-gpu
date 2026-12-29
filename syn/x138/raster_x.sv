@@ -1,0 +1,982 @@
+`default_nettype none
+// raster.sv for a warp of 8 lanes: two quads a warp (of one triangle or two), DDR3 ports, wide records, a texture cache a quad.
+// Made from raster.sv (BAND = 1, ATTR = 0, PAIRS = 1, BANDS12, FPIN, no host submit); comments that are not here are there.
+module raster_x #(
+    parameter CORES = 1, parameter CORE = 0,
+    parameter QF = 8,              // quads waiting for a warp (ATTR = 0; a power of two; 0: none)
+    parameter FPIN = 0,            // 1 (ATTR = 0, FPRF core): x, y also as FP32 to F0, F1; a second read port on the constants (one BSRAM)
+    parameter WARPS = 4,
+    parameter T = 8,
+    parameter NQ = (T > 8) ? 12 : 3,              // cycles a lone quad waits for a second one to share its warp
+    parameter D = 16,
+    parameter FB_W = 128,          // power of two
+    parameter FB_H = 96,
+    parameter TEX_AB = 12,
+    parameter EW = 26,             // edge function bits (signed)
+    parameter TEX_INIT = "",       // optional $readmemh file for the texture (FPGA builds)
+    parameter PAIR = 0,            // 1: register files take a pair write (preload 2 registers a cycle)
+    parameter QSKIP = 0,           // 1: look at the next quad too and step over two empty quads at once
+    parameter TEXC = 0,            // 1: texture in SDRAM behind tex_cache.sv (up to 256 x 256)
+    parameter TILE = 0,            // 1 (BAND, BHB = 3, T = 32): tiles of 64 x 64 pixels (band_ctl.sv), FB_W x FB_H up to 1024 x 1024
+    parameter BAND = 0,            // 1: band rendering (band_ctl.sv): frame in SDRAM, FB_W x FB_H up to 1023
+    parameter PAIRS = 0,           // band_ctl: a record is two triangles (two constant slots)
+    parameter RNB = 5,
+    parameter SLB = 6, // log2 constant slots (16 words each; up to 5, a block RAM of 512 words)
+    parameter RQ = 4,              // band_ctl: triangle records read ahead (2 or 4)
+    parameter BANDS12 = 1,         // with BAND, BHB = 3, 320 wide: 12 lines a band instead of 8, in the same block RAMs
+    parameter BHB = 3,             // with BAND: log2 band height
+    parameter PP = 1,              // with BAND: two band buffers (draw one while the other is written out)
+    parameter ZS = 1,              // with BAND and PP: one Z buffer (half the Z BSRAMs), cleared before each band
+    parameter TCTS = 2,            // with TEXC: log2 texture tile side (2: 4 x 4, 3: 8 x 8)
+    parameter TCWAYS = 1,          // with TEXC: cache ways
+    parameter HALF = 0,            // the SDRAM runs at half of clk
+    parameter TEXUP = 1,           // TEXC: 0 no texture upload through TEXDATA (the host writes the texture to SDRAM)
+    parameter SUBMIT = 1,          // BAND: 0 no host triangle submit (a GPU program writes the records)
+    parameter ATTR = 1             // 1: z / u / v interpolated here and preloaded; 0: the shader computes
+                                   // them from the triangle's constants: preload R1 their base (LDC), R2 x, R3 y
+) (
+    input wire clk,
+    input wire clk2,                // twice clk, rising edges together: the constants are written on it
+    input wire reset,
+
+    input wire reg_we,
+    input wire [4:0] reg_addr,
+    input wire [31:0] reg_wdata,
+    output wire raster_mode,
+    output wire scan_busy,          // the triangle registers are still in use
+    output wire busy,               // anything still running (scan, warps, ROP, clear)
+
+    // warp control (raster mode)
+    output reg [WARPS-1:0] warp_reset,
+    output reg [WARPS-1:0] warp_start,
+    output wire [9:0] warp_pc [WARPS-1:0],
+    input wire [WARPS-1:0] warp_done,
+    output reg [WARPS-1:0] preload_we,
+    output reg [RNB-1:0] preload_ra,
+    output reg [D-1:0] preload_d [T-1:0],
+    output reg preload_wide,                   // also write preload_d_hi to register preload_ra + 1
+    output reg [D-1:0] preload_d_hi [T-1:0],
+    input wire preload_ok,                     // the core writes the preload this cycle (else hold it)
+
+    // texture port of the core
+    input wire [TEX_AB-1:0] tex_raddr_a,
+    input wire [TEX_AB-1:0] tex_raddr_b,
+    output reg [D-1:0] tex_rdata_a,
+    output reg [D-1:0] tex_rdata_b,
+
+    // texture requests of the core (TEXC = 1)
+    input wire tq_valid,
+    input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tq_w,
+    input wire [RNB-1:0] tq_rd,
+    input wire [15:0] tq_a [T-1:0],
+    input wire tq_l,                           // TEX.L: between the four texels around the place
+    input wire [7:0] tq_f [T-1:0],             // where between them, 16ths: {v, u}
+    output wire tq_pop,
+    output wire tr_valid,
+    output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tr_w,
+    output wire [RNB-1:0] tr_rd,
+    output wire [D-1:0] tr_d [T-1:0],
+    input wire tr_ready,                       // the core takes tr_* this cycle
+
+    // DDR3 ports: 0, 1 textures (128 bits), 2 records (128), 3 write-out (32), 4 y table (32), 5 write-out of the odd lines (32)
+    output wire [5:0] x_req, output wire [5:0] x_we, output wire [20:0] x_addr [5:0], output wire [5:0] x_nb [5:0], output wire [31:0] x_wdata, output wire [31:0] x_wdata2,
+    input wire [5:0] x_ack, input wire x_wr_next, input wire x_wr_next2, input wire [5:0] x_rd_valid, input wire [127:0] x_rdata [5:0], input wire [5:0] x_done,
+    output wire reg_ready,          // the host may write a register this cycle
+
+    // EMIT holding register of the core
+    input wire emit_pre,                       // EMIT in EXEC: latch its quad's origin and coverage
+    input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_pre_w,
+    input wire emit_valid,
+    input wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] emit_w,
+    input wire [D-1:0] emit_color [T-1:0],
+    input wire [D-1:0] emit_z [T-1:0],
+    output wire emit_ok,
+
+    // colour buffer read-back, on its own clock (the video clock on the board)
+    input wire fb_clk,
+    input wire [$clog2(FB_W*FB_H)-1:0] fb_raddr,
+    output wire [15:0] fb_rdata,
+
+    // constant memory (ATTR = 0): 8 slots of 16 32-bit words, one slot per triangle in flight.
+    // The host (or band_ctl) writes the next triangle's words to CDATA (12) in order; CMD draw
+    // closes the slot. The core reads with LDC (address a cycle before the data).
+    input wire [10:0] c_raddr [T/4-1:0], input wire c_t16,      // c_t16: number 16 .. 27 of the triangle (CTRL bit 5)
+    output wire [31:0] c_q [T/4-1:0],
+    output wire [31:0] c2_q [T/4-1:0],                    // the word before c_q's
+    output wire preload_f_we,                  // FPIN: the pixel's x, y as FP32 for F0, F1, beside the first two steps
+    output wire [RNB-1:0] preload_fa,
+    output wire [31:0] preload_fd [T-1:0]
+);
+    localparam WB = (WARPS > 1) ? $clog2(WARPS) : 1;
+    localparam CB = BAND ? 10 : 8;     // coordinate bits
+    localparam XB = $clog2(FB_W);
+    // BANDS12: bands of 12 lines (BHB = 3). A bank then holds its 6 x 160 pixels without gaps, in the 1024 words that 8 lines of 256 took
+    localparam H12 = BAND && BANDS12 && (BHB == 3) && (FB_W == 320) && !TILE;
+    localparam YB = BAND ? (TILE ? 6 : H12 ? 4 : BHB) : $clog2(FB_H);
+    localparam XL = TILE ? 6 : XB;                             // columns in the buffer
+    localparam HX = H12 || TILE, CELLS = TILE ? 1024 : 960;    // a bank's words without gaps
+    localparam RW = TILE ? 5 : 3;                              // the walker's row in the band
+    localparam N = FB_W * FB_H;
+    localparam AB = $clog2(N);
+
+    // ------------------------------------------------------------------
+    // Host registers
+    // ------------------------------------------------------------------
+    reg mode;
+    reg r28;                           // CTRL bit 5: records of 64 words, 28 numbers a triangle (band_ctl)
+    reg [2:0] npre;                    // registers to preload (1..5)
+    // The triangle registers are written into a shadow set (h_*). CMD draw marks it pending;
+    // the scanner copies it into its own set when it starts the triangle, which can be the
+    // same cycle it finishes the one before. So the host can write triangle n + 1 while
+    // triangle n is scanned; scan_busy (pending) tells it when the shadow set is free again.
+    reg [CB-1:0] h_bx0, h_bx1, h_by0, h_by1;
+    reg signed [EW-1:0] h_e0 [0:2];
+    reg signed [EW-1:0] h_edx [0:2];
+    reg signed [EW-1:0] h_edy [0:2];
+    reg [31:0] h_a0 [0:2];
+    reg [31:0] h_adx [0:2];
+    reg [31:0] h_ady [0:2];
+    reg [CB-1:0] bx0, bx1, by1;        // the scanner's copy
+    reg signed [EW-1:0] edx [0:2];
+    reg signed [EW-1:0] edy [0:2];
+    reg [31:0] adx [0:2];
+    reg [31:0] ady [0:2];
+    reg [TEX_AB-1:0] tex_waddr;
+    reg [20:0] up_addr;                // TEXC: SDRAM word address of the next upload chunk
+    reg [20:0] tex_base;
+    reg [3:0] tex_lw, tex_lh;
+    reg tex_inval;
+    reg [15:0] clear_color;
+    reg [9:0] entry;
+    assign raster_mode = mode;
+
+    // BAND: while rendering, band_ctl loads triangles into the shadow registers through the
+    // same decode (hw_*); the host only writes them while binning
+    wire [31:0] bc_org; reg [31:0] h_org;     // the first vertex {y, x} (12.4) of the triangle waiting, being scanned
+    wire box_we, eg_we; wire [4*CB-1:0] box; wire [1:0] eg_i; wire [15:0] eg_a, eg_b; wire [EW-1:0] eg_e;
+    wire hw_we; wire [4:0] hw_addr; wire [31:0] hw_data;
+    wire rw_we = reg_we || hw_we;
+    wire [4:0] rw_addr = hw_we ? hw_addr : reg_addr;
+    wire [31:0] rw_wdata = hw_we ? hw_data : reg_wdata;
+    reg [20:0] fb_base, r_base, b_base, a_base;
+    reg clear_go;
+    always @(posedge clk) begin
+        clear_go <= 1'b0;
+        tex_inval <= 1'b0;
+        if (reset) begin
+            tex_base <= 21'd0;
+            tex_lw <= 4'd6; tex_lh <= 4'd6;
+            mode <= 1'b0; r28 <= 1'b0;
+            npre <= 3'd5;
+            tex_waddr <= 0;
+            clear_color <= 16'h0000;
+            entry <= 10'd0;
+        end else if (rw_we) begin
+            case (rw_addr)
+                5'd0: begin
+                    mode <= reg_wdata[0]; r28 <= reg_wdata[5];
+                    npre <= (reg_wdata[3:1] == 3'd0 || reg_wdata[3:1] > 3'd5) ? 3'd5 : reg_wdata[3:1];
+                end
+                5'd1: clear_go <= rw_wdata[1] && !BAND;
+                5'd2: if (BAND) begin h_bx0 <= rw_wdata[CB-1:0]; h_bx1 <= rw_wdata[16+CB-1:16]; end
+                      else begin h_bx0 <= rw_wdata[7:0]; h_bx1 <= rw_wdata[15:8]; h_by0 <= rw_wdata[23:16]; h_by1 <= rw_wdata[31:24]; end
+                5'd25: if (BAND) begin h_by0 <= rw_wdata[CB-1:0]; h_by1 <= rw_wdata[16+CB-1:16]; end
+                5'd28: fb_base <= rw_wdata[20:0];
+                5'd29: r_base <= rw_wdata[20:0];
+                5'd30: b_base <= rw_wdata[20:0];
+                5'd31: a_base <= rw_wdata[20:0];
+                5'd3, 5'd4, 5'd5: h_e0[rw_addr - 5'd3] <= rw_wdata[EW-1:0];
+                5'd6, 5'd7, 5'd8: h_edx[rw_addr - 5'd6] <= rw_wdata[EW-1:0];
+                5'd9, 5'd10, 5'd11: h_edy[rw_addr - 5'd9] <= rw_wdata[EW-1:0];
+                5'd12, 5'd13, 5'd14: h_a0[rw_addr - 5'd12] <= rw_wdata;      // (ATTR = 0: 12: the frame's constants)
+                5'd15, 5'd16, 5'd17: h_adx[rw_addr - 5'd15] <= rw_wdata;
+                5'd18, 5'd19, 5'd20: h_ady[rw_addr - 5'd18] <= rw_wdata;
+                5'd21: begin tex_waddr <= reg_wdata[TEX_AB-1:0]; tex_inval <= 1'b1; end
+                5'd26: begin tex_base <= reg_wdata[20:0]; tex_inval <= 1'b1; end
+                5'd27: begin tex_lw <= reg_wdata[3:0]; tex_lh <= reg_wdata[7:4]; tex_inval <= 1'b1; end
+                5'd22: tex_waddr <= tex_waddr + 1'b1;
+                5'd23: clear_color <= reg_wdata[15:0];
+                5'd24: entry <= reg_wdata[9:0];
+                default: ;
+            endcase
+        end
+        if (box_we) begin {h_by1, h_by0, h_bx1, h_bx0} <= box; h_org <= bc_org; end
+        if (eg_we) begin
+            h_e0[eg_i] <= eg_e; h_edx[eg_i] <= {{(EW-16){eg_a[15]}}, eg_a}; h_edy[eg_i] <= {{(EW-16){eg_b[15]}}, eg_b};
+        end
+    end
+
+    // ATTR = 0, BAND: band_ctl's edge unit writes them
+    // (the last write wins over the case above; the host does not write while it renders)
+    wire tex_we = reg_we && reg_addr == 5'd22;
+    wire tc_busy;
+
+    // ---- textures: two caches, each looks up its half of the warp's lanes: a quad a cycle, or (TEX.L) the four texels around one lane's place, blended.
+    // One TEX waits in registers (in LUT RAMs, eight of them were 770 LUTs); the warp gets its texels when both caches have sent their last.
+    localparam G = T / 4, KQ = (G + 1) / 2;     // quads; of them in one cache
+    (* ram_style = "distributed" *) reg [T-1:0] wt_mask [WARPS-1:0];
+    reg sg_v, sg_l, sg_pl; reg [WB-1:0] sg_w; reg [T-1:0] sg_m; reg [15:0] sg_a [T-1:0]; reg [7:0] sg_f [T-1:0]; reg [3:0] tk;     // sg_pl: the kind of the last ones
+    wire [1:0] c_busy, c_free, c_dv, c_dl; wire [WB-1:0] c_dw [1:0]; wire [1:0] c_dq [1:0]; wire [3:0] c_de [1:0]; wire [15:0] c_dd [1:0][3:0];    // answers: last one, warp, quad, lanes, texels
+    wire tk_go = sg_v && (&c_free) && (sg_l == sg_pl || !(|c_busy));                     // (the two kinds take turns: they come out at different times)
+    wire tk_last = tk == (sg_l ? 4'(4 * KQ - 1) : 4'(KQ - 1));
+    wire [1:0] tk_q = sg_l ? tk[3:2] : tk[1:0];
+    assign x_we[1:0] = 2'b00; assign x_we[5] = 1'b1; assign x_nb[5] = TILE ? 6'd4 : 6'(FB_W / 16);
+    assign tq_pop = tk_go && tk_last;
+    always @(posedge clk) begin
+        if (tq_valid) begin
+            sg_w <= tq_w; sg_m <= wt_mask[tq_w]; sg_l <= tq_l;
+            for (int l = 0; l < T; l = l + 1) begin sg_a[l] <= tq_a[l]; sg_f[l] <= tq_f[l]; end
+        end
+        if (tk_go) sg_pl <= sg_l;
+        if (reset) begin sg_v <= 1'b0; tk <= '0; sg_pl <= 1'b0; end
+        else begin
+            if (tq_pop) sg_v <= 1'b0;
+            if (tq_valid) sg_v <= 1'b1;
+            if (tk_go) tk <= tk_last ? 4'd0 : tk + 4'd1;
+        end
+    end
+    for (genvar c = 0; c < 2; c = c + 1) begin : tc
+        if (c < G) begin : on
+            (* keep *) wire [31:0] n_look, n_fill;
+            wire [23:0] qa [3:0]; wire [3:0] qm;                     // the quad: {fractions, v, u}, lanes that count
+            for (genvar l = 0; l < 4; l = l + 1) begin : la
+                wire [23:0] m [0:3]; wire [3:0] n;
+                for (genvar q = 0; q < 4; q = q + 1) begin : qu localparam I = 4 * (c * KQ + q % KQ) + l; assign m[q] = {sg_f[I], sg_a[I]}; assign n[q] = sg_m[I]; end
+                assign qa[l] = m[tk_q]; assign qm[l] = n[tk_q];
+            end
+            wire [23:0] ln = qa[tk[1:0]]; wire [7:0] u1 = ln[7:0] + 8'd1, v1 = ln[15:8] + 8'd1;
+            wire [15:0] ca [3:0]; for (genvar l = 0; l < 4; l = l + 1) begin : cc assign ca[l] = !sg_l ? qa[l][15:0] : {(l >= 2) ? v1 : ln[15:8], (l % 2 == 1) ? u1 : ln[7:0]}; end
+            localparam TB = 14 + WB;                                // {last, kind, quad, lane, warp, fractions}
+            wire rv, cb; wire [TB-1:0] rt; wire [15:0] rd [3:0];
+            tex_cache_w #(.TB(TB), .NS(8)) cache (.clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval), .busy(cb), .q_free(c_free[c]),
+                .q_valid(tk_go), .q_t({tk_last, sg_l, tk_q, tk[1:0], sg_w, ln[23:16]}), .q_a(ca), .q_en(sg_l ? {4{qm[tk[1:0]]}} : qm), .r_valid(rv), .r_t(rt), .r_d(rd),
+                .m_req(x_req[c]), .m_addr(x_addr[c]), .m_nb(x_nb[c]), .m_ack(x_ack[c]), .m_rd_valid(x_rd_valid[c]), .m_rdata(x_rdata[c]), .n_look(n_look), .n_fill(n_fill));
+            // the blend and what goes with it
+            wire [15:0] by; bilerp mix (.clk(clk), .t(rd), .fu(rt[3:0]), .fv(rt[7:4]), .y(by));
+            reg [1:0] bv; reg [WB+4:0] b0, b1;                      // {last, quad, lane, warp}
+            always @(posedge clk) begin bv <= reset ? 2'b00 : {bv[0], rv && rt[TB-2]}; b0 <= {rt[TB-1], rt[8 +: WB + 4]}; b1 <= b0; end
+            wire kv = rv && !rt[TB-2];
+            assign c_dv[c] = bv[1] || kv;
+            wire [WB+4:0] o = bv[1] ? b1 : {rt[TB-1], rt[8 +: WB + 4]};
+            assign c_dl[c] = o[WB+4]; assign c_dw[c] = o[WB-1:0]; assign c_dq[c] = o[WB+2 +: 2];
+            for (genvar l = 0; l < 4; l = l + 1) begin : dd assign c_dd[c][l] = bv[1] ? by : rd[l]; assign c_de[c][l] = bv[1] ? o[WB +: 2] == 2'(l) : kv; end
+            assign c_busy[c] = cb || rv || (|bv);
+        end else begin : off
+            assign c_busy[c] = 1'b0; assign c_free[c] = 1'b1; assign c_dv[c] = 1'b0; assign c_dl[c] = 1'b0; assign c_dw[c] = '0; assign c_dq[c] = '0; assign c_de[c] = '0;
+            for (genvar l = 0; l < 4; l = l + 1) begin : z assign c_dd[c][l] = 16'd0; end
+            assign x_req[c] = 1'b0; assign x_addr[c] = 21'd0; assign x_nb[c] = 6'd1;
+        end
+    end
+    reg [1:0] jv [WARPS-1:0]; (* ram_style = "distributed" *) reg [RNB-1:0] jrd [WARPS-1:0];
+    localparam [1:0] JA = (G > 1) ? 2'b11 : 2'b01;
+    reg jo; reg [WB-1:0] jw; wire jp = jo && tr_ready;
+    always @(posedge clk) begin              // (a register: from here it goes through the write port's choice to every lane; timing)
+        if (tq_valid) jrd[tq_w] <= tq_rd;
+        jo <= 1'b0;
+        for (int w = WARPS - 1; w >= 0; w = w - 1) if (jv[w] == JA && !(jp && jw == WB'(w)) && !reset) begin jo <= 1'b1; jw <= WB'(w); end
+    end
+    assign tr_valid = jo; assign tr_w = jw; assign tr_rd = jrd[jw];
+    // (a lane is always looked up by the same cache: one small RAM a lane, one write port)
+    for (genvar l = 0; l < T; l = l + 1) begin : jl
+        localparam C = l / 4 / KQ;
+        (* ram_style = "distributed" *) reg [15:0] jd [0:WARPS-1];
+        always @(posedge clk) if (c_de[C][l % 4] && c_dq[C] == 2'(l / 4 - C * KQ)) jd[c_dw[C]] <= c_dd[C][l % 4];
+        assign tr_d[l] = jd[jw];
+    end
+    always @(posedge clk) begin
+        if (jp) jv[jw] <= '0;
+        for (int c = 0; c < 2; c = c + 1) if (c_dv[c] && c_dl[c]) jv[c_dw[c]][c] <= 1'b1;
+        if (reset) for (int w = 0; w < WARPS; w = w + 1) jv[w] <= '0;
+    end
+`ifdef TINYGPU_STATS
+    reg [WARPS-1:0] jt;
+    always @(posedge clk) if (reset) jt <= '0;
+    else begin
+        if (jp) jt[jw] <= 1'b0;
+        if (tq_valid) begin jt[tq_w] <= 1'b1; if (jt[tq_w] || (sg_v && !tq_pop)) $display("ERROR raster_x: a TEX too many, t=%0t warp %0d waits %b held %b of %0d, step %0d", $time, tq_w, jt, sg_v, sg_w, tk); end
+    end
+`endif
+    assign reg_ready = 1'b1;
+    assign tc_busy = (|c_busy) || sg_v;
+    always @(*) begin tex_rdata_a = '0; tex_rdata_b = '0; end
+
+    // ------------------------------------------------------------------
+    // Scanner
+    // ------------------------------------------------------------------
+    // Triangles come from tri_setup.sv. The walker looks at WQ quads (2 WQ x 2 pixels) of a row a cycle; windows with a covered pixel wait in
+    // a queue; the covered quads are taken from it one by one, a cycle each, and meet the early Z test on their way to the launcher's queue.
+    localparam WQ = 8, WF = 4;
+    localparam EZ = 1;
+    wire tz_near; wire tri_busy;
+    wire ts_v, ts_ready; wire [CB-1:0] ts_x0, ts_x1, ts_y0, ts_y1; wire signed [EW-1:0] ts_e [0:2]; wire signed [15:0] ts_a [0:2], ts_b [0:2];
+    wire [31:0] ts_org; wire [15:0] ts_z; wire [SLB-1:0] ts_slot;
+    wire rt_v, rt_ready, rt_neg; wire [31:0] rt_p0, rt_p1, rt_p2; wire [15:0] rt_z;
+    wire [CB-1:0] band_y0, band_x0;
+    wire band_set;                     // the band buffer of the band being walked
+    wire slot_ok;                      // no warp holds the constant slot the next record goes to
+    wire rec_got, rec_take;
+    reg [SLB-1:0] pslot, n_slot;       // slot of the record being read; of the next triangle taken
+    tri_setup #(.CB(CB), .EW(EW), .SLB(SLB), .FB_W(FB_W), .FB_H(FB_H), .TILE(TILE), .BH(TILE ? 64 : 12)) setup (.clk(clk), .reset(reset), .band_y0(band_y0), .band_x0(band_x0),
+        .i_v(rt_v), .i_ready(rt_ready), .i_p0(rt_p0), .i_p1(rt_p1), .i_p2(rt_p2), .i_neg(rt_neg), .i_z(rt_z), .i_slot(n_slot),
+        .o_v(ts_v), .o_ready(ts_ready), .o_x0(ts_x0), .o_x1(ts_x1), .o_y0(ts_y0), .o_y1(ts_y1), .o_e(ts_e), .o_a(ts_a), .o_b(ts_b), .o_org(ts_org), .o_z(ts_z), .o_slot(ts_slot),
+        .busy(tri_busy), .near_s(pslot), .near_n(SLB'(2 * RQ + 1)), .near(tz_near));
+    always @(posedge clk)
+        if (reset) begin pslot <= '0; n_slot <= '0; end
+        else begin
+            if (rec_got) pslot <= pslot + SLB'(2);
+            if (rec_take) n_slot <= n_slot + 1'b1;
+        end
+    // the walker
+    reg scanning; wire tri_pend = ts_v;
+    reg [CB-1:0] wx, wy, sx0, sx1, sy1; reg [RW-1:0] w_row;
+    reg signed [EW-1:0] ec [0:2], er [0:2], sdx [0:2], sdy [0:2];     // edge values at the window's first pixel, at the next row's start; steps
+    reg [31:0] s_org; reg [15:0] s_z; reg [SLB-1:0] s_slot;
+    wire [4*WQ-1:0] wcov;
+    genvar gl, gi;
+    // The signs of the three edges at the window's pixels, upper row (nu) and lower (nd). A multiplier's 48-bit adder does a pixel of either row at
+    // once: {base of the lower row, ec} + sdx * {column - base's column, column}. The upper row's half is 2^(EW-1) higher, so it never borrows.
+    wire [2*WQ-1:0] nu [2:0], nd [2:0];
+    for (gi = 0; gi < 3; gi = gi + 1) begin : eg
+        wire signed [EW-1:0] dx4 = sdx[gi] <<< 2, dx8 = sdx[gi] <<< 3; wire signed [EW-1:0] b0 = ec[gi] + sdy[gi], b4 = b0 + dx4, b8 = b0 + dx8, b12 = b8 + dx4, u8 = ec[gi] + dx8;
+        assign nu[gi][0] = ec[gi][EW-1]; assign nd[gi][0] = b0[EW-1]; assign nu[gi][8] = u8[EW-1]; assign nd[gi][8] = b8[EW-1];
+        for (gl = 1; gl < 2 * WQ; gl = gl + 1) if (gl != 8) begin : px
+            edge2 #(.K0(gl), .K1(gl < 8 ? gl - 4 : gl - 12)) u (.d(sdx[gi][15:0]), .b0(24'(ec[gi])), .b1(24'(gl < 8 ? b4 : b12)), .n0(nu[gi][gl]), .n1(nd[gi][gl]));
+        end
+    end
+    if (EW > 24 || WQ != 8) begin : bad initial $error("the walker is made for 24 bits and 8 quads"); end
+    for (gl = 0; gl < 2 * WQ; gl = gl + 1) begin : wc
+        wire [CB:0] px = {1'b0, wx} + gl;
+        wire [2:0] n0 = {nu[2][gl], nu[1][gl], nu[0][gl]}, n1 = {nd[2][gl], nd[1][gl], nd[0][gl]};
+        wire in = px <= {1'b0, sx1};
+        assign wcov[4*(gl/2) + gl%2] = in && n0 == 3'd0;
+        assign wcov[4*(gl/2) + 2 + gl%2] = in && n1 == 3'd0 && wy != sy1;
+    end
+    localparam WE = 16 + 32 + SLB + RW + 2 * CB + 4 * WQ;
+    reg [2:0] wf_w, wf_r; wire [2:0] wf_n = wf_w - wf_r; wire wf_any = wf_n != 3'd0;
+    reg wp_v; reg [WE-1:0] wp;                      // a window on its way into wf, a cycle after the walk (timing: coverage first, then whether any)
+    wire wp_go = wp_v && (|wp[4*WQ-1:0]);
+    wire wf_full = wf_n[2] || (wf_n == 3'd3 && wp_v);
+    reg [WE-1:0] wf [0:WF-1];
+    wire w_adv = scanning && !wf_full;             // (timing: an empty window waits for room too, so the walk does not depend on the coverage)
+    wire w_lastx = {1'b0, wx} + 2 * WQ > {1'b0, sx1}, w_lasty = {1'b0, wy} + 2 > {1'b0, sy1};
+    wire w_end = w_adv && w_lastx && w_lasty;
+    assign ts_ready = !scanning || w_end;
+    always @(posedge clk) begin
+        if (reset) begin scanning <= 1'b0; wf_w <= '0; wp_v <= 1'b0; end
+        else begin
+            wp_v <= w_adv;
+            if (wp_go) wf_w <= wf_w + 3'd1;
+            if (ts_ready) scanning <= ts_v;
+        end
+        wp <= {s_z, s_org, s_slot, w_row, wy, wx, wcov};
+        if (wp_go) wf[wf_w[1:0]] <= wp;
+        if (ts_ready) begin
+            wx <= ts_x0; wy <= ts_y0; sx0 <= ts_x0; sx1 <= ts_x1; sy1 <= ts_y1; w_row <= RW'((ts_y0[RW:0] - band_y0[RW:0]) >> 1); s_org <= ts_org; s_z <= ts_z; s_slot <= ts_slot;
+            for (int i = 0; i < 3; i = i + 1) begin
+                sdx[i] <= EW'(ts_a[i]); sdy[i] <= EW'(ts_b[i]); ec[i] <= ts_e[i]; er[i] <= ts_e[i] + EW'(ts_b[i]) + EW'(ts_b[i]);
+            end
+        end else if (w_adv) begin
+            if (w_lastx) begin
+                wx <= sx0; wy <= wy + 2; w_row <= w_row + 1'b1;
+                for (int i = 0; i < 3; i = i + 1) begin ec[i] <= er[i]; er[i] <= er[i] + (sdy[i] <<< 1); end
+            end else begin
+                wx <= wx + 2 * WQ;
+                for (int i = 0; i < 3; i = i + 1) ec[i] <= ec[i] + sdx[i] * (2 * WQ);
+            end
+        end
+    end
+    // quads out of the windows
+    wire [WE-1:0] wh = wf[wf_r[1:0]];
+    wire [4*WQ-1:0] wh_c = wh[4*WQ-1:0]; wire [CB-1:0] wh_x = wh[4*WQ +: CB], wh_y = wh[4*WQ+CB +: CB]; wire [RW-1:0] wh_row = wh[4*WQ+2*CB +: RW];
+    wire [SLB-1:0] wh_slot = wh[4*WQ+2*CB+RW +: SLB];
+    // two quads a cycle: one of an even and one of an odd quad column (x[1]), whose depths lie in different memories
+    reg [WQ-1:0] w_done, w_left, w_tk; reg [2:0] w_sel [1:0]; reg [1:0] w_av;
+    wire z_room; wire [1:0] z_hazard;
+    wire [1:0] z_go2 = {2{wf_any && z_room}} & w_av & ~z_hazard;
+    always @(*) begin
+        for (int q = 0; q < WQ; q = q + 1) w_left[q] = (|wh_c[4*q +: 4]) && !w_done[q];
+        w_av = 2'b00; w_sel[0] = '0; w_sel[1] = '0;
+        for (int q = WQ - 1; q >= 0; q = q - 1) if (w_left[q]) begin w_av[wh_x[1] ^ q[0]] = 1'b1; w_sel[wh_x[1] ^ q[0]] = 3'(q); end
+        w_tk = '0;
+        for (int p = 0; p < 2; p = p + 1) if (z_go2[p]) w_tk[w_sel[p]] = 1'b1;
+    end
+    (* keep *) wire z_go = |z_go2;
+    wire w_pop = z_go && (w_left & ~w_tk) == '0;
+    reg [1:0] zq_v2; wire zq_v = |zq_v2; reg [3:0] covq [1:0]; reg [CB-1:0] qx [1:0]; reg [CB-1:0] qy; reg [31:0] q_org; reg [15:0] q_z; reg [SLB-1:0] q_slot;
+    wire [CB-1:0] w_qx [1:0]; for (genvar p = 0; p < 2; p = p + 1) begin : wqx assign w_qx[p] = wh_x + {w_sel[p], 1'b0}; end
+    always @(posedge clk) begin
+        if (reset) begin wf_r <= '0; w_done <= '0; zq_v2 <= 2'b00; end
+        else begin
+            zq_v2 <= z_go2;
+            if (w_pop) begin wf_r <= wf_r + 3'd1; w_done <= '0; end
+            else w_done <= w_done | w_tk;
+        end
+        for (int p = 0; p < 2; p = p + 1) begin covq[p] <= wh_c[4*w_sel[p] +: 4]; qx[p] <= w_qx[p]; end
+        qy <= wh_y; {q_z, q_org} <= wh[WE-1 -: 48]; q_slot <= wh_slot;
+    end
+    wire [1:0] q_hid; wire [1:0] qt = zq_v2 & ~q_hid; (* keep *) wire quad_take = |qt; (* keep *) wire quad_two = &qt; (* keep *) wire z_two = &z_go2;
+    // constant memory: 2 banks, the even words and the odd ones, filled 4 words at a time (a record's words 0 .. 11 and 17 .. 27, 29: slot, slot + 1), two in each half
+    // of the cycle (cm_ram); each quad of a warp has a copy, and reads its word and the one before it from different banks
+    wire bw_we; wire [3:0] bw_k; wire [127:0] bw_d;
+    wire cm_we = bw_we;
+    // the frame's constants 16 .. 31, the same for all triangles: host register 12 writes them one after the other, from 16 on after a write to CTRL,
+    // while nothing is drawn. Behind the slots (the block RAMs were half empty) each slot has 16 words more: the triangle's numbers 16 .. 27 (CTRL bit 5:
+    // a record's words 32 .. 47: numbers 12 .. 27 of the first triangle, 48 .. 63: of the second); the last four of slots 0 .. 3 are the frame's constants
+    function automatic [SLB+4:0] uw(input [3:0] j); uw = {1'b1, SLB'(j[3:2]), 2'b11, j[1:0]}; endfunction
+    wire cf_we = rw_we && rw_addr == 5'd12; reg [3:0] cfk;
+    always @(posedge clk) if (reset || (reg_we && reg_addr == 5'd0)) cfk <= 4'd0; else if (cf_we) cfk <= cfk + 4'd1;
+    for (genvar b = 0; b < 4; b = b + 1) begin : cmw
+        // the word of this beat that belongs to bank b: constant k (first triangle), or word k + 1 as constant k (second; its last one is word 29)
+        wire w1 = bw_k <= 4'd2, wl = bw_k == 4'd7;
+        wire [4:0] kk = w1 ? {bw_k[2:0], 2'(b)} : wl ? 5'd27 : {bw_k[2:0], 2'(b + 1)} - 5'd1;
+        wire [2:0] kf = 3'd3 + {1'b0, bw_k[1:0]};       // (number / 4 of words 32 .. 63)
+        wire [SLB+4:0] wa;  wire we; wire [31:0] wd;         // (bit 0 of wa is b's)
+        assign wa = cf_we ? uw(cfk) : bw_k[3] ? {kf[2], pslot[SLB-1:1], bw_k[2], kf[1:0], 2'(b)} : {1'b0, pslot, 4'd0} + (SLB+5)'(kk);
+        assign we = (cf_we && cfk[1:0] == 2'(b)) || (bw_we && (w1 || bw_k[3] || (wl ? b == 3 : bw_k >= 4'd4 && !(bw_k == 4'd4 && b == 3))));
+        assign wd = cf_we ? rw_wdata : (w1 || bw_k[3]) ? bw_d[32*b +: 32] : wl ? bw_d[63:32] : bw_d[32*((b + 1) % 4) +: 32];
+    end
+    for (genvar b = 0; b < 2; b = b + 1) begin : cmb
+        wire [SLB+3:0] ca [G-1:0]; wire [31:0] o [G-1:0];
+        for (genvar q = 0; q < G; q = q + 1) begin : cq
+            wire fc = c_raddr[q][10] && !c_t16; wire [3:0] km = c_raddr[q][3:0] - 4'd1;
+            wire [SLB+4:0] ra = fc ? uw(c_raddr[q][3:0]) : {c_t16, c_raddr[q][SLB+3:0]}, rp = fc ? uw(km) : {c_t16 && c_raddr[q][3:0] != 4'd0, c_raddr[q][SLB+3:4], km};
+            assign ca[q] = ra[0] == 1'(b) ? ra[SLB+4:1] : rp[SLB+4:1];
+        end
+        cm_ram #(.AB(SLB + 4), .G(G)) m (.clk(clk), .clk2(clk2), .we0(cmw[b].we), .wa0(cmw[b].wa[SLB+4:1]), .wd0(cmw[b].wd), .we1(cmw[b+2].we), .wa1(cmw[b+2].wa[SLB+4:1]), .wd1(cmw[b+2].wd), .ra(ca), .q(o));
+    end
+    for (genvar q = 0; q < G; q = q + 1) begin : cqo
+        reg s; always @(posedge clk) s <= c_raddr[q][0];
+        assign c_q[q] = s ? cmb[1].o[q] : cmb[0].o[q]; assign c2_q[q] = s ? cmb[0].o[q] : cmb[1].o[q];
+    end
+    wire bin_busy;
+    assign scan_busy = bin_busy;
+
+    // ------------------------------------------------------------------
+    // Launcher: preload a free warp with the quad, then start it
+    // ------------------------------------------------------------------
+    // The launcher copies a covered quad into its buffer and takes it at once, so the
+    // scanner walks on (past empty quads too) while the registers are written. With PAIR
+    // (register files with even / odd banks) it writes R1 z, then {R3 v, R2 u} in one cycle,
+    // then {R5 y, R4 x}: 2 cycles for the usual 3 registers.
+    reg [WARPS-1:0] running;
+    reg [WARPS-1:0] warm;              // has run a quad since raster mode was set
+    genvar gwp;
+    for (gwp = 0; gwp < WARPS; gwp = gwp + 1) begin : wpc
+        assign warp_pc[gwp] = warm[gwp] ? entry : 10'd0;
+    end
+    reg pl_busy;
+    reg [2:0] pl_k;                    // preload step
+    reg [G-1:0] pl_a /* synthesis syn_preserve = 1 */;       // its bit 0, a copy for each quad (timing)
+    reg [WB-1:0] pl_w;
+    reg [CB-1:0] b_x [G-1:0], b_y [G-1:0];             // buffered quads
+    reg [T-1:0] b_mask; reg [SLB-1:0] b_slot [G-1:0]; reg [15:0] b_fx [G-1:0], b_fy [G-1:0];
+    // per warp: quad origins, for the ROP
+    wire [XL+YB-1:0] wt_xy [G-1:0]; wire wt_we;
+    for (genvar q = 0; q < G; q = q + 1) begin : wtr
+        (* ram_style = "distributed" *) reg [XL+YB-1:0] m [0:WARPS-1];
+        assign wt_xy[q] = m[emit_pre_w];
+        always @(posedge clk) if (wt_we) m[pl_w] <= {b_x[q][XL-1:0], YB'(b_y[q][YB-1:0] - band_y0[YB-1:0])};
+    end
+    reg [WARPS-1:0] wt_set;            // the band buffer its quads go to
+    wire [2:0] pl_last = (npre == 3'd2) ? 3'd1 : 3'd2;
+    // (8 quads: a converter to FP32 for two quads, not two a quad: pl_n counts four conversions in steps 0 and 1, F0 and F1, written the cycle after)
+    localparam PF1 = G == 8; reg [2:0] pl_n; wire pl_wr = pl_busy && (!PF1 || pl_k >= 3'd2 || pl_n[2]);
+    wire pl_end = pl_wr && (pl_k == pl_last) && preload_ok;
+    assign wt_we = pl_end && !reset && mode;
+    // (free_any, free_w: from the cycle before; only a warp's taking makes it less free, and none is free in the cycle after one: timing)
+    reg free_any, free_c; reg [WB-1:0] free_w, free_cw;
+    always @(*) begin
+        free_c = 1'b0;
+        free_cw = 0;
+        for (int w = WARPS - 1; w >= 0; w = w - 1)
+            if ((!running[w] || (warp_start[w] && warp_done[w])) && !(pl_busy && pl_w == w)) begin
+                free_c = 1'b1; free_cw = w[WB-1:0];
+            end
+    end
+    // covered quads wait here; a warp takes G of them. A lone one waits a little for company
+    localparam QE = 32 + 4 + SLB + 2 * CB, QA = $clog2(QF);
+    wire [15:0] q_fy = 16'({qy, 4'b1000}) - q_org[31:16];
+    wire [QE-1:0] qi_d [1:0];
+    for (genvar p = 0; p < 2; p = p + 1) begin : qid
+        wire [15:0] fx = 16'({qx[p], 4'b1000}) - q_org[15:0];
+        assign qi_d[p] = {q_fy, fx, q_slot, covq[p], qy, qx[p]};
+    end
+    // the next warp's quads are gathered here; it starts when they are G, or nothing has come for NQ cycles, or the band has no more.
+    // QX places more: quads that come while no warp is free, moved down when one takes the first G
+    localparam QX = 4;
+    reg [QE-1:0] qh [G+QX-1:0];
+    reg [3:0] qn; reg [4:0] q_age;
+    (* keep *) wire full = qn >= 4'(G);
+    wire qf_any = qn != '0;
+    wire band_fin;
+    wire q_last = band_fin && !tri_busy && !wp_v && !wf_any && !zq_v && !scanning;
+    wire accept = qf_any && free_any && (!pl_busy || pl_end) && (full || q_age >= 5'(NQ) || q_last);
+    always @(posedge clk) begin free_any <= free_c && !accept && !reset; free_w <= free_cw; end
+    wire [3:0] q_tk = full ? 4'(G) : qn;
+    wire [3:0] q_base = accept ? qn - q_tk : qn;
+    wire [SLB-1:0] qh_slot = qh[0][QE-33 -: SLB];
+    assign z_room = 5'(qn) + 5'(zq_v2[0]) + 5'(zq_v2[1]) + 5'd2 <= 5'(G + QX);
+    always @(posedge clk) begin
+        if (reset) begin qn <= '0; q_age <= '0; end
+        else begin
+            qn <= q_base + 4'(qt[0]) + 4'(qt[1]);
+            q_age <= (!qf_any || accept || quad_take) ? 5'd0 : (&q_age) ? q_age : q_age + 5'd1;
+        end
+        for (int q = 0; q < G + QX; q = q + 1) begin
+            if (accept && q < QX) qh[q] <= qh[q + G];
+            if (qt[0] && q_base == 4'(q)) qh[q] <= qi_d[0];
+            if (qt[1] && q_base + 4'(qt[0]) == 4'(q)) qh[q] <= qi_d[1];
+        end
+    end
+    reg [SLB-1:0] wt_slot [WARPS-1:0][G-1:0]; reg [G-1:0] wt_sv [WARPS-1:0];
+    reg held, wr_held;
+    reg slot_ok_r;
+    function automatic near(input [SLB-1:0] s);
+        near = SLB'(s - pslot) <= SLB'(2 * RQ + 1);
+    endfunction
+    always @(*) begin
+        held = 1'b0; wr_held = 1'b0;
+        for (int w = 0; w < WARPS; w = w + 1)
+            for (int q = 0; q < G; q = q + 1)
+            if ((running[w] || (pl_busy && pl_w == w)) && wt_sv[w][q]) begin
+                if (near(wt_slot[w][q])) held = 1'b1;
+                if (wt_slot[w][q] == pslot || wt_slot[w][q] == SLB'(pslot + 1)) wr_held = 1'b1;
+            end
+        if (scanning && near(s_slot)) held = 1'b1;
+        if (tz_near) held = 1'b1;
+        if (wp_v && near(wp[4*WQ+2*CB+RW +: SLB])) held = 1'b1;
+        if (wf_any && near(wh_slot)) held = 1'b1;
+        if (zq_v && near(q_slot)) held = 1'b1;
+        if (qf_any && near(qh_slot)) held = 1'b1;     // (the oldest quad waiting)
+        if (scanning && s_slot == pslot) wr_held = 1'b1;
+        if (wp_v && wp[4*WQ+2*CB+RW +: SLB] == pslot) wr_held = 1'b1;
+    end
+    always @(posedge clk) begin
+        if (accept) for (int q = 0; q < G; q = q + 1) begin wt_slot[free_w][q] <= qh[q][QE-33 -: SLB]; wt_sv[free_w][q] <= 4'(q) < q_tk; end
+        slot_ok_r <= !held;
+    end
+    assign slot_ok = slot_ok_r;
+`ifdef TINYGPU_STATS
+    // the testbench's trace: a warp starts: which, its quads, its covered pixels
+    (* keep *) reg tc_acc; (* keep *) reg [7:0] tc_aw, tc_aq, tc_ap;
+    always @(posedge clk) begin
+        tc_acc <= accept && !reset; tc_aw <= 8'(free_w); tc_aq <= 8'(q_tk); tc_ap = 8'd0;
+        for (int q = 0; q < G; q = q + 1) if (4'(q) < q_tk) tc_ap = tc_ap + 8'($countones(qh[q][2*CB +: 4]));
+    end
+`endif
+`ifdef TINYGPU_STATS
+    always @(posedge clk) if (!reset && cm_we && bw_k == 4'd0 && wr_held) $display("ERROR raster_x: constants of slot %0d written while a warp holds it", pslot);
+`endif
+
+    // FPIN: F0, F1 get the pixel centres' distance from the triangle's first vertex in 1/16 pixel, as FP32 (exact): the shader's planes
+    // start there, so the setup kernel has nothing to move to the screen's corner
+    function automatic [31:0] s2f(input [15:0] v);
+        reg [15:0] n; reg [3:0] lz;
+        n = v[15] ? -v : v; lz = 4'd0;
+        if (n[15:8] == 8'd0) begin n = {n[7:0], 8'd0}; lz = 4'd8; end
+        if (n[15:12] == 4'd0) begin n = {n[11:0], 4'd0}; lz = lz + 4'd4; end
+        if (n[15:14] == 2'd0) begin n = {n[13:0], 2'd0}; lz = lz + 4'd2; end
+        if (!n[15]) begin n = {n[14:0], 1'b0}; lz = lz + 4'd1; end
+        s2f = !n[15] ? 32'd0 : {v[15], 8'd142 - {4'd0, lz}, n[14:0], 8'd0};
+    endfunction
+    // (timing: worked out the cycle before: F0 as the quads are taken, F1 in step 0)
+    assign preload_f_we = pl_wr && (pl_k < 3'd2);
+    assign preload_fa = RNB'(pl_k[0]);
+    wire pf_1 = pl_busy && (pl_k == 3'd0);
+    for (genvar h = 0; h < G / 2; h = h + 1) begin : pc
+        wire [15:0] c = pl_a[2 * h] ? (pl_n[0] ? b_fy[2 * h + 1] : b_fy[2 * h]) : (pl_n[0] ? b_fx[2 * h + 1] : b_fx[2 * h]);
+        wire [31:0] f; if (PF1) begin : y assign f = s2f({c[15:4] + 12'(pl_n[1]), c[3:0]}); end else begin : n assign f = '0; end
+    end
+    for (genvar q = 0; q < G; q = q + 1) begin : pfl
+        reg [31:0] pf0, pf1;
+        if (PF1) begin : one
+            wire cv = pl_busy && !pl_n[2];            // (not by preload_ok: timing)
+            always @(posedge clk) if (cv && pl_n[0] == 1'(q)) begin if (pl_n[1]) pf1 <= pc[q / 2].f; else pf0 <= pc[q / 2].f; end
+        end else begin : two
+            wire [15:0] pf_b = pf_1 ? b_fy[q] : qh[q][QE-32 +: 16];
+            always @(posedge clk) if (accept || (pf_1 && preload_ok)) begin pf0 <= s2f(pf_b); pf1 <= s2f(pf_b + 16'd16); end
+        end
+        for (genvar gp = 0; gp < 4; gp = gp + 1) begin : l
+            assign preload_fd[4*q+gp] = (pl_a[q] ? (gp >> 1) & 1 : gp & 1) ? pf1 : pf0;
+        end
+    end
+    always @(*) begin
+        preload_we = {WARPS{1'b0}};
+        if (pl_wr) preload_we[pl_w] = 1'b1;
+        preload_wide = 1'b0;
+        preload_ra = RNB'(pl_k) + RNB'(1);
+        for (int l = 0; l < T; l = l + 1) begin
+            preload_d_hi[l] = '0;
+            case (pl_k)
+                3'd0: preload_d[l] = D'({b_slot[l / 4], 4'b0000});
+                3'd1: preload_d[l] = b_x[l / 4] | (l & 1);           // (a quad's corner is even)
+                default: preload_d[l] = b_y[l / 4] | ((l >> 1) & 1);
+            endcase
+        end
+    end
+
+    always @(posedge clk) begin
+        if (accept) for (int q = 0; q < G; q = q + 1) begin
+            b_x[q] <= qh[q][CB-1:0]; b_y[q] <= qh[q][2*CB-1:CB]; b_mask[4*q +: 4] <= 4'(q) < q_tk ? qh[q][2*CB +: 4] : 4'd0;
+            b_slot[q] <= qh[q][QE-33 -: SLB]; {b_fy[q], b_fx[q]} <= qh[q][QE-1 -: 32];
+        end
+        if (reset || !mode) begin
+            running <= {WARPS{1'b0}};
+            warm <= {WARPS{1'b0}};
+            warp_reset <= {WARPS{1'b1}};
+            warp_start <= {WARPS{1'b0}};
+            pl_busy <= 1'b0;
+            pl_k <= 3'd0; pl_a <= '0;
+        end else begin
+            if (pl_wr && preload_ok) begin pl_k <= pl_k + 3'd1; pl_a <= ~pl_a; end
+            if (pl_busy && !pl_n[2]) pl_n <= pl_n + 3'd1; else if (pl_wr && preload_ok) pl_n <= 3'd0;
+            // a warp that has run is reset for one cycle only, so that it fetches its next run's first instructions while it waits
+            // (not before its first run: the program may not be there yet)
+            for (int w = 0; w < WARPS; w = w + 1)
+                if (warp_reset[w] && warm[w] && !running[w]) warp_reset[w] <= 1'b0;
+            if (pl_end) begin
+                pl_busy <= 1'b0;
+                running[pl_w] <= 1'b1;
+                warp_reset[pl_w] <= 1'b0;
+                warp_start[pl_w] <= 1'b1;
+                wt_mask[pl_w] <= b_mask; wt_set[pl_w] <= band_set;
+            end
+            if (accept) begin
+                pl_busy <= 1'b1;
+                pl_k <= 3'd0; pl_a <= '0; pl_n <= 3'd0;
+                pl_w <= free_w;
+            end
+            for (int w = 0; w < WARPS; w = w + 1)
+                if (running[w] && warp_start[w] && warp_done[w]) begin
+                    running[w] <= 1'b0;
+                    warm[w] <= 1'b1;
+                    warp_reset[w] <= 1'b1;
+                    warp_start[w] <= 1'b0;
+                end
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // ROP and the colour / Z buffers, 4 banks each (bank = lane = {y & 1, x & 1})
+    // ------------------------------------------------------------------
+    // BAND: a bank holds {set (PP), y_local >> 1, x >> 1} with 256 columns
+    localparam BA = BAND ? ((PP ? 1 : 0) + (TILE ? 10 : (BHB - 1) + 8)) : AB - 2;   // bank address bits
+    localparam BN = BAND ? (1 << BA) : N / 4;                         // entries per bank
+    // a quad's word in its band: row r (of two lines), x / 2
+    localparam RB = TILE ? 5 : H12 ? 3 : BAND ? BHB - 1 : 1;
+    localparam CLB = HX ? 10 : RB + 8;
+    function automatic [CLB-1:0] cell_a(input [RB-1:0] r, input [7:0] x);
+        if (H12) cell_a = CLB'({5'(r * 3'd5) + {2'b00, x[7:5]}, x[4:0]});      // 160 r + x
+        else if (TILE) cell_a = CLB'({r, x[4:0]});
+        else cell_a = CLB'({r, x});
+    endfunction
+    reg clearing;
+    reg [BA-1:0] c_addr;
+    // Z: a memory for each band buffer (ZBA address bits), so one is cleared through both ports while the other is drawn
+    localparam ZBA = BA - 1;
+    localparam ZBN = 1 << ZBA;
+    wire clr_go, clr_set;              // BAND: clear one band buffer (band_ctl)
+    wire eq_room;                      // the queue in front of the ROP takes the emits already on their way and one more
+    assign emit_ok = BAND ? eq_room : (!clearing && !clear_go);
+
+    // R stage: the EMITs wait in a queue (a warp has one at a time); a quad a cycle goes on, empty ones are left out
+    localparam EB = XL + YB + 4 + 128;
+    reg [XL-1:0] ex [G-1:0]; reg [YB-1:0] ey [G-1:0]; reg [T-1:0] em;
+    localparam EA = $clog2(2 * WARPS);
+    reg [G-1:0] eqv [0:(1<<EA)-1];
+    reg [EA:0] ew, er_; wire [EA-1:0] eh = er_[EA-1:0];
+    reg [G-1:0] eg_done;
+    reg e_set; reg [(1<<EA)-1:0] eqs; reg [EA:0] e_ns [1:0];      // the EMITs' band buffers; how many wait for each
+    wire [G-1:0] eleft = eqv[eh] & ~eg_done;
+    reg [$clog2(G+1)-1:0] egi;
+    always @(*) begin egi = '0; for (int q = G - 1; q >= 0; q = q - 1) if (eleft[q]) egi = ($clog2(G+1))'(q); end
+    wire e_any = ew != er_;
+    wire [EA:0] e_n = ew - er_; reg eq_r; always @(posedge clk) eq_r <= !reset && e_n < (EA+1)'((1 << EA) - 5); assign eq_room = eq_r;     // (timing: a cycle old, so room for one more)
+    wire rop_v = e_any && (|eleft);
+    wire e_last = e_any && ((eleft & (eleft - 1'b1)) == '0);
+    // (one small RAM a quad: all are written together, one is read)
+    // (8 quads: in block RAMs, 32 bits wide to write and 4 to read, so nothing has to choose the quad; what is read comes a cycle later: r_v, r_set)
+    localparam EQB = BAND && G == 8;
+    wire [EB-1:0] eqo [G-1:0]; wire [EB-1:0] eo; reg r_vq, r_setq, r_lastq; wire r_v = EQB ? r_vq : rop_v, r_set = EQB ? r_setq : eqs[eh], r_last = EQB ? r_lastq : e_last;
+    always @(posedge clk) begin r_vq <= rop_v && !reset; r_setq <= eqs[eh]; r_lastq <= e_last && !reset; end
+    if (EQB) begin : eqb
+        wire [G*EB-1:0] ed;
+        for (genvar q = 0; q < G; q = q + 1) begin : d
+            assign ed[q*EB +: EB] = {ex[q], ey[q], em[4*q +: 4], emit_z[4*q+3], emit_z[4*q+2], emit_z[4*q+1], emit_z[4*q], emit_color[4*q+3], emit_color[4*q+2], emit_color[4*q+1], emit_color[4*q]};
+        end
+        eq_ram #(.EB(EB), .EA(EA)) m (.clk(clk), .we(emit_valid), .wa(ew[EA-1:0]), .d(ed), .ra(eh), .rq(3'(egi)), .q(eo));
+    end else begin : eql assign eo = eqo[egi]; end
+    for (genvar q = 0; q < G; q = q + 1) if (!EQB) begin : eqr
+        (* ram_style = "distributed" *) reg [EB-1:0] eq [0:(1<<EA)-1];
+        assign eqo[q] = eq[eh];
+        always @(posedge clk) if (emit_valid)
+            eq[ew[EA-1:0]] <= {ex[q], ey[q], em[4*q +: 4], emit_z[4*q+3], emit_z[4*q+2], emit_z[4*q+1], emit_z[4*q], emit_color[4*q+3], emit_color[4*q+2], emit_color[4*q+1], emit_color[4*q]};
+    end
+    wire [XL-1:0] ox = eo[EB-1 -: XL]; wire [YB-1:0] oy = eo[131+YB:132]; wire [3:0] omask = eo[131:128];
+    always @(posedge clk) begin
+        if (emit_pre) begin em <= wt_mask[emit_pre_w]; e_set <= wt_set[emit_pre_w]; for (int q = 0; q < G; q = q + 1) {ex[q], ey[q]} <= wt_xy[q]; end
+        if (emit_valid) for (int q = 0; q < G; q = q + 1) eqv[ew[EA-1:0]][q] <= |em[4*q +: 4];
+        if (emit_valid) eqs[ew[EA-1:0]] <= e_set;
+        if (reset) begin ew <= '0; er_ <= '0; eg_done <= '0; e_ns[0] <= '0; e_ns[1] <= '0; end
+        else begin
+            if (emit_valid) ew <= ew + 1'b1;
+            for (int s = 0; s < 2; s = s + 1) e_ns[s] <= e_ns[s] + (EA+1)'(emit_valid && e_set == s[0]) - (EA+1)'(r_last && r_set == s[0]);
+            if (e_last) begin er_ <= er_ + 1'b1; eg_done <= '0; end
+            else if (rop_v) eg_done[egi] <= 1'b1;
+        end
+    end
+    wire [BA-1:0] r_addr;
+    if (BAND) begin : rab
+        if (PP) assign r_addr = {r_set, cell_a(oy[YB-1:1], 8'(ox[XL-1:1]))};
+        else assign r_addr = cell_a(oy[YB-1:1], 8'(ox[XL-1:1]));
+    end else begin : ran
+        assign r_addr = {oy[YB-1:1], ox[XB-1:1]};
+    end
+
+    reg [3:0] w_mask;
+    wire [15:0] z_rd [0:3];
+    // the Z banks' read port: the ROP's quad, else (EZ) the scanner's
+    wire [ZBA-1:0] zr_addr;
+    // the early Z test reads a copy of the Z banks, so it does not wait for the ROP (only for a word being written)
+    // (a memory for the even, one for the odd quad columns: 80 r + x / 4)
+    wire [15:0] ez_rd [1:0][0:3];
+    localparam EZA = 9;
+    function automatic [EZA-1:0] cell_e(input [RB-1:0] r, input [6:0] x);       // x: a pixel's column / 4
+        if (TILE) cell_e = EZA'({r, x[3:0]});
+        else cell_e = {5'(r[2:0] * 3'd5) + {2'b00, x[6:4]}, x[3:0]};
+    endfunction
+    wire [EZA:0] ez_addr [1:0]; reg [EZA:0] w_ea; reg w_ep;     // of the quads tested; of the ROP's quad and its column's parity
+    assign zr_addr = r_addr[ZBA-1:0];
+    for (genvar p = 0; p < 2; p = p + 1) begin : ezp
+        wire [3:0] q_far;
+        assign ez_addr[p] = {band_set, cell_e(RB'(wh_row), 7'(w_qx[p][XL-1:2]))};
+        for (genvar b = 0; b < 4; b = b + 1) begin : ezb assign q_far[b] = q_z >= ez_rd[p][b]; end
+        assign q_hid[p] = &(~covq[p] | q_far);
+        assign z_hazard[p] = (|w_mask) && w_ep == 1'(p) && w_ea == ez_addr[p];
+    end
+
+    // W stage
+    reg [BA-1:0] w_addr;
+    reg [15:0] w_z [0:3];
+    reg [15:0] w_color [0:3];
+    reg [3:0] lw_valid;                        // last cycle's writes, for a read of the same quad
+    reg [BA-1:0] lw_addr;
+    reg [15:0] lw_z [0:3];
+    wire [3:0] w_pass;
+    // the clear writes in cycles the ROP does not (BAND: it runs beside the drawing)
+    wire clr_step = clearing && (!BAND || w_mask == 4'd0);
+
+    // read port of the colour banks: scan-out (all banks at the same bank address, pick one a
+    // cycle later) or, with BAND, the write-out of a band line (two banks make a word)
+    wire fl_set; wire [YB-1:0] fl_line; wire [7:0] fl_k, o_k;
+    wire [BA-1:0] f_addr, f_addr2;            // the even line's banks, the odd line's
+    if (BAND) begin : fab
+        assign f_addr2 = {fl_set, cell_a(fl_line[YB-1:1], o_k)};
+        if (PP) assign f_addr = {fl_set, cell_a(fl_line[YB-1:1], fl_k)};
+        else assign f_addr = cell_a(fl_line[YB-1:1], fl_k);
+    end else begin : fan
+        assign f_addr = {fb_raddr[AB-1:XB+1], fb_raddr[XB-1:1]};
+    end
+    reg [1:0] f_bank;
+    wire [15:0] f_rd [0:3];
+    assign fb_rdata = f_rd[f_bank];
+    wire [31:0] fl_rdata = {f_rd[1], f_rd[0]};
+    assign x_wdata2 = {f_rd[3], f_rd[2]};
+
+    genvar gb;
+    generate
+        for (gb = 0; gb < 4; gb = gb + 1) begin : bank
+            // no_rw_check: a Z read that meets the write of the same quad takes lw_z instead (z_old);
+            // the colour read port reads the band buffer that is not drawn or cleared
+            (* no_rw_check *) reg [15:0] cbuf [0:BN-1];
+            reg [15:0] fr;
+            wire [15:0] zrs [1:0]; reg zrs_s; always @(posedge clk) zrs_s <= r_addr[BA-1];
+            assign z_rd[gb] = zrs[zrs_s];
+            assign f_rd[gb] = fr;
+            wire [15:0] z_old = (lw_valid[gb] && lw_addr == w_addr) ? lw_z[gb] : z_rd[gb];
+            assign w_pass[gb] = w_mask[gb] && (w_z[gb] < z_old);
+            wire we = clr_step || w_pass[gb];
+            wire [BA-1:0] wa = clr_step ? c_addr : w_addr;
+            always @(posedge clk) if (we) cbuf[wa] <= clr_step ? clear_color : w_color[gb];
+            for (genvar s = 0; s < 2; s = s + 1) begin : zs
+                (* no_rw_check *) reg [15:0] zbuf [0:ZBN-1]; reg [15:0] zr;
+                wire zc = clr_step && c_addr[BA-1] == 1'(s);        // lines 0 .. 5 here, 6 .. 11 through the read port
+                wire zw = zc || (w_pass[gb] && w_addr[BA-1] == 1'(s));
+                wire [ZBA-1:0] zwa = zc ? c_addr[ZBA-1:0] : w_addr[ZBA-1:0], zra = zc ? c_addr[ZBA-1:0] + ZBA'(CELLS / 2) : zr_addr;
+                always @(posedge clk) if (zw) zbuf[zwa] <= zc ? 16'hFFFF : w_z[gb];
+                always @(posedge clk) begin
+                    if (zc) zbuf[zra] <= 16'hFFFF;
+                    zr <= zbuf[zra];
+                end
+                assign zrs[s] = zr;
+            end
+            for (genvar p = 0; p < 2; p = p + 1) begin : zp
+                (* no_rw_check *) reg [15:0] zcpy [0:(2<<EZA)-1]; reg [15:0] er_q;
+                wire zw = clr_step || (w_pass[gb] && w_ep == 1'(p));
+                always @(posedge clk) begin
+                    if (zw) zcpy[clr_step ? {c_addr[BA-1], c_addr[EZA-1:0]} : w_ea] <= clr_step ? 16'hFFFF : w_z[gb];
+                    er_q <= zcpy[ez_addr[p]];
+                end
+                assign ez_rd[p][gb] = er_q;
+            end
+            if (BAND) begin : fc
+                // (the clear writes its second half of the lines through this port: nothing is read then)
+                wire [BA-1:0] fa = clr_step ? c_addr + BA'(CELLS / 2) : gb >= 2 ? f_addr2 : f_addr;
+                always @(posedge clk) begin
+                    if (clr_step) cbuf[fa] <= clear_color;
+                    fr <= cbuf[fa];
+                end
+            end else begin : fv
+                always @(posedge fb_clk) fr <= cbuf[f_addr];
+            end
+        end
+    endgenerate
+
+    always @(posedge fb_clk) f_bank <= {fb_raddr[XB], fb_raddr[0]};
+    // BAND clear: rows of the band buffer, the columns that are on screen
+    localparam CW = BAND ? (FB_W / 2) : 1;
+    wire c_last = HX ? (c_addr[CLB-1:0] == CLB'(CELLS / 2 - 1)) : BAND ? (c_addr[BA-(PP ? 2 : 1):8] == {(BHB - 1){1'b1}} && c_addr[7:0] == CW - 1) : (c_addr == BN - 1);
+    always @(posedge clk) begin
+        if (reset) begin
+            w_mask <= 4'd0;
+            lw_valid <= 4'd0;
+            clearing <= 1'b0;
+        end else begin
+            lw_valid <= w_pass;
+            lw_addr <= w_addr;
+            for (int l = 0; l < 4; l = l + 1) lw_z[l] <= w_z[l];
+            w_mask <= r_v ? omask : 4'd0;
+            w_addr <= r_addr; w_ea <= {r_set, cell_e(oy[YB-1:1], 7'(ox[XL-1:2]))}; w_ep <= ox[1];
+            for (int l = 0; l < 4; l = l + 1) begin
+                w_z[l] <= eo[64 + 16*l +: 16];
+                w_color[l] <= eo[16*l +: 16];
+            end
+            if (!BAND && clear_go) begin
+                clearing <= 1'b1;
+                c_addr <= 0;
+            end else if (BAND && clr_go) begin
+                clearing <= 1'b1;
+                c_addr <= PP ? {clr_set, {(BA - 1){1'b0}}} : 0;
+            end else if (clr_step) begin
+                if (BAND && !HX && c_addr[7:0] == CW - 1) c_addr <= {c_addr[BA-1:8] + 1'b1, 8'd0};
+                else c_addr <= c_addr + 1'b1;
+                if (c_last) clearing <= 1'b0;
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // BAND: binning, band order, write-out
+    // ------------------------------------------------------------------
+    // the walk has nothing left of this band (the warps may still draw it): band_ctl goes on to the next one
+    wire pipe_idle = !qf_any && !tri_busy && !wp_v && !wf_any && !zq_v && !scanning && !pl_busy;
+    reg [1:0] back_busy;
+    always @(*) for (int s = 0; s < 2; s = s + 1)
+        back_busy[s] = (|(running & (s[0] ? wt_set : ~wt_set))) || (pl_busy && band_set == s[0]) || (emit_pre && wt_set[emit_pre_w] == s[0]) || (emit_valid && e_set == s[0]) ||
+                       e_ns[s] != '0 || ((|w_mask) && w_addr[BA-1] == s[0]);
+    wire render_busy;
+    generate if (BAND) begin : bandc
+        wire [4:0] rec_addr; wire rec_re; wire [31:0] rec_word = 32'd0;
+        wire cmd = reg_we && reg_addr == 5'd1;
+        (* keep *) wire [31:0] n_tri_bands, n_carry;
+        wire tri_go_nc, rec_start, bc_we; wire [4:0] bc_k; wire [31:0] bc_d; wire [15:0] cur_id, b_zmin;
+        wire [20:0] ba [2:0]; wire [5:0] bn [2:0];
+        for (genvar q = 0; q < 3; q = q + 1) begin : bx assign x_addr[2+q] = ba[q]; assign x_nb[2+q] = bn[q]; end
+        band_ctl #(.XM(1), .LIT(1), .CORES(CORES), .CORE(CORE), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(0), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
+            .clk(clk), .reset(reset), .ext(1'b0), .full(r28), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
+            .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
+            .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
+            .bin_busy(bin_busy), .render_busy(render_busy),
+            .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
+            .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
+            .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .bc_we(bc_we), .bc_k(bc_k), .bc_n(), .bc_d(bc_d), .rec_got(rec_got), .rec_take(rec_take), .box_we(box_we), .box(box), .org(bc_org), .eg_we(eg_we), .eg_i(eg_i), .eg_a(eg_a), .eg_b(eg_b), .eg_e(eg_e), .slot_ok(slot_ok), .tri_go(tri_go_nc), .tri_pend(1'b0), .back_busy(back_busy), .band_fin(band_fin), .pipe_idle(pipe_idle),
+            .band_y0(band_y0), .band_x0(band_x0), .band_set(band_set),
+            .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
+            .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(), .zclr_busy(1'b0),
+            .m_req(), .m_we(), .m_addr(), .m_nb(), .m_ack(1'b0), .m_wr_next(1'b0), .m_wdata(), .m_rd_valid(1'b0), .m_rdata(32'd0), .m_done(1'b0),
+            .x_req(x_req[4:2]), .x_we(x_we[4:2]), .x_addr(ba), .x_nb(bn), .x_wdata(x_wdata), .x_ack(x_ack[4:2]), .x_wr_next(x_wr_next), .x_rd_valid(x_rd_valid[4:2]),
+            .rt_v(rt_v), .rt_ready(rt_ready), .rt_p0(rt_p0), .rt_p1(rt_p1), .rt_p2(rt_p2), .rt_neg(rt_neg), .rt_z(rt_z),
+            .o_req(x_req[5]), .o_addr(x_addr[5]), .o_ack(x_ack[5]), .o_wr_next(x_wr_next2), .o_done(x_done[5]), .o_k(o_k), .x_rec(x_rdata[2]), .x_y(x_rdata[4][31:0]), .x_done(x_done[4:2]), .bw_we(bw_we), .bw_k(bw_k), .bw_d(bw_d), .n_tri_bands(n_tri_bands), .n_carry(n_carry));
+    end endgenerate
+
+    assign busy = qf_any || e_any || (EQB && r_vq) || tc_busy || scan_busy || scanning || wp_v || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go || render_busy;
+endmodule
+
+// 8 words of EB bits written together, one read (a cycle later): a block RAM for every 4 bits, 32 bits wide at its write port
+module eq_ram #(parameter EB = 144, parameter EA = 4, parameter NL = 16) (
+    input wire clk, input wire we, input wire [EA-1:0] wa, input wire [8*EB-1:0] d, input wire [EA-1:0] ra, input wire [2:0] rq, output wire [EB-1:0] q
+);
+`ifdef TG_GOWIN
+    // (16 bits to write, 2 to read: Gowin's P&R makes two block RAMs of one that is 32 wide, and says so only there)
+    // (the top NL bits in LUT RAMs, one for each word, 8 block RAMs less for 16 bits: the DDR3 controller has its own)
+    localparam EM = EB - NL, N = (EM + 1) / 2; wire [2*N-1:0] o; assign q[EM-1:0] = o[EM-1:0];
+    wire [NL-1:0] lo [7:0]; reg [NL-1:0] lq; assign q[EB-1:EM] = lq; always @(posedge clk) lq <= lo[rq];
+    for (genvar w = 0; w < 8; w = w + 1) begin : l
+        (* ram_style = "distributed" *) reg [NL-1:0] m [0:(1<<EA)-1]; assign lo[w] = m[ra];
+        always @(posedge clk) if (we) m[wa] <= d[w*EB + EM +: NL];
+    end
+    for (genvar i = 0; i < N; i = i + 1) begin : b
+        wire [15:0] di; wire [31:0] dn; assign o[2*i +: 2] = dn[1:0];
+        for (genvar w = 0; w < 8; w = w + 1) begin : n
+            for (genvar k = 0; k < 2; k = k + 1) begin : t if (2 * i + k < EM) assign di[2*w+k] = d[w*EB + 2*i + k]; else assign di[2*w+k] = 1'b0; end
+        end
+        SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(16), .BIT_WIDTH_1(2), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+            .DO(dn), .CLKA(clk), .CEA(we), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
+            .ADA({10'(wa), 4'b0011}), .DI({16'd0, di}), .ADB({13'({ra, rq}), 1'b0}));
+    end
+`else
+    reg [8*EB-1:0] m [0:(1<<EA)-1]; reg [EB-1:0] r; assign q = r;
+    always @(posedge clk) begin r <= m[ra][rq * EB +: EB]; if (we) m[wa] <= d; end
+`endif
+endmodule
+
+// One bank of the constants, a copy for every quad: two words written in one cycle of clk (one on each edge of clk2, twice clk), one read a copy
+module cm_ram #(parameter AB = 10, parameter G = 8) (
+    input wire clk, input wire clk2,
+    input wire we0, input wire [AB-1:0] wa0, input wire [31:0] wd0, input wire we1, input wire [AB-1:0] wa1, input wire [31:0] wd1,
+    input wire [AB-1:0] ra [G-1:0], output wire [31:0] q [G-1:0]
+);
+`ifdef TG_GOWIN
+    reg tg = 1'b0, tg2 = 1'b0, mid = 1'b0; always @(posedge clk) tg <= !tg; always @(posedge clk2) begin tg2 <= tg; mid <= tg == tg2; end      // mid: the next clk2 edge is the one between
+    reg v0, v1; reg [AB-1:0] a0, a1; reg [31:0] d0, d1;
+    always @(posedge clk) begin v0 <= we0; v1 <= we1; a0 <= wa0; a1 <= wa1; d0 <= wd0; d1 <= wd1; end
+    // (what is written, a copy for every two quads' block RAMs: they lie all over the chip and there is half a cycle)
+    localparam GC = (G + 1) / 2; wire [GC-1:0] wc; wire [AB-1:0] ac [GC-1:0]; wire [31:0] dc [GC-1:0];
+    for (genvar g = 0; g < GC; g = g + 1) begin : cc
+        reg w /* synthesis syn_preserve = 1 */; reg [AB-1:0] a /* synthesis syn_preserve = 1 */; reg [31:0] d /* synthesis syn_preserve = 1 */;
+        always @(posedge clk2) begin w <= mid ? v0 : v1; a <= mid ? a0 : a1; d <= mid ? d0 : d1; end
+        assign wc[g] = w; assign ac[g] = a; assign dc[g] = d;
+    end
+    for (genvar g = 0; g < G; g = g + 1) begin : c
+        wire [AB-1:0] ag = ac[g / 2]; wire [31:0] dg = dc[g / 2]; wire [AB-1:0] rg = ra[g];
+        for (genvar h = 0; h < 2; h = h + 1) begin : n
+            wire [31:0] o; assign q[g][16*h +: 16] = o[15:0];
+            SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(16), .BIT_WIDTH_1(16), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+                .DO(o), .CLKA(clk2), .CEA(wc[g / 2]), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
+                .ADA({10'(ag), 4'b0011}), .DI({16'd0, dg[16*h +: 16]}), .ADB({10'(rg), 4'b0000}));
+        end
+    end
+`else
+    for (genvar g = 0; g < G; g = g + 1) begin : c
+        (* ram_style = "block", no_rw_check *) reg [31:0] m [0:(1<<AB)-1]; reg [31:0] o; assign q[g] = o;
+        always @(posedge clk) begin
+            if (we0) m[wa0] <= wd0;
+            if (we1) m[wa1] <= wd1;
+            o <= m[ra[g]];
+        end
+    end
+`endif
+endmodule
+
+// the signs of b0 + K0 d and b1 + K1 d (24 bits each, K1 -3 .. 3) in one multiplier with its adder
+module edge2 #(parameter integer K0 = 1, parameter integer K1 = 1) (input wire signed [15:0] d, input wire [23:0] b0, input wire [23:0] b1, output wire n0, output wire n1);
+    localparam signed [26:0] K = K1 * (1 << 24) + K0; wire [47:0] v; wire [47:0] c = {b1, ~b0[23], b0[22:0]};
+    assign n0 = !v[23]; assign n1 = v[47];
+`ifdef TG_GW5A
+    MULTALU27X18 #(.C_SEL(1'b1), .ADD_SUB_0(1'b0), .ADD_SUB_1(1'b0), .CASI_SEL(1'b0), .ACC_SEL(1'b0), .A_SEL(1'b0), .P_SEL(1'b0)) m (
+        .DOUT(v), .CASO(), .SOA(), .A(K), .B({{2{d[15]}}, d}), .C(c), .D(26'd0), .SIA(27'd0), .CASI(48'd0),
+        .ACCSEL(1'b0), .PSEL(1'b0), .ASEL(1'b0), .PADDSUB(1'b0), .CSEL(1'b0), .CASISEL(1'b0), .ADDSUB(2'b00), .CLK(2'b00), .CE(2'b11), .RESET(2'b00));
+`else
+    assign v = c + 48'(d * K);
+`endif
+endmodule

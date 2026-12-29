@@ -1,0 +1,192 @@
+`default_nettype none
+// SPI SLAVE HOST PORT (mode 0, MSB first) for band_system: SCLK, MOSI and CS_n are
+// oversampled in clk (no extra clock domain), so SCLK must stay <= clk / 8 (7.8 MHz at 63 MHz).
+// A frame is one CS_n-low period: byte 0 command, bytes 1..3 a 24-bit argument A (big endian),
+// then 32-bit data words (big endian) from byte 4 on.
+//   01 REG    A[4:0] register; each data word is written to it (host registers of raster.sv),
+//             a word waits for reg_ready (status bit 3 shows a write still pending)
+//   02 STATUS MISO bytes 1.. : status byte {2'b0, done, mem_busy, reg_pend, reg_ready, busy, scan_busy}
+//   03 MEMWR  A[20:0] SDRAM word address (multiple of 8); exactly 8 data words, then one SDRAM
+//             burst write is started (status mem_busy until done)
+//   04 MEMRD  A[20:0]: one 8-word SDRAM burst read into the read buffer (mem_busy until done)
+//   05 RDBUF  MISO bytes 4..35: the 8 words of the read buffer (bytes 1..3 are don't care)
+//   (06 PROG is gone: the program is in SDRAM at pbase, written with MEMWR, see CTRL A = 6)
+//   07 CTRL   A[0] = 0: data word bit 0 holds the GPU in reset, bit 1 is the compute start
+//             (level, gpu.start; done is status bit 5; reset the GPU to run the next kernel)
+//             A[1:0] = 1: data word bits 7:0 go to the device control register (thread count;
+//             write it after releasing the GPU reset, the reset clears it)
+//             bits 28:16: entries of the list dmem_sd's DMA reads (0: unknown, it reads ahead past the end)
+//             A[1:0] = 2: data word bits 20:0 = compute data base: data word D of the kernels is
+//             SDRAM word base + D[14:0] / 2 for D[15] = 0 (base a multiple of 8; after reset 0x1C0000)
+//             A[1:0] = 3: the same for D[15] = 1 (base1, after reset 0x1D0000)
+//             A[2:0] = 4, 5: base2, base3 (regions 2 and 3 of the 18-bit data address, dmem_sd.sv)
+//             A[2:0] = 6: data word bits 20:10 = program base: instruction k is SDRAM word pbase + k
+//             (up to 1024 words, a multiple of 1024; after reset 0x1BFC00). The instruction cache is
+//             cleared by the GPU reset, so write the program while the GPU is held in reset.
+//             A[2:0] = 7: data word bits 20:3 = launch list: descriptors of 8 SDRAM words, run one after the
+//             other without the host; done (status bit 5) shows after the last one. Words: 0 bit 0: the last one, bit 1: 16 words more
+//             (8 .. 23), which go to host register 12, the constants 16 .. 31, before the kernel starts,
+//             1 {bit 30: records of one slot, bit 29: of four (dmem_mb.sv), entries of the list (0: unknown), thread count}, 2..5 base .. base3, 6 program base, 7 unused. Each one resets the GPU
+//             (clears the instruction cache) and starts the kernel. Do not write CTRL 0..6 until it is done.
+// spi_host_x (Tang Console 138K): the launch list is read ahead. While a kernel runs, the next descriptor is already here (nx_*), and the data memory
+// fetches its list; the kernel starts as soon as the last one has finished, while that one's records still go out. Kernels start only through the list.
+//
+// MCU = 1: a CPU on the chip (mcu/rv_pipe.sv) gives the same commands, x_we / x_a / x_d (a store a command, as in the 20K's spi_host.sv): x_a 0..31 REG,
+// 32..39 CTRL, 64..71 MEMWR's words (the eighth starts the burst; the address: a store to 128), 131 MEMRD. CTRL 0 bit 2 from the SPI lets the CPU go.
+module spi_host_x #(parameter MCU = 0) (
+    input wire clk,
+    input wire reset,
+    input wire sclk, input wire mosi, input wire cs_n,
+    output reg miso,
+    input wire [7:0] status,
+    output reg reg_we, output reg [4:0] reg_addr, output reg [31:0] reg_wdata,
+    input wire reg_ready,
+    output reg reg_pend,
+    output reg wb_we, output wire [2:0] wb_a, output wire [31:0] wb_d,
+    output wire [2:0] rb_a, input wire [31:0] rb_q,
+    output reg m_go, output reg m_we, output reg [20:0] m_addr,
+    output reg ctl_reset,
+    output reg ctl_start,
+    output reg dcr_we, output reg [9:0] dcr_d,
+    output reg [12:0] n_ent,           // entries of the launch's list (0: not told)
+    output reg [20:0] dbase,
+    output reg [20:0] dbase1,
+    output reg [20:0] dbase2,
+    output reg [20:0] dbase3,
+    output reg [12:0] pbase,           // program base bits 20:8
+    // launch list: a read of 8 words at l_addr (l_req until l_ack); words on l_we / l_d
+    output reg l_req, output reg [17:0] l_addr, input wire l_ack,
+    input wire l_we, input wire [31:0] l_d, input wire l_end,
+    output reg mcu_run,
+    input wire x_we, input wire [7:0] x_a, input wire [31:0] x_d,
+    input wire k_done,                 // the kernel (and its write-back) is done
+    output wire l_busy,
+    output reg l_first,                // a list's first launch or one of the host's: the data cache drops its lines (the host may have written)
+    output reg l_keep,                 // in reset, the instruction cache keeps its words (not at a list's first launch, nor when another program comes into its half)
+    output wire nx_new, output wire nx_rec, output reg [1:0] nx_md, output reg [12:0] nx_ent, output reg [20:0] nx_b1, input wire nx_take,       // the next launch's list, until the data memory has taken it
+    output reg l_go,                   // the next launch is the current one from now on
+    input wire l_ok, input wire l_ybusy, input wire l_idle, input wire pf_idle    // it may start; everything has been written; no instruction read is on its way
+);
+    reg [2:0] s_ck; reg [1:0] s_cs, s_mo;
+    reg [9:0] ic_p [1:0]; reg [1:0] ic_v;      // a launch list's program in each half of the instruction cache (pbase[2]: core_pipe_wide.sv ic_ctx)
+    always @(posedge clk) begin s_ck <= {s_ck[1:0], sclk}; s_cs <= {s_cs[0], cs_n}; s_mo <= {s_mo[0], mosi}; end
+    wire rise = (s_ck[2:1] == 2'b01) && !s_cs[1];
+    wire fall = (s_ck[2:1] == 2'b10) && !s_cs[1];
+    reg [2:0] bc;                      // bits of the current byte
+    reg [5:0] n;                       // byte number (stays in 60..63 once there)
+    reg [31:0] sr;                     // last 32 bits in
+    reg [2:0] cmd;
+    reg [7:0] ob;
+    reg wdone;                         // a data word is complete in sr
+    // launch list
+    localparam L_IDLE = 3'd0, L_RD = 3'd1, L_REL = 3'd2, L_THR = 3'd3, L_GO = 3'd4, L_RUN = 3'd5, L_RST = 3'd6, L_CN = 3'd7;
+    reg [2:0] ls; reg [2:0] lk; reg l_last;
+    reg [1:0] l_c; reg nx_c;             // l_c: reads of 8 constants left, before the next descriptor's
+    reg f_act, f_bsy, nx_v, nx_tk, nx_last; reg [9:0] nx_thr; reg [20:0] nx_b0, nx_b2, nx_b3; reg [12:0] nx_p;
+    assign nx_rec = nx_b2 != 21'd0;      // it writes records
+    assign nx_new = nx_v && !nx_tk;
+    assign l_busy = (ls != L_IDLE);
+    wire c_we = wdone && cmd == 3'd7;           // a control register is written
+    wire [2:0] c_a = reg_addr[2:0];
+    wire [31:0] c_d = sr;
+    wire [31:0] sr_n = {sr[30:0], s_mo[1]};
+    assign wb_d = sr;
+    assign wb_a = n[4:2] - 3'd2;       // word just finished (used a cycle after n advanced)
+    assign rb_a = n[4:2] - 3'd1;       // word of the byte being sent
+    wire [7:0] rb_byte = (n[1:0] == 2'd0) ? rb_q[31:24] : (n[1:0] == 2'd1) ? rb_q[23:16] :
+                         (n[1:0] == 2'd2) ? rb_q[15:8] : rb_q[7:0];
+    always @(posedge clk) begin
+        reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
+        if (reset) begin
+            bc <= 3'd0; n <= 6'd0; l_c <= 2'd0; l_first <= 1'b1; ic_v <= 2'b00; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0; l_keep <= 1'b0; mcu_run <= 1'b0; f_act <= 1'b0; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; nx_last <= 1'b0; l_go <= 1'b0;
+        end else begin
+            if (s_cs[1]) begin bc <= 3'd0; if (MCU == 0 || !wdone && !wb_we) n <= 6'd0; end      // (the CPU's commands count with no chip select)
+            if (rise) begin
+                sr <= sr_n;
+                bc <= bc + 3'd1;
+                if (bc == 3'd7) begin
+                    n <= (n == 6'd63) ? 6'd60 : n + 6'd1;
+                    if (n == 6'd0) cmd <= sr_n[2:0];
+                    if (n == 6'd3) begin
+                        reg_addr <= sr_n[4:0]; m_addr <= sr_n[20:0];
+                        if (cmd == 3'd4) begin m_go <= 1'b1; m_we <= 1'b0; end
+                    end
+                    if (n[1:0] == 2'd3 && n != 6'd3) wdone <= 1'b1;
+                end
+            end
+            if (MCU != 0 && x_we) begin
+                sr <= x_d; wdone <= !x_a[7]; cmd <= x_a[6] ? 3'd3 : x_a[5] ? 3'd7 : 3'd1; n <= {{1'b0, x_a[2:0]} + 4'd2, 2'b00};
+                if (!x_a[6]) reg_addr <= x_a[4:0];
+                if (x_a[7] && !x_a[2]) case (x_a[1:0])
+                    2'd0, 2'd3: begin m_addr <= x_d[20:0]; m_go <= x_a[0]; m_we <= 1'b0; end
+                    default: ;
+                endcase
+            end
+            if (wdone) begin
+                case (cmd)
+                    3'd1: begin reg_wdata <= sr; reg_pend <= 1'b1; end
+                    3'd3: begin wb_we <= 1'b1; if (n == 6'd36) begin m_go <= 1'b1; m_we <= 1'b1; end end
+                    default: ;
+                endcase
+            end
+            if (c_we) case (c_a)
+                3'd0: begin l_keep <= 1'b0; l_first <= 1'b1; ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (MCU != 0 && c_d[2]) mcu_run <= 1'b1; end
+                3'd1: begin dcr_we <= 1'b1; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; end        // (a list's: written after the reset)
+                3'd2: dbase <= {c_d[20:3], 3'b000};
+                3'd3: dbase1 <= {c_d[20:3], 3'b000};
+                3'd4: dbase2 <= {c_d[20:3], 3'b000};
+                3'd5: dbase3 <= {c_d[20:3], 3'b000};
+                3'd6: pbase <= {c_d[20:10], 2'b00};
+                default: begin l_c <= 2'd0; l_addr <= c_d[20:3]; f_act <= 1'b1; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; ls <= L_RD; l_keep <= 1'b0; l_first <= 1'b1; ic_v <= 2'b00; l_last <= 1'b0; ctl_reset <= 1'b1; ctl_start <= 1'b0; end
+            endcase
+            // the next descriptor
+            l_go <= 1'b0;
+            if (l_ack) l_req <= 1'b0;
+            if (!f_bsy && ((f_act && !nx_v && l_c == 2'd0) || (ls == L_CN && l_c != 2'd0))) begin l_req <= 1'b1; f_bsy <= 1'b1; end
+            if (l_we && ls == L_CN) begin reg_we <= 1'b1; reg_addr <= 5'd12; reg_wdata <= l_d; end
+            else if (l_we) begin
+                lk <= lk + 3'd1;
+                case (lk)
+                    3'd0: begin nx_last <= l_d[0]; nx_c <= l_d[1]; end
+                    3'd1: begin nx_thr <= l_d[9:0]; nx_ent <= l_d[28:16]; nx_md <= {l_d[29], l_d[30]}; end
+                    3'd2: nx_b0 <= {l_d[20:3], 3'b000};
+                    3'd3: nx_b1 <= {l_d[20:3], 3'b000};
+                    3'd4: nx_b2 <= {l_d[20:3], 3'b000};
+                    3'd5: nx_b3 <= {l_d[20:3], 3'b000};
+                    3'd6: nx_p <= {l_d[20:10], 2'b00};
+                    default: ;
+                endcase
+            end
+            if (l_end) begin f_bsy <= 1'b0; l_addr <= l_addr + 18'd1; if (ls == L_CN) l_c <= l_c - 2'd1; else begin nx_v <= 1'b1; if (nx_last) f_act <= 1'b0; end end
+            if (nx_take) nx_tk <= 1'b1;
+            case (ls)
+                L_RD: if (nx_v && nx_tk && l_ok && !(nx_rec && l_ybusy)) begin
+                    l_last <= nx_last; dcr_d <= nx_thr; n_ent <= nx_ent; dbase <= nx_b0; dbase1 <= nx_b1; dbase2 <= nx_b2; dbase3 <= nx_b3; pbase <= nx_p;
+                    l_keep <= ic_v[nx_p[2]] ? ic_p[nx_p[2]] == nx_p[12:3] : |ic_v;
+                    ic_p[nx_p[2]] <= nx_p[12:3]; ic_v[nx_p[2]] <= 1'b1; if (ic_v[nx_p[2]] && ic_p[nx_p[2]] != nx_p[12:3]) ic_v[!nx_p[2]] <= 1'b0;
+                    nx_v <= 1'b0; nx_tk <= 1'b0; l_c <= {nx_c, 1'b0}; l_go <= 1'b1; ctl_reset <= 1'b1; ctl_start <= 1'b0; ls <= L_RST;
+                end
+                L_RST: if (pf_idle && !l_go) begin ctl_reset <= 1'b0; ls <= L_CN; end
+                L_CN: if (l_c == 2'd0) ls <= L_REL;
+                L_REL: ls <= L_THR;
+                L_THR: begin dcr_we <= 1'b1; ls <= L_GO; end
+                L_GO: if (!dcr_we) begin ctl_start <= 1'b1; ls <= L_RUN; end
+                L_RUN: begin
+                    l_first <= 1'b0;
+                    if (k_done) begin if (!l_last) ls <= L_RD; else if (l_idle) ls <= L_IDLE; end
+                end
+                default: ;
+            endcase
+            if (reg_pend && reg_ready && !reg_we) begin reg_we <= 1'b1; reg_pend <= 1'b0; end
+            // MISO: a new byte at the falling edge after a byte's last bit
+            if (fall) begin
+                if (bc == 3'd0) begin
+                    ob <= (cmd == 3'd2) ? {status[6:0], 1'b0} : {rb_byte[6:0], 1'b0};
+                    miso <= (cmd == 3'd2) ? status[7] : rb_byte[7];
+                end else begin
+                    ob <= {ob[6:0], 1'b0}; miso <= ob[7];
+                end
+            end
+        end
+    end
+endmodule

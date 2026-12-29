@@ -2,7 +2,7 @@
 // Tang Nano 20K board top with HDMI and band rendering, driven by an external host over SPI
 // (spi_host.sv in band_system; pins in tangnano20k_hdmi_spi.cst): the host loads the shader,
 // textures and triangles; the 320 x 240 frame in the SDRAM inside the GW2AR is shown at
-// 640 x 480 @ 60 Hz (each pixel as a 2 x 2 block; TILE = 1: or a frame of 640 x 480 pixel by pixel). The GPU and the SDRAM run at 63 MHz (the
+// 640 x 480 @ 60 Hz (each pixel as a 2 x 2 block). The GPU and the SDRAM run at 63 MHz (the
 // SDRAM clock pin gets the inverted clock), the video at the 25.2 MHz pixel clock; they meet
 // at the scan-out's line buffers. The SDRAM pins are the GW2AR's internal ones, found by name
 // (O_sdram_*, IO_sdram_dq), not in the .cst file.
@@ -11,10 +11,12 @@
 //   video_dvi makes the TMDS symbols, OSER10 serialises them, TLVDS_OBUF drives the pairs.
 // Pins in syn/tangnano20k_hdmi.cst (Sipeed's HDMI example). LEDs are active low.
 module fpga_band_host #(
+`ifndef TG_BIG
     parameter TEXQ = 1,                              // texture requests at once (tex_cache.sv)
     parameter RVP = 0,                               // 1: a pipelined CPU that runs from the SDRAM (mcu/rv_pipe.sv)
     parameter TILE = 0,                              // 1: 64 x 64 tiles, a picture of any size (register 2), shown as 320 x 240 or 640 x 480 (mcu/anim.c)
     parameter FB_W = 320, parameter FB_H = 240,      // TILE: the size after a reset
+`endif
     parameter WARPS_PER_CORE = 4,
     parameter FP_LANES = 2,
     parameter FP32 = 1,
@@ -40,23 +42,27 @@ module fpga_band_host #(
     parameter HASCMP = 1,
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
+`ifndef TG_BIG
     parameter SREC = 0,                      // LIT: 1: triangle records of 16, 24 or 32 words (band_ctl)
     parameter I32 = 0,                       // 1: 32-bit integers, 64-bit instructions (band_host_system); needs RF2X = 2
     parameter RF2X = 0,                      // 2: the register files read and write on both edges of clk_ser (rf_u2x.sv)
     parameter MCU = 0, parameter MCU_INIT = "",   // 1, 2: a small RISC-V gives the commands (mcu/)
+`endif
     parameter FMA = 0
 ) (
     input wire clk,               // 27 MHz
     input wire btn_reset,         // S1, high when pressed
     input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,   // host SPI (mode 0)
+`ifndef TG_BIG
     output wire flash_clk, output wire flash_cs_n, output wire flash_mosi, input wire flash_miso,   // the board's SPI flash (MCU)
     output wire uart_tx, input wire uart_rx, output wire [1:0] led_mcu_n,      // the board's USB serial port; lamps 2 and 3
     // The lamps: with a CPU (MCU) all six are the program's, IO[133]'s bit n is LEDn (pins 15 to 20); without, 0 the drawing's end and 1 the PLL's lock
     output wire [1:0] led_hi_n,   // lamps 4 and 5
     output wire sd_clk, output wire sd_mosi, output wire sd_cs_n, input wire sd_miso,      // the SD card's slot (SPI mode)
     input wire btn_s2,            // S2, high when pressed
-    output wire led_done_n,       // lamp 0
-    output wire led_lock_n,       // lamp 1
+`endif
+    output wire led_done_n,       // on when the drawing has finished
+    output wire led_lock_n,       // on when the PLL is locked
     output wire tmds_clk_p, output wire tmds_clk_n,
     output wire [2:0] tmds_d_p, output wire [2:0] tmds_d_n,
     output wire O_sdram_clk, output wire O_sdram_cke, output wire O_sdram_cs_n,
@@ -109,10 +115,22 @@ module fpga_band_host #(
     wire reset = rg[2];
 
     // gpu, SDRAM, host port, program memory, scan-out
+`ifdef TG_BIG
+    wire done, unused_x;
+`else
     wire done, unused_x; wire [5:0] led_mcu;
+`endif
     wire [9:0] fx, fy;
     wire row_start, frame_start;
     wire [15:0] fb_d;
+`ifdef TG_BIG
+    wire [31:0] dq_o; wire dq_oe;
+    assign IO_sdram_dq = dq_oe ? dq_o : 32'hzzzzzzzz;
+    band_host_system #(.WARPS_PER_CORE(WARPS_PER_CORE), .FP_LANES(FP_LANES), .FP32(FP32),
+        .HAS_DIV(HAS_DIV), .RCP(RCP), .LOGIC(LOGIC), .DCH(DCH), .BANKED(BANKED),
+        .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .VM(VM), .HALF(HALF), .SBX(SBX), .FP16(FP16), .FPRF(FPRF)) sys (
+        .clk(clk_gpu), .btn_reset(reset), .led_done(done), .led_x(unused_x),
+`else
     wire [31:0] dq_o; wire [3:0] dq_oen;
     for (genvar i = 0; i < 32; i = i + 1) begin : pad assign IO_sdram_dq[i] = dq_oen[i / 8] ? 1'bz : dq_o[i]; end
     wire [6:0] rcp_a; wire [9:0] rcp_q;
@@ -122,20 +140,31 @@ module fpga_band_host #(
         .clk(clk_gpu), .clk2(clk_ser), .rcp_a(rcp_a), .rcp_q(rcp_q), .btn_reset(reset), .led_done(done), .led_x(unused_x),
         .f_sck(flash_clk), .f_mosi(flash_mosi), .f_cs_n(flash_cs_n), .f_miso(flash_miso), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(led_mcu),
         .sd_clk_o(sd_clk), .sd_mosi(sd_mosi), .sd_cs(sd_cs_n), .sd_miso(sd_miso), .btn_s2(btn_s2),
+`endif
         .spi_sclk(spi_sclk), .spi_mosi(spi_mosi), .spi_cs_n(spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(reset_pix), .fb_x(fx), .fb_y(fy), .row_start(row_start),
         .frame_start(frame_start), .fb_d(fb_d),
         .sd_clk(sd_clk_h), .sd_cke(O_sdram_cke), .sd_cs_n(O_sdram_cs_n), .sd_ras_n(O_sdram_ras_n), .sd_cas_n(O_sdram_cas_n),
         .sd_we_n(O_sdram_wen_n), .sd_addr(O_sdram_addr), .sd_ba(O_sdram_ba), .sd_dqm(O_sdram_dqm),
+`ifdef TG_BIG
+        .sd_dq_out(dq_o), .sd_dq_oe(dq_oe), .sd_dq_in(IO_sdram_dq));
+    assign led_done_n = !done;
+    assign led_lock_n = !lock;
+`else
         .sd_dq_out(dq_o), .sd_dq_oe(), .sd_dq_oen(dq_oen), .sd_dq_in(IO_sdram_dq));
     assign led_done_n = MCU != 0 ? !led_mcu[0] : !done;
     assign led_lock_n = MCU != 0 ? !led_mcu[1] : !lock;
     assign led_mcu_n = ~led_mcu[3:2];
     assign led_hi_n = ~led_mcu[5:4];
+`endif
 
     // video
     wire [9:0] t0, t1, t2;
+`ifdef TG_BIG
+    video_dvi #(.FB_W(320), .FB_H(240), .SCALE(2)) vid (.clk(clk_pix), .reset(reset_pix), .fb_raddr(),
+`else
     video_dvi #(.FB_W(TILE ? 640 : FB_W), .FB_H(TILE ? 480 : FB_H), .SCALE(TILE ? 1 : 640 / FB_W), .TAB(2)) vid (.clk(clk_pix), .clk5(clk_ser), .clk_gpu(clk_gpu), .rcp_a(rcp_a), .rcp_q(rcp_q), .reset(reset_pix), .fb_raddr(),
+`endif
                    .fb_rdata(fb_d), .tmds0(t0), .tmds1(t1), .tmds2(t2), .frame_start(frame_start),
                    .fb_x(fx), .fb_y(fy), .row_start(row_start));
 

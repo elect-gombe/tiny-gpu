@@ -16,7 +16,6 @@
 //             A[1:0] = 1: data word bits 7:0 go to the device control register (thread count;
 //             write it after releasing the GPU reset, the reset clears it)
 //             bits 28:16: entries of the list dmem_sd's DMA reads (0: unknown, it reads ahead past the end)
-//             bit 29: records of four slots (dmem_sd rec4); bit 30 (SREC = 2): a pair's input has 8 words, not 16
 //             A[1:0] = 2: data word bits 20:0 = compute data base: data word D of the kernels is
 //             SDRAM word base + D[14:0] / 2 for D[15] = 0 (base a multiple of 8; after reset 0x1C0000)
 //             A[1:0] = 3: the same for D[15] = 1 (base1, after reset 0x1D0000)
@@ -25,11 +24,14 @@
 //             (up to 1024 words, a multiple of 1024; after reset 0x1BFC00). The instruction cache is
 //             cleared by the GPU reset, so write the program while the GPU is held in reset.
 //             A[2:0] = 7: data word bits 20:3 = launch list: descriptors of 8 SDRAM words, run one after the
-//             other without the host; done (status bit 5) shows after the last one. Words: 0 bit 0: the last one, bit 1: 16 words more
-//             (8 .. 23), which go to host register 12, the constants 16 .. 31, before the kernel starts,
+//             other without the host; done (status bit 5) shows after the last one. Words: 0 bit 0: the last one,
 //             1 {entries of the list (0: unknown), thread count}, 2..5 base .. base3, 6 program base, 7 unused. Each one resets the GPU
 //             (clears the instruction cache) and starts the kernel. Do not write CTRL 0..6 until it is done.
+`ifdef TG_BIG
+module spi_host (
+`else
 module spi_host #(parameter MCU = 0, parameter SREC = 0) (
+`endif
     input wire clk,
     input wire reset,
     input wire sclk, input wire mosi, input wire cs_n,
@@ -45,8 +47,10 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     output reg ctl_start,
     output reg dcr_we, output reg [9:0] dcr_d,
     output reg [12:0] n_ent,           // entries of the launch's list (0: not told)
+`ifndef TG_BIG
     output reg hin,                    // SREC = 2: a pair's input has 8 words (dmem_sd)
     output reg rec4,                   // its records have four slots (dmem_sd)
+`endif
     output reg [20:0] dbase,
     output reg [20:0] dbase1,
     output reg [20:0] dbase2,
@@ -55,6 +59,7 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     // launch list: a read of 8 words at l_addr (l_req until l_ack); words on l_we / l_d
     output reg l_req, output reg [17:0] l_addr, input wire l_ack,
     input wire l_we, input wire [31:0] l_d, input wire l_end,
+`ifndef TG_BIG
     // commands of the CPU on the chip (mcu/rv_min.sv), in the place of an SPI frame (the SPI is idle then): 0 .. 31 a raster register, 32 .. 39 CTRL 0 .. 7,
     // 64 .. 71 a word of the buffer, the last one writes it to the SDRAM, at the address that 128 has set; the board's SPI flash: 129 its CS, 130 sends 32 bits and
     // receives 32 (clk / 2; sr is the shift register, f_busy meanwhile);
@@ -66,6 +71,7 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     output wire sd_clk, output wire sd_mosi, output wire sd_cs_n, input wire sd_miso,
     output reg mcu_run,                // set by CTRL 0 bit 2, with MCU = 2 from the start (from then on the SPI is to be left alone)
     input wire x_we, input wire [7:0] x_a, input wire [31:0] x_d,
+`endif
     input wire k_done,                 // the kernel (and its write-back) is done
     output wire l_busy
 );
@@ -80,19 +86,28 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     reg [7:0] ob;
     reg wdone;                         // a data word is complete in sr
     // launch list
+`ifdef TG_BIG
+    localparam L_IDLE = 3'd0, L_RD = 3'd1, L_REL = 3'd2, L_THR = 3'd3, L_GO = 3'd4, L_RUN = 3'd5;
+    reg [2:0] ls; reg [2:0] lk; reg l_last;
+    assign l_busy = (ls != L_IDLE);
+    wire c_we = l_we || (wdone && cmd == 3'd7);           // a control register is written
+`else
     localparam L_IDLE = 3'd0, L_RD = 3'd1, L_REL = 3'd2, L_THR = 3'd3, L_GO = 3'd4, L_RUN = 3'd5, L_CN = 3'd6;
     reg [2:0] ls; reg [2:0] lk; reg l_last; reg [1:0] l_c;      // (l_c: reads of 8 constants left)
     assign l_busy = (ls != L_IDLE);
     wire l_k = l_we && ls == L_CN;                        // a constant
     wire c_we = (l_we && !l_k) || (wdone && cmd == 3'd7);           // a control register is written
+`endif
     wire [2:0] c_a = l_we ? lk : reg_addr[2:0];
     wire [31:0] c_d = l_we ? l_d : sr;
     wire [31:0] sr_n = {sr[30:0], s_mo[1]};
+`ifndef TG_BIG
     reg [6:0] fc;                      // half bits of the flash to go; its data is taken when the clock falls, a whole bit after the flash was told to send it
     assign f_sck = fc[0], f_mosi = sr[31], f_busy = fc != 7'd0, f_q = sr;
     reg sd_sel, sd_ck1, sd_man, sd_bit;
     assign sd_cs_n = !sd_sel, sd_clk = (sd_sel & fc[0]) | sd_ck1, sd_mosi = sd_man ? sd_bit : sr[31];
     wire f_in = sd_sel ? sd_miso : f_miso;
+`endif
     assign wb_d = sr;
     assign wb_a = n[4:2] - 3'd2;       // word just finished (used a cycle after n advanced)
     assign rb_a = n[4:2] - 3'd1;       // word of the byte being sent
@@ -101,9 +116,15 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
     always @(posedge clk) begin
         reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
+`ifdef TG_BIG
+            bc <= 3'd0; n <= 6'd0; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0;
+        end else begin
+            if (s_cs[1]) begin bc <= 3'd0; n <= 6'd0; end
+`else
             bc <= 3'd0; n <= 6'd0; mcu_run <= MCU == 2; fc <= 7'd0; f_cs_n <= 1'b1; sd_sel <= 1'b0; sd_ck1 <= 1'b0; sd_man <= 1'b0; sd_bit <= 1'b1; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; rec4 <= 1'b0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0;
         end else begin
             if (s_cs[1]) begin bc <= 3'd0; if (!wdone && !wb_we) n <= 6'd0; end
+`endif
             if (rise) begin
                 sr <= sr_n;
                 bc <= bc + 3'd1;
@@ -117,6 +138,11 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
                     if (n[1:0] == 2'd3 && n != 6'd3) wdone <= 1'b1;
                 end
             end
+`ifdef TG_BIG
+            if (wdone) begin
+                case (cmd)
+                    3'd1: begin reg_wdata <= sr; reg_pend <= 1'b1; end
+`else
             if (f_busy) fc <= fc - 7'd1;
             if (fc[0]) sr <= {sr[30:0], f_in};
             if (x_we) begin
@@ -131,13 +157,19 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
             if (wdone) begin
                 case (cmd)
                     3'd1: begin reg_wdata <= c_d; reg_pend <= 1'b1; end
+`endif
                     3'd3: begin wb_we <= 1'b1; if (n == 6'd36) begin m_go <= 1'b1; m_we <= 1'b1; end end
                     default: ;
                 endcase
             end
             if (c_we) case (c_a)
+`ifdef TG_BIG
+                3'd0: if (l_we) l_last <= c_d[0]; else begin ctl_reset <= c_d[0]; ctl_start <= c_d[1]; end
+                3'd1: begin dcr_we <= !l_we; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; end        // (a list's: written after the reset)
+`else
                 3'd0: if (l_we) begin l_last <= c_d[0]; l_c <= {c_d[1], 1'b0}; end else begin ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (c_d[2]) mcu_run <= 1'b1; end
                 3'd1: begin dcr_we <= !l_we; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; rec4 <= c_d[29]; hin <= SREC >= 2 && c_d[30]; end        // (a list's: written after the reset)
+`endif
                 3'd2: dbase <= {c_d[20:3], 3'b000};
                 3'd3: dbase1 <= {c_d[20:3], 3'b000};
                 3'd4: dbase2 <= {c_d[20:3], 3'b000};
@@ -149,8 +181,12 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
             if (l_we) lk <= lk + 3'd1;
             case (ls)
                 L_RD: if (l_end) begin ls <= L_REL; ctl_reset <= 1'b0; end
+`ifdef TG_BIG
+                L_REL: ls <= L_THR;
+`else
                 L_REL: if (l_c != 2'd0) begin l_c <= l_c - 2'd1; l_addr <= l_addr + 18'd1; l_req <= 1'b1; ls <= L_CN; end else ls <= L_THR;
                 L_CN: if (l_end) ls <= L_REL;
+`endif
                 L_THR: begin dcr_we <= 1'b1; ls <= L_GO; end
                 L_GO: begin if (dcr_we) ls <= L_GO; else begin ctl_start <= 1'b1; ls <= L_RUN; end end
                 L_RUN: if (k_done) begin
@@ -160,7 +196,9 @@ module spi_host #(parameter MCU = 0, parameter SREC = 0) (
                 default: ;
             endcase
             if (reg_pend && reg_ready && !reg_we) begin reg_we <= 1'b1; reg_pend <= 1'b0; end
+`ifndef TG_BIG
             if (l_k) begin reg_we <= 1'b1; reg_addr <= 5'd12; reg_wdata <= c_d; end
+`endif
             // MISO: a new byte at the falling edge after a byte's last bit
             if (fall) begin
                 if (bc == 3'd0) begin

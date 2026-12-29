@@ -95,6 +95,7 @@ module tmds_tab #(parameter SIX = 0) (
 `endif
 endmodule
 
+`ifndef TG_BIG
 // All three colours in one block RAM (video_dvi.sv, TAB = 2): rows of 32 words.
 //   0 .. 17  green: a = {disparity / 2 + 4, 6-bit colour}, q = {x, next disparity / 2 + 4, symbol}
 //   18 .. 26 blue and red: a = {row, 5-bit colour}, q = {next row, symbol}, a row for each disparity (20: none)
@@ -190,3 +191,5 @@ module tmds_tab3 (
     assign q = r; assign qb = rb;
 `endif
 endmodule
+
+`endif

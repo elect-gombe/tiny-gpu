@@ -3,17 +3,23 @@
 How busy the units were: the MON lines of a run_frame.py log (XPX=-DMON). Usage: python3 tools/mon.py < log"""
 import os, sys
 FPD = 4 // int(os.environ.get("FPL", "4"))      # cycles of the lanes an FP instruction takes
-R = {}
+R = {}; P = {}
 for l in sys.stdin:
+    if l.startswith("KERNEL LAUNCH"):
+        p, n, _, c = l.split()[2:]; x = P.setdefault(p, [0, 0, 0]); x[0] += 1; x[1] += int(n); x[2] += int(c)
     if l.startswith("KERNEL MON"):
         v = [int(x) for x in l.split()[2:]]
         R[v[0]] = v[1:]
 N = [(4, "pairs"), (0, "vertex"), (1, "setup"), (5, "outl. vtx"), (6, "outl. set"), (7, "shad. vtx"), (8, "shad. set"), (3, "render")]
 N = [(k, n) for k, n in N if k in R and R[k][0]]
 H = "".join(f"{n:>10}" for _, n in N)
-print(f"{'':34}{H}")
+if not N:                      # a log without -DMON: the launches only
+    for p, x in P.items():
+        print(f"program {p}: {x[0]:3} launches, {x[1]:6} entries, {x[2]:9,} cycles, {x[2] / max(1, x[1]):6.1f} an entry")
+    sys.exit()
 c = [R[k] for k, _ in N]
-D = R[3] if R[3][0] else [1] + [0] * 69
+print(f"{'':34}{H}")
+D = R[3] if R.get(3, [0])[0] else [1] + [0] * 69
 print(f"{'cycles':34}" + "".join(f"{x[0]:10,}" for x in c) + f"   (between kernels {R[2][0]:,})")
 c = [x + [0] * (70 - len(x)) + [x[1] - x[2] - x[3]] for x in c]
 for name, k, f in (("issue slot", 1, 1), ("FP lanes", 2, FPD), ("integer lanes, branches, TEX", 70, 1), ("LSU asks", 4, 1), ("data memory busy", 5, 1), ("  answers a lane", 6, 1),
@@ -37,3 +43,5 @@ print(f"\n{'a warp slot (all 4), per cent':34}{H}")
 for i, n in enumerate(W):
     print(f"  {n:32}" + "".join(f"{25 * x[35 + i] / x[0]:9.1f}%" for x in c))
 print(f"{'warps running, mean of 4':34}" + "".join(f"{sum(i * x[30 + i] for i in range(5)) / x[0]:10.2f}" for x in c))
+for p, (k, n, c) in P.items():
+    print(f"program {p}: {k:3} launches, {n:6} entries, {c:9,} cycles, {c / max(1, n):6.1f} an entry")

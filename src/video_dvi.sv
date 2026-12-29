@@ -10,13 +10,15 @@ module video_dvi #(
     parameter FB_W = 128,
     parameter FB_H = 96,
     parameter SCALE = 5,
-    parameter TAB = 1                   // 2: all three are one block RAM, read on clk5; 1: blue and red are a block RAM (tmds_tab.sv), green logic; 0: all logic (260 LUTs)
+    parameter TAB = 1                   // 1: the encoders are two block RAMs (tmds_tab.sv), 0: logic (260 LUTs)
 ) (
     input wire clk,                     // pixel clock
+`ifndef TG_BIG
     input wire clk5,                    // TAB = 2: five times clk, from the same PLL (the serialisers' clock)
     input wire clk_gpu,                 // TAB = 2: half of clk5, for the table of the reciprocals (fp_exec.sv, RCPX) that has its place here too:
     input wire [6:0] rcp_a,             //          rcp_a from a register on clk_gpu, read at the clk5 edge between,
     output wire [9:0] rcp_q,            //          rcp_q to a register on clk_gpu
+`endif
     input wire reset,
     output reg [$clog2(FB_W*FB_H)-1:0] fb_raddr,
     input wire [15:0] fb_rdata,
@@ -82,6 +84,14 @@ module video_dvi #(
     wire [7:0] g = {fb_rdata[10:5], fb_rdata[10:9]};
     wire [7:0] b = {fb_rdata[4:0], fb_rdata[4:2]};
 
+`ifdef TG_BIG
+    generate if (TAB) begin : tab
+        wire [13:0] q0, q1, q2;
+        tmds_tab #(.SIX(0)) t0 (.clk(clk), .rst(reset), .a({q0[13:10], !de1, de1 ? fb_rdata[4:0] : {3'd0, vs1, hs1}}), .q(q0),
+                                .rst_b(reset), .b({q2[13:10], !de1, de1 ? fb_rdata[15:11] : 5'd0}), .qb(q2));
+        tmds_tab #(.SIX(1)) t1 (.clk(clk), .rst(reset || !de1), .a({q1[13:10], fb_rdata[10:5]}), .q(q1), .rst_b(1'b1), .b(10'd0), .qb());
+        assign tmds0 = q0[9:0] ^ 10'h354; assign tmds1 = q1[9:0] ^ 10'h354; assign tmds2 = q2[9:0] ^ 10'h354;
+`else
     generate if (TAB == 2) begin : tab3
         // A pixel is five cycles of clk5, edges 0 (clk's) to 4. Port A reads blue at edge 2 and green at edge 4. Port B reads for the GPU at
         // every edge between two of clk_gpu, and red at edge 2 or 3, whichever is not one of those. The serialisers take all three with
@@ -107,6 +117,7 @@ module video_dvi #(
                                 .rst_b(reset), .b({q2[13:10], !de1, de1 ? fb_rdata[15:11] : 5'd0}), .qb(q2));
         tmds_encode e1 (.clk(clk), .reset(reset), .d(g), .c(2'b00), .de(de1), .q(tmds1));      // green: no block RAM of its own
         assign tmds0 = q0[9:0] ^ 10'h354; assign tmds2 = q2[9:0] ^ 10'h354;
+`endif
     end else begin : enc
         tmds_encode e0 (.clk(clk), .reset(reset), .d(b), .c({vs1, hs1}), .de(de1), .q(tmds0));
         tmds_encode e1 (.clk(clk), .reset(reset), .d(g), .c(2'b00), .de(de1), .q(tmds1));

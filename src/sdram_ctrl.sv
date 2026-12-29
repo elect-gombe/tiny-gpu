@@ -38,7 +38,9 @@ module sdram_ctrl #(
     output wire ack,
     output wire wr_next,
     input wire [31:0] wdata,
+`ifndef TG_BIG
     input wire wskip,                // beside wdata: this word stays as it is in the SDRAM
+`endif
     output wire rd_valid,
     output reg [31:0] rdata,
     output wire done,
@@ -53,10 +55,16 @@ module sdram_ctrl #(
     output reg sd_we_n,
     output reg [10:0] sd_addr,
     output reg [1:0] sd_ba,
+`ifdef TG_BIG
+    output reg [3:0] sd_dqm,
+    output reg [31:0] sd_dq_out,
+    output reg sd_dq_oe,
+`else
     output reg [3:0] sd_dqm /* synthesis syn_preserve = 1 */,       // (all four alike, but a register beside each pad)
     output reg [31:0] sd_dq_out,
     output reg sd_dq_oe,
     output reg [3:0] sd_dq_oen /* synthesis syn_preserve = 1 */,    // its inverse for the pads, a register a byte: they are all around the chip
+`endif
     input wire [31:0] sd_dq_in
 );
     localparam CL = 2;
@@ -71,8 +79,13 @@ module sdram_ctrl #(
     assign ack = ack_q && first; assign wr_next = wr_next_q && first;
     assign rd_valid = rd_valid_q && first; assign done = done_q && first;
     // HALF: the client gives a word in the cycle after wr_next only
+`ifdef TG_BIG
+    reg [31:0] wdata_h;
+    always @(posedge clk) if (ce) wdata_h <= wdata;
+`else
     reg [31:0] wdata_h; reg wskip_h;
     always @(posedge clk) if (ce) begin wdata_h <= wdata; wskip_h <= wskip; end
+`endif
     wire [31:0] wd = HALF ? wdata_h : wdata;
     // command {ras_n, cas_n, we_n}
     localparam C_NOP = 3'b111, C_ACT = 3'b011, C_RD = 3'b101, C_WR = 3'b100, C_PRE = 3'b010,
@@ -96,10 +109,16 @@ module sdram_ctrl #(
     reg [5:0] r_left;                // bursts still to start
     reg [2:0] bw;                    // word within the current burst
     reg in_burst;
+`ifdef TG_BIG
+    // read data shift: rd_pipe[k] = a word of the burst arrives k cycles from now
+    reg [CL:0] rd_pipe;
+    reg [CL:0] last_pipe;
+`else
     // read data shift: rd_pipe[k] = a word of the burst arrives k cycles from now. The SDRAM samples the READ half a cycle after it leaves here, sends the first
     // word after its next edge (CL - 1), and the clk edge after that takes it
     reg [CL-1:0] rd_pipe;
     reg [CL-1:0] last_pipe;
+`endif
     reg [8:0] wreq_left;             // write words still to ask the client for
     wire take = init_done && req && !ref_due && (st == S_IDLE || (st == S_TAIL && addr[9:8] != r_bank && !(|last_pipe)));
 
@@ -109,7 +128,11 @@ module sdram_ctrl #(
         wr_next_q <= 1'b0;
         {sd_ras_n, sd_cas_n, sd_we_n} <= C_NOP;
         sd_cs_n <= 1'b0;
+`ifdef TG_BIG
+        sd_dq_oe <= 1'b0;
+`else
         sd_dq_oe <= 1'b0; sd_dq_oen <= 4'hF;
+`endif
         sd_dqm <= 4'b0000;
         // read capture
         rd_valid_q <= rd_pipe[0];
@@ -170,9 +193,11 @@ module sdram_ctrl #(
                 end
                 S_REF: if (wait_c == 0) st <= S_IDLE;
                 S_ACT: begin
+`ifndef TG_BIG
                     // the pads drive from here on, before the first word: turned on together with it, some bits of the first word were not there in time
                     // (measured on a Tang Nano 20K; the bus is free: a request is taken after the last word read)
                     if (r_we) begin sd_dq_oe <= 1'b1; sd_dq_oen <= 4'h0; end
+`endif
                     // ask for the first two write words (word k is sampled 2 cycles after its wr_next)
                     if (r_we && wait_c <= 1) begin wr_next_q <= 1'b1; wreq_left <= wreq_left - 1'b1; end
                     if (wait_c == 0) begin
@@ -190,18 +215,30 @@ module sdram_ctrl #(
                         r_col <= r_col + 8'd8;
                         r_left <= r_left - 1'b1;
                     end
+`ifdef TG_BIG
+                    if (!r_we) rd_pipe[CL] <= 1'b1;
+                    if (!r_we && bw == 3'd7 && r_left == 6'd0) last_pipe[CL] <= 1'b1;
+                    if (r_we) begin
+                        sd_dq_oe <= 1'b1;
+                        sd_dq_out <= wd;
+`else
                     if (!r_we) rd_pipe[CL-1] <= 1'b1;
                     if (!r_we && bw == 3'd7 && r_left == 6'd0) last_pipe[CL-1] <= 1'b1;
                     if (r_we) begin
                         sd_dq_oe <= 1'b1; sd_dq_oen <= 4'h0;
                         sd_dq_out <= wd; sd_dqm <= {4{HALF ? wskip_h : wskip}};
+`endif
                         if (wreq_left != 0) begin wr_next_q <= 1'b1; wreq_left <= wreq_left - 1'b1; end
                     end
                     bw <= bw + 3'd1;
                     if (bw == 3'd7 && r_left == 6'd0) begin
                         st <= S_TAIL;
                         // read: data still coming (CL), then precharge; write: write recovery + precharge
+`ifdef TG_BIG
+                        wait_c <= r_we ? (T_WR + T_RP) : (CL + 1 + T_RP);
+`else
                         wait_c <= r_we ? (T_WR + T_RP) : (CL + T_RP);
+`endif
                         if (r_we) done_q <= 1'b1;
                     end
                 end

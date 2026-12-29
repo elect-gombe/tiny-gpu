@@ -7,7 +7,7 @@ os.makedirs(out, exist_ok=True)
 TOP = os.environ.get('TOP', 'syn/host/fpga_band_host.sv')
 STY = {'ram_style = "block"': 'syn_ramstyle="block_ram"', 'ram_style = "distributed"': 'syn_ramstyle="distributed_ram"',
        'rom_style = "block"': 'syn_romstyle="block_rom"'}
-X = ['syn/x138/' + n + '.sv' for n in ('dcache_dp', 'dmem_mb', 'tex_cache_w', 'tri_setup', 'raster_x', 'band_host_system')] if os.environ.get('X138') else ['syn/host/band_host_system.sv']
+X = ['syn/x138/' + n + '.sv' for n in (('ddr_ports',) if 'top_ddr' in TOP else ()) + ('dcache_dp', 'dmem_mb', 'tex_cache_w', 'tri_setup', 'raster_x', 'band_host_system')] if os.environ.get('X138') else ['syn/host/band_host_system.sv']
 for f in sorted(glob.glob('src/*.sv')) + [('syn/x138/spi_host_x.sv' if n == 'spi_host' and os.environ.get('X138') else 'syn/host/' + n + '.sv') for n in ('spi_host', 'dmem_sd')] + (['syn/host/mcu/rv_min.sv', 'syn/host/mcu/rv_pipe.sv'] if par.get('MCU', '0') != '0' else []) + X + [TOP]:
     t = open(f).read()
     def conv(m):
@@ -22,10 +22,11 @@ for f in sorted(glob.glob('src/*.sv')) + [('syn/x138/spi_host_x.sv' if n == 'spi
     def lanes(m):
         return '\n'.join('%s%s%s /* synthesis syn_ramstyle="registers" */;' % (m[1], m[2], d.strip()) for d in m[3].split(','))
     t = re.sub(r'(?m)^( *)(reg \[[^\]]*\] )((?:\w+ \[T-1:0\](?:, )?)+);', lanes, t)
-    if f.endswith(('ram_be2.sv', 'frcp_tab.sv', 'rf_2x.sv', 'rf_u2x.sv', 'tmds_tab.sv', 'rv_pipe.sv')): t = '`define TG_GOWIN\n' + ('`define TG_GW5A\n' if os.environ.get('GW5A') else '') + t
+    if f.endswith(('ram_be2.sv', 'frcp_tab.sv', 'rf_2x.sv', 'rf_u2x.sv', 'fpu32r.sv', 'raster_x.sv', 'core_pipe_wide.sv', 'tmds_tab.sv', 'tex_cache_w.sv', 'rv_pipe.sv')): t = '`define TG_GOWIN\n' + ('`define TG_GW5A\n' if os.environ.get('GW5A') else '') + t
     if f.endswith('rv_pipe.sv') and par.get('RVP', '0') != '0':      # the loader in the cache's block RAM: a cell cannot read a file
         w = [int(x, 16) for x in open(par['MCU_INIT']).read().split()][480:]; assert len(w) == 32
         b = sum((x >> 8 * i & 255) << 36 * k + 9 * i for k, x in enumerate(w) for i in range(4)); n = "BOOTW = 1152'd0,"; assert t.count(n) == 1; t = t.replace(n, "BOOTW = 1152'h%x," % b)
+    if os.environ.get('X138'): t = '`define TG_BIG\n' + t      # the 138K's side of the shared sources
     if f == TOP:
         for k, v in par.items():
             t, n = re.subn(r'(parameter %s = )(\d+|"")' % k, lambda m: m[1] + ('"%s"' % v if m[2] == '""' else v), t)

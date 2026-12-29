@@ -13,14 +13,22 @@ module dispatch #(
     input wire clk,
     input wire reset,
     input wire start,
+`ifdef TG_BIG
+    // sm_rec4: a block uses 4 THREADS_PER_BLOCK slots of the shared memory's ring (dmem_sd.sv: 128 slots, dmem_mb.sv: 1,024), two blocks a step of sm_out, the oldest slot in use.
+    // A block waits until none of its slots is in use by a warp (hold is a cycle late)
+    input wire [2:0] sm_out,
+    input wire sm_rec4,
+`endif
 
     // Kernel Metadata
     input wire [9:0] thread_count,
+`ifndef TG_BIG
 
     // sm_rec4: thread t uses the four slots 4 t .. of the shared memory's ring of 128 (dmem_sd.sv); sm_out: the oldest slot in use, / 32.
     // A block waits until its slots are at most 96 ahead (112: hold is a cycle late), so none of its loads waits for a slot that is still in use
     input wire [2:0] sm_out,
     input wire sm_rec4,
+`endif
 
     // Core States
     input reg [NUM_CORES-1:0] core_done,
@@ -45,7 +53,7 @@ module dispatch #(
     // threads of the last block: 1 .. THREADS_PER_BLOCK
     wire [9:0] rest = thread_count & 10'(THREADS_PER_BLOCK - 1);
     wire [$clog2(THREADS_PER_BLOCK):0] last_threads = (rest == 0) ? THREADS_PER_BLOCK : rest;
-    wire [2:0] ahead = blocks_dispatched[3:1] - sm_out;            // (THREADS_PER_BLOCK = 4: two blocks are 32 slots)
+    wire [2:0] ahead = blocks_dispatched[3:1] - sm_out;
     reg hold; always @(posedge clk) hold <= sm_rec4 && ahead > 3'd2;
     reg start_execution; // EDA: Unimportant hack used because of EDA tooling
 

@@ -16,20 +16,23 @@ module ram_be2 #(
     output wire [2*W-1:0] q
 );
 `ifdef TG_GOWIN
+`ifndef TG_BIG
     if (AB <= 9) begin : g9         // one block RAM: 512 words of up to 36 bits
-        wire [35:0] d, o;               // W <= 18, AB <= 9
-        wire [8:0] a9, b9;
-        assign a9 = wa; assign b9 = ra;
-        assign d[17:0] = wd[W-1:0]; assign d[35:18] = wd[2*W-1:W];
-        assign q = {o[18+W-1:18], o[W-1:0]};
-        SDPX9B #(.READ_MODE(1'b0), .BIT_WIDTH_0(36), .BIT_WIDTH_1(36), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
-            .DO(o), .DI(d), .BLKSELA(3'b000), .BLKSELB(3'b000), .ADA({a9, 1'b0, {2{we[1]}}, {2{we[0]}}}), .ADB({b9, 5'b00000}),
-            .CLKA(clk), .CLKB(clk), .CEA(|we), .CEB(1'b1), .OCE(1'b1),
-`ifdef TG_GW5A
-            .RESET(1'b0));              // (the Arora V parts have one reset here)
-`else
-            .RESETA(1'b0), .RESETB(1'b0));
 `endif
+    wire [35:0] d, o;               // W <= 18, AB <= 9
+    wire [8:0] a9, b9;
+    assign a9 = wa; assign b9 = ra;
+    assign d[17:0] = wd[W-1:0]; assign d[35:18] = wd[2*W-1:W];
+    assign q = {o[18+W-1:18], o[W-1:0]};
+    SDPX9B #(.READ_MODE(1'b0), .BIT_WIDTH_0(36), .BIT_WIDTH_1(36), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+        .DO(o), .DI(d), .BLKSELA(3'b000), .BLKSELB(3'b000), .ADA({a9, 1'b0, {2{we[1]}}, {2{we[0]}}}), .ADB({b9, 5'b00000}),
+        .CLKA(clk), .CLKB(clk), .CEA(|we), .CEB(1'b1), .OCE(1'b1),
+`ifdef TG_GW5A
+        .RESET(1'b0));              // (the Arora V parts have one reset here)
+`else
+        .RESETA(1'b0), .RESETB(1'b0));
+`endif
+`ifndef TG_BIG
         if (W > 18) begin : bad  ram_be2_too_large stop (); end
     end else begin : gn             // W <= 16: a half in one block RAM of 1024 x 16 (AB = 10), or in two of 2048 x 8 (AB = 11)
         localparam BW = (AB == 10) ? 16 : 8;
@@ -49,6 +52,7 @@ module ram_be2 #(
         end
         if (AB > 11 || W > 16) begin : bad  ram_be2_too_large stop (); end      // (no such module: better an error than an address cut short)
     end
+`endif
 `else
     (* ram_style = "block", no_rw_check *) reg [2*W-1:0] m [0:(1 << AB) - 1];
     reg [2*W-1:0] qr;
