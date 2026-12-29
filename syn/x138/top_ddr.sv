@@ -17,14 +17,23 @@ module top_ddr #(
     parameter MCU = 0,              // 1: the soft RISC-V (mcu/rv_pipe.sv); 2: the chip's own (ae350_cpu.sv), its program CPU_ROM
     parameter CPU_ROM = ""
 ) (
-    input wire clk, input wire rst_n, output reg dout,             // dout: the memory is set up
+    input wire clk,
+`ifndef TG_NOHOST
+    input wire rst_n, output reg dout,                             // dout: the memory is set up
+    input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,
+`endif
     output wire uart_tx, input wire uart_rx,                       // (MCU) the board's USB serial line
     output wire tmds_clk_p, output wire tmds_clk_n, output wire [2:0] tmds_d_p, output wire [2:0] tmds_d_n,
-    input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,
     output wire [14:0] ddr_addr, output wire [2:0] ddr_bank, output wire ddr_cs, output wire ddr_ras, output wire ddr_cas, output wire ddr_we, output wire ddr_ck, output wire ddr_ck_n,
     output wire ddr_cke, output wire ddr_odt, output wire ddr_reset_n, output wire [3:0] ddr_dm, inout wire [31:0] ddr_dq, inout wire [3:0] ddr_dqs, inout wire [3:0] ddr_dqs_n
 );
     localparam XN = 14;
+`ifdef TG_NOHOST
+    // the chip's CPU is the only host: no pin that has no place on the board (Gowin would put it anywhere). Reset: the first 1.3 ms after the bit file
+    reg [16:0] por = 17'd0; always @(posedge clk) if (!por[16]) por <= por + 17'd1;
+    wire rst_n = por[16], spi_sclk = 1'b0, spi_mosi = 1'b0, spi_cs_n = 1'b1;
+    wire spi_miso; reg dout;
+`endif
     // 50 MHz x 16 = 800 MHz; / 16 the core, / 8 its register files, / 2 the memory (which stops its clock itself while it sets up: pll_stop)
     wire clk_g, clk2x, mclk, lock, stop;
     PLL #(.FCLKIN("50"), .IDIV_SEL(1), .FBDIV_SEL(1), .MDIV_SEL(16), .ODIV0_SEL(16), .ODIV1_SEL(8), .ODIV2_SEL(2), .CLKOUT0_EN("TRUE"), .CLKOUT1_EN("TRUE"), .CLKOUT2_EN("TRUE")) pll (

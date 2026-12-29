@@ -27,6 +27,7 @@ for f in sorted(glob.glob('src/*.sv')) + [('syn/x138/spi_host_x.sv' if n == 'spi
         w = [int(x, 16) for x in open(par['MCU_INIT']).read().split()][480:]; assert len(w) == 32
         b = sum((x >> 8 * i & 255) << 36 * k + 9 * i for k, x in enumerate(w) for i in range(4)); n = "BOOTW = 1152'd0,"; assert t.count(n) == 1; t = t.replace(n, "BOOTW = 1152'h%x," % b)
     if os.environ.get('X138'): t = '`define TG_BIG\n' + t      # the 138K's side of the shared sources
+    if f == TOP and par.get('MCU') == '2': t = '`define TG_NOHOST\n' + t      # (top_ddr.sv: no host pins)
     if f == TOP:
         for k, v in par.items():
             t, n = re.subn(r'(parameter %s = )(\d+|"")' % k, lambda m: m[1] + ('"%s"' % v if m[2] == '""' else v), t)
