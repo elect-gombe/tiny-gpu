@@ -35,7 +35,7 @@ module top_cpu #(parameter CPU_ROM = "", parameter RSTW = 23) (
         if (cmd && wa >= 10'd64 && wa < 10'd72) hbuf[wa[2:0]] <= io_d;
         hq <= hbuf[k[2:0]];
         if (take && wr) ram[a] <= host ? hq : m_wdata;
-        m_rdata <= ram[a];
+        else m_rdata <= ram[a];                                  // (this chip has no read-first mode)
         io_q <= 32'd0;                                           // the status: always idle
     end
     always @(posedge clk) begin
