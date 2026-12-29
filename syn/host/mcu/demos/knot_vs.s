@@ -1,85 +1,71 @@
-; knot.cpp: thread i turns vertex i of the mesh and puts it on the screen
-; C[16..24] the turn (rows x, y, z), C[25] the eye's distance, C[26] focal length (1/16 pixel), C[27] C[28] the screen's middle, C[29] the depth's factor, C[30] texels of the ball, C[31] this launch's first vertex (an integer)
-    MUL R1, R29, #4
-    ADD R1, R1, R31
-    LDK R2, #31
-    ADD R1, R1, R2              ; this launch's first vertex
-    MOV R2, #0
-    FCVTU F0, R2
-    MOV R2, #1
-    FCVTU F14, R2
-    SHL R3, R1, #4              ; 8 words a vertex, in 16-bit halves
-    ADD R3, R3, #6815744        ; the mesh: word 0x140000
-    LD F1, [R3 + #0], @g
-    LD F2, [R3 + #2], @g
-    LD F3, [R3 + #4], @g
-    LD F4, [R3 + #6], @g
-    LD F5, [R3 + #8], @g
-    LD F6, [R3 + #10], @g
-    FMA F7, F1, F0, #16
-    FMA F7, F2, F7, #17
-    FMA F7, F3, F7, #18
-    FMA F8, F1, F0, #19
-    FMA F8, F2, F8, #20
-    FMA F8, F3, F8, #21
-    FMA F9, F1, F0, #22
-    FMA F9, F2, F9, #23
-    FMA F9, F3, F9, #24
-    FMA F10, F4, F0, #16
-    FMA F10, F5, F10, #17
-    FMA F10, F6, F10, #18
-    FMA F11, F4, F0, #19
-    FMA F11, F5, F11, #20
-    FMA F11, F6, F11, #21
-    FMA F12, F4, F0, #22
-    FMA F12, F5, F12, #23
-    FMA F12, F6, F12, #24
-    FMA F9, F14, F9, #25        ; z from the eye
-    FRCP F15, F9
-    FMA F16, F7, F0, #26
-    FMUL F16, F16, F15
-    FMA F16, F14, F16, #27      ; x on the screen
-    FMA F17, F8, F0, #26
-    FMUL F17, F17, F15
-    FMA F18, F14, F0, #28
-    FSUB F17, F18, F17           ; y
-    FMA F19, F15, F0, #29
-    MOV R2, #32767
-    FCVTU F21, R2
-    FADD F19, F19, F21          ; depth - 32768
-    MOV R2, #8192
-    FCVTU F22, R2
-    FMA F20, F10, F22, #30       ; u
-    FMA F23, F11, F0, #30
-    FSUB F23, F22, F23           ; v
-    FCVTI R4, F16
-    FCVTI R5, F17
-    FCVTI R6, F19
-    FCVTI R7, F20
-    FCVTI R8, F23
-    FCVTS F16, R4
-    FCVTS F17, R5
-    FCVTS F19, R6
-    FCVTS F20, R7
-    FCVTS F23, R8
-    AND R4, R4, #65535
-    SHL R5, R5, #16
-    OR R5, R5, R4
-    MOV R2, #6000
-    FCVTU F24, R2
-    MOV R2, #16384
-    FCVTU F25, R2
-    FRCP F25, F25
-    FMUL F24, F24, F25
-    CMPF.lt R8, F24, F12         ; faces away
-    SHL R9, R1, #4
-    ADD R9, R9, #6881280        ; the turned vertices: word 0x148000
-    ST [R9], R5, @g
-    ST [R9 + #2], F16, @g
-    ST [R9 + #4], F17, @g
-    ST [R9 + #6], F19, @g
-    ST [R9 + #8], F20, @g
-    ST [R9 + #10], F23, @g
-    ST [R9 + #12], R8, @g
-    ST [R9 + #14], R6, @g
+; shaders/demos/knot.cpp: knot_vs
+; python3 tools/shc/shc.py shaders/demos/knot.cpp -f knot_vs -o syn/host/mcu/demos/knot_vs.s
+    LDK R1, #31
+    SHL R0, R29, #2
+    LDK F5, #25
+    ADD R0, R0, R31
+    ADD R0, R0, R1
+    SHL R0, R0, #4
+    LD.F F11, [R0 + #6815754], @g
+    LD.F F0, [R0 + #6815752], @g
+    LD.F F12, [R0 + #6815750], @g
+    LD.F F1, [R0 + #6815748], @g
+    MOV.F F8, #-0.0
+    LD.F F7, [R0 + #6815744], @g
+    LD.F F9, [R0 + #6815746], @g
+    FMA F3, F0, F8, #20
+    FMA F2, F9, F8, #20
+    FMA F4, F0, F8, #17
+    FMA F6, F9, F8, #17
+    FMA F6, F7, F6, #16
+    FMA F2, F7, F2, #19
+    FMA F9, F9, F8, #23
+    FMA F7, F7, F9, #22
+    MOV.F F10, #0.366210938
+    FMA F7, F1, F7, #24
+    FMA F4, F12, F4, #16
+    FMA F6, F1, F6, #18
+    FMA F4, F11, F4, #18
+    FADD F5, F5, F7
+    FRCP F7, F5
+    MOV.F F9, #32767.0
+    LDK F5, #28
+    FMA F6, F6, F8, #26
+    FMA F3, F12, F3, #19
+    FMA F1, F1, F2, #21
+    MOV.F F2, #8192.0
+    FMA F3, F11, F3, #21
+    FMA F0, F0, F8, #23
+    FMAI R2, F7, F9, #29
+    FMA F1, F1, F8, #26
+    FMA F3, F3, F8, #30
+    FMUL F6, F6, F7
+    FMUL F7, F1, F7
+    LDK F1, #27
+    FSUB F5, F5, F7
+    FADD F1, F1, F6
+    FCVTI R1, F5
+    FMAI R3, F4, F2, #30
+    FSUB F3, F2, F3
+    FCVTS F2, R2
+    FCVTI R4, F3
+    ST [R0 + #6881294], R2, @g
+    SHL R1, R1, #16
+    SHR R2, R1, #16
+    ST.F [R0 + #6881286], F2, @g
+    FMA F0, F12, F0, #22
+    FCVTS F2, R3
+    FCVTI R3, F1
+    FCVTS F1, R4
+    FCVTS F3, R3
+    ST.F [R0 + #6881282], F3, @g
+    ST.F [R0 + #6881288], F2, @g
+    ADD R1, R1, R3
+    FMA F0, F11, F0, #24
+    FCVTS F2, R2
+    ST.F [R0 + #6881284], F2, @g
+    ST.F [R0 + #6881290], F1, @g
+    ST [R0 + #6881280], R1, @g
+    CMPF.lt R1, F10, F0
+    ST [R0 + #6881292], R1, @g
     EXIT

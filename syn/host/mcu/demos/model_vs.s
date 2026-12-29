@@ -1,64 +1,56 @@
-; model.cpp: thread i turns vertex C[31] + i of the model and puts it on the screen
-; C[16..24] the turn (rows x, y, z), C[25] the eye's distance, C[26] focal length (1/16 pixel), C[27] C[28] the screen's middle, C[29] the depth's factor,
-; C[30] 32767; as an integer C[31] this launch's first vertex. A vertex: place (3 floats), v << 16 | u (a place in the texture, 1/256; the shader takes 32768 off both)
-    MUL R1, R29, #4
-    ADD R1, R1, R31
-    LDK R2, #31
-    ADD R1, R1, R2              ; the vertex
-    MOV R2, #0
-    FCVTU F0, R2
-    MOV R2, #1
-    FCVTU F14, R2
-    SHL R3, R1, #3              ; 4 words a vertex, in 16-bit halves
-    ADD R3, R3, #5505024        ; the mesh: word 0x0A0000
-    LD F1, [R3], @g
-    LD F2, [R3 + #2], @g
-    LD F3, [R3 + #4], @g
-    LD R10, [R3 + #6], @g
-    FMA F7, F1, F0, #16
-    FMA F7, F2, F7, #17
-    FMA F7, F3, F7, #18
-    FMA F8, F1, F0, #19
-    FMA F8, F2, F8, #20
-    FMA F8, F3, F8, #21
-    FMA F9, F1, F0, #22
-    FMA F9, F2, F9, #23
-    FMA F9, F3, F9, #24
-    FMA F9, F14, F9, #25        ; z from the eye
-    FRCP F15, F9
-    FMA F16, F7, F0, #26
-    FMUL F16, F16, F15
-    FMA F16, F14, F16, #27      ; x on the screen
-    FMA F17, F8, F0, #26
-    FMUL F17, F17, F15
-    FMA F18, F14, F0, #28
-    FSUB F17, F18, F17          ; y
-    FMA F19, F15, F0, #29
-    MOV R2, #32767
-    FCVTU F21, R2
-    FADD F19, F19, F21          ; depth - 32768
-    AND R11, R10, #65535
-    SUB R11, R11, #32768
-    FCVTS F20, R11              ; u - 128 texels (see mesh.py)
-    SHR R11, R10, #16
-    SUB R11, R11, #32768
-    FCVTS F23, R11              ; v
-    FCVTI R4, F16
-    FCVTI R5, F17
-    FCVTI R6, F19
-    FCVTS F16, R4
-    FCVTS F17, R5
-    FCVTS F19, R6
-    AND R4, R4, #65535
-    SHL R5, R5, #16
-    OR R5, R5, R4
-    SHL R9, R1, #4
-    ADD R9, R9, #5898240        ; the turned vertices: word 0x0D0000
-    ST [R9], R5, @g
-    ST [R9 + #2], F16, @g
-    ST [R9 + #4], F17, @g
-    ST [R9 + #6], F19, @g
-    ST [R9 + #8], F20, @g
-    ST [R9 + #10], F23, @g
-    ST [R9 + #14], R6, @g
+; shaders/demos/model.cpp: model_vs
+; python3 tools/shc/shc.py shaders/demos/model.cpp -f model_vs -o syn/host/mcu/demos/model_vs.s
+    LDK R1, #31
+    SHL R0, R29, #2
+    MOV.F F3, #-0.0
+    ADD R0, R0, R31
+    ADD R0, R0, R1
+    SHL R2, R0, #3
+    LD R1, [R2 + #5505030], @g
+    LDK F0, #25
+    LD.F F5, [R2 + #5505024], @g
+    LD.F F2, [R2 + #5505028], @g
+    LD.F F4, [R2 + #5505026], @g
+    SHR R2, R1, #16
+    FMA F1, F4, F3, #23
+    ADD R2, R2, #-32768
+    FMA F7, F5, F1, #22
+    FMA F6, F4, F3, #17
+    LDK F1, #28
+    FMA F7, F2, F7, #24
+    FMA F4, F4, F3, #20
+    FADD F0, F0, F7
+    FRCP F0, F0
+    FMA F4, F5, F4, #19
+    FMA F4, F2, F4, #21
+    FMA F5, F5, F6, #16
+    ADD R1, R1, #-32768
+    FMA F2, F2, F5, #18
+    FMA F4, F4, F3, #26
+    FMUL F5, F4, F0
+    FMA F2, F2, F3, #26
+    MOV.F F3, #32767.0
+    FCVTS F4, R1
+    FSUB F1, F1, F5
+    SHL R0, R0, #4
+    FCVTI R1, F1
+    SHL R1, R1, #16
+    LDK F1, #27
+    ST.F [R0 + #5898248], F4, @g
+    FMUL F2, F2, F0
+    FMAI R3, F0, F3, #29
+    FCVTS F0, R2
+    SHR R2, R1, #16
+    ST.F [R0 + #5898250], F0, @g
+    ST [R0 + #5898254], R3, @g
+    FCVTS F0, R2
+    FADD F1, F1, F2
+    FCVTI R2, F1
+    FCVTS F1, R3
+    ST.F [R0 + #5898246], F1, @g
+    FCVTS F1, R2
+    ST.F [R0 + #5898242], F1, @g
+    ADD R1, R1, R2
+    ST.F [R0 + #5898244], F0, @g
+    ST [R0 + #5898240], R1, @g
     EXIT

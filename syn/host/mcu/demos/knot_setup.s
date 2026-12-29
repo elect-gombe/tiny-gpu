@@ -1,270 +1,248 @@
-; knot.cpp: thread q makes the record of the quad q of the knot (ring q >> C[16], corner q & C[17]; C[18] rings - 1, C[19] this launch's first quad: integers): the numbers knot_ps.s reads, the corners, the word of the y table
-    MUL R1, R29, #4
-    ADD R1, R1, R31
-    LDK R2, #19
-    ADD R1, R1, R2              ; q
-    MOV R2, #0
-    FCVTU F0, R2
-    LDK R14, #16
-    LDK R15, #17
-    LDK R16, #18
-    SHR R3, R1, R14             ; ring
-    AND R4, R1, R15             ; corner
-    ADD R5, R3, #1
-    AND R5, R5, R16
-    ADD R6, R4, #1
-    AND R6, R6, R15
-    SHL R3, R3, R14
-    SHL R5, R5, R14
-    ADD R10, R3, R4
-    ADD R11, R5, R4
-    ADD R12, R5, R6
-    ADD R13, R3, R6
-    MOV R18, #1                 ; all four face away
-    MOV R19, #32767             ; the nearest depth
-    SHL R10, R10, #4
-    ADD R10, R10, #6881280
-    LD R14, [R10], @g
-    LD F1, [R10 + #2], @g
-    LD F5, [R10 + #4], @g
-    LD F9, [R10 + #6], @g
-    LD F13, [R10 + #8], @g
-    LD F17, [R10 + #10], @g
-    LD R20, [R10 + #12], @g
-    AND R18, R18, R20
-    LD R20, [R10 + #14], @g
-    MIN16 R19, R19, R20
-    SHL R11, R11, #4
-    ADD R11, R11, #6881280
-    LD R15, [R11], @g
-    LD F2, [R11 + #2], @g
-    LD F6, [R11 + #4], @g
-    LD F10, [R11 + #6], @g
-    LD F14, [R11 + #8], @g
-    LD F18, [R11 + #10], @g
-    LD R20, [R11 + #12], @g
-    AND R18, R18, R20
-    LD R20, [R11 + #14], @g
-    MIN16 R19, R19, R20
-    SHL R12, R12, #4
-    ADD R12, R12, #6881280
-    LD R16, [R12], @g
-    LD F3, [R12 + #2], @g
-    LD F7, [R12 + #4], @g
-    LD F11, [R12 + #6], @g
-    LD F15, [R12 + #8], @g
-    LD F19, [R12 + #10], @g
-    LD R20, [R12 + #12], @g
-    AND R18, R18, R20
-    LD R20, [R12 + #14], @g
-    MIN16 R19, R19, R20
-    SHL R13, R13, #4
-    ADD R13, R13, #6881280
-    LD R17, [R13], @g
-    LD F4, [R13 + #2], @g
-    LD F8, [R13 + #4], @g
-    LD F12, [R13 + #6], @g
-    LD F16, [R13 + #8], @g
-    LD F20, [R13 + #10], @g
-    LD R20, [R13 + #12], @g
-    AND R18, R18, R20
-    LD R20, [R13 + #14], @g
-    MIN16 R19, R19, R20
-    FSUB F2, F2, F1
-    FSUB F3, F3, F1
-    FSUB F4, F4, F1
-    FSUB F6, F6, F5
-    FSUB F7, F7, F5
-    FSUB F8, F8, F5
-    FSUB F10, F10, F9
-    FSUB F11, F11, F9
-    FSUB F12, F12, F9
-    FSUB F14, F14, F13
-    FSUB F15, F15, F13
-    FSUB F16, F16, F13
-    FSUB F18, F18, F17
-    FSUB F19, F19, F17
-    FSUB F20, F20, F17
-    FMUL F21, F2, F7
-    FMUL F31, F6, F3
-    FSUB F21, F21, F31
-    FMUL F22, F3, F8
-    FMUL F31, F7, F4
-    FSUB F22, F22, F31
-    MOV R2, #65535              ; |area| < 256: nothing to draw
-    FCVTU F30, R2
-    FMUL F23, F21, F21
-    CMPF.lt R21, F23, F30       ; the first has no area
-    FMUL F23, F22, F22
-    CMPF.lt R22, F23, F30       ; the second has none
-    CMPF.lt R23, F21, F0
-    CMPF.lt R24, F22, F0        ; their signs
-    FRCP F23, F21
-    FRCP F24, F22
-    ADD R7, R1, R1
-    ADD R8, R7, #7225344
-    ADD R8, R8, #128            ; the y table: word 0x172000 + 64 + q
-    SHL R7, R1, #6              ; 32 words a record
-    ADD R7, R7, #6946816
-    ADD R7, R7, #4096           ; the record: word 0x150000 + 32 (64 + q)
-    ADD R25, R7, #34            ; the second triangle's numbers: words 17 ..
-    MOV R26, R7
-    CMOV R26, R21, R25          ; where the first's go (to the second's place if it has no area)
-    MOV R27, R25
-    CMOV R27, R21, R7           ; and the second's
-    ST [R26 + #0], F9, @g
-    FMUL F25, F10, F7
-    FMUL F26, F11, F6
-    FSUB F25, F25, F26
-    FMUL F25, F25, F23
-    ST [R26 + #2], F25, @g
-    FMUL F25, F11, F2
-    FMUL F26, F10, F3
-    FSUB F25, F25, F26
-    FMUL F25, F25, F23
-    ST [R26 + #4], F25, @g
-    ST [R26 + #6], F13, @g
-    FMUL F25, F14, F7
-    FMUL F26, F15, F6
-    FSUB F25, F25, F26
-    FMUL F25, F25, F23
-    ST [R26 + #8], F25, @g
-    FMUL F25, F15, F2
-    FMUL F26, F14, F3
-    FSUB F25, F25, F26
-    FMUL F25, F25, F23
-    ST [R26 + #10], F25, @g
-    ST [R26 + #12], F17, @g
-    FMUL F25, F18, F7
-    FMUL F26, F19, F6
-    FSUB F25, F25, F26
-    FMUL F25, F25, F23
-    ST [R26 + #14], F25, @g
-    FMUL F25, F19, F2
-    FMUL F26, F18, F3
-    FSUB F25, F25, F26
-    FMUL F25, F25, F23
-    ST [R26 + #16], F25, @g
-    ST [R27 + #0], F9, @g
-    FMUL F25, F11, F8
-    FMUL F26, F12, F7
-    FSUB F25, F25, F26
-    FMUL F25, F25, F24
-    ST [R27 + #2], F25, @g
-    FMUL F25, F12, F3
-    FMUL F26, F11, F4
-    FSUB F25, F25, F26
-    FMUL F25, F25, F24
-    ST [R27 + #4], F25, @g
-    ST [R27 + #6], F13, @g
-    FMUL F25, F15, F8
-    FMUL F26, F16, F7
-    FSUB F25, F25, F26
-    FMUL F25, F25, F24
-    ST [R27 + #8], F25, @g
-    FMUL F25, F16, F3
-    FMUL F26, F15, F4
-    FSUB F25, F25, F26
-    FMUL F25, F25, F24
-    ST [R27 + #10], F25, @g
-    ST [R27 + #12], F17, @g
-    FMUL F25, F19, F8
-    FMUL F26, F20, F7
-    FSUB F25, F25, F26
-    FMUL F25, F25, F24
-    ST [R27 + #14], F25, @g
-    FMUL F25, F20, F3
-    FMUL F26, F19, F4
-    FSUB F25, F25, F26
-    FMUL F25, F25, F24
-    ST [R27 + #16], F25, @g
-    ; the corners: the first triangle's three, then the fourth (the first again: no second one)
-    OR R28, R21, R22             ; one has no area
-    MOV R2, R15
-    CMOV R2, R21, R16
-    MOV R9, R16
-    CMOV R9, R21, R17
-    MOV R20, R17
-    CMOV R20, R28, R14
-    ST [R7 + #26], R14, @g
-    ST [R7 + #28], R2, @g
-    ST [R7 + #30], R9, @g
-    ST [R7 + #32], R20, @g
-    ; word 12: the nearest depth, the signs
-    SUB R19, R19, #2
-    AND R19, R19, #65535
-    CMOV R23, R21, R24
-    SHL R23, R23, #31
-    OR R19, R19, R23
-    XOR R2, R28, #1
-    AND R24, R24, R2
-    SHL R24, R24, #30
-    OR R19, R19, R24
-    ST [R7 + #24], R19, @g
-    ; the box around the corners, and whether it is on the screen
-    MIN16 R2, R14, R15
-    MIN16 R2, R2, R16
-    MIN16 R2, R2, R17    ; least x
-    MAX16 R9, R14, R15
-    MAX16 R9, R9, R16
-    MAX16 R9, R9, R17    ; most x
-    SHR R14, R14, #16
-    SHR R15, R15, #16
-    SHR R16, R16, #16
-    SHR R17, R17, #16
-    MIN16 R10, R14, R15
-    MIN16 R10, R10, R16
-    MIN16 R10, R10, R17
-    MAX16 R11, R14, R15
-    MAX16 R11, R11, R16
-    MAX16 R11, R11, R17
-    MOV R3, #0
-    MAX16 R2, R2, R3
-    MAX16 R10, R10, R3
-    MOV R3, #16368
-    MIN16 R9, R9, R3
-    MIN16 R11, R11, R3
-    ; (signed 16 bits -> 32)
-    AND R2, R2, #65535
+; shaders/demos/knot.cpp: knot_setup
+; python3 tools/shc/shc.py shaders/demos/knot.cpp -f knot_setup -o syn/host/mcu/demos/knot_setup.s
+    SHL R0, R29, #2
+    LDK R2, #16
+    LDK R5, #17
+    LDK R1, #19
+    ADD R0, R0, R31
+    ADD R9, R0, R1
+    SHR R4, R9, R2
+    LDK R1, #18
+    AND R3, R5, R9
+    ADD R0, R4, #1
+    AND R0, R0, R1
+    ADD R1, R3, #1
+    AND R1, R1, R5
+    SHL R6, R4, R2
+    ADD R4, R6, R3
+    SHL R5, R4, #4
+    SHL R0, R0, R2
+    LD.F F5, [R5 + #6881282], @g
+    LD R4, [R5 + #6881292], @g
+    ADD R2, R0, R1
+    ADD R0, R0, R3
+    LD.F F7, [R5 + #6881286], @g
+    SHL R3, R0, #4
+    LD.F F3, [R5 + #6881284], @g
+    LD R0, [R3 + #6881292], @g
+    LD.F F20, [R5 + #6881288], @g
+    SHL R2, R2, #4
+    ADD R1, R1, R6
+    LD.F F12, [R5 + #6881290], @g
+    LD.F F4, [R2 + #6881282], @g
+    SHL R1, R1, #4
+    LD R11, [R2 + #6881294], @g
+    LD.F F0, [R2 + #6881284], @g
+    LD R17, [R3 + #6881294], @g
+    LD.F F6, [R2 + #6881290], @g
+    LD.F F9, [R2 + #6881288], @g
+    FSUB F13, F0, F3
+    LD.F F0, [R3 + #6881282], @g
+    LD R7, [R2 + #6881292], @g
+    LD.F F1, [R3 + #6881286], @g
+    FSUB F23, F0, F5
+    LD.F F2, [R1 + #6881282], @g
+    LD.F F0, [R3 + #6881284], @g
+    LD.F F8, [R1 + #6881284], @g
+    FSUB F6, F6, F12
+    AND R4, R0, R4
+    LD.F F14, [R2 + #6881286], @g
+    FSUB F4, F4, F5
+    FSUB F1, F1, F7
+    LD.F F27, [R3 + #6881288], @g
+    FSUB F16, F8, F3
+    LD R0, [R5 + #6881294], @g
+    LD R6, [R1 + #6881292], @g
+    AND R4, R4, R7
+    FMUL F8, F23, F13
+    FSUB F11, F9, F20
+    FSUB F10, F2, F5
+    FMUL F2, F4, F16
+    FMUL F5, F13, F10
+    FSUB F15, F0, F3
+    FMUL F17, F11, F16
+    SHL R8, R9, #6
+    AND R4, R4, R6
+    LD.F F0, [R1 + #6881290], @g
+    LD.F F3, [R1 + #6881288], @g
+    FMUL F9, F15, F4
+    FSUB F9, F8, F9
+    LD R10, [R3 + #6881280], @g
+    FSUB F19, F2, F5
+    FRCP F21, F9
+    LD.F F29, [R1 + #6881286], @g
+    FSUB F18, F14, F7
+    FSUB F14, F0, F12
+    LD R5, [R5 + #6881280], @g
+    FMUL F31, F19, F19
+    LD.F F0, [R3 + #6881290], @g
+    FMUL F25, F23, F6
+    FMUL F5, F1, F13
+    FSUB F2, F0, F12
+    FMUL F0, F9, F9
+    CMPF.lt R13, F0, #65535.0
+    ADD R3, R8, #6950912
+    FMUL F22, F15, F6
+    FRCP F8, F19
+    ADD R21, R8, #6950946
+    FMUL F26, F2, F4
+    LD R7, [R2 + #6881280], @g
+    LD R14, [R1 + #6881280], @g
+    MOV R2, R3
+    FMUL F24, F15, F11
+    FSUB F27, F27, F20
+    CMP.eq R12, R4, #0
+    LD R1, [R1 + #6881294], @g
+    CMOV R2, R13, R21
+    FMUL F0, F15, F18
+    FSUB F30, F5, F0
+    CMOV R21, R13, R3
+    FMUL F0, F23, F18
+    FMUL F1, F1, F4
+    ST.F [R2], F7, @g
+    FSUB F0, F0, F1
+    FMUL F28, F27, F4
+    MOV.F F1, #0.0
+    FADD F5, F20, F1
+    FMUL F15, F2, F13
+    FMUL F2, F0, F21
+    CMPF.lt R15, F31, #65535.0
+    FMUL F0, F23, F11
+    FMUL F1, F30, F21
+    ST.F [R2 + #4], F2, @g
+    FSUB F23, F29, F7
+    ST.F [R2 + #2], F1, @g
+    FSUB F0, F0, F28
+    FMUL F1, F27, F13
+    FSUB F1, F1, F24
+    FMUL F2, F21, F1
+    FMUL F24, F18, F10
+    FMUL F0, F21, F0
+    ST.F [R2 + #6], F5, @g
+    FSUB F20, F3, F20
+    FSUB F1, F25, F26
+    ST.F [R2 + #10], F0, @g
+    ST.F [R2 + #12], F12, @g
+    FMUL F0, F4, F23
+    ST.F [R2 + #8], F2, @g
+    FMUL F1, F21, F1
+    FSUB F2, F15, F22
+    FMUL F15, F13, F23
+    FMUL F3, F21, F2
+    MAX16 R16, R5, R10
+    FMUL F2, F13, F20
+    ST.F [R2 + #14], F3, @g
+    SHR R3, R5, #16
+    FSUB F0, F0, F24
+    ST.F [R2 + #16], F1, @g
+    CMPF.lt R19, F19, #0.0
+    FMUL F1, F0, F8
+    ST.F [R21 + #6], F5, @g
+    FMUL F0, F18, F16
+    FSUB F5, F17, F2
+    ST.F [R21 + #4], F1, @g
+    MIN16 R0, R0, R17
+    FMUL F2, F4, F14
+    MOV R20, R14
+    FMUL F1, F4, F20
+    SHR R4, R7, #16
+    FMUL F4, F6, F10
+    ST.F [R21 + #12], F12, @g
+    FMUL F3, F6, F16
+    FMUL F6, F13, F14
+    FMUL F5, F8, F5
+    FSUB F3, F3, F6
+    FMUL F3, F8, F3
+    ST.F [R21 + #8], F5, @g
+    MIN16 R0, R0, R11
+    MIN16 R0, R0, R1
+    FSUB F2, F2, F4
+    FMUL F4, F11, F10
+    ADD R0, R0, #65534
+    FSUB F1, F1, F4
+    ST.F [R21 + #14], F3, @g
+    FMUL F1, F8, F1
+    FMUL F2, F8, F2
+    MOV R6, R10
+    OR R1, R15, R13
+    ST.F [R21 + #16], F2, @g
+    CMOV R6, R13, R7
+    CMPF.lt R22, F9, #0.0
+    MOV R11, #0
+    MIN16 R2, R5, R10
+    CMOV R20, R1, R5
+    SHR R17, R14, #16
+    CMOV R22, R13, R19
+    ST.F [R21], F7, @g
+    MAX16 R16, R16, R7
+    ST.F [R21 + #10], F1, @g
+    FSUB F0, F0, F15
+    XOR R1, R1, #-1
+    SHR R10, R10, #16
+    MIN16 R2, R2, R7
+    AND R0, R0, #65535
+    MIN16 R18, R2, R14
+    CMOV R7, R13, R14
+    AND R2, R1, R19
+    MAX16 R19, R3, R10
+    FMUL F0, F0, F8
+    ST.F [R21 + #2], F0, @g
+    SHL R1, R22, #31
+    SHL R2, R2, #30
+    ADD R0, R0, R1
+    ST [R8 + #6950944], R20, @g
+    AND R1, R18, #65535
+    ADD R0, R0, R2
+    MAX16 R14, R16, R14
+    AND R2, R14, #65535
+    MIN16 R3, R3, R10
+    MIN16 R3, R3, R4
     XOR R2, R2, #32768
-    SUB R2, R2, #32768
-    AND R9, R9, #65535
-    XOR R9, R9, #32768
-    SUB R9, R9, #32768
-    AND R10, R10, #65535
-    XOR R10, R10, #32768
-    SUB R10, R10, #32768
-    AND R11, R11, #65535
-    XOR R11, R11, #32768
-    SUB R11, R11, #32768
-    MOV R3, #8
-    CMP.lt R12, R3, R9
-    CMP.lt R13, R3, R11
-    AND R12, R12, R13
-    MOV R3, #10240
-    CMP.lt R13, R2, R3
-    AND R12, R12, R13
-    MOV R3, #7680
-    CMP.lt R13, R10, R3
-    AND R12, R12, R13
-    XOR R13, R18, #1
-    AND R12, R12, R13          ; not all four away
-    AND R13, R21, R22
-    XOR R13, R13, #1
-    AND R12, R12, R13          ; one has an area
-    SUB R9, R9, #8
-    AND R9, R9, #64512
-    SHL R9, R9, #10
-    SUB R11, R11, #8
-    AND R11, R11, #64512
-    SHL R11, R11, #16
-    OR R9, R9, R11
-    AND R10, R10, #64512
-    OR R9, R9, R10
-    AND R2, R2, #64512
-    SHR R2, R2, #6
-    OR R9, R9, R2
-    MOV R3, #2147516415        ; no lines (0x80007FFF)
-    CMOV R3, R12, R9
-    ST [R8], R3, @g
+    MIN16 R10, R3, R17
+    XOR R1, R1, #32768
+    SUB R16, R1, #32768
+    ST [R8 + #6950936], R0, @g
+    MAX16 R18, R18, R11
+    XOR R0, R10, #32768
+    MAX16 R1, R19, R4
+    SUB R4, R2, #32768
+    ST [R8 + #6950940], R6, @g
+    MAX16 R1, R1, R17
+    XOR R3, R1, #32768
+    MOV R2, #16368
+    SUB R3, R3, #32768
+    SUB R0, R0, #32768
+    CMP.lt R4, R4, #9
+    ST [R8 + #6950938], R5, @g
+    MIN16 R1, R1, R2
+    CMP.lt R0, R0, #7680
+    CMP.lt R3, R3, #9
+    OR R3, R3, R4
+    XOR R6, R3, #1
+    SHR R4, R18, #6
+    SHL R3, R1, #16
+    CMP.lt R5, R16, #10240
+    AND R1, R15, R13
+    MIN16 R2, R14, R2
+    AND R5, R5, R6
+    AND R0, R0, R5
+    SHL R2, R2, #10
+    AND R0, R0, R12
+    XOR R1, R1, #1
+    MAX16 R5, R10, R11
+    AND R6, R5, #64512
+    ADD R2, R2, #67100672
+    ADD R3, R3, #-524288
+    AND R3, R3, #-67108864
+    AND R5, R4, #1008
+    AND R4, R2, #66060288
+    AND R2, R0, R1
+    MOV R1, #-2147450881
+    SHL R0, R9, #1
+    ADD R3, R3, R6
+    ADD R3, R3, R5
+    ST [R8 + #6950942], R7, @g
+    ADD R3, R3, R4
+    CMOV R1, R2, R3
+    ST [R0 + #7225472], R1, @g
     EXIT

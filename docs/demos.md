@@ -139,7 +139,7 @@ python3 syn/host/mcu/demos/demo.py prof terrain syn/build/terrain
 | `mandel` 160 | 20.6 | 5.1 | 2.0 | 1.6 | |
 | `mandel` 270 (谷の奥) | 78.4 | 1.8 | 0.86 | 1.9 | 2,252 (0.73%) |
 
-シェーダは [`fractal.s`](../syn/host/mcu/demos/fractal.s) です (繰り返しの部分は `demo.py` の `fractal()` が書き出します)。 前の 320x240 版の `julia.s` と `mandel.s` も残してあります (今のデモは使いません)。
+シェーダは [`fractal.cpp`](../shaders/demos/fractal.cpp) です (`tools/shc` が `julia.s` と `mandel.s` を作ります)。ほかのデモのシェーダも `shaders/demos/` の C++ です。
 
 - **4 回分をまとめて計算:** 円の外に出た点は戻らないので、4 回進めてから 1 度だけ調べます。1 回あたりの命令は 14 から約 8 になります。1 つでも出ていれば、その 4 回を 1 回ずつ数え直します。計算した画素は、毎回調べる版と全部一致しました (モデルで 4 コマ)。
 - **間の画素を省く:** 先に縦横 1 つおきの画素を描きます。間の画素は、周りが同じ色ならその色のままにします。表の「違う画素」はすべてここで出ます。
@@ -190,7 +190,7 @@ python3 syn/host/mcu/demos/demo.py prof terrain syn/build/terrain
 
 ### `mandel`
 
-[`julia.cpp`](../syn/host/mcu/demos/julia.cpp) を `MANDEL` 付きでコンパイルします。シェーダは `julia` と同じ `fractal.s` で、始めの値と c が画素の位置になります。繰り返しは最大 128 回です。中央のハート形と左の丸の中の点は、ループの前の式で判定して飛ばします (全体の絵で 1.8 → 7.1 コマ/秒)。FP は仮数 18 ビットなので、拡大は約 430 倍で止めて戻ります。
+[`julia.cpp`](../syn/host/mcu/demos/julia.cpp) を `MANDEL` 付きでコンパイルします。シェーダは `julia` と同じ `fractal.cpp` で、始めの値と c が画素の位置になります。繰り返しは最大 128 回です。中央のハート形と左の丸の中の点は、ループの前の式で判定して飛ばします (全体の絵で 1.8 → 7.1 コマ/秒)。FP は仮数 18 ビットなので、拡大は約 430 倍で止めて戻ります。
 
 ### `model` (MMD のモデル)
 

@@ -1,4 +1,4 @@
-/* A Julia set that changes shape, 640 x 480, computed anew for every frame by the GPU (fractal.s): a loop in floating point that ends at another turn in each
+/* A Julia set that changes shape, 640 x 480, computed anew for every frame by the GPU (shaders/demos/fractal.cpp): a loop in floating point that ends at another turn in each
    thread. The CPU only writes the launches' constants. No host, no data. docs/demos.md */
 #include "common.h"
 #ifdef MANDEL                           /* mandel.cpp: the Mandelbrot set, falling into one of its valleys and out again */
