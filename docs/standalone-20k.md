@@ -120,6 +120,8 @@ Gowin puts nets with many pins on the clock lines that the clocks leave free: a 
 
 `syn/host/mcu/demos/margin.py` tests a circuit on the board: demos that send check sums of every frame, compared with those of a good circuit, at 63 MHz and above. One board only.
 
+A violation has to be read with its size: x.sdc keeps 1.2 ns in reserve, so a few end points below zero may be harmless or not. `report20.py` says `USABLE` or `DO NOT USE` (short of the clock itself). A placement 0.67 ns short in the path from the constants to the product (`cap_*` to `s3_val`) drew every frame of `mandel` wrong while `ridge` and `knot` were right; another placement of the same netlist was right in all three.
+
 ## 640 x 480
 
 The circuit with tiles (`TILE=1`, `docs/spirv-20k.md`) draws a picture of any size, so `anim.c` is the same program for both; `frame.h` has the size. The frames are made with `RES=640 PS=celshadow` (`run_spvf.py`), the second one lies at word 0x1A0000. A frame's record is 4,477 words on average, 2.7 MB of flash for 121 frames.

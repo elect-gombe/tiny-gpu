@@ -4,7 +4,7 @@
   margin.py build DIR DEMO..    the demos with -DSUM: they send four pairs of sums a frame, one of a lane, instead of pictures
   margin.py ref DIR NET.fs DEMO..        runs them on a circuit known to be good and keeps the sums
   margin.py run DIR NET.fs DEMO..        compares with those, frame by frame; one wrong pixel in a lane is found from the sums. NET.fs in a folder mF_D: at its clock (the serial line's rate goes with it)
-PORT: the serial port. SEC (13): seconds a demo. The circuit goes into the SRAM, never into the flash."""
+PORT: the serial port. SEC (13): seconds a demo. The circuit goes into the SRAM, never into the flash. Do not kill it: the USB bridge may stop then."""
 import array, collections, fcntl, functools, glob, json, os, re, subprocess, sys, time
 print = functools.partial(print, flush=True); H = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, H); PN = 640 * 480 // 4
 EDA = os.environ.get("EDA", "/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE")
@@ -27,6 +27,13 @@ def where(x, y):                                # the sums of a frame, right and
         o.append(f"lane {l}: " + (f"pixel ({4 * ((PN - c[0]) % 160) + l}, {(PN - c[0]) // 160})" if c else "several"))
     return ", ".join(o)
 
+def take(P, net):                               # the circuit into the SRAM, the PC's loader; the line is read all the time (a USB bridge that nobody read stopped until it had been unplugged)
+    p = subprocess.Popen([os.path.join(H, "../prog.sh"), "sram", net], stdout=-3, stderr=-3)
+    while p.poll() is None: P.pump(.1)
+    P.pump(.1); P.buf.clear(); t = time.time(); ok = False
+    while time.time() - t < 3 and not ok: P.send(bytes(200)); ok = P.pump(.001, lambda: b"pc\r\n" in P.buf)
+    return ok
+
 def run(what, D, net, demos):
     import reel
     port = os.environ.get("PORT") or glob.glob("/dev/cu.usbserial-*3171")[0]; sec = float(os.environ.get("SEC", 13)); net = os.path.abspath(net); m = re.search(r"/m(\d+)_(\d+)/", net); mul = int(m[1]) / int(m[2]) * 3 / 14 if m else 1
@@ -34,9 +41,7 @@ def run(what, D, net, demos):
     P = reel.Port(port); fcntl.ioctl(P.f, 0x80085402, array.array("L", [int(115200 * mul)])); bad = 0
     for d in demos:
         for _ in range(3):                      # (the programmer fails now and then: the old program goes on then)
-            subprocess.run([os.path.join(H, "../prog.sh"), "sram", net], stdout=-3, stderr=-3); P.pump(.1); P.buf.clear(); t = time.time(); ok = False
-            while time.time() - t < 3 and not ok: P.send(bytes(200)); ok = P.pump(.001, lambda: b"pc\r\n" in P.buf)
-            if ok: break
+            if take(P, net): break
         else: print(f"{63 * mul:.2f} MHz {d}: does not answer"); bad += 1; continue
         time.sleep(.1); P.buf.clear(); P.send(open(f"{D}/{d}/{d}.bin", "rb").read()); P.pump(sec); r = collections.defaultdict(set)
         for q in re.finditer(rb"s +([0-9a-f]{8})((?: [0-9a-f]{8}){8})\r\n", bytes(P.buf)): r[int(q[1], 16)].add(q[2].decode().strip())
@@ -44,7 +49,7 @@ def run(what, D, net, demos):
         if what == "ref": json.dump({k: sorted(v) for k, v in r.items()}, open(f, "w")); print(d, len(r), "frames kept"); continue
         ref = {int(k): v[0] for k, v in json.load(open(f)).items()}; n = [k for k in r if k in ref]; w = [k for k in n if r[k] != {ref[k]}]; bad += len(w) + (not n)
         print(f"{63 * mul:.2f} MHz {d}: {len(n)} frames compared, {len(w)} wrong" + ("" if n else " (NOTHING CAME)")); [print("  frame", k, "|", " / ".join(where(v, ref[k]) for v in r[k] if v != ref[k])) for k in w[:8]]
-    return bad
+    take(P, net); return bad                    # (it waits for a program now and sends nothing)
 
 if __name__ == "__main__":
     a = sys.argv[1:]
