@@ -2,8 +2,15 @@
 // The chip's RISC-V alone (ae350_cpu.sv), with 8 KB of block RAM for the GPU's memory and hello.c's command words: a first test on the board, and small enough
 // for Gowin's own placer, which shows where AE350_SOC sits (for place/). SIM: no PLL.
 module top_cpu #(parameter CPU_ROM = "", parameter RSTW = 23) (
-    input wire clk, input wire rst_n, output reg uart_tx, output reg [5:0] led
+    input wire clk, output reg uart_tx
+`ifdef SIM
+    , input wire rst_n, output reg [5:0] led
+`endif
 );
+    // on the board there is no reset pin and no lamps: a port without an IO_LOC would be put on any pin of the chip
+`ifndef SIM
+    wire rst_n = 1'b1; reg [5:0] led;
+`endif
     wire core_clk;
 `ifdef SIM
     assign core_clk = clk;
@@ -15,7 +22,7 @@ module top_cpu #(parameter CPU_ROM = "", parameter RSTW = 23) (
         .DT0(4'd0), .DT1(4'd0), .DT2(4'd0), .DT3(4'd0), .ICPSEL(6'd0), .LPFRES(3'd0), .LPFCAP(2'd0), .PSSEL(3'd0), .PSDIR(1'b0), .PSPULSE(1'b0),
         .ENCLK0(1'b1), .ENCLK1(1'b1), .ENCLK2(1'b1), .ENCLK3(1'b1), .ENCLK4(1'b1), .ENCLK5(1'b1), .ENCLK6(1'b1), .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'd0), .SSCMDSEL_FRAC(3'd0));
 `endif
-    reg [1:0] rs; always @(posedge clk) rs <= {rs[0], !rst_n};
+    reg [1:0] rs = 2'b11; always @(posedge clk) rs <= {rs[0], !rst_n};
     wire io_we, io_re, m_req, m_we; wire [9:0] io_a; wire [31:0] io_d, m_wdata; reg [31:0] io_q; wire [20:0] m_addr;
     reg m_ack, m_wr_next, m_rd_valid, m_done; reg [31:0] m_rdata;
     reg [20:0] h_a; reg h_pend;
