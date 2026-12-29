@@ -67,6 +67,15 @@ def go(m,path,pmap):
                 for x in bs:
                     r=res(x)
                     if r: nets[r].append((i,'IP'))
+        elif ty=='AE350_SOC':                                    # the chip's RISC-V: a hard block, one fixed cell (its pins pull the bridges to it)
+            i=len(cells); cells.append((0,ty,path,nm))
+            for pn,net in PIN.findall(con):
+                if pn.endswith('_CLK'): continue
+                bs=bits(net); w=wires.get(bs[0]) or (ports.get(bs[0]) or (0,None,None))[1:] if len(bs)==1 else None
+                if w and w[0] is not None: bs=[bs[0]+'[%d]'%i for i in (range(w[0],w[1]-1,-1) if w[0]>=w[1] else range(w[0],w[1]+1))]
+                for x in bs:
+                    r=res(x)
+                    if r: nets[r].append((i,'IP'))
         elif ty=='OSER10':                                       # the HDMI serializers, at their pads
             i=len(cells); cells.append((0,ty,path,nm))
             for pn,net in PIN.findall(con):
@@ -74,7 +83,7 @@ def go(m,path,pmap):
                 if r: nets[r].append((i,pn))
         elif ty=='INV':
             q=dict(PIN.findall(con)); inv[res(q['O'])]=res(q['I'])
-go(next(t for t in ('top_ddr','ddr_alone','top_x138') if t in mods),'',{})
+go(next(t for t in ('top_ddr','ddr_alone','top_x138','top_cpu') if t in mods),'',{})
 # an inverter is no cell of the placement: what it drives hangs on its input, by pins with a ~ after the name
 for n in list(inv):
     s=n; k=0
@@ -163,6 +172,7 @@ for _ in range(8):
         if q: pos[i]=(sorted(a for a,b in q)[len(q)//2],sorted(b for a,b in q)[len(q)//2])
 for i,x in enumerate(cells):
     if x[1]=='OSER10': pos[i]=((103,101,58,105)[int(re.search(r'\d',x[3])[0])],180)        # (IOR103, 101, 58, 105: tmds_d_p[0 .. 2], tmds_clk_p of x138_ddr.cst)
+    if x[1]=='AE350_SOC': pos[i]=(0,160)                  # (R0C160 in Gowin's timing report of top_cpu)
     if x[1]=='IP': pos[i]=(55,int(os.environ.get('SHR') or os.environ.get('LEFT',3))//2)
 K={'LUT':0,'DFF':1,'ALU':2,'RAM':3,'DPB':4,'SDP':4,'MUX':7}
 # a register that alone reads a LUT, ALU or multiplexer shares its slot (kind 1); any other takes a slot of its own (kind 10)

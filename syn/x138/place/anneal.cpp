@@ -127,7 +127,7 @@ int main(int a,char**v){
           for(int j=0;j<L;j++){c[q[j]].y=ry;c[q[j]].x=3*(nk+j)+2;ns.insert(ns.end(),cn[q[j]].begin(),cn[q[j]].end());} for(size_t j=0;j<ev.size();j++){c[ev[j]].y=y;c[ev[j]].x=3*va[j]+2;ns.insert(ns.end(),cn[ev[j]].begin(),cn[ev[j]].end());}
           double d=cost(ns,nw); if(d<=0||u()<exp(-d/(tp*8))){for(size_t j=0;j<ns.size();j++)nc[ns[j]]=nw[j];for(int j=0;j<L;j++)own[y][k0+j]=-1;for(int j=0;j<L;j++)own[ry][nk+j]=q[j];for(size_t j=0;j<ev.size();j++)own[y][va[j]]=ev[j];}
           else{for(int j=0;j<L;j++)c[q[j]]=oq[j];for(size_t j=0;j<ev.size();j++)c[ev[j]]=oe[j];} continue; }
-        int i=hard[rnd()%nh]; Cell o=c[i]; if(cn[i].empty())continue; auto&q=net[cn[i][rnd()%cn[i].size()]]; auto&p=c[q[rnd()%q.size()]]; int st=o.k==4?9:18,m=o.k==6?2:1,ok0=(o.x-2)/3;
+        if(!nh)continue; int i=hard[rnd()%nh]; Cell o=c[i]; if(cn[i].empty())continue; auto&q=net[cn[i][rnd()%cn[i].size()]]; auto&p=c[q[rnd()%q.size()]]; int st=o.k==4?9:18,m=o.k==6?2:1,ok0=(o.x-2)/3;
         int ry=o.k==4?10+18*((p.y-1)/18):19+18*max(0,min(4,(p.y-10)/18)),nk=(p.x-2)/3+int(rnd()%7)-3; if(ry>=H||nk<0||nk+m>60)continue; bool ok=true; for(int j=0;j<m;j++)ok=ok&&(o.k==4?bs(ry,nk+j):ds(ry,nk+j)); if(!ok)continue;
         int e=own[ry][nk]; if(m==2&&own[ry][nk+1]!=e||e==i||e>=0&&(c[e].k!=o.k||inch[e]))continue;
         c[i].y=ry;c[i].x=3*nk+2;if(e>=0){c[e].y=o.y;c[e].x=o.x;} ns=cn[i];if(e>=0)ns.insert(ns.end(),cn[e].begin(),cn[e].end()); double d=cost(ns,nw);
