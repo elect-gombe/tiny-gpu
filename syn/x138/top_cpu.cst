@@ -1,0 +1,6 @@
+// top_cpu.sv on the Tang Console 138K
+IO_LOC "clk" V22;
+IO_PORT "clk" IO_TYPE=LVCMOS33;
+INS_LOC "cpu_pll" PLL_R[0];
+IO_LOC "uart_tx" U15;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33 DRIVE=8;
