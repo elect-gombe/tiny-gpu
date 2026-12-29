@@ -82,7 +82,7 @@ static u32 texel(int x, int y) {
 /* ---- the camera: looks along z at the origin, from 9 back; focal length 560 pixels */
 static void project(int x, int y, int z, Scr *s) {
     z += 9 * ONE; if (z < 4 * ONE) z = 4 * ONE;
-    s->x = W * 8 + sdiv(x * 8960, z); s->y = H * 8 - sdiv(y * 8960, z);
+    s->x = W * 8 + sdiv(x * (W * 14), z); s->y = H * 8 - sdiv(y * (W * 14), z);
     s->d = 65535 - (int)udiv(4 * ONE * 65535u, z); if (s->d < 16) s->d = 16; if (s->d > 65000) s->d = 65000;
 }
 
@@ -123,7 +123,7 @@ static void turn(u32 frame, u32 *c) {
     int m[9] = {ca * 16384, 0, sa * 16384, sa * sb, cb * 16384, -ca * sb, -sa * cb, sb * 16384, ca * cb};
     Recip one = recip(1 << 28);
     for (int i = 0; i < 9; i++) c[i] = over(m[i], &one);
-    c[9] = itof(9 * ONE); c[10] = itof(8960); c[11] = itof(W * 8); c[12] = itof(H * 8); c[13] = itof(-4 * ONE * 65535); c[14] = itof(29 * 256);
+    c[9] = itof(9 * ONE); c[10] = itof((W * 14)); c[11] = itof(W * 8); c[12] = itof(H * 8); c[13] = itof(-4 * ONE * 65535); c[14] = itof(29 * 256);
 }
 
 static void prepare(u32 frame, u32 c[NLAUNCH][16]) {

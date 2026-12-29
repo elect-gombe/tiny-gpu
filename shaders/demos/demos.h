@@ -3,6 +3,13 @@
 #include "tgpu.h"
 enum { DATA_AT = 0x140000, XFORMED = 0x148000, RREC = 0x150000, YTAB = 0x172000, NOLINES = (int)0x80007FFF };
 
+// the screen, in 1/16 pixel
+#ifdef X138
+enum { SCREEN_X = 320 * 16, SCREEN_Y = 240 * 16 };
+#else
+enum { SCREEN_X = 640 * 16, SCREEN_Y = 480 * 16 };
+#endif
+
 // a constant's reciprocal: exact; with -D HAND=1 as the hand-written programs made it, by the core's FRCP, whose last bits differ (to compare with them)
 #ifdef HAND
 #define INV(n) rcp(to_float(keep(n)))
@@ -48,8 +55,12 @@ INL void quad_record(int q, int recs, int ytab, const Corner &p0, const Corner &
     int lx = min(min(min(lo16(p0.xy), lo16(p1.xy)), lo16(p2.xy)), lo16(p3.xy)), hx = max(max(max(lo16(p0.xy), lo16(p1.xy)), lo16(p2.xy)), lo16(p3.xy));
     int ly = min(min(min(hi16(p0.xy), hi16(p1.xy)), hi16(p2.xy)), hi16(p3.xy)), hy = max(max(max(hi16(p0.xy), hi16(p1.xy)), hi16(p2.xy)), hi16(p3.xy));
     lx = max(lx, 0); ly = max(ly, 0); hx = min(hx, 16368); hy = min(hy, 16368);
-    bool seen = (8 < hx) & (8 < hy) & (lx < 10240) & (ly < 7680) & draw & !(none0 & none1);
+    bool seen = (8 < hx) & (8 < hy) & (lx < SCREEN_X) & (ly < SCREEN_Y) & draw & !(none0 & none1);
+#ifdef X138
+    int lines = ((hy - 8) & 0xFFF0) << 16 | ly;
+#else
     int lines = ((hx - 8) & 0xFC00) << 10 | ((hy - 8) & 0xFC00) << 16 | (ly & 0xFC00) | (lx & 0xFC00) >> 6;
+#endif
     mem<0, int> yt(sdram(ytab));
     yt[q] = seen ? lines : (int)NOLINES;
 }

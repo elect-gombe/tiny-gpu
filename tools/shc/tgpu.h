@@ -58,7 +58,10 @@ INL int shade(int c, int light) { return __tg_shade(c, light); }      // bit 15 
 INL int below(int a, int b) { return a < b; }
 INL int block_id() { return __tg_block(); }
 INL int thread_id() { return __tg_thread(); }
-INL int index() { return __tg_block() * 4 + __tg_thread(); }
+#ifndef TG_LANES
+#define TG_LANES 4                                             // threads of a warp (138K: -D TG_LANES=32)
+#endif
+INL int index() { return __tg_block() * TG_LANES + __tg_thread(); }
 INL int lo16(int w) { return (short)w; }                       // a word's halves, signed
 INL int hi16(int w) { return w >> 16; }
 INL int pack(int lo, int hi) { return (lo & 0xFFFF) | hi << 16; }
