@@ -31,6 +31,7 @@ module top_ddr #(
 `endif
     output wire uart_tx, input wire uart_rx,                       // (MCU) the board's USB serial line
     output wire fl_cs, output wire fl_sck_o, output wire fl_mosi_o, input wire fl_miso,      // (MCU = 2) the configuration flash: pins T19, L12, P22, R22 (use_mspi_as_gpio)
+    output wire sd_clk, output wire sd_cmd, output wire sd_dat3, input wire sd_dat0, input wire sd_dat1, input wire sd_dat2,      // (MCU = 2) the SD card's slot: pins V15, Y16, W15, AA15, AB15, W14 (3.3 V, pulled up: x138_sd.cst)
     output wire tmds_clk_p, output wire tmds_clk_n, output wire [2:0] tmds_d_p, output wire [2:0] tmds_d_n,
     output wire [14:0] ddr_addr, output wire [2:0] ddr_bank, output wire ddr_cs, output wire ddr_ras, output wire ddr_cas, output wire ddr_we, output wire ddr_ck, output wire ddr_ck_n,
     output wire ddr_cke, output wire ddr_odt, output wire ddr_reset_n, output wire [3:0] ddr_dm, inout wire [31:0] ddr_dq, inout wire [3:0] ddr_dqs, inout wire [3:0] ddr_dqs_n
@@ -92,7 +93,7 @@ module top_ddr #(
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd),
         .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(pax[XP-1]), .b_wr_next(pwn[XP-1]), .b_wdone(pwd[XP-1]), .b_rd_valid(prv[XP-1]), .b_rdata(prd[128*(XP-1) +: 128]),
-        .fl_sck(fl_sck_o), .fl_mosi(fl_mosi_o), .fl_cs(fl_on), .fl_miso(fl_miso));
+        .fl_sck(fl_sck_o), .fl_mosi(fl_mosi_o), .fl_cs(fl_on), .fl_miso(fl_miso), .sd_o({sd_dat3, sd_cmd, sd_clk}), .sd_i({sd_dat2, sd_dat1, sd_dat0}));
     wire fl_on; assign fl_cs = !fl_on;
     // (ports 12 and 13 are the DMA's second pair: dmem_mb PN = 2)
     wire cr, ce, wr, wv, qv; wire [2:0] cm; wire [28:0] ca; wire [255:0] cd, q;

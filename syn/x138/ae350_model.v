@@ -79,6 +79,12 @@ module AE350_SOC (
     input wire UART1_RIN,
     input wire UART2_RXD,
     output wire UART2_TXD,
+    output wire SPI2_CLK_OUT,
+    output wire SPI2_CLK_OE,
+    output wire SPI2_CSN_OUT,
+    output wire SPI2_CSN_OE,
+    output wire SPI2_MOSI_OUT,
+    output wire SPI2_MOSI_OE,
     input wire UART2_CTSN,
     input wire UART2_DCDN,
     input wire UART2_DSRN,
@@ -91,6 +97,7 @@ module AE350_SOC (
     input wire TEST_MODE,
     input wire TEST_RSTN
 );
+    assign SPI2_CLK_OUT = 1'b0, SPI2_CLK_OE = 1'b0, SPI2_CSN_OUT = 1'b1, SPI2_CSN_OE = 1'b0, SPI2_MOSI_OUT = 1'b1, SPI2_MOSI_OE = 1'b0;      // (no SPI2)
     assign UART2_TXD = APB_CE[2] ? UART2_RXD : 1'b0;      // (no UART: what comes in goes out)
     initial begin ROM_HTRANS = 0; ROM_HADDR = 0; APB_PSEL = 0; APB_PENABLE = 0; APB_PWRITE = 0; APB_PADDR = 0; APB_PWDATA = 0; DDR_HTRANS = 0; DDR_HWRITE = 0; DDR_HADDR = 0; DDR_HSIZE = 2; DDR_HWDATA = 0; end
     task ddr(input w, input [31:0] a, input [31:0] d, output [31:0] q);

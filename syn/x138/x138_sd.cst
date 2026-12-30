@@ -1,0 +1,13 @@
+// The Tang Console's SD card slot, 3.3 V (Sipeed's own SD example, and the 138K's projects NanoMig and C64Nano: the same pins). In SPI mode: DAT3 is CS, CMD MOSI, DAT0 MISO; DAT1 and DAT2 are only pulled up
+IO_LOC "sd_clk" V15;
+IO_PORT "sd_clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sd_cmd" Y16;
+IO_PORT "sd_cmd" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sd_dat3" W15;
+IO_PORT "sd_dat3" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "sd_dat0" AA15;
+IO_PORT "sd_dat0" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
+IO_LOC "sd_dat1" AB15;
+IO_PORT "sd_dat1" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
+IO_LOC "sd_dat2" W14;
+IO_PORT "sd_dat2" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;

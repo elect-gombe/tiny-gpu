@@ -5,7 +5,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter RSTW = 23, parameter BIG = 
     input wire clk, core_clk, reset, output reg io_we, io_re, output reg [9:0] io_a, output reg [31:0] io_d, input wire [31:0] io_q, input wire io_ready,
     output wire m_req, m_we, output wire [20:0] m_addr, input wire m_ack, m_wr_next, output wire [31:0] m_wdata, input wire m_rd_valid, input wire [31:0] m_rdata, input wire m_done,
     output wire b_req, b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, b_wr_next, b_wdone, b_rd_valid, input wire [127:0] b_rdata,
-    input wire rxd, output wire txd, fl_sck, fl_mosi, fl_cs, input wire fl_miso, input wire [1:0] ev);
+    input wire rxd, output wire txd, fl_sck, fl_mosi, fl_cs, input wire fl_miso, output wire [2:0] sd_o, input wire [2:0] sd_i, input wire [1:0] ev); assign sd_o = 3'b110;
     assign txd = 1'b1, fl_sck = 1'b0, fl_mosi = 1'b0, fl_cs = 1'b0;
     assign m_req = 1'b0, m_we = 1'b0, m_addr = 21'd0, m_wdata = 32'd0, b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;
     initial begin io_we = 0; io_re = 0; io_a = 0; io_d = 0; end

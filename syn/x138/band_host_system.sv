@@ -80,6 +80,7 @@ module band_host_system #(
     input wire [13:0] x_ack, input wire [13:0] x_wr_next, input wire [13:0] x_rd_valid, input wire [13:0] x_done, input wire [14*128-1:0] x_rdata,
     output wire b_req, output wire b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, input wire b_wr_next, input wire b_wdone, input wire b_rd_valid, input wire [127:0] b_rdata,    // (CPU_BIG) the CPU's
     output wire fl_sck, output wire fl_mosi, output wire fl_cs, input wire fl_miso                 // (MCU = 2) the board's flash (ae350_cpu.sv); fl_cs: 1 while it is chosen
+    , output wire [2:0] sd_o, input wire [2:0] sd_i                                                 // (MCU = 2) the SD card's slot (ae350_cpu.sv)
 );
     // host port
     wire reg_we, reg_ready, reg_pend; wire [4:0] reg_addr; wire [31:0] reg_wdata;
@@ -107,11 +108,15 @@ module band_host_system #(
     // the status: both have to be done (the other's is a cycle old: the CPU waits four after a command)
     // two cores: each has its own copies of the reset, one for the data memory, one for all else (one register for both cores and the ports was the slowest path: 1,900 readers
     // all over the chip). They come a cycle later than the ports', in both cores at once; no core asks for anything in reset
-    wire rst_h, rst_m;
+    wire rst_h, rst_m, rst_g;
     generate if (PAIRED != 0) begin : rsc
         reg h /* synthesis syn_preserve=1 */; reg m /* synthesis syn_preserve=1 */; always @(posedge clk) begin h <= btn_reset; m <= btn_reset; end
         assign rst_h = h; assign rst_m = m;
-    end else begin : rsw assign rst_h = btn_reset; assign rst_m = btn_reset; end endgenerate
+    end else begin : rsw assign rst_h = btn_reset; assign rst_m = rst_g; end endgenerate
+    // CTRL 0 bit 3, the way back from a program without an end: the GPU, its data memory and the launch list are in reset for 4,096 cycles. In that time the memory's ports finish
+    // what they had been asked for (they need nobody for it; words that were on the way to the memory are lost). The screen, the CPU and its memory go on
+    wire hard; reg [12:0] hc; reg rg /* synthesis syn_preserve=1 */; always @(posedge clk) begin hc <= rst_h ? 13'd0 : hard ? 13'h1000 : hc + 13'(hc[12]); rg <= btn_reset || hc[12]; end
+    assign rst_g = PAIRED != 0 ? rst_h : rg;
     wire [6:0] st_a, st_b; reg [6:0] st_q; assign st_o = st_a; always @(posedge clk) st_q <= rst_h ? 7'b0100100 : st_i;
     wire [3:0] grp, ic_id, pt_i, sw_p; wire pt_we, sw_req, sw_rdy, sw_done; wire [1:0] pt_f; wire [31:0] pt_d;      // groups of passes
     wire l_pd; wire [11:0] l_n;                  // the launch list: its last one was a pass; how many are done
@@ -120,30 +125,30 @@ module band_host_system #(
     wire [1:0] nx_md; wire k_rec4, nx_h;
     wire nx_new, nx_rec, nx_take, l_go, l_ok, l_ybusy; wire [12:0] nx_ent; wire [MA-1:0] nx_b1;
     reg [1:0] lc_q; always @(posedge clk) lc_q <= rst_h ? 2'd0 : lc_i; wire l_split;
-    spi_host_x #(.MA(MA), .MCU(MCU), .PAIRED(PAIRED)) host (.grp(grp), .ic_id(ic_id), .pt_we(pt_we), .pt_f(pt_f), .pt_i(pt_i), .pt_d(pt_d), .sw_req(sw_req), .sw_rdy(sw_rdy), .sw_p(sw_p), .sw_done(sw_done), .r_busy(busy), .l_pd(l_pd), .l_n(l_n), .l_cnt(lc_o), .l_cnt_i(lc_q), .l_split(l_split), .mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(rst_h), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
+    spi_host_x #(.MA(MA), .MCU(MCU), .PAIRED(PAIRED)) host (.grp(grp), .ic_id(ic_id), .pt_we(pt_we), .pt_f(pt_f), .pt_i(pt_i), .pt_d(pt_d), .sw_req(sw_req), .sw_rdy(sw_rdy), .sw_p(sw_p), .sw_done(sw_done), .r_busy(busy), .l_pd(l_pd), .l_n(l_n), .l_cnt(lc_o), .l_cnt_i(lc_q), .l_split(l_split), .mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(rst_g), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, st_b[5:0]}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
-        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
+        .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .hard(hard), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .k_done(done_d && l_ok), .l_busy(l_busy), .l_keep(l_keep), .l_first(l_first),
         .nx_new(nx_new), .nx_rec(nx_rec), .nx_md(nx_md), .nx_h(nx_h), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .l_idle(!dm_busy), .pf_idle(!(pf_busy && !pf_l)));
-    wire g_reset = rst_h || ctl_reset;
+    wire g_reset = rst_g || ctl_reset;
     wire [31:0] s_rdata [5:0];                      // the narrow ports' read data (2: the host buffer and the CPU)
     // the CPU. Stores above bit 31: spi_host_x.sv's commands, word addresses; a load: the status word (bit 31: the screen's frames, bit 7: uart_rx, bit 6: the frame at 0x1A0000 is on the
-    // screen; bits 23:20: 1: lists may have passes and groups of them, spi_host_x.sv; bits 19:8: the list's finished items), from word 136 on the host buffer's. Stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on (its word address / 65536; five bits of it, with bit 31 set all: MA > 21)
+    // screen; bit 24: the GPU starts anew (CTRL 0 bit 3), 25: it can, 26: ae350_cpu.sv has the SD card's port; bits 23:20: 1: lists may have passes and groups of them, spi_host_x.sv; bits 19:8: the list's finished items), from word 136 on the host buffer's. Stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on (its word address / 65536; five bits of it, with bit 31 set all: MA > 21)
     assign pc_we_o = cpu_we, pc_a_o = cpu_a, pc_d_o = cpu_d;
     generate if (MCU != 0 && !SLAVE) begin : mc
         wire [20:0] cp_a21; assign cp_addr = MA'(cp_a21); wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [MA-17:0] fl;
         wire io_ready = x_b == 4'd0 && !st_b[6] && !st_b[3] && !st_b[4];
-        wire [31:0] io_q = io_a[9] ? rb_q : {field, 7'd0, 4'd1, l_n, rx_s[1], |shown[MA-1:16], st_b[5:0]};
+        wire [31:0] io_q = io_a[9] ? rb_q : {field, 5'd1, 1'b1, hc[12], 4'd1, l_n, rx_s[1], |shown[MA-1:16], st_b[5:0]};
         reg utx; wire txd2;                         // the line by the program's bits, and by the chip's own UART2
         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
             ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG)) cpu (.clk(clk), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done),
                 .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(b_ack), .b_wr_next(b_wr_next), .b_wdone(b_wdone), .b_rd_valid(b_rd_valid), .b_rdata(b_rdata),
-                .rxd(uart_rx), .txd(txd2), .fl_sck(fl_sck), .fl_mosi(fl_mosi), .fl_cs(fl_cs), .fl_miso(fl_miso), .ev({field, st_b[5]}));
+                .rxd(uart_rx), .txd(txd2), .fl_sck(fl_sck), .fl_mosi(fl_mosi), .fl_cs(fl_cs), .fl_miso(fl_miso), .sd_o(sd_o), .sd_i(sd_i), .ev({field, st_b[5]}));
         end else begin : rvp
-            assign b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0, txd2 = 1'b1, fl_sck = 1'b0, fl_mosi = 1'b0, fl_cs = 1'b0;
+            assign b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0, txd2 = 1'b1, sd_o = 3'b110, fl_sck = 1'b0, fl_mosi = 1'b0, fl_cs = 1'b0;
             rv_pipe #(.BOOT(64), .START(23'h7F0000)) cpu (.clk(clk), .reset(rst_h || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
         end
@@ -155,7 +160,7 @@ module band_host_system #(
         end
         assign cpu_we = io_we && io_ready, cpu_a = io_a[9:2], mb_a = io_a[4:2], mb_s = io_a[9], flip = {fl, 16'd0};
     end else begin : nmc
-        assign cpu_we = SLAVE ? pc_we : 1'b0, cpu_a = SLAVE ? pc_a : 8'd0, cpu_d = SLAVE ? pc_d : 32'd0, mb_a = 3'd0, mb_s = 1'b0, fl_sck = 1'b0, fl_mosi = 1'b0, fl_cs = 1'b0, flip = MA'(0), cp_req = 1'b0, cp_we = 1'b0, cp_addr = MA'(0), cp_wd = 32'd0, b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;
+        assign cpu_we = SLAVE ? pc_we : 1'b0, cpu_a = SLAVE ? pc_a : 8'd0, cpu_d = SLAVE ? pc_d : 32'd0, mb_a = 3'd0, mb_s = 1'b0, sd_o = 3'b110, fl_sck = 1'b0, fl_mosi = 1'b0, fl_cs = 1'b0, flip = MA'(0), cp_req = 1'b0, cp_we = 1'b0, cp_addr = MA'(0), cp_wd = 32'd0, b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;
         always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 6'd0; aa_on <= 1'b0; end
     end endgenerate
     assign led_done = !busy;
@@ -214,7 +219,7 @@ module band_host_system #(
         .r_req(dr_req), .r_addr(dr_addr), .r_nb(dr_nb), .r_ack({x_ack[12], x_ack[9]}), .r_rd_valid({x_rd_valid[12], x_rd_valid[9]}), .r_rdata(dr_data),
         .w_req(dw_req), .w_addr(dw_addr), .w_nb(dw_nb), .w_ack({x_ack[13], x_ack[10]}), .w_wr_next({x_wr_next[13], x_wr_next[10]}), .w_wdata(dw_data), .w_done({x_done[13], x_done[10]}));
     always @(posedge clk) begin
-        if (rst_h) begin pf_req <= 1'b0; pf_busy <= 1'b0; end
+        if (rst_g) begin pf_req <= 1'b0; pf_busy <= 1'b0; end
         else begin
             if (l_req && !pf_busy) begin pf_req <= 1'b1; pf_busy <= 1'b1; pf_l <= 1'b1; end
             else if (p_valid && !pf_busy) begin pf_l <= 1'b0; pf_req <= 1'b1; pf_busy <= 1'b1; pf_line <= p_addr[0][9:3]; end

@@ -13,6 +13,7 @@
 //   (06 PROG is gone: the program is in SDRAM at pbase, written with MEMWR, see CTRL A = 6)
 //   07 CTRL   A[0] = 0: data word bit 0 holds the GPU in reset, bit 1 is the compute start
 //             (level, gpu.start; done is status bit 5; reset the GPU to run the next kernel)
+//             bit 3: a GPU that does not come to its end, a list too: everything of it starts anew, 4,096 cycles, no command in that time (the CPU: bit 24 of the status word). Bit 0 alone does not stop a list
 //             A[1:0] = 1: data word bits 7:0 go to the device control register (thread count;
 //             write it after releasing the GPU reset, the reset clears it)
 //             bits 28:16: entries of the list dmem_sd's DMA reads (0: unknown, it reads ahead past the end)
@@ -54,6 +55,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
     output wire [2:0] rb_a, input wire [31:0] rb_q,
     output reg m_go, output reg m_we, output reg [MA-1:0] m_addr,
     output reg ctl_reset,
+    output reg hard,                   // CTRL A = 0, bit 3: all of the GPU starts anew (band_host_system.sv)
     output reg ctl_start,
     output reg dcr_we, output reg [9:0] dcr_d,
     output reg [12:0] n_ent,           // entries of the launch's list (0: not told)
@@ -103,7 +105,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
     assign nx_new = nx_v && !nx_tk && !nx_ps && !c_ps;      // (its list is read while a kernel runs, not while a pass does)
     assign l_busy = (ls != L_IDLE);
     wire c_we = wdone && cmd == 3'd7;           // a control register is written
-    wire [2:0] c_a = reg_addr[2:0];
+    reg [2:0] c_a;                              // its number: a register of its own, for the list writes reg_addr too (a command given while a list runs could be taken for another one)
     wire [31:0] c_d = sr;
     wire [31:0] sr_n = {sr[30:0], s_mo[1]};
     assign wb_d = sr;
@@ -112,7 +114,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
     wire [7:0] rb_byte = (n[1:0] == 2'd0) ? rb_q[31:24] : (n[1:0] == 2'd1) ? rb_q[23:16] :
                          (n[1:0] == 2'd2) ? rb_q[15:8] : rb_q[7:0];
     always @(posedge clk) begin
-        reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
+        reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0; hard <= 1'b0;
         if (reset) begin
             grp <= 4'd0; ic_id <= 4'd0; pt_we <= 1'b0; sw_done <= 1'b0; g_w <= 1'b0; g_f <= 1'b0; g_k <= 3'd0; nx_g <= 4'd0; nx_ps <= 1'b0; c_ps <= 1'b0; l_gd <= 1'b0; l_pd <= 1'b0; l_n <= 12'd0; pk <= 3'd0; pc <= 5'd0;
             bc <= 3'd0; n <= 6'd0; l_cnt <= 2'd0; l_split <= 1'b0; l_c <= 2'd0; l_first <= 1'b1; ic_v <= 2'b00; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= MA'('h1C0000); dbase1 <= MA'('h1D0000); dbase2 <= MA'('h1E0000); dbase3 <= MA'('h1F0000); pbase <= (MA-8)'('h1BFC); ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0; l_keep <= 1'b0; mcu_run <= 1'b0; f_act <= 1'b0; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; nx_last <= 1'b0; l_go <= 1'b0;
@@ -125,7 +127,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
                     n <= (n == 6'd63) ? 6'd60 : n + 6'd1;
                     if (n == 6'd0) cmd <= sr_n[2:0];
                     if (n == 6'd3) begin
-                        reg_addr <= sr_n[4:0]; m_addr <= sr_n[20:0];
+                        reg_addr <= sr_n[4:0]; c_a <= sr_n[2:0]; m_addr <= sr_n[20:0];
                         if (cmd == 3'd4) begin m_go <= 1'b1; m_we <= 1'b0; end
                     end
                     if (n[1:0] == 2'd3 && n != 6'd3) wdone <= 1'b1;
@@ -133,7 +135,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
             end
             if (MCU != 0 && x_we) begin
                 sr <= x_d; wdone <= !x_a[7]; cmd <= x_a[6] ? 3'd3 : x_a[5] ? 3'd7 : 3'd1; n <= {{1'b0, x_a[2:0]} + 4'd2, 2'b00};
-                if (!x_a[6]) reg_addr <= x_a[4:0];
+                if (!x_a[6]) reg_addr <= x_a[4:0]; c_a <= x_a[2:0];
                 if (x_a[7] && !x_a[2]) case (x_a[1:0])
                     2'd0, 2'd3: begin m_addr <= x_d[MA-1:0]; m_go <= x_a[0]; m_we <= 1'b0; end
                     default: ;
@@ -147,7 +149,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
                 endcase
             end
             if (c_we) case (c_a)
-                3'd0: begin l_pd <= 1'b0; l_split <= 1'b0; l_keep <= 1'b0; l_first <= 1'b1; ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (MCU != 0 && c_d[2]) mcu_run <= 1'b1; end
+                3'd0: begin l_pd <= 1'b0; l_split <= 1'b0; l_keep <= 1'b0; l_first <= 1'b1; ctl_reset <= c_d[0]; ctl_start <= c_d[1]; hard <= c_d[3]; if (MCU != 0 && c_d[2]) mcu_run <= 1'b1; end
                 3'd1: begin dcr_we <= 1'b1; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; end        // (a list's: written after the reset)
                 3'd2: dbase <= {c_d[MA-1:3], 3'b000};
                 3'd3: dbase1 <= {c_d[MA-1:3], 3'b000};
