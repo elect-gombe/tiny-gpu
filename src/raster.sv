@@ -34,6 +34,7 @@
 //   24 ENTRY  PC where a warp starts from its second quad on (the first starts at 0), so a
 //             shader can load its constants once per warp; registers stay between quads
 module raster #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter HQB = 5, parameter SKIP = 1, parameter SREC = 0,     // band_ctl
     parameter PF1 = 0,             // FPIN: one converter to FP32 instead of two, a quad's start takes a cycle more
     parameter QF = 2,              // quads waiting for a warp (ATTR = 0; a power of two; 0: none)
@@ -115,7 +116,7 @@ module raster #(
     // SDRAM client port (TEXC = 1): see sdram_ctrl.sv
     output wire m_req,
     output wire m_we,
-    output wire [20:0] m_addr,
+    output wire [MA-1:0] m_addr,
     output wire [5:0] m_nb,
     input wire m_ack,
     input wire m_wr_next,
@@ -189,8 +190,8 @@ module raster #(
     reg [31:0] ady [0:2];
     reg tri_pend;
     reg [TEX_AB-1:0] tex_waddr;
-    reg [20:0] up_addr;                // TEXC: SDRAM word address of the next upload chunk
-    reg [20:0] tex_base;
+    reg [MA-1:0] up_addr;                // TEXC: SDRAM word address of the next upload chunk
+    reg [MA-1:0] tex_base;
     reg [3:0] tex_lw, tex_lh;
     reg tex_inval;
     reg [15:0] clear_color;
@@ -206,14 +207,14 @@ module raster #(
     wire rw_we = reg_we || hw_we;
     wire [4:0] rw_addr = hw_we ? hw_addr : reg_addr;
     wire [31:0] rw_wdata = hw_we ? hw_data : reg_wdata;
-    reg [20:0] fb_base, r_base, b_base, a_base;
+    reg [MA-1:0] fb_base, r_base, b_base, a_base;
     reg clear_go;
     localparam HTRI = !BAND || ATTR || SUBMIT;         // triangles from register writes (0: band_ctl's edge unit alone has these registers)
     always @(posedge clk) begin
         clear_go <= 1'b0;
         tex_inval <= 1'b0;
         if (reset) begin
-            tex_base <= 21'd0;
+            tex_base <= MA'(0);
             tex_lw <= 4'd6; tex_lh <= 4'd6;
             mode <= 1'b0; ext <= 1'b0; full <= 1'b0;
             npre <= 3'd5;
@@ -231,10 +232,10 @@ module raster #(
                 5'd2: if (!HTRI) size <= reg_wdata[17:0]; else if (BAND) begin h_bx0 <= rw_wdata[CB-1:0]; h_bx1 <= rw_wdata[16+CB-1:16]; end
                       else begin h_bx0 <= rw_wdata[7:0]; h_bx1 <= rw_wdata[15:8]; h_by0 <= rw_wdata[23:16]; h_by1 <= rw_wdata[31:24]; end
                 5'd25: if (BAND && HTRI) begin h_by0 <= rw_wdata[CB-1:0]; h_by1 <= rw_wdata[16+CB-1:16]; end
-                5'd28: fb_base <= rw_wdata[20:0];
-                5'd29: r_base <= rw_wdata[20:0];
-                5'd30: b_base <= rw_wdata[20:0];
-                5'd31: a_base <= rw_wdata[20:0];
+                5'd28: fb_base <= rw_wdata[MA-1:0];
+                5'd29: r_base <= rw_wdata[MA-1:0];
+                5'd30: b_base <= rw_wdata[MA-1:0];
+                5'd31: a_base <= rw_wdata[MA-1:0];
 `ifdef TG_BIG
                 5'd3, 5'd4, 5'd5: h_e0[rw_addr - 5'd3] <= rw_wdata[EW-1:0];
                 5'd6, 5'd7, 5'd8: h_edx[rw_addr - 5'd6] <= rw_wdata[EW-1:0];
@@ -244,7 +245,7 @@ module raster #(
                 5'd18, 5'd19, 5'd20: h_ady[rw_addr - 5'd18] <= rw_wdata;
 `endif
                 5'd21: begin tex_waddr <= reg_wdata[TEX_AB-1:0]; tex_inval <= 1'b1; end
-                5'd26: begin tex_base <= reg_wdata[20:0]; tex_inval <= 1'b1; end
+                5'd26: begin tex_base <= reg_wdata[MA-1:0]; tex_inval <= 1'b1; end
                 5'd27: begin tex_lw <= reg_wdata[3:0]; tex_lh <= reg_wdata[7:4]; tex_inval <= 1'b1; end
                 5'd22: tex_waddr <= tex_waddr + 1'b1;
                 5'd23: clear_color <= reg_wdata[15:0];
@@ -279,11 +280,11 @@ module raster #(
 
     // SDRAM clients: 0 texture cache fills, 1 band control, 2 texture upload
     reg [2:0] a_req, a_we;
-    reg [20:0] a_addr [2:0];
+    reg [MA-1:0] a_addr [2:0];
     reg [5:0] a_nb [2:0];
     reg [31:0] a_wdata [2:0];
     wire [2:0] a_ack, a_wr_next, a_rd_valid, a_done;
-    sd_arb #(.N(3)) sarb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
+    sd_arb #(.MA(MA), .N(3)) sarb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
         .c_wdata(a_wdata), .c_ack(a_ack), .c_wr_next(a_wr_next), .c_rd_valid(a_rd_valid), .c_done(a_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
@@ -310,8 +311,8 @@ module raster #(
         assign vm_q = 16'd0; assign vm_q2 = 16'd0;
         assign reg_ready = 1'b1;
         always @(*) begin
-            a_req[0] = 1'b0; a_we[0] = 1'b0; a_addr[0] = 21'd0; a_nb[0] = 6'd1; a_wdata[0] = 32'd0;
-            a_req[2] = 1'b0; a_we[2] = 1'b0; a_addr[2] = 21'd0; a_nb[2] = 6'd1; a_wdata[2] = 32'd0;
+            a_req[0] = 1'b0; a_we[0] = 1'b0; a_addr[0] = MA'(0); a_nb[0] = 6'd1; a_wdata[0] = 32'd0;
+            a_req[2] = 1'b0; a_we[2] = 1'b0; a_addr[2] = MA'(0); a_nb[2] = 6'd1; a_wdata[2] = 32'd0;
         end
     end else begin : tcache
         // ---- texture upload: TEXDATA writes two texels (one SDRAM word); 8 words make a
@@ -322,10 +323,10 @@ module raster #(
         reg [1:0] u_full;              // chunks ready to send
         assign reg_ready = !TEXUP || (u_full != 2'd2);
         // ---- the cache
-        wire c_req, c_busy; wire [20:0] c_addr; wire [5:0] c_nb;
+        wire c_req, c_busy; wire [MA-1:0] c_addr; wire [5:0] c_nb;
         (* keep *) wire [31:0] n_look, n_fill;
         reg u_busy;                    // a chunk is going out
-        tex_cache #(.WB(WB), .T(T), .D(D), .TS(TCTS), .WAYS(TCWAYS), .NS(TEXQ)) cache (
+        tex_cache #(.MA(MA), .WB(WB), .T(T), .D(D), .TS(TCTS), .WAYS(TCWAYS), .NS(TEXQ)) cache (
             .clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval),
             .busy(c_busy), .q_valid(tq_valid), .q_w(tq_w), .q_rd(tq_rd), .q_a(tq_a), .q_pop(tq_pop),
             .r_valid(tr_valid), .r_ready(tr_ready), .r_w(tr_w), .r_rd(tr_rd), .r_d(tr_d),
@@ -340,11 +341,11 @@ module raster #(
         wire u_sent = a_done[2];
         always @(posedge clk) begin
             if (reset || !TEXUP) begin
-                u_wp <= 4'd0; u_rp <= 4'd0; u_full <= 2'd0; up_addr <= 21'd0; u_busy <= 1'b0;
+                u_wp <= 4'd0; u_rp <= 4'd0; u_full <= 2'd0; up_addr <= MA'(0); u_busy <= 1'b0;
             end else begin
                 if (a_ack[2]) u_busy <= 1'b1;
-                if (u_sent) begin u_busy <= 1'b0; up_addr <= up_addr + 21'd8; end
-                if (reg_we && reg_addr == 5'd21) begin up_addr <= reg_wdata[20:0]; u_wp <= 4'd0; u_rp <= 4'd0; end
+                if (u_sent) begin u_busy <= 1'b0; up_addr <= up_addr + MA'(8); end
+                if (reg_we && reg_addr == 5'd21) begin up_addr <= reg_wdata[MA-1:0]; u_wp <= 4'd0; u_rp <= 4'd0; end
                 else if (tex_we) u_wp <= u_wp + 4'd1;
                 u_full <= u_full + (u_chunk ? 2'd1 : 2'd0) - (u_sent ? 2'd1 : 2'd0);
                 if (a_wr_next[2]) u_rp <= u_rp + 4'd1;
@@ -1068,8 +1069,8 @@ module raster #(
         end
         wire cmd = reg_we && reg_addr == 5'd1;
         (* keep *) wire [31:0] n_tri_bands, n_carry;
-        wire b_req, b_we; wire [20:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
-        band_ctl #(.HQB(HQB), .SKIP(SKIP), .SREC(SREC), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .LIT(LIT), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
+        wire b_req, b_we; wire [MA-1:0] b_addr; wire [5:0] b_nb; wire [31:0] b_wdata;
+        band_ctl #(.MA(MA), .HQB(HQB), .SKIP(SKIP), .SREC(SREC), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .LIT(LIT), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(ZS), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
             .clk(clk), .reset(reset), .ext(ext), .full(full), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base), .size(size),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
@@ -1092,7 +1093,7 @@ module raster #(
         assign cur_id = 16'd0; assign tri_go = 1'b0; assign rec_start = 1'b0; assign b_zmin = 16'd0; assign band_y0 = '0; assign band_set = 1'b0;
         assign fl_set = 1'b0; assign fl_line = '0; assign fl_k = 8'd0;
         assign clr_go = 1'b0; assign clr_set = 1'b0; assign zclr_go = 1'b0;
-        always @(*) begin a_req[1] = 1'b0; a_we[1] = 1'b0; a_addr[1] = 21'd0; a_nb[1] = 6'd1; a_wdata[1] = 32'd0; end
+        always @(*) begin a_req[1] = 1'b0; a_we[1] = 1'b0; a_addr[1] = MA'(0); a_nb[1] = 6'd1; a_wdata[1] = 32'd0; end
     end endgenerate
 
     assign busy = (QFE && qf_any) || tc_busy || scan_busy || scanning || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go || render_busy;

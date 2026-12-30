@@ -36,6 +36,7 @@
 // line. The table's word is {max y - 8 (bits 15:10), max x - 8 (15:10), depth class (4), min y (15:10), min x (15:10), 0000}, the one of
 // the 20K's circuit with tiles. Every tile is drawn and written out, one without a triangle too (it only comes out clear).
 module band_ctl #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter XM = 0,               // 1: DDR3, a memory port for every client (x_*: 0 records, 128 bits, 1 write-out, 2 y table)
     parameter CORES = 1, parameter CORE = 0,    // this unit draws the bands CORE, CORE + CORES, ..
     parameter CB = 10,              // coordinate bits
@@ -71,10 +72,10 @@ module band_ctl #(
     input wire reset,
 
     input wire ext, input wire full,                       // full (host register 0, bits 4 and 5): 64 words, 28 numbers a triangle: words 32 .. 47 the first one's 12 .. 27, 48 .. 63 the second one's
-    input wire [20:0] fb_base,
-    input wire [20:0] r_base,
-    input wire [20:0] b_base,       // unused (kept for the host register map)
-    input wire [20:0] a_base,       // y table
+    input wire [MA-1:0] fb_base,
+    input wire [MA-1:0] r_base,
+    input wire [MA-1:0] b_base,       // unused (kept for the host register map)
+    input wire [MA-1:0] a_base,       // y table
     input wire [17:0] size,         // TILE
     input wire cmd_bin,
     input wire cmd_frame,
@@ -128,7 +129,7 @@ module band_ctl #(
     // SDRAM client port
     output wire m_req,
     output wire m_we,
-    output wire [20:0] m_addr,
+    output wire [MA-1:0] m_addr,
     output wire [5:0] m_nb,
     input wire m_ack,
     input wire m_wr_next,
@@ -137,11 +138,11 @@ module band_ctl #(
     input wire [31:0] m_rdata,
     input wire m_done,
 
-    output wire [2:0] x_req, output wire [2:0] x_we, output wire [20:0] x_addr [2:0], output wire [5:0] x_nb [2:0], output wire [31:0] x_wdata,
+    output wire [2:0] x_req, output wire [2:0] x_we, output wire [MA-1:0] x_addr [2:0], output wire [5:0] x_nb [2:0], output wire [31:0] x_wdata,
     input wire [2:0] x_ack, input wire x_wr_next, input wire [2:0] x_rd_valid, input wire [127:0] x_rec, input wire [31:0] x_y, input wire [2:0] x_done,
     // XM: triangles for tri_setup.sv, the second line of the write-out
     output wire rt_v, input wire rt_ready, output wire [31:0] rt_p0, output wire [31:0] rt_p1, output wire [31:0] rt_p2, output wire rt_neg, output wire [15:0] rt_z,
-    output wire o_req, output wire [20:0] o_addr, input wire o_ack, input wire o_wr_next, input wire o_done, output reg [7:0] o_k,
+    output wire o_req, output wire [MA-1:0] o_addr, input wire o_ack, input wire o_wr_next, input wire o_done, output reg [7:0] o_k,
     output reg bw_we, output reg [3:0] bw_k, output reg [127:0] bw_d,       // XM: a record's words 4 k .. 4 k + 3
 
     (* keep *) output reg [31:0] n_tri_bands,    // statistics: triangle-band loads
@@ -171,13 +172,13 @@ module band_ctl #(
     // SDRAM clients: 0 unused (old carry write), 1 record fetch, 2 write-out, 3 record write, 4 y table walk
     // ------------------------------------------------------------------
     reg [4:0] c_req, c_we;
-    reg [20:0] c_addr [4:0];
+    reg [MA-1:0] c_addr [4:0];
     reg [5:0] c_nb [4:0];
     reg [31:0] c_wdata [4:0];
     wire [4:0] c_ack, c_wr_next, c_rd_valid, c_done;
     // client 0 (the old carry writer) is gone: only clients 1..4 exist
     wire [3:0] a_req, a_we, a_ack, a_wr_next, a_rd_valid, a_done;
-    wire [20:0] a_addr [3:0];
+    wire [MA-1:0] a_addr [3:0];
     wire [5:0] a_nb [3:0];
     wire [31:0] a_wdata [3:0];
     assign a_req = c_req[4:1];
@@ -195,11 +196,11 @@ module band_ctl #(
     assign x_req = {a_req[3], a_req[1], a_req[0]}; assign x_we = 3'b010; assign x_addr[0] = a_addr[0]; assign x_addr[1] = a_addr[1]; assign x_addr[2] = a_addr[3];
     assign x_nb[0] = a_nb[0]; assign x_nb[1] = a_nb[1]; assign x_nb[2] = a_nb[3]; assign x_wdata = a_wdata[1];
     generate if (XM) begin : xarb
-        assign m_req = 1'b0; assign m_we = 1'b0; assign m_addr = 21'd0; assign m_nb = 6'd1; assign m_wdata = 32'd0;
+        assign m_req = 1'b0; assign m_we = 1'b0; assign m_addr = MA'(0); assign m_nb = 6'd1; assign m_wdata = 32'd0;
         assign a_ack = {x_ack[2], 1'b0, x_ack[1:0]}; assign a_wr_next = {2'b00, x_wr_next, 1'b0};
         assign a_rd_valid = {x_rd_valid[2], 2'b00, x_rd_valid[0]}; assign a_done = {x_done[2], 1'b0, x_done[1:0]};
     end else begin : sarb
-    sd_arb #(.N(4)) arb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
+    sd_arb #(.MA(MA), .N(4)) arb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
         .c_wdata(a_wdata), .c_ack(a_ack), .c_wr_next(a_wr_next), .c_rd_valid(a_rd_valid), .c_done(a_done),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_wdata(m_wdata), .m_ack(m_ack),
         .m_wr_next(m_wr_next), .m_rd_valid(m_rd_valid), .m_done(m_done));
@@ -235,17 +236,17 @@ module band_ctl #(
     reg fl_clr;
     reg o_r; reg [1:0] o_dn;
     wire fl_dn = XM ? (&(o_dn | {o_done, c_done[2]})) : c_done[2];
-    assign o_req = o_r; assign o_addr = fb_base + (TILE ? 21'({f_ty, 6'(fl_line) | 6'd1, f_tx, 5'd0}) : 21'({fl_y0 + fl_line + 1'b1, 8'd0}));
+    assign o_req = o_r; assign o_addr = fb_base + (TILE ? MA'({f_ty, 6'(fl_line) | 6'd1, f_tx, 5'd0}) : MA'({fl_y0 + fl_line + 1'b1, 8'd0}));
 
     always @(*) begin
-        c_req[0] = 1'b0; c_we[0] = 1'b0; c_addr[0] = 21'd0; c_nb[0] = 6'd1; c_wdata[0] = 32'd0;
+        c_req[0] = 1'b0; c_we[0] = 1'b0; c_addr[0] = MA'(0); c_nb[0] = 6'd1; c_wdata[0] = 32'd0;
         // 2: write-out of a band line
         c_req[2] = fl_req;
         c_we[2] = 1'b1;
 `ifdef TG_BIG
-        c_addr[2] = fb_base + (TILE ? 21'({f_ty, 6'(fl_line), f_tx, 5'd0}) : 21'({fl_y0 + fl_line, 8'd0}));
+        c_addr[2] = fb_base + (TILE ? MA'({f_ty, 6'(fl_line), f_tx, 5'd0}) : MA'({fl_y0 + fl_line, 8'd0}));
 `else
-        c_addr[2] = fb_base + (TILE ? (size[16] ? 21'({f_ty, 6'(fl_line), f_tx, 5'd0}) : 21'({f_ty, 6'(fl_line), f_tx[2:0], 5'd0})) : 21'({fl_y0 + fl_line, 8'd0}));
+        c_addr[2] = fb_base + (TILE ? (size[16] ? MA'({f_ty, 6'(fl_line), f_tx, 5'd0}) : MA'({f_ty, 6'(fl_line), f_tx[2:0], 5'd0})) : MA'({fl_y0 + fl_line, 8'd0}));
 `endif
         c_nb[2] = FWB[5:0];
         c_wdata[2] = fl_rdata;

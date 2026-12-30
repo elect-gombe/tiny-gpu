@@ -8,6 +8,7 @@
 // > Has memory controllers to interface between external memory and its multiple cores
 // > Configurable number of cores and thread capacity per core
 module gpu #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter DATA_MEM_ADDR_BITS = 8,        // Number of bits in data memory address (256 rows)
     parameter DATA_MEM_DATA_BITS = 8,        // Number of bits in data memory value (8 bit data)
     parameter DATA_MEM_NUM_CHANNELS = 4,     // Number of concurrent channels for sending requests to data memory
@@ -124,7 +125,7 @@ module gpu #(
     // SDRAM client port of the raster unit (TEXC = 1), see sdram_ctrl.sv
     output wire gfx_req,
     output wire gfx_we,
-    output wire [20:0] gfx_addr,
+    output wire [MA-1:0] gfx_addr,
     output wire [5:0] gfx_nb,
     input wire gfx_ack,
     input wire gfx_wr_next,
@@ -132,7 +133,7 @@ module gpu #(
     input wire gfx_rd_valid,
     input wire [31:0] gfx_rdata,
     input wire gfx_done,
-    output wire [5:0] gx_req, output wire [5:0] gx_we, output wire [20:0] gx_addr [5:0], output wire [5:0] gx_nb [5:0], output wire [31:0] gx_wdata, output wire [31:0] gx_wdata2,
+    output wire [5:0] gx_req, output wire [5:0] gx_we, output wire [MA-1:0] gx_addr [5:0], output wire [5:0] gx_nb [5:0], output wire [31:0] gx_wdata, output wire [31:0] gx_wdata2,
     input wire [5:0] gx_ack, input wire gx_wr_next, input wire gx_wr_next2, input wire [5:0] gx_rd_valid, input wire [127:0] gx_rdata [5:0], input wire [5:0] gx_done,
 
     // TEXC: the texture cache's data memory for the host's data memory while kernels run (raster.sv vm_*)
@@ -381,8 +382,8 @@ module gpu #(
             wire [10:0] r_c_raddr [TG-1:0]; wire [31:0] r_c_q [TG-1:0], r_c2_q [TG-1:0];
             wire r_pf_we; wire [RB-1:0] r_pf_a; wire [31:0] r_pf_d [THREADS_PER_BLOCK-1:0];
             if (RA && XM) begin : rast
-                assign gfx_req = 1'b0; assign gfx_we = 1'b0; assign gfx_addr = 21'd0; assign gfx_nb = 6'd1; assign gfx_wdata = 32'd0; assign vm_q = 16'd0; assign vm_q2 = 16'd0;
-                raster_x #(.RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
+                assign gfx_req = 1'b0; assign gfx_we = 1'b0; assign gfx_addr = MA'(0); assign gfx_nb = 6'd1; assign gfx_wdata = 32'd0; assign vm_q = 16'd0; assign vm_q2 = 16'd0;
+                raster_x #(.MA(MA), .RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
@@ -405,8 +406,8 @@ module gpu #(
                     .c_t16(r_c_t16), .c_raddr(r_c_raddr), .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d));
             end else if (RA) begin : rast
                 assign gx_req = 6'd0; assign gx_we = 6'd0; assign gx_wdata = 32'd0; assign gx_wdata2 = 32'd0;
-                for (genvar q = 0; q < 6; q = q + 1) begin : gz assign gx_addr[q] = 21'd0; assign gx_nb[q] = 6'd1; end
-                raster #(.WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
+                for (genvar q = 0; q < 6; q = q + 1) begin : gz assign gx_addr[q] = MA'(0); assign gx_nb[q] = 6'd1; end
+                raster #(.MA(MA), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXQ(TEXQ), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .LIT(LIT), .PF1(PF1), .QF(QF), .HQB(HQB), .SKIP(SKIP), .SREC(SREC), .T28(I32 != 0 && PAIRS != 0 && LIT != 0), .FPIN(FPRF && (FMA != 0) && !ATTR), .CM2X(CM2X)) raster_instance (
@@ -461,7 +462,7 @@ module gpu #(
                     assign vm_q = 16'd0; assign vm_q2 = 16'd0;
                     assign gfx_req = 1'b0;
                     assign gfx_we = 1'b0;
-                    assign gfx_addr = 21'd0;
+                    assign gfx_addr = MA'(0);
                     assign gfx_nb = 6'd1;
                     assign gfx_wdata = 32'd0;
                 end

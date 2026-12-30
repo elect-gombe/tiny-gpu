@@ -7,13 +7,14 @@
 // put from raising req until its ack). Read data goes to every client (rdata is shared);
 // rd_valid, wr_next, ack and done only to the owner.
 module sd_arb #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter N = 2
 ) (
     input wire clk,
     input wire reset,
     input wire [N-1:0] c_req,
     input wire [N-1:0] c_we,
-    input wire [20:0] c_addr [N-1:0],
+    input wire [MA-1:0] c_addr [N-1:0],
     input wire [5:0] c_nb [N-1:0],
     input wire [31:0] c_wdata [N-1:0],
     output reg [N-1:0] c_ack,
@@ -23,7 +24,7 @@ module sd_arb #(
 
     output reg m_req,
     output reg m_we,
-    output reg [20:0] m_addr,
+    output reg [MA-1:0] m_addr,
     output reg [5:0] m_nb,
     output reg [31:0] m_wdata,
     input wire m_ack,
