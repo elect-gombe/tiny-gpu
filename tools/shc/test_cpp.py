@@ -103,6 +103,11 @@ LOOPS = [
     ("switch (y & 7) { case 0: o[0] = x; break; case 4: o[0] = 5; break; case 6: o[0] = 9; break; default: o[0] = y; }", lambda x, y: {0: x, 4: 5, 6: 9}.get(y & 7, y)),
     ("switch (y) { case 0: o[0] = x; break; case 1: o[0] = 5; break; case -1: o[0] = 9; break; default: o[0] = y; }", lambda x, y: {0: x, 1: 5, -1: 9}.get(y, y)),
     ("o[0] = 5; if (x < y) return; o[0] = o[0] + x;", lambda x, y: 5 if x < y else 5 + x),
+    # C[4] in both kinds of registers: an F register has not all bits of the integer
+    ("if (x > 0) o[0] = framei(4) + y; else o.as<float>()[0] = f + frame(4);", lambda x, y: C[4] + y if x > 0 else None),
+    ("if (x > 0) o.as<float>()[0] = f + frame(4); else o[0] = framei(4) * y;", lambda x, y: None if x > 0 else C[4] * y),
+    ("o.as<float>()[1] = f + frame(4); o[0] = framei(4) + y;", lambda x, y: C[4] + y),
+    ("o.as<float>()[1] = f + frame(4); if (x > 0) o[0] = framei(4) * y; else o[0] = framei(4) - y;", lambda x, y: C[4] * y if x > 0 else C[4] - y),
 ]
 BAD = [("KERNEL(t)() { mem<0, int> o(64); o[0] = o[1] / o[2]; }", "not supported"), ("KERNEL(t)() { mem<0, int> o(64); int a[4] = {1, 2, 3, 4}; a[o[1] & 3] = 9; o[0] = a[o[2] & 3]; }", "in memory"), ("KERNEL(t)() { mem<0, float> o(64); o[0] = frame(to_int(o[1])); }", "has to be known"),
        ("PIXEL(t)(float x, float y) { if (x < y) emit(1, 1); }", "one emit")]
