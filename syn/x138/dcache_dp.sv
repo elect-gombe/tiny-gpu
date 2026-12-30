@@ -2,7 +2,7 @@
 // The kernels' data cache (matrices, headers: all that is neither in the shared nor in the vertex memory), for CH lanes.
 // > The block RAMs' both ports read: two addresses a cycle, that of the first and that of the last lane that waits, and every lane that waits
 //   for one of the two is answered. (The vertices are sorted by bone: the lanes of a warp want 2 or 3 different matrices, neighbours the same.)
-//   Stores go one lane a cycle, through port a.
+//   Stores go one lane a cycle, through port a. NR = 1: only the first lane's address, one copy of the tags less.
 // > 2^IX lines of 2^LW words (32 bits; a bone's two matrices are 25), direct mapped, write back, tagged with the SDRAM address: the lines stay when the next kernel comes with
 //   other bases. inv drops them all (a launch list's start: the host may have written), flush writes the changed ones back when the
 //   cache has had nothing to do for a while (busy until then); lbusy: the next launch has to wait.
@@ -18,7 +18,8 @@ module dcache_dp #(
     parameter CH = 16,
     parameter IX = 9,
     parameter RW = 0,           // log2 of the words that go to and from the DDR3 at once: 0 or 2 (as many banks side by side, the same block RAMs)
-    parameter LW = 5            // log2 of a line's words
+    parameter LW = 5,           // log2 of a line's words
+    parameter NR = 2            // addresses a cycle (2 or 1)
 ) (
     input wire clk, input wire reset, input wire inv, input wire flush, output wire busy, output wire lbusy,
     input wire [20:0] base, input wire [20:0] base1, input wire [20:0] base2, input wire [20:0] base3,
@@ -56,7 +57,7 @@ module dcache_dp #(
         // (each once, from LUTs: from == and != the synthesis made three carry chains a lane)
         wire e0, e1; eq_l #(.N(AW)) q0 (.a(ra[c]), .b(a1[0]), .y(e0)), q1 (.a(ra[c]), .b(a1[1]), .y(e1));
         assign m1[0][c] = w1 ? o1[c] : ask[c] && rv[c] && e0;
-        assign m1[1][c] = !w1 && ask[c] && rv[c] && e1 && !e0;
+        assign m1[1][c] = NR > 1 && !w1 && ask[c] && rv[c] && e1 && !e0;
     end
     reg v2, w2; reg [CH-1:0] m2 [1:0]; reg [21:0] a2 [1:0]; reg [15:0] d2, h2; reg e2, nf2;       // (nf2: region 3)
     wire adv1 = !v1 || !v2 || go;               // stage 1 is free after this cycle
@@ -64,13 +65,13 @@ module dcache_dp #(
     wire [21:0] n2 [1:0];                       // what stage 2 gets
     for (genvar p = 0; p < 2; p = p + 1) begin : na
         wire f = (AW > 18) && a1[p][AW-1]; wire [22:0] x = 23'(a1[p]);
-        assign n2[p] = {(f ? 21'd0 : rb(x[17:0], base, base1, base2, base3)) + {f ? x[21:16] : 6'd0, (f || x[17:16] != 2'd0) & x[15], x[14:1]}, x[0]};
+        assign n2[p] = p >= NR ? 22'd0 : {(f ? 21'd0 : rb(x[17:0], base, base1, base2, base3)) + {f ? x[21:16] : 6'd0, (f || x[17:16] != 2'd0) & x[15], x[14:1]}, x[0]};
     end
     // ---- 2
     wire [P-1:0] hit; wire [P-1:0] old_d; wire [TW-1:0] old_t [P-1:0];      // the tag memory at each lane's line
     // (a port that hits is answered at once: two lines that want the same place would else push each other out for ever)
     wire [1:0] mis = {(|m2[1]) && !hit[1], (|m2[0]) && !hit[0]};
-    wire vp = !mis[0];                          // the port whose line is fetched (first)
+    wire vp = NR > 1 && !mis[0];                          // the port whose line is fetched (first)
     wire run2 = v2 && st == S_RUN;
     wire nof = w2 && nf2 && a2[0][LW:1] == '0 && run2 && mis[0] && !old_d[0];      // region 3: a store to a line's first word takes the line unread
     wire miss = run2 && (|mis) && !nof;
@@ -102,7 +103,9 @@ module dcache_dp #(
         smb_ram #(.AB(IX + LW - RW)) lo (.clk(clk), .wa(we[0] && me), .a(aa[IX+LW-1:RW]), .da(wdt[15:0]), .qa(q[0][g][15:0]), .wb(1'b0), .b(ab[IX+LW-1:RW]), .db(16'd0), .qb(q[1][g][15:0]));
         smb_ram #(.AB(IX + LW - RW)) hi (.clk(clk), .wa(we[1] && me), .a(aa[IX+LW-1:RW]), .da(wdt[31:16]), .qa(q[0][g][31:16]), .wb(1'b0), .b(ab[IX+LW-1:RW]), .db(16'd0), .qb(q[1][g][31:16]));
     end
-    for (g = 0; g < P; g = g + 1) begin : tg
+    for (g = 0; g < P; g = g + 1) if (g >= NR) begin : nt
+        assign hit[g] = 1'b0; assign old_d[g] = 1'b0; assign old_t[g] = '0;
+    end else begin : tg
         (* ram_style = "block", no_rw_check *) reg [TW+1:0] tag [0:(1<<IX)-1];      // {changed, valid, address}
         reg [TW+1:0] tq, by; reg bv;
         wire [IX-1:0] x = ld2 ? n2[g][LW+1 +: IX] : a2[g][LW+1 +: IX];
@@ -156,7 +159,7 @@ module dcache_dp #(
             taken <= (taken & ~(rr | wr)) | ((v1 && (!v2 || go)) ? m1[0] | m1[1] : '0);
             if (adv1) begin
                 v1 <= any0; w1 <= w0; o1 <= CH'(1) << c0; d1 <= wd[c0]; h1 <= wd_hi[c0]; e1 <= ww[c0];
-                a1[0] <= w0 ? wa[c0] : ra[c0]; a1[1] <= ra[c1];
+                a1[0] <= w0 ? wa[c0] : ra[c0]; a1[1] <= NR > 1 ? ra[c1] : '0;
             end
             if (run2 && !w2 && miss) for (int p = 0; p < 2; p = p + 1) if (hit[p]) m2[p] <= '0;
             if (ld2) begin

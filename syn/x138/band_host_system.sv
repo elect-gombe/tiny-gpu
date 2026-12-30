@@ -9,6 +9,7 @@ module band_host_system #(
     parameter CORES = 1, parameter CORE = 0,     // which part of the frame this one draws
     parameter CWARPS = 8, parameter IW = 32, RB = 5, I32 = 0,       // instruction bits, register number bits, 32-bit integers (IW = 64)
     parameter SLW = 9, parameter DUAL = 0, parameter LEAN = 0, parameter CRW = 0, parameter WQ = 8,
+    parameter RH = 0,               // half the read rate: 1: the data cache, 2: the shared memory, 4: the vertex memory; 8: no unused rows in the vertex memory
     parameter AW = I32 ? 23 : 18,   // data address bits (dmem_mb)
     parameter IX = 9,              // log2 of the data cache's lines (128 bytes each)
     parameter WARPS_PER_CORE = 4,
@@ -98,20 +99,27 @@ module band_host_system #(
     always @(posedge clk) begin start_d <= ctl_start; done_d <= g_done; end
     wire h_done = done_d && !dm_busy;
     // the status: both have to be done (the other's is a cycle old: the CPU waits four after a command)
-    wire [6:0] st_a, st_b; reg [6:0] st_q; assign st_o = st_a; always @(posedge clk) st_q <= btn_reset ? 7'b0100100 : st_i;
+    // two cores: each has its own copies of the reset, one for the data memory, one for all else (one register for both cores and the ports was the slowest path: 1,900 readers
+    // all over the chip). They come a cycle later than the ports', in both cores at once; no core asks for anything in reset
+    wire rst_h, rst_m;
+    generate if (PAIRED != 0) begin : rsc
+        reg h /* synthesis syn_preserve=1 */; reg m /* synthesis syn_preserve=1 */; always @(posedge clk) begin h <= btn_reset; m <= btn_reset; end
+        assign rst_h = h; assign rst_m = m;
+    end else begin : rsw assign rst_h = btn_reset; assign rst_m = btn_reset; end endgenerate
+    wire [6:0] st_a, st_b; reg [6:0] st_q; assign st_o = st_a; always @(posedge clk) st_q <= rst_h ? 7'b0100100 : st_i;
     assign st_a = {reg_we, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
     assign st_b = PAIRED ? {st_a[6] || st_q[6], st_a[5] && st_q[5], st_a[4] || st_q[4], st_a[3] || st_q[3], st_a[2] && st_q[2], st_a[1] || st_q[1], st_a[0] || st_q[0]} : st_a;
     wire [1:0] nx_md; wire k_rec4;
     wire nx_new, nx_rec, nx_take, l_go, l_ok, l_ybusy; wire [12:0] nx_ent; wire [20:0] nx_b1;
-    reg [1:0] lc_q; always @(posedge clk) lc_q <= btn_reset ? 2'd0 : lc_i; wire l_split;
-    spi_host_x #(.MCU(MCU), .PAIRED(PAIRED)) host (.l_cnt(lc_o), .l_cnt_i(lc_q), .l_split(l_split), .mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
+    reg [1:0] lc_q; always @(posedge clk) lc_q <= rst_h ? 2'd0 : lc_i; wire l_split;
+    spi_host_x #(.MCU(MCU), .PAIRED(PAIRED)) host (.l_cnt(lc_o), .l_cnt_i(lc_q), .l_split(l_split), .mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(rst_h), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, st_b[5:0]}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
         .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .k_done(done_d && l_ok), .l_busy(l_busy), .l_keep(l_keep), .l_first(l_first),
         .nx_new(nx_new), .nx_rec(nx_rec), .nx_md(nx_md), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .l_idle(!dm_busy), .pf_idle(!(pf_busy && !pf_l)));
-    wire g_reset = btn_reset || ctl_reset;
+    wire g_reset = rst_h || ctl_reset;
     wire [31:0] s_rdata [5:0];                      // the narrow ports' read data (2: the host buffer and the CPU)
     // the CPU. Stores above bit 31: spi_host_x.sv's commands, word addresses; a load: the status word (bit 31: the screen's frames, bit 7: uart_rx, bit 6: the frame at 0x1A0000 is on the
     // screen), from word 136 on the host buffer's. Stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on (its word address / 65536)
@@ -121,16 +129,16 @@ module band_host_system #(
         wire io_ready = x_b == 4'd0 && !st_b[6] && !st_b[3] && !st_b[4];
         wire [31:0] io_q = io_a[9] ? rb_q : {field, 23'd0, rx_s[1], |shown[20:16], st_b[5:0]};
         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
-            ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW)) cpu (.clk(clk), .core_clk(core_clk), .reset(btn_reset), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
+            ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW)) cpu (.clk(clk), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
         end else begin : rvp
-            rv_pipe #(.BOOT(64), .START(23'h7F0000)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
+            rv_pipe #(.BOOT(64), .START(23'h7F0000)) cpu (.clk(clk), .reset(rst_h || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
         end
         always @(posedge clk) x_b <= {x_b[2:0], cpu_we || st_b[6] || st_b[4]};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
         always @(posedge clk) begin
             rx_s <= {rx_s[0], uart_rx};
-            if (btn_reset) begin uart_tx <= 1'b1; mcu_led <= 6'd0; fl <= 5'd0; end
+            if (rst_h) begin uart_tx <= 1'b1; mcu_led <= 6'd0; fl <= 5'd0; end
             else if (cpu_we && cpu_a[7:6] == 2'b10 && cpu_a[2]) begin if (cpu_a[1]) fl <= cpu_d[4:0]; else if (cpu_a[0]) mcu_led <= cpu_d[5:0]; else uart_tx <= cpu_d[0]; end
         end
         assign cpu_we = io_we && io_ready, cpu_a = io_a[9:2], mb_a = io_a[4:2], mb_s = io_a[9], flip = {fl, 16'd0};
@@ -184,8 +192,8 @@ module band_host_system #(
         assign x_req[R] = dr_req[s]; assign x_addr[21*R +: 21] = dr_addr[s]; assign x_nb[6*R +: 6] = dr_nb[s]; assign dr_data[s] = x_rdata[128*R +: 128];
         assign x_req[W] = dw_req[s]; assign x_addr[21*W +: 21] = dw_addr[s]; assign x_nb[6*W +: 6] = dw_nb[s]; assign x_wdata[128*W +: 128] = dw_data[s];
     end
-    wire [2:0] sm_out;       // (gpu SMH = SLW + 3 would hold back a warp 513 slots ahead: 8 warps work on 512 of the 1,024 slots at a time, so none gets that far; about 150 LUT)
-    dmem_mb #(.CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(btn_reset), .inv((ctl_start && !start_d && l_first) || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
+    wire [2:0] sm_out;       // (gpu SMH = SLW + 3 would hold back a warp 513 slots ahead: 8 warps work on 512 of the 1,024 slots at a time, so none gets that far; about 150 LUT. Two cores: 256 of 512, and launches of four rounds: a warp two rounds ahead did stop all, so there it is on)
+    dmem_mb #(.NR(RH[0] ? 1 : 2), .SLS(RH[1] ? 1 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
         .flush(g_done && !done_d), .busy(dm_busy), .nx_new(nx_new), .nx_pr(nx_rec), .nx_md(nx_md), .k_rec4(k_rec4), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
@@ -194,7 +202,7 @@ module band_host_system #(
         .r_req(dr_req), .r_addr(dr_addr), .r_nb(dr_nb), .r_ack({x_ack[12], x_ack[9]}), .r_rd_valid({x_rd_valid[12], x_rd_valid[9]}), .r_rdata(dr_data),
         .w_req(dw_req), .w_addr(dw_addr), .w_nb(dw_nb), .w_ack({x_ack[13], x_ack[10]}), .w_wr_next({x_wr_next[13], x_wr_next[10]}), .w_wdata(dw_data), .w_done({x_done[13], x_done[10]}));
     always @(posedge clk) begin
-        if (btn_reset) begin pf_req <= 1'b0; pf_busy <= 1'b0; end
+        if (rst_h) begin pf_req <= 1'b0; pf_busy <= 1'b0; end
         else begin
             if (l_req && !pf_busy) begin pf_req <= 1'b1; pf_busy <= 1'b1; pf_l <= 1'b1; end
             else if (p_valid && !pf_busy) begin pf_l <= 1'b0; pf_req <= 1'b1; pf_busy <= 1'b1; pf_line <= p_addr[0][9:3]; end
@@ -220,7 +228,7 @@ module band_host_system #(
     wire h_ack = s_ack[2] && !p_cpu, h_wn = s_wr_next[2] && !p_cpu, h_rv = s_rd_valid[2] && !p_cpu, h_fin = s_done[2] && !p_cpu;
     assign cp_ack = s_ack[2] && p_cpu, cp_wn = s_wr_next[2] && p_cpu, cp_rv = s_rd_valid[2] && p_cpu, cp_done = s_done[2] && p_cpu;
     always @(posedge clk) begin
-        if (btn_reset || s_done[2]) p_on <= 1'b0; else if (!p_on && (h_req || cp_req)) p_on <= 1'b1;
+        if (rst_h || s_done[2]) p_on <= 1'b0; else if (!p_on && (h_req || cp_req)) p_on <= 1'b1;
         if (MCU == 0) p_cpu <= 1'b0; else if (!p_on) p_cpu <= !h_req && cp_req;
     end
     wire hb_we = wb_we || h_rv;
@@ -234,7 +242,7 @@ module band_host_system #(
         if (hb_we) hbuf[hb_wa] <= hb_wd;
         hb_q <= hbuf[hb_ra];
         wrn_d <= h_wn;
-        if (btn_reset) begin h_req <= 1'b0; hm_busy <= 1'b0; end
+        if (rst_h) begin h_req <= 1'b0; hm_busy <= 1'b0; end
         else begin
             if (hm_go && !SLAVE) begin h_req <= 1'b1; hm_busy <= 1'b1; hw_k <= 3'd0; hr_k <= 3'd0; end
             if (h_ack) h_req <= 1'b0;
@@ -251,7 +259,7 @@ module band_host_system #(
     assign s_req[0] = SLAVE ? 1'b0 : sc_req;
     assign s_wdata[0] = 32'd0;
     if (SLAVE) begin : nscan assign sc_req = 1'b0; assign s_we[0] = 1'b0; assign s_addr[0] = 21'd0; assign s_nb[0] = 6'd1; assign shown = 21'd0; assign field = 1'b0; assign fb_d = 16'd0; end
-    else fb_scan #(.TILE(TILE), .FB_W(FB_W), .FB_H(FB_H)) scan (.clk(clk), .reset(btn_reset), .wide(TILE != 0), .base(flip), .shown(shown), .field(field),
+    else fb_scan #(.TILE(TILE), .FB_W(FB_W), .FB_H(FB_H)) scan (.clk(clk), .reset(rst_h), .wide(TILE != 0), .base(flip), .shown(shown), .field(field),
         .m_req(sc_req), .m_we(s_we[0]), .m_addr(s_addr[0]), .m_nb(s_nb[0]), .m_ack(s_ack[0]),
         .m_rd_valid(s_rd_valid[0]), .m_rdata(s_rdata[0]), .m_done(s_done[0]),
         .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),
@@ -259,7 +267,7 @@ module band_host_system #(
 
     gpu #(.WQ(WQ),
         .NUM_CORES(1), .XM(1), .CORES(CORES), .CORE(CORE), .CWARPS(CWARPS), .THREADS_PER_BLOCK(T), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
-        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(0), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+        .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(PAIRED != 0 ? SLW + 3 : 0), .SMF(PAIRED), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(1024), .ICK(1), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .TILE(TILE), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)

@@ -55,6 +55,7 @@ module gpu #(
     parameter PF1 = 0, parameter QF = 2, parameter HQB = 5, parameter SKIP = 1, parameter SREC = 0,      // raster
     parameter RCP1 = 0,                      // core_pipe_wide: one reciprocal unit
     parameter STQ = 0,                       // core_pipe_wide: every memory op through the LSU's first register
+    parameter SMF = 0,                       // core_pipe_wide
     parameter SMH = 0,                       // core_pipe_wide: sm_out holds back a warp that is too far ahead in the shared memory
     parameter SB = 0,                        // core_pipe_wide scoreboard
     parameter SBX = 0,
@@ -527,10 +528,10 @@ module gpu #(
                     .HAS_DIV(HAS_DIV),
                     .RASTER(RA),
 `ifdef TG_BIG
-                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? 1 : TEXQ),
+                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .SMF(SMF), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? 1 : TEXQ),
                     .ICK(ICK), .DUAL(DUAL), .RCP1(LEAN), .DSP1(LEAN), .RF2X(RF2X), .I32(I32), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
 `else
-                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? (THREADS_PER_BLOCK > 8 ? 4 : 8) : TEXQ),
+                    .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .SMF(SMF), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? (THREADS_PER_BLOCK > 8 ? 4 : 8) : TEXQ),
                     .ICK(ICK), .RF2X(RF2X), .CM2X(CM2X), .RCPX(RCPX), .I32(I32), .RCP1(RCP1), .STQ(STQ), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
 `endif
                     .ICACHE_LINES(ICACHE_LINES),

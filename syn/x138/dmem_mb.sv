@@ -23,7 +23,10 @@ module dmem_mb #(
     parameter PAIRS = 1,
     parameter PN = 1,           // DMA ports used (2: the shared memory needs 8 banks)
     parameter SLS = 2,          // log2 of the shared memory's banks
-    parameter VLB = 2           // log2 of the vertex memory's banks
+    parameter VLB = 2,          // log2 of the vertex memory's banks
+    parameter VP = 2,           // lanes a bank of it serves a cycle (2 or 1)
+    parameter VD = 0,           // 1: the y table (512 words, only written by the kernels) has RAMs of its own, and the unused rows are left out
+    parameter NR = 2            // the data cache's
 ) (
     input wire clk, input wire reset, input wire inv, input wire flush,
     input wire [12:0] n_ent,
@@ -114,7 +117,7 @@ module dmem_mb #(
             v_v0[b] = 1'b0; v_c0[b] = '0; v_v1[b] = 1'b0; v_c1[b] = '0;
             for (int c = 0; c < NB; c = c + 1) if (v_act[c] && vbank[c] == LB'(b) && !y_use[b]) begin
                 if (!v_v0[b]) begin v_v0[b] = 1'b1; v_c0[b] = LB'(c); v_g[c] = 1'b1; end
-                else if (!v_v1[b]) begin v_v1[b] = 1'b1; v_c1[b] = LB'(c); v_g[c] = 1'b1; end
+                else if (VP > 1 && !v_v1[b]) begin v_v1[b] = 1'b1; v_c1[b] = LB'(c); v_g[c] = 1'b1; end
             end
         end
         for (int c = 0; c < CH; c = c + 1) gv[c] = v_g[c % NB] && vt == TB'(c / NB);
@@ -126,12 +129,12 @@ module dmem_mb #(
         ansd <= reset ? '0 : (gs | sq_g | gv);
         q_r <= rv; q_s <= sq_g; q_v <= gv; q_k <= s_k; q_m <= k_m;
         for (int c = 0; c < NB; c = c + 1) begin
-            q_b[c] <= vbank[c]; q_p[c] <= !(v_v0[vbank[c]] && v_c0[vbank[c]] == LB'(c));
+            q_b[c] <= vbank[c]; q_p[c] <= VP > 1 && !(v_v0[vbank[c]] && v_c0[vbank[c]] == LB'(c));
         end
     end
 
     // the y table goes out after the kernel (yph), four words a cycle from four banks
-    wire [15:0] va_q [0:NB-1], vb_q [0:NB-1];
+    wire [15:0] va_q [0:NB-1], vb_q [0:NB-1], ya_q [0:NB-1], yb_q [0:NB-1];      // (y: what the y table's write-out reads)
     reg fset;
     reg yph, y_used, y_wq; wire y_us = y_used || y_wq;        // (y_wq: a store to the table a cycle ago; timing)
     reg [9:0] yk, yq;
@@ -175,20 +178,28 @@ module dmem_mb #(
         end
     end endgenerate
     reg [LB-1:0] y_bk;
-    wire [127:0] y_d; for (genvar k = 0; k < 4; k = k + 1) begin : yo assign y_d[32*k +: 32] = {vb_q[LB'(y_bk + k)], va_q[LB'(y_bk + k)]}; end
+    wire [127:0] y_d; for (genvar k = 0; k < 4; k = k + 1) begin : yo assign y_d[32*k +: 32] = {yb_q[LB'(y_bk + k)], ya_q[LB'(y_bk + k)]}; end
     assign w_wdata[0] = y_d1 ? y_d : {sb_q[b_bk2[0]], sb_q[b_bk[0]]}; assign w_wdata[1] = {sb_q[b_bk2[1]], sb_q[b_bk[1]]};
 
     // ---- the vertex memory
     generate for (g = 0; g < NB; g = g + 1) begin : vmb
         wire [LB-1:0] c0 = v_c0[g], c1 = v_c1[g];
+        if (VD) begin : two
+            wire w0 = v_v0[g] && !v_rd[c0], w1 = v_v1[g] && !v_rd[c1]; localparam YR = 10 - LB; wire [RV:0] r0 = vrow[c0], r1 = vrow[c1];
+            smb_ram #(.AB(RV)) r (.clk(clk), .wa(w0 && !r0[RV]), .a(r0[RV-1:0]), .da(v_d[c0]), .qa(va_q[g]), .wb(w1 && !r1[RV]), .b(r1[RV-1:0]), .db(v_d[c1]), .qb(vb_q[g]));
+            smb_ram #(.AB(YR)) y (.clk(clk), .wa(w0 && r0[RV]), .a(y_use[g] ? {yk[8:LB], 1'b0} : r0[YR-1:0]), .da(v_d[c0]), .qa(ya_q[g]),
+                .wb(w1 && r1[RV]), .b(y_use[g] ? {yk[8:LB], 1'b1} : r1[YR-1:0]), .db(v_d[c1]), .qb(yb_q[g]));
+        end else begin : one
+        assign ya_q[g] = va_q[g]; assign yb_q[g] = vb_q[g];
         smb_ram #(.AB(RV + 1)) r (.clk(clk), .wa(v_v0[g] && !v_rd[c0]), .a(y_use[g] ? {1'b1, RV'({yk[8:LB], 1'b0})} : vrow[c0]), .da(v_d[c0]), .qa(va_q[g]),
             .wb(v_v1[g] && !v_rd[c1]), .b(y_use[g] ? {1'b1, RV'({yk[8:LB], 1'b1})} : vrow[c1]), .db(v_d[c1]), .qb(vb_q[g]));
+        end
     end endgenerate
 
     // ---- the cache for the rest
     wire [15:0] c_rd [CH-1:0], c_rh [CH-1:0]; wire c_busy, c_lbusy;
     wire [CH-1:0] c_rv = rv & ~is_s & ~is_v, c_wv = wv & ~rv & ~is_s & ~is_v;
-    dcache_dp #(.RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
+    dcache_dp #(.NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
         .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(c_rv), .ra(ra), .rr(c_rr), .rd(c_rd), .rd_hi(c_rh),
         .wv(c_wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(c_wr), .m_nb(m_nb),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));
@@ -306,7 +317,7 @@ module dmem_mb #(
             for (int s = 0; s < 2; s = s + 1) if (w_req[s] && w_ack[s]) w_req[s] <= 1'b0;
             if (do_gap || do_rl || do_wq) wq_p <= wq_p + 13'd2;
             if (do_gap || do_rl) snt[wq_p[5:1]] <= 1'b1;
-            if (do_rl && (&oi[LS-1:1])) rls[oi[SLW-1:LS]] <= 1'b0;        // (a kernel releases or writes out, not both)
+            if (do_rl && (&(oi | ~SLW'(NS - 2)))) rls[oi[SLW-1:LS]] <= 1'b0;        // (a kernel releases or writes out, not both)
             if (do_wq) begin if (&oi[LS:1]) fin[oi[SLW-1:LS+1]] <= 1'b0; w_req[os] <= 1'b1; w_addr[os] <= o_ad; if (!os) begin w_y1 <= 1'b0; w_h <= !o_m; end end
             if (do_rl || do_wq) begin o_left <= o_left - 12'd1; o_ad <= o_ad + o_st; ow <= ow + 1'b1; end
             if (o_lag && !l_go && o_left == 12'd0 && wq_p == k_p) begin o_lag <= 1'b0; o_left <= n_ent[12:1]; o_ad <= base2; o_m <= k_m; o_r4 <= k_md[1]; ow <= '0; end

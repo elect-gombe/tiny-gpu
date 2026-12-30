@@ -98,6 +98,7 @@ module core_pipe_wide #(
     parameter ISSP = 1,            // issue in kernels: 1 the same warp while it can, then the next (the warps drift apart:
                                    // one loads while another computes); 0, and fragment warps: round robin
     parameter MPW = 1,             // SHLSU, SB = 2: a warp's memory ops overlap too (sbann waits for its loads)
+    parameter SMF = 0,             // SMH: 1: it waits from two quarters of the ring on, not three (a warp's next slot may be half the ring further: two_core.sv, 256 of 512)
     parameter SMH = 0,             // SHLSU: 1: a warp waits when the slot it read of the shared memory (region 2) is 65 or more ahead of sm_out;
                                    // above 1: the lowest of the address bits compared (13, with 1024 slots: 513 or more ahead)
     parameter MEMQ = 1,            // SHLSU: 1: EXEC asks the data memory directly (a cycle before the LSU)
@@ -822,13 +823,14 @@ module core_pipe_wide #(
         localparam SMB = (SMH > 1) ? SMH : 10, RGB = (DATA_MEM_ADDR_BITS > 18) ? 17 : DATA_MEM_ADDR_BITS - 1;
         // (lane 0 speaks for the warp, if it takes part: the address of one that waits in a branch says nothing)
         reg [WARPS-1:0] far_v, fa0, fa1, fa2;           // (bits, not a small RAM)
+        function automatic f24(input [2:0] d); f24 = d == 3'd2 || d == 3'd3 || d == 3'd4; endfunction      // (the last slot of a warp that goes on is at most 255 ahead: its next one, 256 further, is in the ring)
         function automatic f34(input [2:0] a, input [2:0] b);           // a - b (mod 8) is 3 or 4 (no carry chain)
             f34 = ((a[2] ^ b[2] ^ (a[1] ? b[1] && !a[0] && b[0] : b[1] || (!a[0] && b[0]))) != (a[1] ^ b[1] ^ (!a[0] && b[0]))) && ((a[1] ^ b[1] ^ (!a[0] && b[0])) == (a[0] ^ b[0]));
         endfunction
         always @(posedge clk) for (int w = 0; w < WARPS; w = w + 1) begin
             if (reset || warp_reset[w]) far_v[w] <= 1'b0;
             else if (SMH && q_v && q_ld && q_en[0] && q_w == w[WB-1:0] && DATA_MEM_ADDR_BITS > 16 && q_addr[0][RGB -: 2] == 2'd2 && !(DATA_MEM_ADDR_BITS > 18 && q_addr[0][DATA_MEM_ADDR_BITS-1])) begin far_v[w] <= 1'b1; {fa2[w], fa1[w], fa0[w]} <= q_addr[0][SMB +: 3]; end
-            sm_far[w] <= SMH && far_v[w] && !warp_reset[w] && f34({fa2[w], fa1[w], fa0[w]}, sm_out);
+            sm_far[w] <= SMH && far_v[w] && !warp_reset[w] && (SMF ? f24({fa2[w], fa1[w], fa0[w]} - sm_out) : f34({fa2[w], fa1[w], fa0[w]}, sm_out));
         end
         wire q_end = q_v && r_ok && (&(q_done | q_last));
         wire q_free = !q_v || q_end;
