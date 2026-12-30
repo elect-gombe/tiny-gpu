@@ -25,7 +25,7 @@ def known_(m, K):
         return k(s[0])
     if op == "CMOV":
         return k(s[1])
-    if op in ("FCVTI", "TEX", "FMAI", "FMULI", "TEX.L"):
+    if op in ("FCVTI", "TEX", "FMAI", "FMULI", "TEX.L", "TEX.LF"):
         return 0xFFFF0000
     if op in ("MIN16", "MAX16"):
         return k(s[0]) & k(s[1]) & 0xFFFF0000

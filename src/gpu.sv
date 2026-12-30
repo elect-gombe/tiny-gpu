@@ -371,7 +371,7 @@ module gpu #(
             wire r_tq_valid, r_tq_pop, r_tr_valid, r_tr_ready, r_pl_ok;
             wire [WBI-1:0] r_tq_w, r_tr_w;
             wire [RB-1:0] r_tq_rd, r_tr_rd;
-            wire [15:0] r_tq_a [THREADS_PER_BLOCK-1:0]; wire r_tq_l; wire [7:0] r_tq_f [THREADS_PER_BLOCK-1:0];     // (TEX.L: raster_x only)
+            wire [15:0] r_tq_a [THREADS_PER_BLOCK-1:0]; wire r_tq_l; wire [7:0] r_tq_f [THREADS_PER_BLOCK-1:0]; wire r_tq_lf; wire [31:0] r_tq_x [THREADS_PER_BLOCK-1:0];     // (TEX.L: raster_x only)
             wire [DATA_MEM_DATA_BITS-1:0] r_tr_d [THREADS_PER_BLOCK-1:0];
             wire r_emit_valid, r_emit_ok, r_emit_pre;
             wire [W-1:0] r_emit_okw; wire [5:0] r_emit_a [THREADS_PER_BLOCK-1:0];
@@ -401,7 +401,7 @@ module gpu #(
                     .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi), .preload_ok(r_pl_ok),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
-                    .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_l(r_tq_l), .tq_f(r_tq_f), .tq_pop(r_tq_pop),
+                    .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_l(r_tq_l), .tq_f(r_tq_f), .tq_lf(r_tq_lf), .tq_x(r_tq_x), .tq_pop(r_tq_pop),
                     .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d), .tr_ready(r_tr_ready),
                     .x_req(gx_req), .x_we(gx_we), .x_addr(gx_addr), .x_nb(gx_nb), .x_wdata(gx_wdata), .x_wdata2(gx_wdata2), .x_ack(gx_ack), .x_wr_next(gx_wr_next), .x_wr_next2(gx_wr_next2),
                     .x_rd_valid(gx_rd_valid), .x_rdata(gx_rdata), .x_done(gx_done), .reg_ready(reg_ready),
@@ -587,7 +587,7 @@ module gpu #(
                     .tex_rdata_a(r_tex_data_a),
                     .tex_rdata_b(r_tex_data_b),
 `ifdef TG_BIG
-                    .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_l(r_tq_l), .tq_f(r_tq_f), .tq_pop(r_tq_pop),
+                    .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_l(r_tq_l), .tq_f(r_tq_f), .tq_lf(r_tq_lf), .tq_x(r_tq_x), .tq_pop(r_tq_pop),
 `else
                     .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_pop(r_tq_pop),
 `endif

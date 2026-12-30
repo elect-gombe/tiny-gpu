@@ -407,8 +407,8 @@ class Select:
             self.out.append(M("PLACE", d, [self.reg(a[0])], a[1]))
         elif f == "__tg_fix":
             self.out.append(M("FIX", d, [self.reg(a[0])], (a[1], a[2])))
-        elif f == "__tg_texl":
-            self.out.append(M("TEX.L", d, [self.reg(a[0]), self.reg(a[1])]))
+        elif f in ("__tg_texl", "__tg_texlf"):
+            self.out.append(M("TEX.L" + "F" * (f[-1] == "f"), d, [self.reg(a[0]), self.reg(a[1])]))
         elif f == "__tg_before":                            # (k138.py, signs: the sign of a difference does as well)
             self.out.append(M("CMP.lt", d, [self.reg(x) for x in a[:2]])); self.shorts.add(d)
         elif f == "__tg_sat" and any(isinstance(x, V) or x[0] != "f" for x in a[1:3]):

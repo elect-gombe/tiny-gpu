@@ -10,7 +10,7 @@ module tex_cache_w #(
 ) (
     input wire clk, input wire reset,
     input wire [3:0] tw, input wire [3:0] th, input wire [20:0] tbase, input wire inval,
-    output wire busy, output wire q_free,
+    output wire busy, input wire [1:0] q_n, output wire q_free,      // q_n: requests that are on their way here (a slot is free for one more)
     input wire q_valid, input wire [TB-1:0] q_t, input wire [15:0] q_a [3:0], input wire [3:0] q_en,     // {v, u}; texels that count
     output reg r_valid, output reg [TB-1:0] r_t, output reg [15:0] r_d [3:0],
     output reg m_req, output reg [20:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_rd_valid, input wire [127:0] m_rdata,
@@ -128,7 +128,7 @@ module tex_cache_w #(
 `ifdef TINYGPU_STATS
     always @(posedge clk) if (!reset && q_valid && sv[wo]) $display("ERROR tex_cache_w: no slot, t=%0t", $time);
 `endif
-    assign q_free = !sv[wo];
+    assign q_free = !sv[SB'(wo + SB'(q_n))];
     assign busy = clearing || (|sv) || (|mv);
 endmodule
 
@@ -144,6 +144,31 @@ module lerp_dsp (input wire clk, input wire signed [25:0] a, input wire signed [
 `else
     reg signed [30:0] q; always @(posedge clk) q <= (b - a) * $signed({1'b0, f}) + c; assign y = q;
 `endif
+endmodule
+
+// A TEXTURE COORDINATE (FP32, 17 bits behind the point; 1 is the whole side) -> its place in 16ths of a texel, less half a texel, wrapped at 256 texels:
+// 2^lw * 16 x to the nearest whole number (the even one of two), less 8, the low 12 bits. A side is a power of two, so this is a shift by the exponent and what
+// lies above the 12 bits is not even looked at: any x, however far out, is a place in the texture. Two cycles. raw: y = i instead (a place that the program made).
+module uv_fix (input wire clk, input wire [25:0] x, input wire [3:0] lw, input wire raw, input wire [11:0] i, output reg [11:0] y);
+    // 1.m as a whole number (18 bits) << 11 is 2^lw * 16 x at e + lw = 151; each one less is a place to the right. One more bit below: the half
+    wire [29:0] m = {1'b1, x[16:0], 12'd0};
+    wire [8:0] r = 9'd151 - {1'b0, x[24:17]} - {5'd0, lw};
+    wire none = r[8:5] != 4'd0 || x[24:17] == 8'd0;                       // (too far to the left: whole textures; to the right: less than a half; 0)
+    reg [19:0] a; reg [2:0] f; reg st, s, off;
+    always @(posedge clk) begin
+        f <= raw ? 3'd0 : r[2:0]; s <= x[25] && !raw; off <= !raw;
+        case (r[4:3])
+            2'd0: begin a <= m[19:0]; st <= 1'b0; end
+            2'd1: begin a <= m[27:8]; st <= 1'b0; end                      // (the bits below 12 are 0)
+            2'd2: begin a <= {6'd0, m[29:16]}; st <= |m[15:12]; end
+            2'd3: begin a <= {14'd0, m[29:24]}; st <= |m[23:12]; end
+        endcase
+        if (none) begin a <= '0; st <= 1'b0; end
+        if (raw) begin a <= {7'd0, i, 1'b0}; st <= 1'b0; end
+    end
+    wire [12:0] z = 13'(a >> f); wire [6:0] low = a[6:0] & 7'(~(8'hFF << f));
+    wire up = z[0] && (z[1] || st || (|low));
+    always @(posedge clk) y <= (z[12:1] ^ {12{s}}) + {{9{off}}, 3'd0} + 12'(up ^ s);
 endmodule
 
 module bilerp (

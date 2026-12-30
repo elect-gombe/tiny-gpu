@@ -64,7 +64,7 @@ def _info(w, fr=False):
     elif op == 0x0:
         sub = (w >> 8) & 15
         if sub == 1:
-            kind, reads, writes = "tex", {I(rs), I(rt)}, {I(rd)}
+            X = F if fr and w & 0x1040 == 0x1040 else I; kind, reads, writes = "tex", {X(rs), X(rt)}, {I(rd)}      # (TEX.LF: u, v are F registers)
         elif sub == 2:
             reads = {I(rs), I(rt)}
         elif 3 <= sub <= 8 or sub in (10, 11, 12):

@@ -108,6 +108,11 @@ def parse(text):
     return [(op, [opnd(x) for x in a]) for op, a in code]
 
 
+def uvfix(x, n):
+    """TEX.LF: 1.0 is the side of n texels -> 1/256 texels as TEX.L has them, 16ths count (tex_cache_w.sv, uv_fix)"""
+    x = np.asarray(x, np.float64); x = np.where(np.isfinite(x), x, 0); r = np.rint(x * (16 * n)); return (np.fmod(r, 4096).astype(np.int64) - 8 & 4095) << 4
+
+
 class Machine:
     """mem: global memory (words, by byte address); const: the constant memory's words; tri: words; sr(name) -> a number or an array for each thread of all warps"""
     def __init__(self, text, mem, const=(), tri=(), shared=0, frame=0, fp18=False, texel=None, limit=2_000_000, nreg=(64, 64), k138=None):
@@ -247,8 +252,8 @@ class Warp:
                 r[k] = self.space(s, w[k], k)[0][self.space(s, w[k], k)[1]]
         elif h == "LDC":
             r = m.const[(self.addr(a[1]) >> 2) % 1024]
-        elif op == "TEX.L":                                 # m.unit: the raster unit's texture (h x w of 5-6-5); places in 1/256 texel, of which 16ths count
-            t = m.unit; u, v = (self.R[a[k][1]].astype(np.int64) & 0xFFFF for k in (1, 2)); x, y, fx, fy = u >> 8, v >> 8, u >> 4 & 15, v >> 4 & 15; H, W = t.shape
+        elif op in ("TEX.L", "TEX.LF"):                                 # m.unit: the raster unit's texture (h x w of 5-6-5); places in 1/256 texel, of which 16ths count
+            t = m.unit; u, v = (self.R[a[k][1]].astype(np.int64) & 0xFFFF for k in (1, 2)) if op == "TEX.L" else (uvfix(self.F[a[k][1]], n) for k, n in ((1, t.shape[1]), (2, t.shape[0]))); x, y, fx, fy = u >> 8, v >> 8, u >> 4 & 15, v >> 4 & 15; H, W = t.shape
             q = [(t[(y + j) % H, (x + i) % W].astype(np.int64), (fx if i else 16 - fx) * (fy if j else 16 - fy)) for j in (0, 1) for i in (0, 1)]
             r = sum((sum((c >> k & n) * w for c, w in q) + 128 >> 8) << k for k, n in ((11, 31), (5, 63), (0, 31))).astype(U)
         elif h == "TEX":                                    # m.unit: the raster unit's texture, 256 x 256 texels of 16 bits

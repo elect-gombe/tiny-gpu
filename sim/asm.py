@@ -17,7 +17,7 @@ import os, re, sys
 
 OPS = {"NOP": 0, "BR": 1, "CMP": 2, "ADD": 3, "SUB": 4, "MUL": 5, "DIV": 6,
        "LDR": 7, "STR": 8, "CONST": 9, "RET": 15}
-GROUP0 = {"TEX": 1, "TEX.L": 1, "EMIT": 2, "EMITR": 2, "EMITRZ": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8, "LDC": 9, "MIN": 10, "MAX": 11, "SHADE": 12}
+GROUP0 = {"TEX": 1, "TEX.L": 1, "TEX.LF": 1, "EMIT": 2, "EMITR": 2, "EMITRZ": 2, "AND": 3, "OR": 4, "SHL": 5, "SHR": 6, "CSCALE": 7, "MULHU": 8, "LDC": 9, "MIN": 10, "MAX": 11, "SHADE": 12}
 # FMAC.32 fd, fs, #k = fs * C[k] + C[k - 1]; FMAI.32 rd, fs, ft, #k = FMA with an int16 result in an integer register; EMITRZ = EMITR with the depth's top bit inverted (int16 -> 0 .. 65535)
 FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FCVTU": 0xE, "FRCP": 0xE, "FMA": 0xC, "FMAC": 0xC, "FMAI": 0xC, "FMULI": 0xC}
 # 32-bit integers (core I32, 64-bit instructions): opcode 6, what in bits 11:7, an immediate #n in bits 63:32 instead of rt; F0.. as an operand or
@@ -157,7 +157,7 @@ def assemble(src, want_labels=False):
             elif m in ("EMIT", "EMITR", "EMITRZ"):
                 word = R(args[0], 18) | R(args[1], 13) | (GROUP0[m] << 8) | ((m != "EMIT") << 12) | ((m == "EMITRZ") << 4)
             else:
-                word = R(args[0], 23) | R(args[1], 18) | R(args[2], 13) | (GROUP0[m] << 8) | ((m == "TEX.L") << 12)
+                word = R(args[0], 23) | R(args[1], 18) | R(args[2], 13) | (GROUP0[m] << 8) | ((m in ("TEX.L", "TEX.LF")) << 12) | ((m == "TEX.LF") << 6)
         elif m in ("RET", "NOP"):
             word = OPS[m] << 28
         else:

@@ -30,7 +30,7 @@ def fields(w):
     if op == 0xE:
         c = w >> 10 & 3; return [(18, I if c == 0 else F, 0), (23, I if c in (1, 2) else F, 1)], False
     if op == 0 and (w >> 8 & 15) in (1, 2, 10, 11, 12):     # TEX, EMIT, MIN, MAX, SHADE
-        return [(18, I, 0), (13, I, 0)] + [(23, I, 1)] * (w >> 8 & 15 != 2), False
+        s = F if w & 0x1F40 == 0x1140 else I; return [(18, s, 0), (13, s, 0)] + [(23, I, 1)] * (w >> 8 & 15 != 2), False      # (TEX.LF: u, v are F registers)
     if op == 2:                                             # CMP: how all threads' numbers compare, for BR
         return [(18, I, 0), (13, I, 0)], False
     if op in (1, 15):

@@ -38,6 +38,7 @@ PURE uint __tg_pack(float r, float g, float b);                 // a 5-6-5 colou
 PURE uint __tg_place(float a, float k);                          // a * k texels, less half a one, as TEX.L wants it: 16ths of a texel << 4, any |a * k| below 4096 texels
 PURE uint __tg_fix(float a, float k, float c);                   // the nearest whole number to a * k + c, its low 16 bits (above them: anything); |a * k + c| below 2^16
 PURE uint __tg_texl(uint u, uint v);                             // the core's TEX.L: four 16-bit texels of the raster unit's texture around the place, blended: 5-6-5
+PURE uint __tg_texlf(float u, float v);                         // TG_TEXLF, the core's TEX.LF: the same at u, v where 1.0 is the texture's whole side (a power of two); it wraps by itself, however far out
 PURE uint __tg_tx(uint a);                                      // the texel at an address in 16-bit words
 }
 enum { SR_WGX, SR_WGY, SR_WGZ, SR_LIDX, SR_VERTEX, SR_INSTANCE, SR_VOUT, SR_PX, SR_PY, SR_FRONT, SR_HELPER, SR_DX, SR_DY, SR_PCX, SR_PCY };
@@ -350,7 +351,11 @@ template <int F, int W> INL vec<float, 4> linear(uint d, const vec<float, 2>& c,
     return r;
 }
 // the image that is the raster unit's texture (138K, 5-6-5, w x h: powers of 2 up to 256, repeated)
+#ifdef TG_TEXLF                                                 // (a circuit from 2026-12-30 on)
+INL vec<float, 4> unitlinear(const vec<float, 2>& c, float w, float h) { return texel<RGB565>::of(__tg_texlf(c.v[0], c.v[1])); }
+#else
 INL vec<float, 4> unitlinear(const vec<float, 2>& c, float w, float h) { return texel<RGB565>::of(__tg_texl(__tg_place(c.v[0], w), __tg_place(c.v[1], h))); }
+#endif
 // depth comparison (sampler2DShadow): 1 where ref <= the texel; linear: the part of the four texels where it holds
 template <int F, int W, int L> INL float shadow(uint d, const vec<float, 2>& c, float ref, int ox, int oy) {
     if (!L) return ref <= nearest<F, W>(d, c, ox, oy).v[0] ? 1.f : 0.f;

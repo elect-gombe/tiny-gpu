@@ -176,6 +176,7 @@ module core_pipe_wide #(
 `ifdef TG_BIG
     output wire tq_l,                                      // TEX.L (ins[12]): bilinear; where between the texels, 16ths: {v, u}
     output wire [7:0] tq_f [THREADS_PER_BLOCK-1:0],
+    output wire tq_lf, output wire [31:0] tq_x [THREADS_PER_BLOCK-1:0],      // TEX.LF: the upper halves of v, u (tq_a, tq_f have the lower ones)
 `endif
     input wire tq_pop,                                     // the cache took a request off its queue
     input wire tr_valid,                                   // the texels of a TEX, any order
@@ -258,6 +259,9 @@ module core_pipe_wide #(
     function automatic is_tex(input [IW-1:0] ins);
         is_tex = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_TEX);
     endfunction
+    function automatic is_texf(input [IW-1:0] ins);   // TEX.LF (138K): TEX.L with u, v in F registers, 1.0 the texture's whole side (raster_x.sv, uv_fix)
+        is_texf = is_tex(ins) && ins[12] && ins[6];
+    endfunction
     function automatic is_emit(input [IW-1:0] ins);
         is_emit = RASTER && (ins[31:28] == OP_NOP) && (ins[11:8] == SUB_EMIT);
     endfunction
@@ -332,10 +336,10 @@ module core_pipe_wide #(
                      (is_ldc_f(ins) && ins[12]) || (ins[31:28] == OP_CONST && ins[22]) || ((ins[31:28] == OP_LDR || is_i32(ins)) && ins[4]));
     endfunction
     function automatic s_f(input [IW-1:0] ins);       // rs is an F register
-        s_f = FR && ((is_fp(ins) && !(ins[31:28] == OP_FCVT && ins[11:10] == 2'd0)) || (is_i32(ins) && ins[6]));
+        s_f = FR && (is_texf(ins) || (is_fp(ins) && !(ins[31:28] == OP_FCVT && ins[11:10] == 2'd0)) || (is_i32(ins) && ins[6]));
     endfunction
     function automatic t_f(input [IW-1:0] ins);       // rt is an F register
-        t_f = FR && ((is_fp(ins) && ins[31:28] != OP_FCVT) || (ins[31:28] == OP_STR && ins[4]) || (is_i32(ins) && ins[5]));
+        t_f = FR && (is_texf(ins) || (is_fp(ins) && ins[31:28] != OP_FCVT) || (ins[31:28] == OP_STR && ins[4]) || (is_i32(ins) && ins[5]));
     endfunction
     function automatic wb_f(input [IW-1:0] ins);      // written at WB into F (LDC.F, CONST.F)
         wb_f = FR && w_int(ins) && d_f(ins);
@@ -1623,10 +1627,10 @@ module core_pipe_wide #(
     assign tq_valid = TEXC && tex_now;
     assign tq_w = s2_w;
 `ifdef TG_BIG
-    assign tq_rd = fd(s2_ins); assign tq_l = s2_ins[12];
+    assign tq_rd = fd(s2_ins); assign tq_l = s2_ins[12]; assign tq_lf = s2_ins[12] && s2_ins[6];
     genvar gq;
     for (gq = 0; gq < T; gq = gq + 1) begin : tqa
-        assign tq_a[gq] = {s2_rt[gq][15:8], s2_rs[gq][15:8]}; assign tq_f[gq] = {s2_rt[gq][7:4], s2_rs[gq][7:4]};
+        assign tq_a[gq] = {s2_rt[gq][15:8], s2_rs[gq][15:8]}; assign tq_f[gq] = {s2_rt[gq][7:4], s2_rs[gq][7:4]}; assign tq_x[gq] = {s2_rt_hi[gq], s2_rs_hi[gq]};
 `else
     assign tq_rd = fd(s2_ins);
     genvar gq;

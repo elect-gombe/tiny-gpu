@@ -201,7 +201,7 @@ class Range:
             return (0, min(q[1] for q in r if q[0] >= 0)) if op == "MINU" and any(q[0] >= 0 for q in r) else (min(a[0], b[0]), min(a[1], b[1])) if a and b else None
         if op == "SHORT":
             return 0, 32767
-        if op in ("SAT", "FCVTI", "TEX", "TEX.L"):
+        if op in ("SAT", "FCVTI", "TEX", "TEX.L", "TEX.LF"):
             return 0, 65535
         if op == "SAR" and not isinstance(s[1], self.V) and s[1][1] & 31 and not f(0):
             n = s[1][1] & 31; return -1 << 31 - n, (1 << 31 - n) - 1
@@ -1240,8 +1240,8 @@ def encode(line, at=None, pc=None):
         return 0x1200 | (op[-1] == "Z") << 4 | _reg(a[0])[0] << 18 | _reg(a[1])[0] << 13
     if op in ("TEX", "SHADE", "MIN16", "MAX16"):
         return {"TEX": 0x100, "SHADE": 0xC00, "MIN16": 0xA00, "MAX16": 0xB00}[op] | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
-    if op == "TEX.L":
-        return 0x1100 | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
+    if op in ("TEX.L", "TEX.LF"):                           # (bit 6: u, v are F registers)
+        return 0x1100 | (op[-1] == "F") << 6 | sum(_reg(x)[0] << k for x, k in zip(a, (23, 18, 13)))
     if op == "VOTE":                                        # CMP rs, R31 (the thread: not the same as a negative number in thread 0)
         return 2 << 28 | _reg(a[0])[0] << 18 | 31 << 13
     if op == "BRALL":                                       # BRp
@@ -1280,8 +1280,8 @@ def decode(w, name=None):
     """a word -> the line that core32.py would write; name: labels by place"""
     if w >> 28 & 15 == 0 and w & 0x1FEF == 0x1200:
         return f"EMITR{'Z' * (w >> 4 & 1)} R{w >> 18 & 31}, R{w >> 13 & 31}"
-    if w >> 28 & 15 == 0 and w & 0x1FFF in (0x100, 0x1100, 0xC00, 0xA00, 0xB00):
-        return f"{({0x100: 'TEX', 0x1100: 'TEX.L', 0xC00: 'SHADE', 0xA00: 'MIN16', 0xB00: 'MAX16'})[w & 0x1FFF]} R{w >> 23 & 31}, R{w >> 18 & 31}, R{w >> 13 & 31}"
+    if w >> 28 & 15 == 0 and w & 0x1FFF in (0x100, 0x1100, 0x1140, 0xC00, 0xA00, 0xB00):
+        k = 'F' if w & 0x1FFF == 0x1140 else 'R'; return f"{({0x100: 'TEX', 0x1100: 'TEX.L', 0x1140: 'TEX.LF', 0xC00: 'SHADE', 0xA00: 'MIN16', 0xB00: 'MAX16'})[w & 0x1FFF]} R{w >> 23 & 31}, {k}{w >> 18 & 31}, {k}{w >> 13 & 31}"
     if w >> 28 & 15 == 2 and w & 0xF83FFFF == 31 << 13:
         return f"VOTE R{w >> 18 & 31}"
     if w >> 28 & 15 == 1:

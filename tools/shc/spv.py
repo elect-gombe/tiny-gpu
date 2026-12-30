@@ -38,7 +38,7 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
         if (state or {}).get("color", "rgb565") != "rgb565":
             raise Err("a pixel of 32 bits (138K: rgb565)")
         state = {**(state or {}), "color": "rgb565", "demote": True, "TG_138K": True}
-    c = tocpp.Cpp(data, state); cpp = "#define TG_138K 1\n" * (target == "138k") + c.text(); base = {**c.info, "stage": c.model, "local": c.local, "threads": threads, "tri": tri}
+    c = tocpp.Cpp(data, state); cpp = "#define TG_138K 1\n" * (target == "138k") + "#define TG_TEXLF 1\n" * bool(target == "138k" and int(os.environ.get("TG_TEXLF", 0))) + c.text(); base = {**c.info, "stage": c.model, "local": c.local, "threads": threads, "tri": tri}
     if (state or {}).get("launch"):
         base["launch"] = [k if isinstance(k, int) else c.info["descriptors"][tuple(k)] for k in state["launch"]]
     for more in (UNROLL + PLUS, PLUS) if target == "138k" else ((),):
