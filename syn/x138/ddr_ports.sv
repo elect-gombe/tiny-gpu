@@ -102,7 +102,8 @@ module ddr_ports #(
     for (genvar k = 0; k < 2; k = k + 1) begin : gt
         localparam E = 3 + k; localparam [XN-1:0] M = CL[E*XN +: XN];
         reg [127:0] g, h1, h0; reg gf, v1, v0; reg [1:0] gi, gk; reg gv; reg [1:0] bc; reg [8:0] gl;       // the beat that fills, two before it; words asked for / here; beats begun; words still to ask for
-        wire hx = ds == 2'(2 + k) && (d1 || d2), m1 = v1 && (!v0 || hx), m2 = gf && (!v1 || m1);              // the beat in h0 goes; they move up
+        reg hx; always @(posedge clk) hx <= !rst && (s0 ? goN[k] : d1 && ds == 2'(2 + k));                     // ds == 2 + k && (d1 || d2)
+        wire m1 = v1 && (!v0 || hx), m2 = gf && (!v1 || m1);              // the beat in h0 goes; they move up
         assign gd[k] = h0; assign gr[k] = v0 && v1 && !hx; assign ga[k] = eb[E] && gl != 9'd0 && (gi != 2'd0 || bc != 2'd3) && !rst;
         reg [31:0] nm; reg [5:0] n; always @(*) begin nm = '0; n = '0; for (int i = 0; i < XN; i = i + 1) if (M[i]) begin if (ep[E] == PB'(i)) nm = nm | wdata[128*i +: 32]; if (take[E][i]) n = n | nb[6*i +: 6]; end end
         always @(posedge clk) begin
