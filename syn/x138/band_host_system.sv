@@ -10,7 +10,7 @@ module band_host_system #(
     parameter CWARPS = 8, parameter IW = 32, RB = 5, I32 = 0,       // instruction bits, register number bits, 32-bit integers (IW = 64)
     parameter SLW = 9, parameter DUAL = 0, parameter LEAN = 0, parameter CRW = 0, parameter WQ = 8,
     parameter SREC = 0,             // 2, 3: shorter triangle records (band_ctl.sv, raster_x.sv, dmem_mb.sv; docs/gpu-guide.md)
-    parameter RH = 0,               // half the read rate: 1: the data cache, 2: the shared memory, 4: the vertex memory; 8: no unused rows in the vertex memory
+    parameter RH = 0,               // half the read rate: 1: the data cache, 2: the shared memory, 4: the vertex memory; 8: no unused rows in the vertex memory; 16: 8 banks of the shared and of the vertex memory, not 4
     parameter AW = I32 ? 23 : 18,   // data address bits (dmem_mb)
     parameter IX = 9,              // log2 of the data cache's lines (128 bytes each)
     parameter WARPS_PER_CORE = 4,
@@ -194,7 +194,7 @@ module band_host_system #(
         assign x_req[W] = dw_req[s]; assign x_addr[21*W +: 21] = dw_addr[s]; assign x_nb[6*W +: 6] = dw_nb[s]; assign x_wdata[128*W +: 128] = dw_data[s];
     end
     wire [2:0] sm_out;       // (gpu SMH = SLW + 3 would hold back a warp 513 slots ahead: 8 warps work on 512 of the 1,024 slots at a time, so none gets that far; about 150 LUT. Two cores: 256 of 512, and launches of four rounds: a warp two rounds ahead did stop all, so there it is on)
-    dmem_mb #(.SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[1] ? 1 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
+    dmem_mb #(.SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[4] ? 3 : RH[1] ? 1 : 2), .VLB(RH[4] ? 3 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
         .flush(g_done && !done_d), .busy(dm_busy), .nx_new(nx_new), .nx_pr(nx_rec), .nx_md(nx_md), .nx_h(nx_h), .k_rec4(k_rec4), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),

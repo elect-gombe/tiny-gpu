@@ -598,8 +598,13 @@ module band_ctl #(
     function automatic [3:0] in4(input [5:0] v); in4 = v[5] ? 4'd0 : v[4] ? 4'd15 : v[3:0]; endfunction
     function automatic t_in(input [15:0] r, input [3:0] y, input [3:0] x); t_in = r[11:8] <= y && r[15:12] >= y && r[3:0] <= x && r[7:4] >= x; endfunction
 `endif
+`ifdef TG_BIG
+    // (four memories, a chunk's note in the one of its number's last two bits: the four of a row are looked at together)
+    wire [CSW-1:0] cs_r [3:0];                   // of the row wtri was in a cycle ago
+`else
     (* ram_style = "block", no_rw_check *) reg [CSW-1:0] cs [0:511];
     reg [CSW-1:0] cs_q;                          // of the chunk wtri was in a cycle ago
+`endif
     reg [NBB-1:0] cs_lo, cs_hi;                  // so far
     reg cs_we; reg [8:0] cs_wa; reg [CSW-1:0] cs_wd;
     reg sk_v;                                    // cs_q belongs to wtri
@@ -609,7 +614,20 @@ module band_ctl #(
 `else
     wire sk_chk = SKIP && !w_first && (wtri[4:0] == 5'd0) && (next_id[15:14] == 2'd0);
 `endif
+`ifdef TG_BIG
+    wire [3:0] sk_in, sk_h;                      // reaches the band; and is not before wtri
+    for (genvar i = 0; i < 4; i = i + 1) begin : csm
+        (* ram_style = "block", no_rw_check *) reg [CSW-1:0] cs [0:127]; reg [CSW-1:0] q;
+        always @(posedge clk) begin if (cs_we && cs_wa[1:0] == 2'(i)) cs[cs_wa[8:2]] <= cs_wd; q <= cs[wtri[13:7]]; end
+        assign cs_r[i] = q; assign sk_in[i] = TILE ? t_in(16'(q), w_ty, w_tx) : (q[NBB-1:0] <= wband) && (q[2*NBB-1:NBB] >= wband);
+        assign sk_h[i] = sk_in[i] && 2'(i) >= wtri[6:5];
+    end
+    wire sk_out = !sk_in[wtri[6:5]];
+    // the next chunk of the row that reaches it (none: the next row)
+    wire [15:0] sk_t = (|sk_h) ? {wtri[15:7], sk_h[0] ? 2'd0 : sk_h[1] ? 2'd1 : sk_h[2] ? 2'd2 : 2'd3, 5'd0} : {wtri[15:7] + 9'd1, 7'd0};
+`else
     wire sk_out = TILE ? !t_in(16'(cs_q), w_ty, w_tx) : (cs_q[NBB-1:0] > wband) || (cs_q[2*NBB-1:NBB] < wband);
+`endif
     reg [15:0] tq, tn;
     wire [15:0] tn_n = !yq_ne ? tn : {tq[15:12] > tn[15:12] ? tq[15:12] : tn[15:12], tq[11:8] < tn[11:8] ? tq[11:8] : tn[11:8], tq[7:4] > tn[7:4] ? tq[7:4] : tn[7:4], tq[3:0] < tn[3:0] ? tq[3:0] : tn[3:0]};
     wire tc = size[17];
@@ -629,12 +647,10 @@ module band_ctl #(
     wire [NBB-1:0] yl = (yq_ne && yb0 < cs_lo) ? yb0 : cs_lo, yh = (yq_ne && yb1 > cs_hi) ? yb1 : cs_hi;
     always @(posedge clk) begin
         cs_wa <= wtri[13:5]; cs_wd <= TILE ? CSW'(tn_n) : CSW'({yh, yl});
-`ifdef TG_BIG
-        if (cs_we) cs[cs_wa] <= cs_wd;
-`else
+`ifndef TG_BIG
         if (SKIP && cs_we) cs[cs_wa] <= cs_wd;
-`endif
         cs_q <= cs[wtri[13:5]];
+`endif
     end
     always @(posedge clk) begin
         yq_v <= ybusy && c_rd_valid[4];
@@ -666,10 +682,18 @@ module band_ctl #(
                 else begin cs_lo <= yl; cs_hi <= yh; tn <= tn_n; end
             end
             if (go_render) begin cs_lo <= '1; cs_hi <= '0; tn <= 16'h0F0F; end
+`ifdef TG_BIG
+            sk_v <= wrun && !ybusy && sk_chk && wtri != next_id && (!sk_v || (sk_out && (|sk_h)));     // (within a row the notes are still there)
+`else
             sk_v <= wrun && !ybusy && !sk_v && sk_chk && wtri != next_id;
+`endif
             if (wrun && !ybusy) begin
                 if (wtri != next_id && sk_chk && !(sk_v && !sk_out)) begin
+`ifdef TG_BIG
+                    if (sk_v) wtri <= (sk_t >= next_id) ? next_id : sk_t;
+`else
                     if (sk_v) wtri <= (wtri[15:5] == next_id[15:5]) ? next_id : {wtri[15:5] + 11'd1, 5'd0};
+`endif
                 end else if (wtri != next_id) begin
                     if (hq_n <= (1 << (HQB - 1))) begin
                         y_req <= 1'b1; ybusy <= 1'b1; rid <= {wtri[4:3], 3'b000};
