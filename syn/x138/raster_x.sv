@@ -882,7 +882,7 @@ module raster_x #(
                     wire cc = clr_step && c_addr[BA-1] == 1'(s), rd = r_v && oa[24] && r_addr[BA-1] == 1'(s);
                     wire [BA-2:0] fa = cc ? c_addr[BA-2:0] + (BA-1)'(CELLS / 2) : rd ? r_addr[BA-2:0] : gb >= 2 ? f_addr2[BA-2:0] : f_addr[BA-2:0];
                     always @(posedge clk) if (cc || (w_pass[gb] && w_addr[BA-1] == 1'(s))) cbuf[wa[BA-2:0]] <= cc ? clear_color : w_mix;
-                    always @(posedge clk) begin if (cc) cbuf[fa] <= clear_color; q <= cbuf[fa]; end
+                    always @(posedge clk) if (cc) cbuf[fa] <= clear_color; else q <= cbuf[fa];        // (no read in a write's cycle: this chip has no read-before-write)
                 end
                 wire [15:0] c_old = lwc_valid[gb] && lw_addr == w_addr ? lw_c[gb] : cr[ds];
                 blend mix (.s(w_color[gb]), .d(c_old), .a(w_a[gb][5:1]), .add(w_a[gb][0]), .on(w_bl), .y(w_mix));
