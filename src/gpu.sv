@@ -84,6 +84,7 @@ module gpu #(
     input wire clk2,                         // RF2X
     output wire [6:0] rcp_a, input wire [9:0] rcp_q,    // RCPX
     input wire ic_keep, input wire ic_ctx,   // ICK
+    input wire [3:0] ic_id, input wire [3:0] grp, input wire pt_we, input wire [1:0] pt_f, input wire [3:0] pt_i, input wire [31:0] pt_d, output wire sw_req, output wire sw_rdy, output wire [3:0] sw_p, input wire sw_done,      // groups of passes (raster_x.sv)
 
     // Kernel Execution
     input wire start,
@@ -395,6 +396,7 @@ module gpu #(
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .SREC(SREC), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
                     .clk(clk), .clk2(clk2), .reset(reset),
+                    .grp(grp), .pt_we(pt_we), .pt_f(pt_f), .pt_i(pt_i), .pt_d(pt_d), .sw_req(sw_req), .sw_rdy(sw_rdy), .sw_p(sw_p), .sw_done(sw_done),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
                     .warp_reset(r_reset), .warp_start(r_start), .warp_pc(r_pc), .warp_done(warp_done),
@@ -550,9 +552,9 @@ module gpu #(
                     .clk(clk),
                     .reset(reset),
 `ifdef TG_BIG
-                    .clk2(clk2), .ic_keep(ic_keep), .ic_ctx(ic_ctx),
+                    .clk2(clk2), .ic_id(ic_id), .ic_keep(ic_keep), .ic_ctx(ic_ctx),
 `else
-                    .clk2(clk2), .rcp_a(rcp_ai), .rcp_q(rcp_q), .ic_keep(ic_keep), .ic_ctx(ic_ctx),
+                    .clk2(clk2), .rcp_a(rcp_ai), .rcp_q(rcp_q), .ic_id(ic_id), .ic_keep(ic_keep), .ic_ctx(ic_ctx),
 `endif
                     .r_mode(r_mode),
                     .warp_reset(warp_reset),

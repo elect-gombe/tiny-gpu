@@ -111,13 +111,14 @@ module band_host_system #(
         assign rst_h = h; assign rst_m = m;
     end else begin : rsw assign rst_h = btn_reset; assign rst_m = btn_reset; end endgenerate
     wire [6:0] st_a, st_b; reg [6:0] st_q; assign st_o = st_a; always @(posedge clk) st_q <= rst_h ? 7'b0100100 : st_i;
+    wire [3:0] grp, ic_id, pt_i, sw_p; wire pt_we, sw_req, sw_rdy, sw_done; wire [1:0] pt_f; wire [31:0] pt_d;      // groups of passes
     wire l_pd; wire [11:0] l_n;                  // the launch list: its last one was a pass; how many are done
     assign st_a = {reg_we, (h_done || l_pd) && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
     assign st_b = PAIRED ? {st_a[6] || st_q[6], st_a[5] && st_q[5], st_a[4] || st_q[4], st_a[3] || st_q[3], st_a[2] && st_q[2], st_a[1] || st_q[1], st_a[0] || st_q[0]} : st_a;
     wire [1:0] nx_md; wire k_rec4, nx_h;
     wire nx_new, nx_rec, nx_take, l_go, l_ok, l_ybusy; wire [12:0] nx_ent; wire [MA-1:0] nx_b1;
     reg [1:0] lc_q; always @(posedge clk) lc_q <= rst_h ? 2'd0 : lc_i; wire l_split;
-    spi_host_x #(.MA(MA), .MCU(MCU), .PAIRED(PAIRED)) host (.r_busy(busy), .l_pd(l_pd), .l_n(l_n), .l_cnt(lc_o), .l_cnt_i(lc_q), .l_split(l_split), .mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(rst_h), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
+    spi_host_x #(.MA(MA), .MCU(MCU), .PAIRED(PAIRED)) host (.grp(grp), .ic_id(ic_id), .pt_we(pt_we), .pt_f(pt_f), .pt_i(pt_i), .pt_d(pt_d), .sw_req(sw_req), .sw_rdy(sw_rdy), .sw_p(sw_p), .sw_done(sw_done), .r_busy(busy), .l_pd(l_pd), .l_n(l_n), .l_cnt(lc_o), .l_cnt_i(lc_q), .l_split(l_split), .mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(rst_h), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, st_b[5:0]}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
@@ -280,6 +281,7 @@ module band_host_system #(
         .TEXC(1), .TILE(TILE), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
     ) gpu_instance (
         .split(l_split),
+        .ic_id(ic_id), .grp(grp), .pt_we(pt_we), .pt_f(pt_f), .pt_i(pt_i), .pt_d(pt_d), .sw_req(sw_req), .sw_rdy(sw_rdy), .sw_p(sw_p), .sw_done(sw_done),
         .ic_keep(l_keep), .ic_ctx(pbase[2]),
         .clk(clk), .clk2(clk2), .reset(g_reset), .start(ctl_start), .done(g_done),
         .device_control_write_enable(dcr_we), .device_control_data(dcr_d),

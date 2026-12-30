@@ -129,6 +129,7 @@ module core_pipe_wide #(
 `ifndef TG_BIG
     output wire [6:0] rcp_a, input wire [9:0] rcp_q,       // RCPX
 `endif
+    input wire [3:0] ic_id,                    // ICK: the program's number in a group of passes (part of the tag)
     input wire ic_keep, input wire ic_ctx,     // ICK: in reset, the instruction cache keeps its words; which half of it the program uses
     input wire r_mode,                                     // fragment warps run (ISSP)
     input wire [WARPS-1:0] warp_reset,
@@ -1694,7 +1695,8 @@ module core_pipe_wide #(
     localparam IBP = ICK ? IB - 1 : IB;       // address bits in the index (ICK: ic_ctx is the top one)
     localparam TB = PB - IBP;
     function automatic [IB-1:0] icx(input [PB-1:0] p); icx = ICK ? IB'({ic_ctx, p[IBP-1:0]}) : p[IB-1:0]; endfunction
-    localparam TBW = (TB > 0) ? TB : 1;       // tag bits stored (256 lines: a constant 0, always equal)
+    localparam TBL = (TB > 0) ? TB : 1, TBW = TBL + (ICK ? 4 : 0); function automatic [TBW-1:0] ict(input [PB-1:0] p); ict = TBW'({ic_id, TBL'(p >> IBP)}); endfunction
+    //      // tag bits stored (256 lines: a constant 0, always equal)
 
     localparam PF = IPF && ICACHE && SB;
     wire [WARPS-1:0] ic_want;
@@ -1782,7 +1784,7 @@ module core_pipe_wide #(
     assign ic_dec = pdec(ic_word);
     assign ir_we = (|ic_deliver) || (|ic_pfd); assign ir_w = lk_w; assign ir_hp = ib_hp[lk_w] ^ (|ic_pfd); assign ir_d = ic_word;
 `endif
-    wire lk_hit = lk_valid && !lk_bad && ic_rdata[TBW+IW] && (ic_rdata[TBW+IW-1:IW] == TBW'(lk_pc >> IBP));
+    wire lk_hit = lk_valid && !lk_bad && ic_rdata[TBW+IW] && (ic_rdata[TBW+IW-1:IW] == ict(lk_pc));
 
     // refill (one miss at a time)
     reg [WB-1:0] miss_w;
@@ -1795,7 +1797,7 @@ module core_pipe_wide #(
     wire miss_go1 = lk_valid && !lk_hit && !lk_bad && !miss_busy && !program_mem_read_ready[0];
     reg [TBW+IW:0] ic_rdata2;
     wire [DW-1:0] ic_dc1 = UW ? pdec(ic_word) : '0, ic_dc2 = (UW && IC2) ? pdec(ic_rdata2[IW-1:0]) : '0;
-    wire lk2_hit = lk2_valid && !lk2_bad && ic_rdata2[TBW+IW] && (ic_rdata2[TBW+IW-1:IW] == TBW'(lk2_pc >> IBP));
+    wire lk2_hit = lk2_valid && !lk2_bad && ic_rdata2[TBW+IW] && (ic_rdata2[TBW+IW-1:IW] == ict(lk2_pc));
     wire miss_go2 = lk2_valid && !lk2_hit && !lk2_bad && !miss_busy && !program_mem_read_ready[0] && !miss_go1;
     wire miss_go = miss_go1 || miss_go2;
 `else
@@ -1816,7 +1818,7 @@ module core_pipe_wide #(
     assign lk2_bad = bad_v && bad_a == icx(lk2_pc);
     generate if (IC2) begin : icm2             // true dual port: port 1 reads or writes, port 2 reads
         wire [IB-1:0] a1 = ic_sweeping ? ic_sw[IB-1:0] : fill_wr ? icx(fill_pc) : icx(ic_pc), a2 = icx(ic_tgt[ic_w2]); wire w1 = ic_sweeping || fill_wr;
-        wire [TBW+IW:0] d1 = ic_sweeping ? '0 : {1'b1, TBW'(miss_pc >> IBP), program_mem_read_data[0]};
+        wire [TBW+IW:0] d1 = ic_sweeping ? '0 : {1'b1, ict(miss_pc), program_mem_read_data[0]};
         always @(posedge clk) if (w1) ic_mem[a1] <= d1; else ic_rdata <= ic_mem[a1];
         always @(posedge clk) ic_rdata2 <= ic_mem[a2];
     end else begin : icm1
@@ -1827,7 +1829,7 @@ module core_pipe_wide #(
         lk_bad <= fill_wr && (icx(fill_pc) == icx(ic_pc));
 `endif
             if (ic_sweeping) ic_mem[ic_sw[IB-1:0]] <= '0;
-            else if (fill_wr) ic_mem[icx(fill_pc)] <= {1'b1, TBW'(miss_pc >> IBP), program_mem_read_data[0]};
+            else if (fill_wr) ic_mem[icx(fill_pc)] <= {1'b1, ict(miss_pc), program_mem_read_data[0]};
         end
 `ifdef TG_BIG
         always @(*) ic_rdata2 = '0;

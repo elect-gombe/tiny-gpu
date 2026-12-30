@@ -104,6 +104,8 @@ module raster_x #(
     output wire [5:0] x_req, output wire [5:0] x_we, output wire [MA-1:0] x_addr [5:0], output wire [5:0] x_nb [5:0], output wire [31:0] x_wdata, output wire [31:0] x_wdata2,
     input wire [5:0] x_ack, input wire x_wr_next, input wire x_wr_next2, input wire [5:0] x_rd_valid, input wire [127:0] x_rdata [5:0], input wire [5:0] x_done,
     output wire reg_ready,          // the host may write a register this cycle
+    // groups of passes (band_ctl.sv GRP); sw_rdy: nothing is drawn, the next pass may be put in
+    input wire [3:0] grp, input wire pt_we, input wire [1:0] pt_f, input wire [3:0] pt_i, input wire [31:0] pt_d, output wire sw_req, output reg sw_rdy, output wire [3:0] sw_p, input wire sw_done,
 
     // EMIT holding register of the core
     input wire emit_pre,                       // EMIT in EXEC: latch its quad's origin and coverage
@@ -694,7 +696,7 @@ module raster_x #(
             b_x[q] <= qh[q][CB-1:0]; b_y[q] <= qh[q][2*CB-1:CB]; b_mask[4*q +: 4] <= 4'(q) < q_tk ? qh[q][2*CB +: 4] : 4'd0;
             b_slot[q] <= qh[q][QE-33 -: SLB]; {b_fy[q], b_fx[q]} <= qh[q][QE-1 -: 32];
         end
-        if (reset || !mode) begin
+        if (reset || !mode || sw_rdy) begin      // (another pass: its warps start with its program's first instruction)
             running <= {WARPS{1'b0}};
             warm <= {WARPS{1'b0}};
             warp_reset <= {WARPS{1'b1}};
@@ -856,7 +858,7 @@ module raster_x #(
         assign f_addr = {fb_raddr[AB-1:XB+1], fb_raddr[XB-1:1]};
     end
     reg [1:0] f_bank;
-    wire ld_we; wire [5:0] ld_line; wire [3:0] ld_x; wire [63:0] ld_d;      // a tile's old colours (band_ctl.sv, R_LD)
+    wire clr_z; wire ld_we; wire [5:0] ld_line; wire [3:0] ld_x; wire [63:0] ld_d;      // a tile's old colours (band_ctl.sv, R_LD)
     wire [15:0] f_rd [0:3];
     assign fb_rdata = f_rd[f_bank];
     wire [31:0] fl_rdata = {f_rd[1], f_rd[0]};
@@ -897,7 +899,7 @@ module raster_x #(
                 always @(*) fr = cr[fs];
                 for (genvar s = 0; s < 2; s = s + 1) begin : cs
                     (* no_rw_check *) reg [15:0] cbuf [0:BN/2-1]; reg [15:0] q; assign cr[s] = q;
-                    wire cc = clr_step && c_addr[BA-1] == 1'(s), rd = r_v && oa[24] && r_addr[BA-1] == 1'(s);
+                    wire cc = clr_step && !clr_z && c_addr[BA-1] == 1'(s), rd = r_v && oa[24] && r_addr[BA-1] == 1'(s);
                     wire lb = ld_we && band_set == 1'(s) && ld_line[0] == 1'(gb >> 1);       // (nothing is drawn or read in this half then)
                     wire [BA-2:0] ca = lb ? (BA-1)'({ld_line[5:1], ld_x, 1'b0}) : wa[BA-2:0];
                     wire [BA-2:0] fa = lb ? (BA-1)'({ld_line[5:1], ld_x, 1'b1}) : cc ? c_addr[BA-2:0] + (BA-1)'(CELLS / 2) : rd ? r_addr[BA-2:0] : gb >= 2 ? f_addr2[BA-2:0] : f_addr[BA-2:0];
@@ -975,6 +977,7 @@ module raster_x #(
         back_busy[s] = (|(running & (s[0] ? wt_set : ~wt_set))) || (pl_busy && band_set == s[0]) || (emit_pre && wt_set[emit_pre_w] == s[0]) || (emit_valid && e_set == s[0]) ||
                        e_ns[s] != '0 || ((|w_mask) && w_addr[BA-1] == s[0]);
     wire render_busy;
+    always @(posedge clk) sw_rdy <= !reset && sw_req && !sw_done && pipe_idle && back_busy == 2'b00 && !(|running) && !tc_busy && w_mask == 4'd0;
     generate if (BAND) begin : bandc
         wire [4:0] rec_addr; wire rec_re; wire [31:0] rec_word = 32'd0;
         wire cmd = reg_we && reg_addr == 5'd1;
@@ -982,9 +985,10 @@ module raster_x #(
         wire tri_go_nc, rec_start, bc_we; wire [4:0] bc_k; wire [31:0] bc_d; wire [15:0] cur_id, b_zmin;
         wire [MA-1:0] ba [2:0]; wire [5:0] bn [2:0];
         for (genvar q = 0; q < 3; q = q + 1) begin : bx assign x_addr[2+q] = ba[q]; assign x_nb[2+q] = bn[q]; end
-        band_ctl #(.MA(MA), .XM(1), .LIT(1), .SREC(SREC), .CORES(CORES), .CORE(CORE), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(0), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
+        band_ctl #(.MA(MA), .XM(1), .GRP(TILE), .LIT(1), .SREC(SREC), .CORES(CORES), .CORE(CORE), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(0), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
             .clk(clk), .reset(reset), .ext(1'b0), .full(r28), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base), .size(size),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
+            .grp(grp), .pt_we(pt_we), .pt_f(pt_f), .pt_i(pt_i), .pt_d(pt_d), .sw_req(sw_req), .sw_p(sw_p), .sw_done(sw_done), .clr_z(clr_z),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
             .bin_busy(bin_busy), .render_busy(render_busy),
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
