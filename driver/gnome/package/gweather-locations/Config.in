@@ -1,0 +1,2 @@
+config BR2_PACKAGE_GWEATHER_LOCATIONS
+	bool "gweather-locations (the places that libgweather knows)"

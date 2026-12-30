@@ -1,0 +1,4 @@
+config BR2_PACKAGE_GNOME_AUTOAR
+	bool "gnome-autoar"
+	depends on BR2_PACKAGE_GOBJECT_INTROSPECTION
+	select BR2_PACKAGE_LIBARCHIVE

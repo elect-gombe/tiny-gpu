@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[ja]=端末
+Exec=weston-terminal
+Icon=utilities-terminal-symbolic
+Categories=System;TerminalEmulator;
+StartupWMClass=org.freedesktop.weston.wayland-terminal

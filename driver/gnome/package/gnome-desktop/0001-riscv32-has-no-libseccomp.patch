@@ -1,0 +1,16 @@
+libseccomp does not know 32-bit RISC-V: as for the other processors that it does not know (Buildroot leaves cpu() empty)
+
+--- a/meson.build
++++ b/meson.build
+@@ -81,9 +81,9 @@
+ 
+ # Check for bubblewrap compatible platform
+ host_os = host_machine.system()
+-host_cpu = host_machine.cpu()
++host_cpu = host_machine.cpu_family()
+ supported_os = ['linux']
+-unsupported_cpus = ['alpha', 'ia64', 'm68k', 'sh4', 'sparc', 'sparc64']
++unsupported_cpus = ['alpha', 'ia64', 'm68k', 'riscv32', 'sh4', 'sparc', 'sparc64']
+ if supported_os.contains(host_os) and not unsupported_cpus.contains(host_cpu)
+   seccomp_dep = dependency('libseccomp')
+ else

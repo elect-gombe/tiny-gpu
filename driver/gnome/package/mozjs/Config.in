@@ -1,0 +1,7 @@
+config BR2_PACKAGE_MOZJS
+	bool "SpiderMonkey 140 (built beforehand: spidermonkey/)"
+	select BR2_PACKAGE_ZLIB
+
+config BR2_PACKAGE_MOZJS_TREE
+	string "folder that spidermonkey/install.sh filled"
+	depends on BR2_PACKAGE_MOZJS

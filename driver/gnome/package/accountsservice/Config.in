@@ -1,0 +1,5 @@
+config BR2_PACKAGE_ACCOUNTSSERVICE
+	bool "accountsservice"
+	depends on BR2_PACKAGE_GOBJECT_INTROSPECTION
+	select BR2_PACKAGE_DBUS
+	select BR2_PACKAGE_POLKIT

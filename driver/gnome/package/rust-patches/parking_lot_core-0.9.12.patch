@@ -1,0 +1,33 @@
+32-bit RISC-V has only the futex call with 64 bits of time (and libc's timespec has them there)
+
+--- a/src/thread_parker/linux.rs
++++ b/src/thread_parker/linux.rs
+@@ -12,6 +12,10 @@
+ use libc;
+ use std::thread;
+ use std::time::Instant;
++#[cfg(not(target_arch = "riscv32"))]
++use libc::SYS_futex;
++#[cfg(target_arch = "riscv32")]
++use libc::SYS_futex_time64 as SYS_futex;
+ 
+ // x32 Linux uses a non-standard type for tv_nsec in timespec.
+ // See https://sourceware.org/bugzilla/show_bug.cgi?id=16437
+@@ -110,7 +114,7 @@
+             .unwrap_or(ptr::null());
+         let r = unsafe {
+             libc::syscall(
+-                libc::SYS_futex,
++                SYS_futex,
+                 &self.futex,
+                 libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+                 1,
+@@ -138,7 +142,7 @@
+         // The thread data may have been freed at this point, but it doesn't
+         // matter since the syscall will just return EFAULT in that case.
+         let r = libc::syscall(
+-            libc::SYS_futex,
++            SYS_futex,
+             self.futex,
+             libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+             1,

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Triangle
+Name[ja]=三角形
+Comment=A turning triangle by OpenGL ES
+Exec=weston-simple-egl
+Icon=applications-graphics-symbolic
+Categories=Graphics;
+StartupWMClass=org.freedesktop.weston.simple-egl

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- the few settings of gnome-settings-daemon that gnome-shell itself reads; without that daemon nobody else does -->
+<schemalist>
+  <schema id="org.gnome.settings-daemon.peripherals.touchscreen" path="/org/gnome/settings-daemon/peripherals/touchscreen/">
+    <key name="orientation-lock" type="b"><default>false</default><summary>Do not turn the screen</summary></key>
+  </schema>
+  <schema id="org.gnome.settings-daemon.plugins.color" path="/org/gnome/settings-daemon/plugins/color/">
+    <key name="night-light-enabled" type="b"><default>false</default><summary>Warm colours at night</summary></key>
+  </schema>
+  <schema id="org.gnome.settings-daemon.plugins.power" path="/org/gnome/settings-daemon/plugins/power/">
+    <key name="idle-brightness" type="i"><range min="0" max="100"/><default>30</default><summary>Brightness when nobody is there, in percent</summary></key>
+  </schema>
+</schemalist>

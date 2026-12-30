@@ -1,0 +1,14 @@
+config BR2_TINYGPU_RUST
+	string "Rust with a library for riscv32 (spidermonkey/rust-std.sh)"
+
+config BR2_TINYGPU_CRATES
+	string "folder that package/rust-parts.py filled"
+
+config BR2_PACKAGE_RSVG2
+	bool "librsvg 2.63 (built with cargo alone)"
+	depends on BR2_PACKAGE_GOBJECT_INTROSPECTION
+	depends on !BR2_PACKAGE_LIBRSVG
+	select BR2_PACKAGE_CAIRO
+	select BR2_PACKAGE_GDK_PIXBUF
+	select BR2_PACKAGE_LIBXML2
+	select BR2_PACKAGE_PANGO

@@ -1,0 +1,23 @@
+Parts of the screen that changed: one rectangle around them, because this GPU has no stencil
+
+--- a/src/backends/meta-stage-impl.c
++++ b/src/backends/meta-stage-impl.c
+@@ -652,6 +652,18 @@
+       clutter_damage_history_step (damage_history);
+     }
+ 
++  if (use_clipped_redraw && mtk_region_num_rectangles (fb_clip_region) > 1)
++    {
++      /* A clip of several rectangles needs a stencil buffer, which some GPUs
++       * do not have: then the CPU draws all of it. One rectangle around them
++       * is only a scissor.
++       */
++      MtkRectangle extents = mtk_region_get_extents (fb_clip_region);
++
++      g_clear_pointer (&fb_clip_region, mtk_region_unref);
++      fb_clip_region = mtk_region_create_rectangle (&extents);
++    }
++
+   if (use_clipped_redraw)
+     {
+       /* Regenerate redraw_clip because:

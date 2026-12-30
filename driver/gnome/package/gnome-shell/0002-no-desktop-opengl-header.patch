@@ -1,0 +1,13 @@
+Only one type of it is used, and a Mesa with GLES alone has its own header for that
+
+--- a/src/shell-util.c
++++ b/src/shell-util.c
+@@ -13,7 +13,7 @@
+ #include <sys/resource.h>
+ #endif
+ 
+-#include <GL/gl.h>
++#include <GLES2/gl2.h>
+ #include <cogl/cogl.h>
+ 
+ #include "shell-app-cache-private.h"
