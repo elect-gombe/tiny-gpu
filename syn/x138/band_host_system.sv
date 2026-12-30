@@ -100,6 +100,7 @@ module band_host_system #(
     reg pf_req, pf_busy;
     reg pf_l;                           // the read is the launch list's
     reg start_d, done_d; wire dm_busy;
+    reg ps_go; always @(posedge clk) ps_go <= !btn_reset && reg_we && reg_addr == 5'd1 && reg_wdata[3];      // a pass begins: its pixels' programs may read what an earlier pass drew, so the data cache drops its lines (all is written back by then)
     always @(posedge clk) begin start_d <= ctl_start; done_d <= g_done; end
     wire h_done = done_d && !dm_busy;
     // the status: both have to be done (the other's is a cycle old: the CPU waits four after a command)
@@ -128,12 +129,12 @@ module band_host_system #(
     wire g_reset = rst_h || ctl_reset;
     wire [31:0] s_rdata [5:0];                      // the narrow ports' read data (2: the host buffer and the CPU)
     // the CPU. Stores above bit 31: spi_host_x.sv's commands, word addresses; a load: the status word (bit 31: the screen's frames, bit 7: uart_rx, bit 6: the frame at 0x1A0000 is on the
-    // screen), from word 136 on the host buffer's. Stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on (its word address / 65536; five bits of it, with bit 31 set all: MA > 21)
+    // screen; bits 23:20: 1: lists may have passes and groups of them, spi_host_x.sv; bits 19:8: the list's finished items), from word 136 on the host buffer's. Stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on (its word address / 65536; five bits of it, with bit 31 set all: MA > 21)
     assign pc_we_o = cpu_we, pc_a_o = cpu_a, pc_d_o = cpu_d;
     generate if (MCU != 0 && !SLAVE) begin : mc
         wire [20:0] cp_a21; assign cp_addr = MA'(cp_a21); wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [MA-17:0] fl;
         wire io_ready = x_b == 4'd0 && !st_b[6] && !st_b[3] && !st_b[4];
-        wire [31:0] io_q = io_a[9] ? rb_q : {field, 11'd0, l_n, rx_s[1], |shown[MA-1:16], st_b[5:0]};
+        wire [31:0] io_q = io_a[9] ? rb_q : {field, 7'd0, 4'd1, l_n, rx_s[1], |shown[MA-1:16], st_b[5:0]};
         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
             ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG)) cpu (.clk(clk), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done),
@@ -201,7 +202,7 @@ module band_host_system #(
         assign x_req[W] = dw_req[s]; assign x_addr[MA*W +: MA] = dw_addr[s]; assign x_nb[6*W +: 6] = dw_nb[s]; assign x_wdata[128*W +: 128] = dw_data[s];
     end
     wire [2:0] sm_out;       // (gpu SMH = SLW + 3 would hold back a warp 513 slots ahead: 8 warps work on 512 of the 1,024 slots at a time, so none gets that far; about 150 LUT. Two cores: 256 of 512, and launches of four rounds: a warp two rounds ahead did stop all, so there it is on)
-    dmem_mb #(.MA(MA), .SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[4] ? 3 : RH[1] ? 1 : 2), .VLB(RH[4] ? 3 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
+    dmem_mb #(.MA(MA), .SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[4] ? 3 : RH[1] ? 1 : 2), .VLB(RH[4] ? 3 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || ps_go || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
         .flush(g_done && !done_d), .busy(dm_busy), .nx_new(nx_new), .nx_pr(nx_rec), .nx_md(nx_md), .nx_h(nx_h), .k_rec4(k_rec4), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
