@@ -30,6 +30,7 @@ module top_ddr #(
     input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,
 `endif
     output wire uart_tx, input wire uart_rx,                       // (MCU) the board's USB serial line
+    output wire fl_cs, output wire fl_sck_o, output wire fl_mosi_o, input wire fl_miso,      // (MCU = 2) the configuration flash: pins T19, L12, P22, R22 (use_mspi_as_gpio)
     output wire tmds_clk_p, output wire tmds_clk_n, output wire [2:0] tmds_d_p, output wire [2:0] tmds_d_n,
     output wire [14:0] ddr_addr, output wire [2:0] ddr_bank, output wire ddr_cs, output wire ddr_ras, output wire ddr_cas, output wire ddr_we, output wire ddr_ck, output wire ddr_ck_n,
     output wire ddr_cke, output wire ddr_odt, output wire ddr_reset_n, output wire [3:0] ddr_dm, inout wire [31:0] ddr_dq, inout wire [3:0] ddr_dqs, inout wire [3:0] ddr_dqs_n
@@ -90,7 +91,9 @@ module top_ddr #(
         .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(), .aa_on(aa_on), .btn_reset(rs[2]), .led_done(), .led_x(), .pc_we_o(), .pc_a_o(), .pc_d_o(), .pc_we(1'b0), .pc_a(8'd0), .pc_d(32'd0), .st_o(), .st_i(7'd0), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd),
-        .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(pax[XP-1]), .b_wr_next(pwn[XP-1]), .b_wdone(pwd[XP-1]), .b_rd_valid(prv[XP-1]), .b_rdata(prd[128*(XP-1) +: 128]));
+        .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(pax[XP-1]), .b_wr_next(pwn[XP-1]), .b_wdone(pwd[XP-1]), .b_rd_valid(prv[XP-1]), .b_rdata(prd[128*(XP-1) +: 128]),
+        .fl_sck(fl_sck_o), .fl_mosi(fl_mosi_o), .fl_cs(fl_on), .fl_miso(fl_miso));
+    wire fl_on; assign fl_cs = !fl_on;
     // (ports 12 and 13 are the DMA's second pair: dmem_mb PN = 2)
     wire cr, ce, wr, wv, qv; wire [2:0] cm; wire [28:0] ca; wire [255:0] cd, q;
     // the ports: the GPU's (addresses of MA bits: from 0 on) and, CPU_BIG, the CPU's with all of the 1 GB (28 bits)

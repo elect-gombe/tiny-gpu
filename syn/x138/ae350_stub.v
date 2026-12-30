@@ -78,6 +78,7 @@ module AE350_SOC (
     input wire UART1_DCDN,
     input wire UART1_RIN,
     input wire UART2_RXD,
+    output wire UART2_TXD,
     input wire UART2_CTSN,
     input wire UART2_DCDN,
     input wire UART2_DSRN,

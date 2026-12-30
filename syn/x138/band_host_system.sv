@@ -78,7 +78,8 @@ module band_host_system #(
     // DDR3 ports: 0 scan-out, 1, 2 textures, 3 records, 4 write-out, 5 y table, 6 host, 7 data cache, 8 instructions, 9 list DMA (in), 10 record DMA (out), 11 write-out of the odd lines, 12, 13 the DMAs' second ports
     output wire [13:0] x_req, output wire [13:0] x_we, output wire [14*MA-1:0] x_addr, output wire [14*6-1:0] x_nb, output wire [14*128-1:0] x_wdata,
     input wire [13:0] x_ack, input wire [13:0] x_wr_next, input wire [13:0] x_rd_valid, input wire [13:0] x_done, input wire [14*128-1:0] x_rdata,
-    output wire b_req, output wire b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, input wire b_wr_next, input wire b_wdone, input wire b_rd_valid, input wire [127:0] b_rdata     // (CPU_BIG) the CPU's
+    output wire b_req, output wire b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, input wire b_wr_next, input wire b_wdone, input wire b_rd_valid, input wire [127:0] b_rdata,    // (CPU_BIG) the CPU's
+    output wire fl_sck, output wire fl_mosi, output wire fl_cs, input wire fl_miso                 // (MCU = 2) the board's flash (ae350_cpu.sv); fl_cs: 1 while it is chosen
 );
     // host port
     wire reg_we, reg_ready, reg_pend; wire [4:0] reg_addr; wire [31:0] reg_wdata;
@@ -135,24 +136,26 @@ module band_host_system #(
         wire [20:0] cp_a21; assign cp_addr = MA'(cp_a21); wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [MA-17:0] fl;
         wire io_ready = x_b == 4'd0 && !st_b[6] && !st_b[3] && !st_b[4];
         wire [31:0] io_q = io_a[9] ? rb_q : {field, 7'd0, 4'd1, l_n, rx_s[1], |shown[MA-1:16], st_b[5:0]};
+        reg utx; wire txd2;                         // the line by the program's bits, and by the chip's own UART2
         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
             ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG)) cpu (.clk(clk), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done),
-                .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(b_ack), .b_wr_next(b_wr_next), .b_wdone(b_wdone), .b_rd_valid(b_rd_valid), .b_rdata(b_rdata));
+                .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(b_ack), .b_wr_next(b_wr_next), .b_wdone(b_wdone), .b_rd_valid(b_rd_valid), .b_rdata(b_rdata),
+                .rxd(uart_rx), .txd(txd2), .fl_sck(fl_sck), .fl_mosi(fl_mosi), .fl_cs(fl_cs), .fl_miso(fl_miso), .ev({field, st_b[5]}));
         end else begin : rvp
-            assign b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;
+            assign b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0, txd2 = 1'b1, fl_sck = 1'b0, fl_mosi = 1'b0, fl_cs = 1'b0;
             rv_pipe #(.BOOT(64), .START(23'h7F0000)) cpu (.clk(clk), .reset(rst_h || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
         end
         always @(posedge clk) x_b <= {x_b[2:0], cpu_we || st_b[6] || st_b[4]};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
         always @(posedge clk) begin
-            rx_s <= {rx_s[0], uart_rx};
-            if (rst_h) begin uart_tx <= 1'b1; mcu_led <= 6'd0; aa_on <= 1'b0; fl <= '0; end
-            else if (cpu_we && cpu_a[7:6] == 2'b10 && cpu_a[2]) begin if (cpu_a[1]) fl <= (MA > 21 && cpu_d[31]) ? cpu_d[MA-17:0] : (MA-16)'(cpu_d[4:0]); else if (cpu_a[0]) begin if (cpu_d[31]) aa_on <= cpu_d[30]; else mcu_led <= cpu_d[5:0]; end else uart_tx <= cpu_d[0]; end
+            rx_s <= {rx_s[0], fl_cs ? fl_miso : uart_rx}; uart_tx <= utx && txd2;
+            if (rst_h) begin utx <= 1'b1; mcu_led <= 6'd0; aa_on <= 1'b0; fl <= '0; end
+            else if (cpu_we && cpu_a[7:6] == 2'b10 && cpu_a[2]) begin if (cpu_a[1]) fl <= (MA > 21 && cpu_d[31]) ? cpu_d[MA-17:0] : (MA-16)'(cpu_d[4:0]); else if (cpu_a[0]) begin if (cpu_d[31]) aa_on <= cpu_d[30]; else mcu_led <= cpu_d[5:0]; end else utx <= cpu_d[0]; end
         end
         assign cpu_we = io_we && io_ready, cpu_a = io_a[9:2], mb_a = io_a[4:2], mb_s = io_a[9], flip = {fl, 16'd0};
     end else begin : nmc
-        assign cpu_we = SLAVE ? pc_we : 1'b0, cpu_a = SLAVE ? pc_a : 8'd0, cpu_d = SLAVE ? pc_d : 32'd0, mb_a = 3'd0, mb_s = 1'b0, flip = MA'(0), cp_req = 1'b0, cp_we = 1'b0, cp_addr = MA'(0), cp_wd = 32'd0, b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;
+        assign cpu_we = SLAVE ? pc_we : 1'b0, cpu_a = SLAVE ? pc_a : 8'd0, cpu_d = SLAVE ? pc_d : 32'd0, mb_a = 3'd0, mb_s = 1'b0, fl_sck = 1'b0, fl_mosi = 1'b0, fl_cs = 1'b0, flip = MA'(0), cp_req = 1'b0, cp_we = 1'b0, cp_addr = MA'(0), cp_wd = 32'd0, b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;
         always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 6'd0; aa_on <= 1'b0; end
     end endgenerate
     assign led_done = !busy;
