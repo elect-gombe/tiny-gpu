@@ -4,16 +4,17 @@
 // > The data: 8 banks by the texel's column, twice (two ports each: four texels). A row that arrives takes the ports for its cycle.
 // > The requests' addresses, texels and the caller's bits, and the tiles' tags are in LUT RAMs (as registers they were 2300 LUTs of choosing).
 module tex_cache_w #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter TB = 8,                  // the caller's bits
     parameter NS = 8,                  // requests at once
     parameter NM = 4                   // tiles on their way
 ) (
     input wire clk, input wire reset,
-    input wire [3:0] tw, input wire [3:0] th, input wire [20:0] tbase, input wire inval,
+    input wire [3:0] tw, input wire [3:0] th, input wire [MA-1:0] tbase, input wire inval,
     output wire busy, output wire q_free,
     input wire q_valid, input wire [TB-1:0] q_t, input wire [15:0] q_a [3:0], input wire [3:0] q_en,     // {v, u}; texels that count
     output reg r_valid, output reg [TB-1:0] r_t, output reg [15:0] r_d [3:0],
-    output reg m_req, output reg [20:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_rd_valid, input wire [127:0] m_rdata,
+    output reg m_req, output reg [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_rd_valid, input wire [127:0] m_rdata,
     (* keep *) output reg [31:0] n_look, (* keep *) output reg [31:0] n_fill
 );
     localparam SB = $clog2(NS), MB = $clog2(NM);

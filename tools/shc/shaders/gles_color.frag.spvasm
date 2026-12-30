@@ -1,0 +1,23 @@
+; #version 450
+; layout(location = 1) in vec4 color;  layout(location = 0) out vec4 o;
+; void main() { o = color; }
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %color %o
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %color Location 1
+OpDecorate %o Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%v4 = OpTypeVector %float 4
+%pi4 = OpTypePointer Input %v4
+%po4 = OpTypePointer Output %v4
+%color = OpVariable %pi4 Input
+%o = OpVariable %po4 Output
+%main = OpFunction %void None %fn
+%l0 = OpLabel
+%10 = OpLoad %v4 %color
+OpStore %o %10
+OpReturn
+OpFunctionEnd

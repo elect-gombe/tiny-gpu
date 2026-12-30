@@ -4,12 +4,13 @@ set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); HEX=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); OUT=$ROOT/syn/build/cpu138; mkdir -p "$OUT/src"
 IDE=${GOWIN:-/Applications/GowinIDE-Standard.app/Contents/Resources/Gowin_EDA/IDE}
 X=$ROOT/syn/x138
-cp $X/ae350_apb.sv $X/ae350_mem.sv $X/ae350_cpu.sv "$OUT/src"
+cp $X/ae350_apb.sv $X/ae350_mem.sv $X/ae350_ddr.sv $X/ae350_cpu.sv "$OUT/src"
 sed "s|parameter CPU_ROM = \"\"|parameter CPU_ROM = \"$HEX\"|" $X/top_cpu.sv > "$OUT/src/top_cpu.sv"
 cat > "$OUT/run.tcl" <<T
 create_project -name prj -dir $OUT -pn GW5AST-LV138PG484AC1/I0 -device_version ${DEVV:-C} -force
 add_file -type verilog $OUT/src/ae350_apb.sv
 add_file -type verilog $OUT/src/ae350_mem.sv
+add_file -type verilog $OUT/src/ae350_ddr.sv
 add_file -type verilog $OUT/src/ae350_cpu.sv
 add_file -type verilog $OUT/src/top_cpu.sv
 set_option -verilog_std sysv2017

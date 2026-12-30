@@ -6,6 +6,9 @@
 // into fb.hex.
 // TEST = 1: loads kmatmul.hex, writes A / B into the compute data memory with MEMWR, sets
 // 16 threads, starts the kernel, waits for done and reads C back with MEMRD + RDBUF.
+`ifndef SYSP
+`define SYSP            // (the netlist of sim.sh has no parameters; vsim.sh puts them here)
+`endif
 module tb;
     parameter integer FBW = 320, NPIX = 320 * 240;
     parameter integer TEST = 0;        // 1: compute kernel (kmatmul.hex) on data in SDRAM, see ktest below
@@ -19,6 +22,7 @@ module tb;
     parameter integer KONLY = 0;       // TEST 3: stop after the kernel
     parameter integer LISTM = 0, LLIST = 0;   // TEST 4: launch list (SDRAM word address)
     parameter integer KL = 1, KBLK = 0, KCH = 1024;
+    parameter integer MA = 21;         // bits of a memory address of the GPU's (32-bit words)
     parameter integer DUMP = 0;        // 1: all of the SDRAM to mem.hex at the end
     parameter integer FASTM = 1;       // 1: textures skip the SPI upload (most of a run's cycles; TEST 1 and the programs still use it)
     parameter integer SIMT = 400000000;   // ns until TIMEOUT
@@ -35,21 +39,29 @@ module tb;
     wire [15:0] fb_d; wire led_done, led_x;
     parameter integer LAT = 24, BW = 4, CRW = 0;
     localparam XN = 14;
-    wire [XN-1:0] xq, xw, xa, xn, xv, xd; wire [XN*21-1:0] xad; wire [XN*6-1:0] xnb; wire [XN*128-1:0] xwd, xrd;
-    band_host_system sys (.clk(clk), .btn_reset(rst), .led_done(led_done), .led_x(led_x),
+    wire [XN-1:0] xq, xw, xa, xn, xv, xd; wire [XN*MA-1:0] xad; wire [XN*6-1:0] xnb; wire [XN*128-1:0] xwd, xrd;
+    wire sq, sw, bk, bn, bf, bv; wire [27:0] sa; wire [127:0] sd, bq;      // the CPU's own port (CPU_BIG)
+    band_host_system `SYSP sys (.clk(clk), .btn_reset(rst), .led_done(led_done), .led_x(led_x),
         .spi_sclk(sclk), .spi_mosi(mosi), .spi_cs_n(cs_n), .spi_miso(miso),
         .pclk(clk), .preset(rst), .fb_x(10'd0), .fb_y(10'd0), .row_start(1'b0), .frame_start(1'b0), .fb_d(fb_d),
-        .x_req(xq), .x_we(xw), .x_addr(xad), .x_nb(xnb), .x_wdata(xwd), .x_ack(xa), .x_wr_next(xn), .x_rd_valid(xv), .x_done(xd), .x_rdata(xrd));
+        .x_req(xq), .x_we(xw), .x_addr(xad), .x_nb(xnb), .x_wdata(xwd), .x_ack(xa), .x_wr_next(xn), .x_rd_valid(xv), .x_done(xd), .x_rdata(xrd),
+        .b_req(sq), .b_we(sw), .b_addr(sa), .b_wdata(sd), .b_ack(bk), .b_wr_next(bn), .b_wdone(bf), .b_rd_valid(bv), .b_rdata(bq));
+    parameter integer LOAD = 0;        // 1: (DDRP = 1) a CPU busy above the GPU's memory (tb_cpu_load.sv)
+    wire lq, lw; wire [27:0] la; wire [127:0] ld;
+    generate if (LOAD) begin : lo cpu_load u (.clk(clk), .rst(rst), .b_req(lq), .b_we(lw), .b_addr(la), .b_wdata(ld), .b_ack(bk), .b_wr_next(bn), .b_wdone(bf), .b_rd_valid(bv), .b_rdata(bq)); end
+    else begin : lo assign lq = sq, lw = sw, la = sa, ld = sd; end endgenerate
     parameter integer DDRP = 0;        // 1: ddr_ports.sv and a model of the DDR3 controller in place of ddr_model, DL: its wait (cycles of 100 MHz)
     parameter integer DL = 22;
     generate if (DDRP) begin : dp
-        ddr_dut #(.XN(XN), .DL(DL), .RD(14'b00001111101111), .WR(14'b00110011010000), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000))) ddr (.clk(clk), .rst(rst), .req(xq), .we(xw), .addr(xad), .nb(xnb), .wdata(xwd),
-            .ack(xa), .wr_next(xn), .rd_valid(xv), .done(xd), .rdata(xrd));
+        ddr_dut #(.MA(MA), .XN(XN), .DL(DL), .RD(14'b00001111101111), .WR(14'b00110011010000), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000))) ddr (.clk(clk), .rst(rst), .req(xq), .we(xw), .addr(xad), .nb(xnb), .wdata(xwd),
+            .ack(xa), .wr_next(xn), .rd_valid(xv), .done(xd), .rdata(xrd),
+            .b_req(lq), .b_we(lw), .b_addr(la), .b_wdata(ld), .b_ack(bk), .b_wr_next(bn), .b_wdone(bf), .b_rd_valid(bv), .b_rdata(bq));
     end else begin : dm
-        ddr_model #(.XN(XN), .LAT(LAT), .BW(BW), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000))) ddr (.clk(clk), .rst(rst), .req(xq), .we(xw), .addr(xad), .nb(xnb), .wdata(xwd),
+        assign bk = 1'b0, bn = 1'b0, bf = 1'b0, bv = 1'b0, bq = 128'd0;
+        ddr_model #(.MA(MA), .XN(XN), .LAT(LAT), .BW(BW), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000))) ddr (.clk(clk), .rst(rst), .req(xq), .we(xw), .addr(xad), .nb(xnb), .wdata(xwd),
         .ack(xa), .wr_next(xn), .rd_valid(xv), .done(xd), .rdata(xrd));
     end endgenerate
-    memarr mem ();
+    memarr #(MA) mem ();
 
     task xfer(input [7:0] o, output [7:0] i);
         integer b;
@@ -387,7 +399,15 @@ module tb;
             for (i = 0; i < 64 * 256; i = i + 1) $fdisplay(f, "%h", mem.mem[KMAP + i]);
             $fclose(f);
         end
-        if (DUMP) $writememh("mem.hex", mem.mem);
+        if (DUMP && MA <= 21) $writememh("mem.hex", mem.mem);
+        else if (DUMP) begin               // (what is left out is 0)
+            f = $fopen("mem.hex", "w");
+            for (i = 0; i < (1 << MA); i = i + 64) begin
+                d = 0; for (k = 0; k < 64; k = k + 1) d = d | mem.mem[i + k];
+                if (d != 0) begin $fdisplay(f, "@%h", i); for (k = 0; k < 64; k = k + 1) $fdisplay(f, "%h", mem.mem[i + k]); end
+            end
+            $fclose(f);
+        end
         f = $fopen("fb.hex", "w");
         for (i = 0; i < NPIX; i = i + 1) begin
             d = mem.mem[(i / FBW) * (FBW > 320 ? 512 : 256) + (i % FBW) / 2];
@@ -473,4 +493,4 @@ module tb;
         $write("KERNEL MON %0d", mx); for (my = 0; my < 39; my = my + 1) $write(" %0d", mc[mx][my]); $write("\n");
     end
 endmodule
-module memarr; reg [31:0] mem [0:(1 << 21) - 1]; endmodule
+module memarr #(parameter MA = 21); reg [31:0] mem [0:(1 << MA) - 1]; endmodule

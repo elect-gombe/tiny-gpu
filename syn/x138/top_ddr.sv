@@ -2,6 +2,7 @@
 // The Tang Console 138K: one core, its memory ports (ddr_ports.sv) and Gowin's DDR3 controller (32 bits at 400 MHz; made by syn/x138/ddr3ip.sh from the IDE's own files).
 // The picture (TILE = 1: 640 x 480; 0: 320 x 240, every pixel 2 x 2) goes out by the HDMI socket as DVI, 640 x 480 at 60 Hz. The host is SPI.
 module top_ddr #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter TILE = 1,
     parameter T = 8,
     parameter WARPS_PER_CORE = 8,
@@ -14,6 +15,7 @@ module top_ddr #(
     parameter CRW = 0,
     parameter LEAN = 0,
     parameter DUAL = 0,
+    parameter CPU_BIG = 0,          // (MCU = 2) 1: the CPU has all of the DDR3 (1 GB), by a port of its own (ae350_ddr.sv)
     parameter MCU = 0,              // 1: the soft RISC-V (mcu/rv_pipe.sv); 2: the chip's own (ae350_cpu.sv), its program CPU_ROM
     parameter CPU_ROM = ""
 ) (
@@ -56,7 +58,7 @@ module top_ddr #(
     end
     wire ck, calib, ddr_rst;                                      // the controller's own clock, 100 MHz
     reg [2:0] rs, cs; always @(posedge clk_g) rs <= {rs[1:0], !(rst_n && lock && calib)}; always @(posedge ck) cs <= {cs[1:0], !(rst_n && lock && calib) || ddr_rst};
-    wire [XN-1:0] rq, we, ax, wn, rv, dn; wire [21*XN-1:0] ad; wire [6*XN-1:0] nb; wire [128*XN-1:0] wd, rd; wire [15:0] fb;
+    wire [XN-1:0] rq, we, ax, wn, rv, dn; wire [MA*XN-1:0] ad; wire [6*XN-1:0] nb; wire [128*XN-1:0] wd, rd; wire [15:0] fb;
     always @(posedge clk_g) dout <= calib;
     // the picture's own PLL: 50 MHz x 25.25 = 1262.5 MHz; / 10 the serial clock (both edges), / 50 the pixels: 25.25 MHz, 60.1 Hz
     wire clk_ser, clk_pix, vlock; wire [9:0] fx, fy; wire row_start, frame_start; wire [9:0] sym [0:3]; wire [3:0] ser; reg [2:0] rv_; wire rp = rv_[2];
@@ -78,13 +80,21 @@ module top_ddr #(
             .PCLK(clk_pix), .FCLK(clk_ser), .RESET(rvo[i]));
     end
     ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
-    band_host_system #(.TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(0), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
+    band_host_system #(.MA(MA), .TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .CPU_BIG(CPU_BIG), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(0), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
         .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(), .btn_reset(rs[2]), .led_done(), .led_x(), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
-        .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd));
+        .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd),
+        .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(pax[XP-1]), .b_wr_next(pwn[XP-1]), .b_wdone(pwd[XP-1]), .b_rd_valid(prv[XP-1]), .b_rdata(prd[128*(XP-1) +: 128]));
     // (ports 12 and 13 are the DMA's second pair: dmem_mb PN = 2)
     wire cr, ce, wr, wv, qv; wire [2:0] cm; wire [28:0] ca; wire [255:0] cd, q;
-    ddr_ports #(.XN(XN), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000)), .RD(14'b00001111101111), .WR(14'b00110011010000)) ports (.clk(clk_g), .rst(rs[2]), .req(rq), .we(we), .addr(ad), .nb(nb), .wdata(wd), .ack(ax), .wr_next(wn), .rd_valid(rv), .done(dn), .rdata(rd),
+    // the ports: the GPU's (addresses of MA bits: from 0 on) and, CPU_BIG, the CPU's with all of the 1 GB (28 bits)
+    localparam XP = XN + (CPU_BIG ? 1 : 0), AW = CPU_BIG ? 28 : MA;
+    wire b_req, b_we; wire [27:0] b_addr; wire [127:0] b_wdata; wire [XP-1:0] pax, pwn, prv, pdn, pwd; wire [XP*128-1:0] prd; wire [XP*AW-1:0] pad;
+    for (genvar i = 0; i < XN; i = i + 1) begin : wa assign pad[AW*i +: AW] = AW'(ad[MA*i +: MA]); end
+    if (CPU_BIG) begin : bp assign pad[AW*XN +: AW] = b_addr; end
+    assign ax = pax[XN-1:0], wn = pwn[XN-1:0], rv = prv[XN-1:0], dn = pdn[XN-1:0], rd = prd[XN*128-1:0];
+    ddr_ports #(.XN(XP), .AW(AW), .WIDE(XP'({1'b1, 14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000)})), .RD(XP'(15'b100001111101111)), .WR(XP'(15'b100110011010000))) ports (.clk(clk_g), .rst(rs[2]),
+        .req(XP'({b_req, rq})), .we(XP'({b_we, we})), .addr(pad), .nb((6*XP)'({6'd1, nb})), .wdata((128*XP)'({b_wdata, wd})), .ack(pax), .wr_next(pwn), .rd_valid(prv), .done(pdn), .wdone(pwd), .rdata(prd),
         .ck(ck), .crst(cs[2]), .cmd_ready(cr), .cmd_en(ce), .cmd(cm), .c_addr(ca), .wr_rdy(wr), .wr_en(wv), .wr_data(cd), .rd_v(qv), .rd_data(q));
     ddr3_x ddr (.clk(clk), .pll_stop(stop), .memory_clk(mclk), .pll_lock(lock), .rst_n(rst_n), .clk_out(ck), .ddr_rst(ddr_rst), .init_calib_complete(calib),
         .cmd_ready(cr), .cmd(cm), .cmd_en(ce), .addr(ca), .wr_data_rdy(wr), .wr_data(cd), .wr_data_en(wv), .wr_data_end(wv), .wr_data_mask(32'd0), .rd_data(q), .rd_data_valid(qv), .rd_data_end(),

@@ -4,6 +4,7 @@
 import copy
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -43,6 +44,8 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
         base["launch"] = [k if isinstance(k, int) else c.info["descriptors"][tuple(k)] for k in state["launch"]]
     for more in (UNROLL + PLUS, PLUS) if target == "138k" else ((),):
         ir = to_ir(cpp, more); info = copy.deepcopy(base)
+        if (state or {}).get("draw") or (state or {}).get("blend"):
+            ir = per_draw(ir, info, state)
         try:
             t, words = core32.compile_ir(ir, "sh_main", nreg, info, target)
         except Err as e:
@@ -56,6 +59,27 @@ def compile(data, state=None, nreg=(32, 32), target="full", threads=16, tri=12):
     if lost:                                                # (read from the constant memory, which has not the launch's number)
         raise Err(f"constants that a launch changes got no slot: {lost}")
     return Shader(t, info, words, cpp, ir)
+
+
+def per_draw(ir, info, state):
+    """state["draw"], state["blend"]: words of the constant memory at places known now -> flat numbers of the triangle, behind those of the inputs"""
+    want = {tocpp.DRAW + 4 * j for j in range(4)} if state.get("blend") else set()
+    for k in state.get("draw", ()):
+        want |= {k} if isinstance(k, int) else {info["descriptors"][tuple(k)], info["descriptors"][tuple(k)] + 8}
+    call = re.compile(r"@__tg_c(f?)\(i32 (noundef )?(\d+)\)"); used = sorted({int(m[3]) for m in call.finditer(ir)} & want); at = {}
+    k = max([5, *(v["tri"] + (0 if v["kind"] == "flat" else 2) for v in info["varyings"])]) + 1; taken = {n for v in info["varyings"] for n in range(v["tri"], v["tri"] + (1 if v["kind"] == "flat" else 3))}
+    blend = [b for b in used if b >= tocpp.DRAW]
+    if tocpp.DRAW + 8 in blend and 15 not in taken and k + len(used) > 28:      # (no room else; one instruction more)
+        at[tocpp.DRAW + 8] = 15; taken.add(15); blend.remove(tocpp.DRAW + 8); used.remove(tocpp.DRAW + 8)
+    for b in blend + [b for b in used if b < tocpp.DRAW]:   # (a0 before a1, b0 before b1: FMAC takes two neighbours, not 15 and 16)
+        if b < tocpp.DRAW and k > 15 and 15 not in taken:
+            at[b] = 15; taken.add(15); continue
+        k += b in blend and (b - tocpp.DRAW) % 8 == 0 and k == 15; at[b] = k; taken.add(k); k += 1
+    ir = call.sub(lambda m: f"@__tg_t{m[1]}(i32 {m[2] or ''}{at[int(m[3])]})" if int(m[3]) in at else m[0], ir)
+    for f, t in (("__tg_t", "i32"), ("__tg_tf", "float")):
+        if f"@{f}(" in ir and not re.search(rf"^declare .*@{f}\(", ir, re.M):
+            ir += f"\ndeclare {t} @{f}(i32) #0\n"
+    info["varyings"] += [{"location": None, "component": b, "kind": "draw", "tri": n} for b, n in at.items()]; return ir
 
 
 CLIP = 64                                                   # (link: behind the push constants of these shaders)

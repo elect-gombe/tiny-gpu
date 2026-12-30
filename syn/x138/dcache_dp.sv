@@ -12,6 +12,7 @@
 // > Pipeline: 0 choose the two lanes, 1 who else wants these words, base + address, 2 tags (a miss stays here until its lines have come), 3 data.
 // > AW = 23: an address with bit 22 set is one of the whole memory (half words), without a base.
 module dcache_dp #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter AW = 18,
     parameter CH = 16,
     parameter IX = 9,
@@ -19,17 +20,17 @@ module dcache_dp #(
     parameter LW = 5            // log2 of a line's words
 ) (
     input wire clk, input wire reset, input wire inv, input wire flush, output wire busy, output wire lbusy,
-    input wire [20:0] base, input wire [20:0] base1, input wire [20:0] base2, input wire [20:0] base3,
+    input wire [MA-1:0] base, input wire [MA-1:0] base1, input wire [MA-1:0] base2, input wire [MA-1:0] base3,
     input wire [CH-1:0] rv, input wire [AW-1:0] ra [CH-1:0], output reg [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
     input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0], input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output reg [CH-1:0] wr,
-    output reg m_req, output reg m_we, output wire [20:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<RW)-1:0] m_wdata,
+    output reg m_req, output reg m_we, output wire [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<RW)-1:0] m_wdata,
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done
 );
-    localparam P = 2, CB = $clog2(CH), TW = 21 - LW - IX;
+    localparam P = 2, CB = $clog2(CH), TW = MA - LW - IX;
     localparam S_RUN = 3'd0, S_WB = 3'd1, S_FILL = 3'd2, S_SWEEP = 3'd3, S_CLR = 3'd4;
     reg [2:0] st;
     wire go;                                    // stage 2 is free after this cycle
-    function automatic [20:0] rb(input [17:0] a, input [20:0] b0, b1, b2, b3); case (a[17:16]) 2'd0: rb = a[15] ? b1 : b0; 2'd1: rb = b1; 2'd2: rb = b2; default: rb = b3; endcase endfunction
+    function automatic [MA-1:0] rb(input [17:0] a, input [MA-1:0] b0, b1, b2, b3); case (a[17:16]) 2'd0: rb = a[15] ? b1 : b0; 2'd1: rb = b1; 2'd2: rb = b2; default: rb = b3; endcase endfunction
     // ---- 0: the first and the last lane that ask (one instruction's lanes all load or all store)
     reg [CH-1:0] taken;                         // asked for already, not answered yet
     reg v1, w1; reg [CH-1:0] o1; reg [AW-1:0] a1 [1:0]; reg [15:0] d1, h1; reg e1;
@@ -56,13 +57,15 @@ module dcache_dp #(
         assign m1[0][c] = w1 ? o1[c] : ask[c] && rv[c] && e0;
         assign m1[1][c] = !w1 && ask[c] && rv[c] && e1 && !e0;
     end
-    reg v2, w2; reg [CH-1:0] m2 [1:0]; reg [21:0] a2 [1:0]; reg [15:0] d2, h2; reg e2, nf2;       // (nf2: region 3)
+    reg v2, w2; reg [CH-1:0] m2 [1:0]; reg [MA:0] a2 [1:0]; reg [15:0] d2, h2; reg e2, nf2;       // (nf2: region 3)
     wire adv1 = !v1 || !v2 || go;               // stage 1 is free after this cycle
     wire ld2 = !v2 || go;
-    wire [21:0] n2 [1:0];                       // what stage 2 gets
+    wire [MA:0] n2 [1:0];                       // what stage 2 gets
     for (genvar p = 0; p < 2; p = p + 1) begin : na
-        wire f = (AW > 18) && a1[p][AW-1]; wire [22:0] x = 23'(a1[p]);
-        assign n2[p] = {(f ? 21'd0 : rb(x[17:0], base, base1, base2, base3)) + {f ? x[21:16] : 6'd0, (f || x[17:16] != 2'd0) & x[15], x[14:1]}, x[0]};
+        wire [MA+1:0] x = (MA+2)'(a1[p]); wire f = (AW > 18) && (x[MA+1] || x[22]);
+        // the top bit: an address of the whole memory. MA > 21: bit 22 alone too, one of the first 8 MB (programs made for MA = 21)
+        wire [MA-16:0] xh; if (MA > 21) begin : wd assign xh = {x[MA:23], x[22] && x[MA+1], x[21:16]}; end else begin : nw assign xh = x[MA:16]; end
+        assign n2[p] = {(f ? MA'(0) : rb(x[17:0], base, base1, base2, base3)) + {f ? xh : (MA-15)'(0), (f || x[17:16] != 2'd0) & x[15], x[14:1]}, x[0]};
     end
     // ---- 2
     wire [P-1:0] hit; wire [P-1:0] old_d; wire [TW-1:0] old_t [P-1:0];      // the tag memory at each lane's line
@@ -86,7 +89,7 @@ module dcache_dp #(
     reg swb;                                    // the write-back is the sweep's
     wire wdone = st == S_WB && m_done;
     wire twe = fdone || nof || sdo || st == S_CLR || (wdone && swb);
-    wire [TW+1:0] twd = {sdo, st != S_CLR, (st == S_RUN) ? a2[0][21 -: TW] : lt};
+    wire [TW+1:0] twd = {sdo, st != S_CLR, (st == S_RUN) ? a2[0][MA -: TW] : lt};
     // ---- memories
     wire [IX+LW-1:0] pa = (st == S_RUN) ? a2[0][IX+LW:1] : {li, k};
     wire fw = st == S_FILL && m_rd_valid;
@@ -110,7 +113,7 @@ module dcache_dp #(
             if (ld2) tq <= tag[n2[g][LW+1 +: IX]];
             if (twe && ti == x) begin bv <= 1'b1; by <= twd; end else if (ld2) bv <= 1'b0;
         end
-        assign hit[g] = te[TW] && te[TW-1:0] == a2[g][21 -: TW];
+        assign hit[g] = te[TW] && te[TW-1:0] == a2[g][MA -: TW];
         assign old_d[g] = te[TW+1] && te[TW]; assign old_t[g] = te[TW-1:0];
     end endgenerate
     (* ram_style = "block", no_rw_check *) reg [TW+1:0] tags [0:(1<<IX)-1];     // the sweep's: read for the next cycle's li
@@ -161,9 +164,9 @@ module dcache_dp #(
                     else if (pfl && !act && (pin || (&idl))) begin li <= ag ? '0 : sp; if (ag) nd <= 1'b0; ag <= 1'b0; st <= S_SWEEP; end
                     else if (pin && !pfl) begin pin <= 1'b0; li <= '0; st <= S_CLR; end
                     else if (miss) begin
-                        li <= a2[vp][LW+1 +: IX]; nt <= a2[vp][21 -: TW]; m_req <= 1'b1;
+                        li <= a2[vp][LW+1 +: IX]; nt <= a2[vp][MA -: TW]; m_req <= 1'b1;
                         if (old_d[vp]) begin lt <= old_t[vp]; m_we <= 1'b1; st <= S_WB; end
-                        else begin lt <= a2[vp][21 -: TW]; m_we <= 1'b0; st <= S_FILL; end
+                        else begin lt <= a2[vp][MA -: TW]; m_we <= 1'b0; st <= S_FILL; end
                     end
                 end
                 S_WB: begin
@@ -189,7 +192,7 @@ module dcache_dp #(
 `ifdef DC_TRACE
     // every pair of addresses that reaches stage 2: cycle, store?, line and word of both (or -), for dcsim.py
     reg [31:0] tcy; always @(posedge clk) if (reset) tcy <= 0; else begin tcy <= tcy + 1;
-        if (ld2 && v1) $display("DT %0d %0d %0d %0d %0d %0d", tcy, w1, |m1[0], n2[0][21:1], |m1[1], n2[1][21:1]);
+        if (ld2 && v1) $display("DT %0d %0d %0d %0d %0d %0d", tcy, w1, |m1[0], n2[0][MA:1], |m1[1], n2[1][MA:1]);
     end
 `endif
     reg [15:0] tk; reg [31:0] n_act, n_v2; always @(posedge clk) if (reset) begin tk <= 0; n_act <= 0; n_v2 <= 0; end else begin
