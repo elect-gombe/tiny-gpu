@@ -62,6 +62,7 @@ module dcache_dp #(
     end
     reg v2, w2; reg [CH-1:0] m2 [1:0]; reg [MA:0] a2 [1:0]; reg [15:0] d2, h2; reg e2, nf2;       // (nf2: region 3)
     wire adv1 = !v1 || !v2 || go;               // stage 1 is free after this cycle
+    localparam OB = (AW > 22) ? 22 : 0;         // (bit 22: programs made for MA = 21, see na: an address of the whole memory has no regions; taken for region 3, a store left the rest of its line with what lay there before)
     wire ld2 = !v2 || go;
     wire [MA:0] n2 [1:0];                       // what stage 2 gets
     for (genvar p = 0; p < 2; p = p + 1) begin : na
@@ -166,7 +167,7 @@ module dcache_dp #(
             end
             if (run2 && !w2 && miss) for (int p = 0; p < 2; p = p + 1) if (hit[p]) m2[p] <= '0;
             if (ld2) begin
-                v2 <= v1; w2 <= w1; nf2 <= (&a1[0][17:16]) && !((AW > 18) && a1[0][AW-1]); e2 <= e1; d2 <= d1; h2 <= h1;
+                v2 <= v1; w2 <= w1; nf2 <= (&a1[0][17:16]) && !((AW > 18) && (a1[0][AW-1] || a1[0][OB])); e2 <= e1; d2 <= d1; h2 <= h1;
                 for (int p = 0; p < 2; p = p + 1) begin
                     m2[p] <= m1[p];
                     a2[p] <= n2[p];
