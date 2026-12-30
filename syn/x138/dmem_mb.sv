@@ -26,13 +26,15 @@ module dmem_mb #(
     parameter VLB = 2,          // log2 of the vertex memory's banks
     parameter VP = 2,           // lanes a bank of it serves a cycle (2 or 1)
     parameter VD = 0,           // 1: the y table (512 words, only written by the kernels) has RAMs of its own, and the unused rows are left out
-    parameter NR = 2            // the data cache's
+    parameter NR = 2,           // the data cache's
+    parameter SREC = 0          // 2, 3: shorter records (band_ctl.sv). The last store's bits 3:2 (word 12's bits 19:18) are the record's kind; NS records of a cycle go out with
+                                // as many words as the longest of them needs: 8 (words 8 .. 15), 24 or 32. And nx_h: a pair's input has 8 words, the second slot is not filled (PN = 1)
 ) (
     input wire clk, input wire reset, input wire inv, input wire flush,
     input wire [12:0] n_ent,
     output wire busy,
     // launches follow each other in one ring of slots: the next one's list comes in while the current kernel runs, the last one's records go out
-    input wire nx_new, input wire nx_pr, input wire [1:0] nx_md, output wire k_rec4, input wire [12:0] nx_ent, input wire [20:0] nx_b1, output wire nx_take, input wire l_go, output wire l_ok, output wire l_ybusy,
+    input wire nx_new, input wire nx_pr, input wire [1:0] nx_md, input wire nx_h, output wire k_rec4, input wire [12:0] nx_ent, input wire [20:0] nx_b1, output wire nx_take, input wire l_go, output wire l_ok, output wire l_ybusy,
     input wire [20:0] base, input wire [20:0] base1, input wire [20:0] base2, input wire [20:0] base3,
     input wire [CH-1:0] rv, input wire [AW-1:0] ra [CH-1:0], input wire [AW-1:0] raq [CH-1:0],
     output wire [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
@@ -140,7 +142,7 @@ module dmem_mb #(
     reg [9:0] yk, yq;
     reg [2:0] wk [1:0];                         // row being sent by each port
     // what the ports were asked to write, in order: a record (its first slot) or a burst of the y table
-    wire [SLW+1:0] wh [1:0]; reg [4:0] wh_w [1:0], wh_r [1:0]; reg y_d1;
+    wire [SLW+3:0] wh [1:0]; reg [4:0] wh_w [1:0], wh_r [1:0]; reg y_d1;
     // ---- the shared memory
     // port b: the write-outs first (two records' banks always differ in slot bit 1), then the arrived rows whose bank is free
     reg [SLW-1:0] o_s [1:0]; reg [1:0] o_r [1:0]; reg [SLW-1:0] fs [1:0]; reg [1:0] fk; reg [1:0] ff_any, ff_go;
@@ -231,17 +233,23 @@ module dmem_mb #(
     always @(posedge clk) sm_out <= 3'((13'({op, 1'b0}) - k_p) >> (SLW - 2));
     // word 25 = odd: write it out (a group of 2 NS slots, NS records); 2: only give it back (NS slots)
     reg [(1<<GB)-1:0] fin; reg [(2<<GB)-1:0] rls; reg [1:0] fr_v; reg [SLW-1:0] fr_s;      // (fr: set a cycle after the store, timing)
+    reg [NS-1:0] fr_s8, fr_s24; reg [1:0] fr_k;
+    always @(*) for (int c = 0; c < NS; c = c + 1) begin
+        fr_s8[c] = !sq_g[sq * NS + c] || (wd[sq * NS + c][3] && (SREC >= 3 || wd[sq * NS + c][2])); fr_s24[c] = !sq_g[sq * NS + c] || (|wd[sq * NS + c][3:2]);
+    end
     // the launch whose list comes in
     reg i_run; reg [12:0] i_n; reg [20:0] i_ad; reg i_m; reg [1:0] i_md; reg io_eq; reg nx_tk; reg [12:0] nx_p;
+    reg i_h, io_h;                              // its pairs have 8 words; all that is on its way is of such ones
+    reg [3:0] hf; reg [2:0] hf_w, hf_r, frw;    // the bursts on their way (4 at most): of this kind; rows come in of the first one
+    wire fh = SREC != 0 && hf[hf_r[1:0]];
     wire in_s = (PN > 1) && rq_p[2];                        // the port of the next burst
     wire [12:0] ahead = rq_p - {op, 1'b0};
     // (a group is filled only when all of it is free: the two kinds of launch place its slots differently)
-    wire i_fr = rq_p[LS:0] != '0 || ahead <= 13'(SLOTS - 2 * NS);
-    wire i_go = i_run && !i_md[1] && !r_req[in_s] && i_fr && 13'(rq_p - in_p) <= 13'(16 * PN - 4);
+    wire i_fr = rq_p[LS:0] != '0 || ahead <= 13'(SLOTS - ((SREC != 0 && NS < 4) ? 8 : 2 * NS));
+    wire i_go = i_run && !i_md[1] && !r_req[in_s] && i_fr && 13'(rq_p - in_p) <= (io_h ? 13'd24 : 13'(16 * PN - 4));
     wire i_go4 = i_run && i_md[1] && i_fr && io_eq;          // (records of 64 words: the slots are only taken, once all lists have come; PN = 1)
     assign nx_take = nx_new && !nx_tk && !i_run;
     reg [4:0] wo;                               // write-outs asked for and not done
-    reg w_y1;                                   // (port 0's request is the y table's)
     reg [9:0] y_n; reg [20:0] y_b3; reg fl_d;
     reg [31:0] snt;                             // pairs sent or given back, from op on (low 5 bits)
     // the launch whose slots leave: o_left pairs more, then what its last burst brought too much, then the current launch (o_lag)
@@ -249,25 +257,31 @@ module dmem_mb #(
     wire [20:0] o_st = !o_r4 ? (o_m ? 21'd32 : 21'd16) : !(&ow[CB-1:0]) ? 21'd64 : ow[CB] ? 21'd32 : 21'(32 - 64 * (CH - 1));
     wire [SLW-1:0] oi = wq_p[SLW-1:0];
     wire os = (PN > 1) && wq_p[1];                          // the port of the next record
+    wire [1:0] o_k;                             // of its group: {8 words, 24}
     reg o_wn; always @(posedge clk) o_wn <= !reset && 12'(wq_p[12:1] - op) < 12'd30;       // (from the cycle before, when it was one less at most: timing)
     wire do_gap = o_left == 12'd0 && o_lag && wq_p != k_p && o_wn;
     wire do_rl = o_left != 12'd0 && o_wn && rls[oi[SLW-1:LS]];
     wire do_wq = o_left != 12'd0 && o_wn && (fin[oi[SLW-1:LS+1]] || (o_r4 && ow[CB])) && !w_req[os] && wo < 5'd12;
     wire do_yq = yph && !w_req[0] && !(do_wq && !os) && wo < 5'd12 && yq < y_n;
+    generate if (SREC != 0) begin : gkm
+        (* ram_style = "distributed" *) reg [1:0] gk [0:(1<<GB)-1];
+        always @(posedge clk) if (fr_v[0]) gk[fr_s[SLW-1:LS+1]] <= fr_k;
+        assign o_k = o_m && !o_r4 ? gk[oi[SLW-1:LS+1]] : 2'b00;
+    end else begin : ngk assign o_k = 2'b00; end endgenerate
     // arrived rows wait here while port b is taken
     reg [5:0] ff_w [1:0], ff_r [1:0];
     wire [1:0] w_y;                             // the port sends the y table
     for (genvar s = 0; s < 2; s = s + 1) begin : ffs
         (* ram_style = "distributed" *) reg [127:0] ff [0:31];
-        reg [SLW+1:0] wq [0:15];
+        reg [SLW+3:0] wq [0:15];
         always @(posedge clk) if (rrv[s]) ff[ff_w[s][4:0]] <= r_rdata[s];
         assign ff_q[s] = ff[ff_r[s][4:0]];
         always @(*) ff_any[s] = ff_w[s] != ff_r[s];
         wire wq_y = (s == 0) && do_yq;
-        always @(posedge clk) if (wq_y || (do_wq && os == s[0])) wq[wh_w[s][3:0]] <= wq_y ? {2'b11, SLW'(0)} : {o_m, 1'b0, oi};
+        always @(posedge clk) if (wq_y || (do_wq && os == s[0])) wq[wh_w[s][3:0]] <= wq_y ? {4'b0011, SLW'(0)} : {o_k, o_m, 1'b0, oi};
         assign wh[s] = wq[wh_r[s][3:0]]; assign w_y[s] = wh[s][SLW];
         assign o_v[s] = wnx[s] && !w_y[s];
-        always @(*) begin o_s[s] = {wh[s][SLW-1:1], wh[s][SLW+1] ? wk[s][2] : wk[s][1]}; o_r[s] = {wh[s][SLW+1] && wk[s][1], wk[s][0]}; end      // (a vertex: half of its slot)
+        always @(*) begin o_s[s] = {wh[s][SLW-1:1], wh[s][SLW+1] ? wk[s][2] : wk[s][1]}; o_r[s] = {(wh[s][SLW+1] && wk[s][1]) || wh[s][SLW+3], wk[s][0]}; end      // (a vertex: half of its slot)
     end
     wire y_take = wnx[0] && w_y[0];
     for (genvar b = 0; b < NB; b = b + 1) begin : yu assign y_use[b] = y_take && ((yk[LB-1:0] ^ LB'(b)) >> 2) == '0; end
@@ -277,23 +291,26 @@ module dmem_mb #(
         in_c = 3'd0;
         for (int i = 3; i >= 0; i = i - 1) in_c = got[5'(in_p[4:0] + 5'(i))] ? in_c + 3'd1 : 3'd0;
     end
-    reg w_h; assign w_nb[0] = w_y1 ? 6'd1 : w_h ? 6'd2 : 6'd4; assign w_nb[1] = 6'd4;
+    reg [2:0] w_h [1:0]; assign w_nb[0] = 6'(w_h[0]); assign w_nb[1] = 6'(w_h[1]);
+    wire [2:0] o_nb = !o_m ? 3'd2 : o_k[1] ? 3'd1 : o_k[0] ? 3'd3 : 3'd4;
     always @(posedge clk) begin y_bk <= yk[LB-1:0]; y_d1 <= w_y[0]; end
     assign l_ok = !c_lbusy && !o_lag && !fset && !flush && !l_go; assign l_ybusy = y_us || yph;
     always @(posedge clk) begin
         in_d <= in_p[SLW:0];
         if (reset) begin
             rq_p <= '0; in_p <= '0; wq_p <= '0; op <= '0; r_req <= 2'b00; w_req <= 2'b00; fk <= 2'b00; got <= '0; snt <= '0;
-            fl_d <= 1'b0; fin <= '0; rls <= '0; fr_v <= 2'b00; wo <= '0; yph <= 1'b0; y_used <= 1'b0; y_wq <= 1'b0; yk <= '0; yq <= '0; i_run <= 1'b0; nx_tk <= 1'b0; nx_p <= '0; k_p <= '0; k_md <= 2'b00; o_lag <= 1'b0; o_left <= '0; w_y1 <= 1'b0;
+            fl_d <= 1'b0; fin <= '0; rls <= '0; fr_v <= 2'b00; wo <= '0; yph <= 1'b0; y_used <= 1'b0; y_wq <= 1'b0; yk <= '0; yq <= '0; i_run <= 1'b0; nx_tk <= 1'b0; nx_p <= '0; k_p <= '0; k_md <= 2'b00; o_lag <= 1'b0; o_left <= '0; io_h <= 1'b0; hf_w <= '0; hf_r <= '0; frw <= '0;
             for (int s = 0; s < 2; s = s + 1) begin ff_w[s] <= '0; ff_r[s] <= '0; wk[s] <= '0; fs[s] <= SLW'(4 * s); wh_w[s] <= '0; wh_r[s] <= '0; end
         end else begin
             // lists: the next launch's follows as soon as the last one's is asked for
             for (int s = 0; s < 2; s = s + 1) if (r_req[s] && r_ack[s]) r_req[s] <= 1'b0;
-            if (nx_take) begin i_run <= nx_ent != 13'd0; i_n <= nx_ent; i_ad <= nx_b1 + 21'd8; nx_p <= rq_p; i_m <= nx_pr && !nx_md[0]; i_md <= nx_md; nx_tk <= 1'b1; end
+            if (nx_take) begin i_run <= nx_ent != 13'd0; i_n <= nx_ent; i_ad <= nx_b1 + 21'd8; nx_p <= rq_p; i_m <= nx_pr && !nx_md[0]; i_md <= nx_md; nx_tk <= 1'b1; i_h <= SREC != 0 && nx_h; end
+            io_h <= SREC != 0 && i_run && i_h && !nx_take && 13'(in_p - nx_p) < 13'd4096;
             if (i_go) begin
-                r_req[in_s] <= 1'b1; r_addr[in_s] <= i_ad; r_nb[in_s] <= 6'd4; rq_p <= rq_p + 13'd4; i_ad <= i_ad + 21'd32; i_n <= i_n - 13'd4;
-                if (i_n <= 13'd4) i_run <= 1'b0;
-                gm[rq_p[SLW-1:LS+1]] <= i_m;
+                r_req[in_s] <= 1'b1; r_addr[in_s] <= i_ad; r_nb[in_s] <= 6'd4; rq_p <= rq_p + (i_h ? 13'd8 : 13'd4); i_ad <= i_ad + 21'd32; i_n <= i_n - (i_h ? 13'd8 : 13'd4);
+                if (i_n <= (i_h ? 13'd8 : 13'd4)) i_run <= 1'b0;
+                gm[rq_p[SLW-1:LS+1]] <= i_m; if (i_h) gm[GB'((rq_p + 13'd4) >> (LS + 1))] <= i_m;
+                hf[hf_w[1:0]] <= i_h; hf_w <= hf_w + 3'd1;
             end
             io_eq <= in_p == rq_p;
             if (i_go4) begin rq_p <= rq_p + 13'd4; i_n <= i_n - 13'd4; if (i_n <= 13'd4) i_run <= 1'b0; end
@@ -304,7 +321,8 @@ module dmem_mb #(
                 if (rrv[s]) ff_w[s] <= ff_w[s] + 6'd1;
                 if (ff_go[s]) begin
                     ff_r[s] <= ff_r[s] + 6'd1; fk[s] <= !fk[s];
-                    if (fk[s]) begin got[fs[s][4:0]] <= 1'b1; fs[s] <= fs[s] + ((PN > 1 && fs[s][1:0] == 2'd3) ? SLW'(5) : SLW'(1)); end
+                    if (fk[s]) begin got[fs[s][4:0]] <= 1'b1; fs[s] <= fs[s] + (fh ? SLW'(2) : (PN > 1 && fs[s][1:0] == 2'd3) ? SLW'(5) : SLW'(1)); if (fh) got[fs[s][4:0] + 5'd1] <= 1'b1; end
+                    if (s == 0) begin frw <= frw + 3'd1; if (&frw) hf_r <= hf_r + 3'd1; end
                 end
             end
             if (i_go4) fs[0] <= fs[0] + SLW'(4);
@@ -312,13 +330,14 @@ module dmem_mb #(
             // (a pair of triangles is finished by its first slot's word 25, the kernel's last store; the second slot's comes before it)
             fr_v <= (k_md != 2'b00) ? {1'b0, s_w && s_a[4:0] == 5'd24 && ww[sq * NS] && wd_hi[sq * NS][0] && (k_md[0] ? s_s[LS] : !s_s[0] && !s_a[CB+6])}
                                     : {2{s_w && s_a[4:0] == 5'd25 && !s_s[0]}} & {wd[sq * NS][1] && !wd[sq * NS][0], wd[sq * NS][0]}; fr_s <= s_s[SLW-1:0];
+            fr_k <= {&fr_s8, &fr_s24} & {2{SREC != 0 && k_md == 2'b00 && k_m}};
             if (fr_v[0]) fin[fr_s[SLW-1:LS+1]] <= 1'b1;
             if (fr_v[1]) rls[fr_s[SLW-1:LS]] <= 1'b1;
             for (int s = 0; s < 2; s = s + 1) if (w_req[s] && w_ack[s]) w_req[s] <= 1'b0;
             if (do_gap || do_rl || do_wq) wq_p <= wq_p + 13'd2;
             if (do_gap || do_rl) snt[wq_p[5:1]] <= 1'b1;
             if (do_rl && (&(oi | ~SLW'(NS - 2)))) rls[oi[SLW-1:LS]] <= 1'b0;        // (a kernel releases or writes out, not both)
-            if (do_wq) begin if (&oi[LS:1]) fin[oi[SLW-1:LS+1]] <= 1'b0; w_req[os] <= 1'b1; w_addr[os] <= o_ad; if (!os) begin w_y1 <= 1'b0; w_h <= !o_m; end end
+            if (do_wq) begin if (&oi[LS:1]) fin[oi[SLW-1:LS+1]] <= 1'b0; w_req[os] <= 1'b1; w_addr[os] <= o_ad | {17'd0, o_k[1], 3'd0}; w_h[os] <= o_nb; end
             if (do_rl || do_wq) begin o_left <= o_left - 12'd1; o_ad <= o_ad + o_st; ow <= ow + 1'b1; end
             if (o_lag && !l_go && o_left == 12'd0 && wq_p == k_p) begin o_lag <= 1'b0; o_left <= n_ent[12:1]; o_ad <= base2; o_m <= k_m; o_r4 <= k_md[1]; ow <= '0; end
             if (12'(wq_p[12:1]) != op && snt[op[4:0]]) begin snt[op[4:0]] <= 1'b0; op <= op + 12'd1; end
@@ -327,13 +346,13 @@ module dmem_mb #(
             // (yph: the last kernel's table is still going out; this one, short, has none, or it would not have been started)
             fl_d <= flush;                       // (a cycle later: a store of the flush's own cycle is in y_used by then; timing)
             if (fl_d && y_us && !yph) begin yph <= 1'b1; y_n <= n_ent[10:1]; y_b3 <= base3 + 21'h4000; yk <= '0; yq <= '0; end
-            if (do_yq) begin w_req[0] <= 1'b1; w_y1 <= 1'b1; w_addr[0] <= y_b3 + {11'd0, yq}; yq <= yq + 10'd8; end
+            if (do_yq) begin w_req[0] <= 1'b1; w_h[0] <= 3'd1; w_addr[0] <= y_b3 + {11'd0, yq}; yq <= yq + 10'd8; end
             if (y_take) yk <= yk + 10'd4;
             if (yph && yk >= y_n) begin yph <= 1'b0; y_used <= 1'b0; end
             for (int s = 0; s < 2; s = s + 1) begin
                 if (((s == 0) && do_yq) || (do_wq && os == s[0])) wh_w[s] <= wh_w[s] + 5'd1;
                 if (wnx[s]) begin
-                    if (wk[s] == (w_y[s] ? 3'd1 : {wh[s][SLW+1], 2'd3})) begin wk[s] <= '0; wh_r[s] <= wh_r[s] + 5'd1; if (!w_y[s]) snt[wh[s][5:1]] <= 1'b1; end
+                    if (wk[s] == (w_y[s] || wh[s][SLW+3] ? 3'd1 : wh[s][SLW+2] ? 3'd5 : {wh[s][SLW+1], 2'd3})) begin wk[s] <= '0; wh_r[s] <= wh_r[s] + 5'd1; if (!w_y[s]) snt[wh[s][5:1]] <= 1'b1; end
                     else wk[s] <= wk[s] + 3'd1;
                 end
             end

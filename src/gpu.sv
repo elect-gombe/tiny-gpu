@@ -381,7 +381,7 @@ module gpu #(
             localparam CM2X = (RF2X == 2) && !XM && !ATTR && FPRF && (FMA != 0) && FP_IREG == 0;       // raster.sv
             wire [6:0] rcp_ai;
             if (i == 0) begin : rcpo assign rcp_a = rcp_ai; end
-            wire r_c_t16;
+            wire r_c_t16; wire [1:0] r_c_ty [TG-1:0];
             wire [10:0] r_c_raddr [TG-1:0]; wire [31:0] r_c_q [TG-1:0], r_c2_q [TG-1:0];
             wire r_pf_we; wire [RB-1:0] r_pf_a; wire [31:0] r_pf_d [THREADS_PER_BLOCK-1:0];
             if (RA && XM) begin : rast
@@ -389,7 +389,7 @@ module gpu #(
                 raster_x #(.WQ(WQ), .RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
-                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
+                         .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .SREC(SREC), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
                     .clk(clk), .clk2(clk2), .reset(reset),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
@@ -406,7 +406,7 @@ module gpu #(
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
                     .emit_z(r_emit_z), .emit_ok(r_emit_ok),
                     .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata),
-                    .c_t16(r_c_t16), .c_raddr(r_c_raddr), .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d));
+                    .c_ty(r_c_ty), .c_t16(r_c_t16), .c_raddr(r_c_raddr), .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d));
             end else if (RA) begin : rast
                 assign gx_req = 6'd0; assign gx_we = 6'd0; assign gx_wdata = 32'd0; assign gx_wdata2 = 32'd0;
                 for (genvar q = 0; q < 6; q = q + 1) begin : gz assign gx_addr[q] = 21'd0; assign gx_nb[q] = 6'd1; end
@@ -597,7 +597,7 @@ module gpu #(
                     .emit_color(r_emit_color),
                     .emit_z(r_emit_z),
                     .emit_ok(r_emit_ok),
-                    .c_raddr(r_c_raddr), .c_t16(r_c_t16),
+                    .c_raddr(r_c_raddr), .c_t16(r_c_t16), .c_ty(r_c_ty),
                     .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d)
                 );
             end else if (PIPELINE) begin : pipe

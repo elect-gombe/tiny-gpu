@@ -192,6 +192,7 @@ module core_pipe_wide #(
     // triangle constants (raster ATTR = 0): LDC rd, rs, #k reads 16-bit word k after the 32-bit
     // word address in lane 0's rs (the same value to every lane); LDC.32 a register pair
     output wire [10:0] c_raddr [(THREADS_PER_BLOCK+3)/4-1:0],     // one a quad of lanes; bit 10: FMA's constant has a number of 16 or more (raster.sv: the slot's upper half; raster_x.sv: the frame's)
+    output wire [1:0] c_ty [(THREADS_PER_BLOCK+3)/4-1:0],         // R1's bits 11:10 (raster_x.sv, SREC)
     output wire c_t16,                                                                   // I32, the constant's number has bit 5: number 16 .. 31 of the triangle (raster.sv: CTRL bit 5)
     input wire [31:0] c_q [(THREADS_PER_BLOCK+3)/4-1:0],
     input wire [31:0] c2_q [(THREADS_PER_BLOCK+3)/4-1:0],                                // the constant word before it (FMAC's addend)
@@ -1120,10 +1121,10 @@ module core_pipe_wide #(
     end
     // LDC: the constant word address is lane 0's rs plus k (bits 17:14), read in READ
     // FMA's constant: word k (bits 4, 10:7) of the warp's constant block (base from the R1 preload: a multiple of the block, 16 or 32)
-    reg [9:0] wt_base [WARPS-1:0][TG-1:0];
+    reg [9:0] wt_base [WARPS-1:0][TG-1:0]; reg [1:0] wt_ty [WARPS-1:0][TG-1:0];
     always @(posedge clk)
         for (int w = 0; w < WARPS; w = w + 1)
-            if (RASTER && FMA && preload_we[w] && preload_ra == 5'd1) for (int q = 0; q < TG; q = q + 1) wt_base[w][q] <= preload_d[4*q][9:0];
+            if (RASTER && FMA && preload_we[w] && preload_ra == 5'd1) for (int q = 0; q < TG; q = q + 1) begin wt_base[w][q] <= preload_d[4*q][9:0]; wt_ty[w][q] <= preload_d[4*q][11:10]; end
 `ifdef TG_BIG
     wire s1_ldk = is_i32(s1_ins) && s1_ins[11:7] == I_LDK && (DUAL == 0 || s1_valid);
     wire s1_cst = s1_ldk || (s1_valid && is_ldc_f(s1_ins));
@@ -1150,8 +1151,11 @@ module core_pipe_wide #(
         wire [9:0] ldc_a = rf_rs[s1_w * T + 4 * q][9:0] + {4'b0000, fkh(s1_ins), s1_ins[17:14]};
         reg [9:0] ldc_ix; always @(posedge clk) ldc_ix <= ldc_a;
 `ifdef TG_BIG
+        wire [1:0] ldc_t = rf_rs[s1_w * T + 4 * q][11:10]; reg [1:0] ldc_tq; always @(posedge clk) ldc_tq <= ldc_t;
+        assign c_ty[q] = !RASTER ? 2'd0 : CKR ? (ckl[q] ? ldc_tq : wt_ty[ckw[q]][q]) : s1_ldk ? wt_ty[s1_w][q] : s1_fma ? wt_ty[c_w][q] : SWAP ? ldc_tq : ldc_t;
         assign c_raddr[q] = !RASTER ? 11'd0 : CKR ? (ckl[q] ? {1'b0, ldc_ix} : {ckn[q][4], wt_base[ckw[q]][q] | {6'd0, ckn[q][3:0]}}) : s1_ldk ? {s1_ins[IW-28], wt_base[s1_w][q] | {6'd0, s1_ins[IW-29 -: 4]}} : s1_fma ? {c_ins[4], wt_base[c_w][q] | {6'd0, c_ins[10:7]}} :
 `else
+        assign c_ty[q] = 2'd0;
         assign c_raddr[q] = !RASTER ? 11'd0 : s1_ldk ? {s1_ins[IW-28], wt_base[s1_w][q] | {6'd0, s1_ins[IW-29 -: 4]}} : s1_fma ? {s1_ins[4], wt_base[s1_w][q] | {6'd0, s1_ins[10:7]}} :
 `endif
                             {1'b0, SWAP ? ldc_ix : ldc_a};

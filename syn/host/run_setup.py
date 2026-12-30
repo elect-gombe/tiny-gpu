@@ -299,7 +299,7 @@ def kernel_f(ybit=0, hdr="#{}, @1", hb=0):
     return L
 
 
-def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=None):
+def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=None, kind=0):
     """The setup kernel for pairs of triangles that share an edge: (v0, v1, v2) and (v0, v2, v3). One thread a pair, two of
     dmem_sd's slots (2 p, 2 p + 1), one record of 23 SDRAM words (stride 32), one y table word. Block b takes pairs
     4 (b iters + it) + threadIdx.
@@ -310,6 +310,8 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=
     LIT = 1: 0 .. 11, 17 .. 27 and 29 the planes of z, u, v and the vertices' word 3; 13 .. 16 v0 .. v3 (28: the slot's flag).
     cull = 0 or 1: triangles whose area has this sign are not drawn (v1 = v0, or v3 = v0; both: no lines in the y table).
     flat: one texel and no light for the whole triangle: only the depth has a plane.
+    kind (flat): the record is a shorter one (band_ctl.sv, SREC = 2 or 3; SHORT here): 1: 24 words, without the light, 2 or 3: 8 words, only the depth;
+        -1: a test: 32 words, but some pairs say that they are of kind 1, of which these are records too (no light, no change of the texel's place).
     part: which vertex of kernel_f's union: "outline" (moved by word 4, OUT_AWAY further back) or "shadow" (words 5 .. 7) or "light" (8 .. 10, x and y / 16).
     ext (LIT): three planes more, of the vertices' words 8 .. 10 (a texel of the map in 8.8, the depth from the light less ext, an FP32 word): each pair has two
     numbers, 2 j as above and 2 j + 1 for these: 0 .. 8 the first triangle's, 13 .. 21 the second one's, and a y table word without lines. Its list entry has the
@@ -408,7 +410,7 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=
         SHR R2, R2, R20
         OR R1, R1, R2
         OR R1, R1, R20
-        FSUB.32 F1, F1, F0
+""" + (f"        CONST R3, #{kind << 2}\n        OR R1, R1, R3\n" if kind > 0 else "        CONST R3, #13\n        AND R3, R27, R3\n        SUB R3, R3, R20\n        CONST R17, #15\n        SHR R3, R3, R17\n        SUB R3, R20, R3\n        SHL R3, R3, R24\n        CONST R17, #4\n        SHR R3, R3, R17\n        OR R1, R1, R3\n" if kind < 0 else "") + """        FSUB.32 F1, F1, F0
         FSUB.32 F2, F2, F0
         FSUB.32 F3, F3, F0
         FMUL.32 F11, F16, F19
@@ -448,10 +450,18 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=
         at = tuple((*x[:4], 6 * k, 36 + 6 * k) for k, x in enumerate(at + ((15, 29, 30, 31),)))
     if flat:
         L += "        FCVT.32 F15, R21, 0\n"
+    corner = (26, 28, 30, 32)
+    if kind >= 2:                         # words 8 .. 15; the slopes' upper halves: STR.F at an odd address stores only that, at the one before
+        at, corner = (), (22, 28, 30, 26)
+        L = L.replace("        LDR.F F21, R26, #0, @2\n", "").replace("        LDR.F F24, R26, #6, @2\n", "") + "        STR.F R26, F0, #16, @2\n"
+        for (m, n, py1, py2, px1, px2, off) in ((1, 2, 16, 12, 10, 14, 18), (2, 3, 18, 11, 13, 17, 20)):
+            L += f"        FMUL.32 F4, F{m}, F{py1}\n        FMUL.32 F5, F{n}, F{py2}\n        FSUB.32 F6, F4, F5\n        FMUL.32 F7, F{n}, F{px1}\n        FMUL.32 F8, F{m}, F{px2}\n        FSUB.32 F9, F7, F8\n        STR.F R26, F6, #{off}, @2\n        STR.F R26, F9, #{off + 1}, @2\n"
     for k, (a, p, q, s, o1, o2) in enumerate(at):
+        if kind == 1 and k == 3:
+            continue
         L += f"        STR.F R26, F{a}, #{o1}, @2\n        STR.F R26, F{a}, #{o2 - 2}, @2\n"
         if flat and k:
-            L += "".join(f"        STR.F R26, F15, #{58 if o == 56 else o}, @2\n" for o in (o1 + 2, o1 + 4, o2, o2 + 2))
+            L += "".join(f"        STR.F R26, F15, #{58 if o == 56 else o}, @2\n" for o in (o1 + 2, o1 + 4, *((18, 20) if kind == 1 and k == 2 else (o2, o2 + 2))))
             continue
         for (m, n, py1, py2, px1, px2, off) in ((p, q, 16, 12, 10, 14, o1 + 2), (q, s, 18, 11, 13, 17, o2)):
             L += f"""        FMUL.32 F4, F{m}, F{py1}
@@ -464,9 +474,9 @@ def kernel_p(ybit=0, hdr="#{}, @1", hb=0, cull=None, flat=False, part=None, ext=
         STR.F R26, F9, #{58 if off == 54 else off + 2}, @2
 """
     for i, r in enumerate((5, 6, 7, 8, 9, 10)):
-        L += f"        STR R26, R{r}, #{(26 if LIT else 18) + i}, @2\n"
-    L += f"""        STR R26, R11, #{32 if LIT else 26}, @2
-        STR R26, R12, #{33 if LIT else 27}, @2
+        L += f"        STR R26, R{r}, #{corner[i // 2] + i % 2 if LIT else 18 + i}, @2\n"
+    L += f"""        STR R26, R11, #{corner[3] if LIT else 26}, @2
+        STR R26, R12, #{corner[3] + 1 if LIT else 27}, @2
 """ + """        STR R26, R16, #24, @2
         STR R26, R20, #57, @2
         STR R26, R1, #25, @2
@@ -573,7 +583,7 @@ def pair_entry(us, vs, addrs):
 NOLINES = 0x80007FFF                       # a y table word without lines
 
 
-def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None):
+def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None, kind=0):
     """bit-exact model of kernel_p: (record words, y word, the triangles to draw). ext: (three lists of 4 numbers, what comes off the last): the record is two then"""
     f = lambda a, b: i2f(a - b)
     dx = [0] + [f(xs[i], xs[0]) for i in (1, 2, 3)]; dy = [0] + [f(ys[i], ys[0]) for i in (1, 2, 3)]
@@ -594,10 +604,17 @@ def model_pair(xs, ys, ds, us, vs, ls=None, cull=None, flat=False, ext=None):
             gx = fsub(fmul(d[p], p1), fmul(d[q], p2)); gy = fsub(fmul(d[q], p3), fmul(d[p], p4))
             if flat and k:
                 gx = gy = 0
+            if kind >= 2 and k == 0:
+                gx, gy = (gx & 0xFFFF0000) | 0x8000, (gy & 0xFFFF0000) | 0x8000
             planes[t].append((av[0], gx, gy))
             if t == 0 or (xs[3], ys[3]) != (xs[0], ys[0]):
                 o = 3 * k + (17 if LIT else 14) * t
                 rec[o], rec[o + 1], rec[29 if o == 26 else o + 2] = av[0], gx, gy
+    two = (xs[3], ys[3]) != (xs[0], ys[0])
+    if kind == 1:
+        rec = {**{k: w for k, w in rec.items() if k <= 8 or 13 <= k <= 23}, **({9: rec[24], 10: rec[25]} if two else {})}
+    elif kind > 0:
+        rec = {8: rec[0], 11: rec[13], 14: rec[14], 15: rec[15], 13: rec[16], 9: (rec[1] & 0xFFFF0000) | rec[2] >> 16, **({10: (rec[18] & 0xFFFF0000) | rec[19] >> 16} if two else {})}
     if ext:
         rec2 = {}
         for k, a in enumerate(ext[0]):
@@ -1044,6 +1061,11 @@ def render_files(out, env, tex, tlog, n, first=0, fb=0, clear=None, name="", mor
     if shader == "gself":                 # the frame's constants
         N = dict(zip(RR.SELF_REG, RR.SELF["N"]), one=0x3F800000)
         cmds += [f"0c {N[x]:x}" for x in RR.SELF_C]
+    if env.get("SHORT"):                  # the numbers of the shorter records, for each kind (raster_x.sv): run_frame.py's outline is kind 3, its shadow kind 1 (SHORT=2) or 2 (SHORT=3), no light
+        tab = [0] * 64
+        for k, uv in ((3, plain_uv[0]), (2, plain_uv[1])):
+            tab[16 * k + 3], tab[16 * k + 6] = i2f(u16(uv[0])), i2f(u16(uv[1]))
+        cmds += [f"0c {w:x}" for w in tab]
     cmds += [f"1c {fb:x}", f"1d {RBASE + (32 if PAIRS else 16) * first:x}", "1e c0000", f"1f {ABASE + first:x}", f"17 {clear:x}", "i", "c 0"]
     cmds += ["01 4", "i", f"01 {(n << 16) | 0x10:x}", "c 100", f"01 {(last << 16) | 8:x}", "i", "c 1"]
     with open(os.path.join(out, "cmds.txt"), "a" if name else "w") as f:

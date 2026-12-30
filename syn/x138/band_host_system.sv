@@ -9,6 +9,7 @@ module band_host_system #(
     parameter CORES = 1, parameter CORE = 0,     // which part of the frame this one draws
     parameter CWARPS = 8, parameter IW = 32, RB = 5, I32 = 0,       // instruction bits, register number bits, 32-bit integers (IW = 64)
     parameter SLW = 9, parameter DUAL = 0, parameter LEAN = 0, parameter CRW = 0, parameter WQ = 8,
+    parameter SREC = 0,             // 2, 3: shorter triangle records (band_ctl.sv, raster_x.sv, dmem_mb.sv; docs/gpu-guide.md)
     parameter RH = 0,               // half the read rate: 1: the data cache, 2: the shared memory, 4: the vertex memory; 8: no unused rows in the vertex memory
     parameter AW = I32 ? 23 : 18,   // data address bits (dmem_mb)
     parameter IX = 9,              // log2 of the data cache's lines (128 bytes each)
@@ -109,7 +110,7 @@ module band_host_system #(
     wire [6:0] st_a, st_b; reg [6:0] st_q; assign st_o = st_a; always @(posedge clk) st_q <= rst_h ? 7'b0100100 : st_i;
     assign st_a = {reg_we, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
     assign st_b = PAIRED ? {st_a[6] || st_q[6], st_a[5] && st_q[5], st_a[4] || st_q[4], st_a[3] || st_q[3], st_a[2] && st_q[2], st_a[1] || st_q[1], st_a[0] || st_q[0]} : st_a;
-    wire [1:0] nx_md; wire k_rec4;
+    wire [1:0] nx_md; wire k_rec4, nx_h;
     wire nx_new, nx_rec, nx_take, l_go, l_ok, l_ybusy; wire [12:0] nx_ent; wire [20:0] nx_b1;
     reg [1:0] lc_q; always @(posedge clk) lc_q <= rst_h ? 2'd0 : lc_i; wire l_split;
     spi_host_x #(.MCU(MCU), .PAIRED(PAIRED)) host (.l_cnt(lc_o), .l_cnt_i(lc_q), .l_split(l_split), .mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(rst_h), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
@@ -118,7 +119,7 @@ module band_host_system #(
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
         .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
         .l_req(l_req), .l_addr(l_addr), .l_ack(l_ack), .l_we(l_we), .l_d(m_rdata), .l_end(l_end), .k_done(done_d && l_ok), .l_busy(l_busy), .l_keep(l_keep), .l_first(l_first),
-        .nx_new(nx_new), .nx_rec(nx_rec), .nx_md(nx_md), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .l_idle(!dm_busy), .pf_idle(!(pf_busy && !pf_l)));
+        .nx_new(nx_new), .nx_rec(nx_rec), .nx_md(nx_md), .nx_h(nx_h), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .l_idle(!dm_busy), .pf_idle(!(pf_busy && !pf_l)));
     wire g_reset = rst_h || ctl_reset;
     wire [31:0] s_rdata [5:0];                      // the narrow ports' read data (2: the host buffer and the CPU)
     // the CPU. Stores above bit 31: spi_host_x.sv's commands, word addresses; a load: the status word (bit 31: the screen's frames, bit 7: uart_rx, bit 6: the frame at 0x1A0000 is on the
@@ -193,8 +194,8 @@ module band_host_system #(
         assign x_req[W] = dw_req[s]; assign x_addr[21*W +: 21] = dw_addr[s]; assign x_nb[6*W +: 6] = dw_nb[s]; assign x_wdata[128*W +: 128] = dw_data[s];
     end
     wire [2:0] sm_out;       // (gpu SMH = SLW + 3 would hold back a warp 513 slots ahead: 8 warps work on 512 of the 1,024 slots at a time, so none gets that far; about 150 LUT. Two cores: 256 of 512, and launches of four rounds: a warp two rounds ahead did stop all, so there it is on)
-    dmem_mb #(.NR(RH[0] ? 1 : 2), .SLS(RH[1] ? 1 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
-        .flush(g_done && !done_d), .busy(dm_busy), .nx_new(nx_new), .nx_pr(nx_rec), .nx_md(nx_md), .k_rec4(k_rec4), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
+    dmem_mb #(.SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[1] ? 1 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
+        .flush(g_done && !done_d), .busy(dm_busy), .nx_new(nx_new), .nx_pr(nx_rec), .nx_md(nx_md), .nx_h(nx_h), .k_rec4(k_rec4), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
         .m_req(s_req[3]), .m_we(s_we[3]), .m_addr(s_addr[3]), .m_nb(s_nb[3]), .m_ack(s_ack[3]), .m_wr_next(s_wr_next[3]),
@@ -265,7 +266,7 @@ module band_host_system #(
         .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),
         .frame_start(frame_start), .fb_rdata(fb_d));
 
-    gpu #(.WQ(WQ),
+    gpu #(.WQ(WQ), .SREC(SREC),
         .NUM_CORES(1), .XM(1), .CORES(CORES), .CORE(CORE), .CWARPS(CWARPS), .THREADS_PER_BLOCK(T), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(PAIRED != 0 ? SLW + 3 : 0), .SMF(PAIRED), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(1024), .ICK(1), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),

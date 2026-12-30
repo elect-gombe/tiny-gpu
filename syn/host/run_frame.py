@@ -324,10 +324,11 @@ def main():
                 ol[v] = ((x + dx) & 0xFFFF, (y + dy) & 0xFFFF, (d + S.OUT_AWAY) & 0xFFFF, 0)
                 s = V.model_shadow(V.model_vertex(*(V.f18(a) for a in pts[v]), m)[0], sn, offs)
                 sh[v] = (s[0], s[1], (s[2] + 32768) & 0xFFFF, 0)
+            kinds = {"2": (3, 1), "3": (3, 2), "m": (3, -1)}.get(env.get("SHORT"), (0, 0))      # SHORT=2, 3: shorter records and lists (138K, SREC)
             for k, part, vv in ((0, "outline", ol), (1, "shadow", sh)):
                 uv = S.plain_uv[k]
                 passes.append(dict(ids=every, verts=vv, tl=[(idx, [uv[0]] * 4, [uv[1]] * 4) for idx, _, _ in sel], m0=0, pv=PX, ps=PX + 0x800 * k + 0x400,
-                                   vsrc=V.kernel_f(st, light=lc, union=w, view=view), ssrc=setup(cull=front, flat=True, part=part), cull=front, flat=True))
+                                   vsrc=V.kernel_f(st, light=lc, union=w, view=view), ssrc=setup(cull=front, flat=True, part=part, kind=kinds[k]), cull=front, flat=True, kind=kinds[k]))
             if env.get("SELF") == "1":                      # a map of depths seen from the light: drawn first, copied into the texture, looked up by the pixels
                 global MAT0
                 MAT0 = 64
@@ -439,11 +440,11 @@ def main():
                 idx, us, vs = ptl[a + j] if j < c else ([ptl[a][0][0]] * 4, [0] * 4, [0] * 4)
                 if pairs:
                     ad = [vaddr(i, *vm_) for i in idx]
-                    h += S.pair_entry(us, vs, ad) + ([0] * 12 + ad[:3] + [0, ad[3]] + [0] * 15 if ext == 2 else [])
+                    h += S.pair_entry(us, vs, ad)[: 16 if p.get("kind", 0) > 0 else 32] + ([0] * 12 + ad[:3] + [0, ad[3]] + [0] * 15 if ext == 2 else [])
                 else:
                     h += S.uv_entry(us[:3], vs[:3]) + [vaddr(i) for i in idx[:3]] + [0]
             put(tr, h)
-            desc.append([0, thr | (thr * it * (2 if pairs else 1) * ext) << 16, hs - HB // 2, tr, S.RBASE + rw * (r0 + a * ext), S.ABASE + r0 + a * ext - 0x4000, p["ps"], 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
+            desc.append([0, thr | (thr * it * (2 if pairs else 1) * ext) << 16 | (1 << 31 if p.get("kind", 0) > 0 else 0), hs - HB // 2, tr, S.RBASE + rw * (r0 + a * ext), S.ABASE + r0 + a * ext - 0x4000, p["ps"], 0]); hs += 8; tr += (len(h) // 2 + 31) & ~31
     assert vl <= TL and tr <= 0x180000 and hs <= 0xC0000 and LL + 8 * len(desc) <= HS
     desc[-1][0] = 1
     if lit:                              # the map into the texture: a list of one launch
@@ -484,7 +485,7 @@ def main():
         vv = [p["verts"][i] for i in idx]
         a = [S.s16(v[0]) for v in vv], [S.s16(v[1]) for v in vv], [v[2] & 0xFFFF for v in vv], us, vs
         r, yw, d = S.model_pair(*a, [S.u16(v[3]) for v in vv] if S.LIT else None, p["cull"], p.get("flat"),
-                                 (list(zip(*(p["ext"][i] for i in idx))), S.RR.SELF["margin"]) if "ext" in p else None) if pairs else S.model_tri(*a)
+                                 (list(zip(*(p["ext"][i] for i in idx))), S.RR.SELF["margin"]) if "ext" in p else None, p.get("kind", 0)) if pairs else S.model_tri(*a)
         recs += r if "ext" in p else [r]; ytab += [yw, S.NOLINES] if "ext" in p else [yw]
         if d:
             (ldraws if p is lit else draws).extend(d if pairs else [d])

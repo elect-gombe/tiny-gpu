@@ -65,7 +65,7 @@ module spi_host_x #(parameter MCU = 0, parameter PAIRED = 0) (
     output wire l_busy,
     output reg l_first,                // a list's first launch or one of the host's: the data cache drops its lines (the host may have written)
     output reg l_keep,                 // in reset, the instruction cache keeps its words (not at a list's first launch, nor when another program comes into its half)
-    output wire nx_new, output wire nx_rec, output reg [1:0] nx_md, output reg [12:0] nx_ent, output reg [20:0] nx_b1, input wire nx_take,       // the next launch's list, until the data memory has taken it
+    output wire nx_new, output wire nx_rec, output reg [1:0] nx_md, output reg nx_h, output reg [12:0] nx_ent, output reg [20:0] nx_b1, input wire nx_take,       // the next launch's list, until the data memory has taken it
     output reg l_go,                   // the next launch is the current one from now on
     input wire l_ok, input wire l_ybusy, input wire l_idle, input wire pf_idle    // it may start; everything has been written; no instruction read is on its way
 );
@@ -150,7 +150,7 @@ module spi_host_x #(parameter MCU = 0, parameter PAIRED = 0) (
                 lk <= lk + 3'd1;
                 case (lk)
                     3'd0: begin nx_last <= l_d[0]; nx_c <= l_d[1]; end
-                    3'd1: begin nx_thr <= l_d[9:0]; nx_ent <= l_d[28:16]; nx_md <= {l_d[29], l_d[30]}; end
+                    3'd1: begin nx_thr <= l_d[9:0]; nx_ent <= l_d[28:16]; nx_md <= {l_d[29], l_d[30]}; nx_h <= l_d[31]; end
                     3'd2: nx_b0 <= {l_d[20:3], 3'b000};
                     3'd3: nx_b1 <= {l_d[20:3], 3'b000};
                     3'd4: nx_b2 <= {l_d[20:3], 3'b000};

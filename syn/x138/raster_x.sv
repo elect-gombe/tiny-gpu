@@ -20,6 +20,7 @@ module raster_x #(
     parameter TILE = 0,            // 1 (BAND, BHB = 3, T = 32): tiles of 64 x 64 pixels (band_ctl.sv), FB_W x FB_H up to 1024 x 1024
     parameter BAND = 0,            // 1: band rendering (band_ctl.sv): frame in SDRAM, FB_W x FB_H up to 1023
     parameter PAIRS = 0,           // band_ctl: a record is two triangles (two constant slots)
+    parameter SREC = 0,            // band_ctl: shorter records (2; 3: kind 2 is as short as kind 3)
     parameter RNB = 5,
     parameter SLB = (T > 16) ? 6 : 5, // log2 constant slots (16 words each; up to 5, a block RAM of 512 words)
     parameter WQ = 8,              // quads of a row the walker looks at in a cycle (8 or 4): 42 or 21 multipliers
@@ -102,6 +103,7 @@ module raster_x #(
     // The host (or band_ctl) writes the next triangle's words to CDATA (12) in order; CMD draw
     // closes the slot. The core reads with LDC (address a cycle before the data).
     input wire [10:0] c_raddr [T/4-1:0], input wire c_t16,      // c_t16: number 16 .. 27 of the triangle (CTRL bit 5)
+    input wire [1:0] c_ty [T/4-1:0],                             // SREC: the kind of its record (what R1 got in bits 11:10)
     output wire [31:0] c_q [T/4-1:0],
     output wire [31:0] c2_q [T/4-1:0],                    // the word before c_q's
     output wire preload_f_we,                  // FPIN: the pixel's x, y as FP32 for F0, F1, beside the first two steps
@@ -419,29 +421,39 @@ module raster_x #(
     wire [1:0] q_hid; wire [1:0] qt = zq_v2 & ~q_hid; (* keep *) wire quad_take = |qt; (* keep *) wire quad_two = &qt; (* keep *) wire z_two = &z_go2;
     // constant memory: 2 banks, the even words and the odd ones, filled 4 words at a time (a record's words 0 .. 11 and 17 .. 27, 29: slot, slot + 1), two in each half
     // of the cycle (cm_ram); every two quads of a warp have a copy, and a quad reads its word and the one before it from different banks
-    wire bw_we; wire [3:0] bw_k; wire [127:0] bw_d;
+    wire bw_we; wire [3:0] bw_k; wire [127:0] bw_d; wire [1:0] bw_ty;
     wire cm_we = bw_we;
     // the frame's constants 16 .. 31, the same for all triangles: host register 12 writes them one after the other, from 16 on after a write to CTRL,
     // while nothing is drawn. Behind the slots (the block RAMs were half empty) each slot has 16 words more: the triangle's numbers 16 .. 27 (CTRL bit 5:
     // a record's words 32 .. 47: numbers 12 .. 27 of the first triangle, 48 .. 63: of the second); the last four of slots 0 .. 3 are the frame's constants
     function automatic [SLB+4:0] uw(input [3:0] j); uw = {1'b1, SLB'(j[3:2]), 2'b11, j[1:0]}; endfunction
-    wire cf_we = rw_we && rw_addr == 5'd12; reg [3:0] cfk;
-    always @(posedge clk) if (reset || (reg_we && reg_addr == 5'd0)) cfk <= 4'd0; else if (cf_we) cfk <= cfk + 4'd1;
+    // SREC: the numbers that a shorter record does not have (kind 1, 2: 9 .. 11, 8 words: 3 .. 11) come from a table for each kind, 16 words after the 16
+    // of the frame: behind slots 1 .. 3, numbers 0 .. 11 (12 .. 15 are the frame's). It stays until a picture with CTRL bit 5 is drawn
+    wire cf_we = rw_we && rw_addr == 5'd12; reg [5:0] cfk; wire cf_t = SREC != 0 && (|cfk[5:4]);
+    always @(posedge clk) if (reset || (reg_we && reg_addr == 5'd0)) cfk <= 6'd0; else if (cf_we) cfk <= cfk + 6'd1;
+    function automatic shrt(input [1:0] ty); shrt = ty[1] && (SREC >= 3 || ty[0]); endfunction
+    // the second triangle's part of words 8 .. 11 of such a record is written with the next words, which are no numbers
+    wire bs = SREC != 0 && !r28 && bw_ty != 2'd0 && bw_k[2:1] == 2'b01, bs8 = shrt(bw_ty); reg [31:0] h8, h10;
+    always @(posedge clk) if (bw_we && !bw_k[0]) begin h8 <= bw_d[31:0]; h10 <= bw_d[95:64]; end
+    wire [31:0] bsl = !bw_k[0] ? bw_d[63:32] : h10;       // (two slopes, or number 7 or 8 of the second triangle)
     for (genvar b = 0; b < 4; b = b + 1) begin : cmw
         // the word of this beat that belongs to bank b: constant k (first triangle), or word k + 1 as constant k (second; its last one is word 29)
         wire w1 = bw_k <= 4'd2, wl = bw_k == 4'd7;
         wire [4:0] kk = w1 ? {bw_k[2:0], 2'(b)} : wl ? 5'd27 : {bw_k[2:0], 2'(b + 1)} - 5'd1;
         wire [2:0] kf = 3'd3 + {1'b0, bw_k[1:0]};       // (number / 4 of words 32 .. 63)
         wire [SLB+4:0] wa;  wire we; wire [31:0] wd;         // (bit 0 of wa is b's)
-        assign wa = cf_we ? uw(cfk) : bw_k[3] ? {kf[2], pslot[SLB-1:1], bw_k[2], kf[1:0], 2'(b)} : {1'b0, pslot, 4'd0} + (SLB+5)'(kk);
-        assign we = (cf_we && cfk[1:0] == 2'(b)) || (bw_we && (w1 || bw_k[3] || (wl ? b == 3 : bw_k >= 4'd4 && !(bw_k == 4'd4 && b == 3))));
-        assign wd = cf_we ? rw_wdata : (w1 || bw_k[3]) ? bw_d[32*b +: 32] : wl ? bw_d[63:32] : bw_d[32*((b + 1) % 4) +: 32];
+        wire [4:0] ks = bs8 ? {bw_k[0], 2'b00, 2'(b)} : b == 0 ? {bw_k[0], 4'd8} : 5'd23;      // (bs)
+        assign wa = cf_we ? (cf_t ? {1'b1, SLB'(cfk[5:4]), cfk[3:0]} : uw(cfk[3:0])) : bw_k[3] ? {kf[2], pslot[SLB-1:1], bw_k[2], kf[1:0], 2'(b)} : {1'b0, pslot, 4'd0} + (SLB+5)'(bs ? ks : kk);
+        assign we = (cf_we && cfk[1:0] == 2'(b) && !(cf_t && (&cfk[3:2]))) || (bw_we && (bs ? (bs8 ? b != 3 : b == 0 || (b == 3 && !bw_k[0])) : w1 || bw_k[3] || (wl ? b == 3 : bw_k >= 4'd4 && !(bw_k == 4'd4 && b == 3))));
+        assign wd = cf_we ? rw_wdata : bs ? (b == 0 && !bw_k[0] ? bw_d[31:0] : !bs8 ? bsl : b == 0 ? h8 : {b == 1 ? bsl[31:16] : bsl[15:0], 16'h8000}) : (w1 || bw_k[3]) ? bw_d[32*b +: 32] : wl ? bw_d[63:32] : bw_d[32*((b + 1) % 4) +: 32];
     end
     for (genvar b = 0; b < 2; b = b + 1) begin : cmb
         wire [SLB+3:0] ca [G-1:0]; wire [31:0] o [G-1:0];
         for (genvar q = 0; q < G; q = q + 1) begin : cq
             wire fc = c_raddr[q][10] && !c_t16; wire [3:0] km = c_raddr[q][3:0] - 4'd1;
-            wire [SLB+4:0] ra = fc ? uw(c_raddr[q][3:0]) : {c_t16, c_raddr[q][SLB+3:0]}, rp = fc ? uw(km) : {c_t16 && c_raddr[q][3:0] != 4'd0, c_raddr[q][SLB+3:4], km};
+            wire [1:0] ty = SREC != 0 && !c_t16 ? c_ty[q] : 2'd0; wire ts = shrt(ty);
+            wire tk = ty != 2'd0 && (c_raddr[q][3:0] >= 4'd9 || (ts && c_raddr[q][3:0] >= 4'd3)), tp = ty != 2'd0 && (km >= 4'd9 || (ts && km >= 4'd3));
+            wire [SLB+4:0] ra = fc ? uw(c_raddr[q][3:0]) : tk ? {1'b1, SLB'(ty), c_raddr[q][3:0]} : {c_t16, c_raddr[q][SLB+3:0]}, rp = fc ? uw(km) : tp ? {1'b1, SLB'(ty), km} : {c_t16 && c_raddr[q][3:0] != 4'd0, c_raddr[q][SLB+3:4], km};
             assign ca[q] = ra[0] == 1'(b) ? ra[SLB+4:1] : rp[SLB+4:1];
         end
         cm_ram #(.AB(SLB + 4), .G(G)) m (.clk(clk), .clk2(clk2), .we0(cmw[b].we), .wa0(cmw[b].wa[SLB+4:1]), .wd0(cmw[b].wd), .we1(cmw[b+2].we), .wa1(cmw[b+2].wa[SLB+4:1]), .wd1(cmw[b+2].wd), .ra(ca), .q(o));
@@ -471,7 +483,7 @@ module raster_x #(
     reg [G-1:0] pl_a /* synthesis syn_preserve = 1 */;       // its bit 0, a copy for each quad (timing)
     reg [WB-1:0] pl_w;
     reg [CB-1:0] b_x [G-1:0], b_y [G-1:0];             // buffered quads
-    reg [T-1:0] b_mask; reg [SLB-1:0] b_slot [G-1:0]; reg [15:0] b_fx [G-1:0], b_fy [G-1:0];
+    reg [T-1:0] b_mask; reg [SLB-1:0] b_slot [G-1:0]; reg [1:0] b_ty [G-1:0]; reg [15:0] b_fx [G-1:0], b_fy [G-1:0];
     // per warp: quad origins, for the ROP
     wire [XL+YB-1:0] wt_xy [G-1:0]; wire wt_we;
     for (genvar q = 0; q < G; q = q + 1) begin : wtr
@@ -615,13 +627,18 @@ module raster_x #(
         for (int l = 0; l < T; l = l + 1) begin
             preload_d_hi[l] = '0;
             case (pl_k)
-                3'd0: preload_d[l] = D'({b_slot[l / 4], 4'b0000});
+                3'd0: preload_d[l] = D'({b_ty[l / 4], 6'(b_slot[l / 4]), 4'b0000});
                 3'd1: preload_d[l] = b_x[l / 4] | (l & 1);           // (a quad's corner is even)
                 default: preload_d[l] = b_y[l / 4] | ((l >> 1) & 1);
             endcase
         end
     end
 
+    generate if (SREC != 0) begin : srec      // the kind of each pair of slots
+        (* ram_style = "distributed" *) reg [1:0] s_ty [0:(1 << (SLB - 1))-1];
+        always @(posedge clk) if (bw_we && bw_k[2:0] == 3'd2) s_ty[pslot[SLB-1:1]] <= r28 ? 2'd0 : bw_ty;
+        always @(posedge clk) if (accept) for (int q = 0; q < G; q = q + 1) b_ty[q] <= s_ty[qh[q][QE-33 -: SLB-1]];
+    end else begin : nsrec always @(*) for (int q = 0; q < G; q = q + 1) b_ty[q] = 2'd0; end endgenerate
     always @(posedge clk) begin
         if (accept) for (int q = 0; q < G; q = q + 1) begin
             b_x[q] <= qh[q][CB-1:0]; b_y[q] <= qh[q][2*CB-1:CB]; b_mask[4*q +: 4] <= 4'(q) < q_tk ? qh[q][2*CB +: 4] : 4'd0;
@@ -889,7 +906,7 @@ module raster_x #(
         wire tri_go_nc, rec_start, bc_we; wire [4:0] bc_k; wire [31:0] bc_d; wire [15:0] cur_id, b_zmin;
         wire [20:0] ba [2:0]; wire [5:0] bn [2:0];
         for (genvar q = 0; q < 3; q = q + 1) begin : bx assign x_addr[2+q] = ba[q]; assign x_nb[2+q] = bn[q]; end
-        band_ctl #(.XM(1), .LIT(1), .CORES(CORES), .CORE(CORE), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(0), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
+        band_ctl #(.XM(1), .LIT(1), .SREC(SREC), .CORES(CORES), .CORE(CORE), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(0), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
             .clk(clk), .reset(reset), .ext(1'b0), .full(r28), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
@@ -903,7 +920,7 @@ module raster_x #(
             .m_req(), .m_we(), .m_addr(), .m_nb(), .m_ack(1'b0), .m_wr_next(1'b0), .m_wdata(), .m_rd_valid(1'b0), .m_rdata(32'd0), .m_done(1'b0),
             .x_req(x_req[4:2]), .x_we(x_we[4:2]), .x_addr(ba), .x_nb(bn), .x_wdata(x_wdata), .x_ack(x_ack[4:2]), .x_wr_next(x_wr_next), .x_rd_valid(x_rd_valid[4:2]),
             .rt_v(rt_v), .rt_ready(rt_ready), .rt_p0(rt_p0), .rt_p1(rt_p1), .rt_p2(rt_p2), .rt_neg(rt_neg), .rt_z(rt_z),
-            .o_req(x_req[5]), .o_addr(x_addr[5]), .o_ack(x_ack[5]), .o_wr_next(x_wr_next2), .o_done(x_done[5]), .o_k(o_k), .x_rec(x_rdata[2]), .x_y(x_rdata[4][31:0]), .x_done(x_done[4:2]), .bw_we(bw_we), .bw_k(bw_k), .bw_d(bw_d), .n_tri_bands(n_tri_bands), .n_carry(n_carry));
+            .o_req(x_req[5]), .o_addr(x_addr[5]), .o_ack(x_ack[5]), .o_wr_next(x_wr_next2), .o_done(x_done[5]), .o_k(o_k), .x_rec(x_rdata[2]), .x_y(x_rdata[4][31:0]), .x_done(x_done[4:2]), .bw_we(bw_we), .bw_k(bw_k), .bw_d(bw_d), .bw_ty(bw_ty), .n_tri_bands(n_tri_bands), .n_carry(n_carry));
     end endgenerate
 
     assign busy = qf_any || e_any || (EQB && r_vq) || tc_busy || scan_busy || scanning || wp_v || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go || render_busy;
