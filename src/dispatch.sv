@@ -8,11 +8,13 @@
 module dispatch #(
     parameter NUM_CORES = 2,
     parameter THREADS_PER_BLOCK = 4,
-    parameter USE = NUM_CORES                  // blocks go to the first USE cores (warps) only
+    parameter USE = NUM_CORES,                 // blocks go to the first USE cores (warps) only
+    parameter PART = 0                         // split: this GPU takes every other block, from block PART on (two_core.sv)
 ) (
     input wire clk,
     input wire reset,
     input wire start,
+    input wire split,
 `ifdef TG_BIG
     // sm_rec4: a block uses 4 THREADS_PER_BLOCK slots of the shared memory's ring (dmem_sd.sv: 128 slots, dmem_mb.sv: 1,024), two blocks a step of sm_out, the oldest slot in use.
     // A block waits until none of its slots is in use by a warp (hold is a cycle late)
@@ -60,7 +62,7 @@ module dispatch #(
     always @(posedge clk) begin
         if (reset) begin
             done <= 0;
-            blocks_dispatched <= 0;
+            blocks_dispatched <= split ? 8'(PART) : 8'd0;
             slot <= '0; core_busy <= '0; all_out <= 1'b0;
             start_execution <= 0;
 
@@ -80,19 +82,19 @@ module dispatch #(
             end
 
             // If the last block has finished processing, mark this kernel as done executing
-            all_out <= blocks_dispatched == total_blocks;
+            all_out <= blocks_dispatched >= total_blocks;
             if (all_out && !(|core_busy)) done <= 1;
 
             // One core a cycle (slot): a core reset a cycle or more ago gets the next block. The counts are
             // registers here, so nothing depends on the cores before it in the same cycle (timing).
             slot <= (slot == SB'(USE - 1)) ? '0 : slot + 1'b1;
-            if (core_reset[slot] && !hold && !all_out && blocks_dispatched != total_blocks) begin
+            if (core_reset[slot] && !hold && !all_out && blocks_dispatched < total_blocks) begin
                 core_reset[slot] <= 0;
                 core_start[slot] <= 1;
                 core_busy[slot] <= 1;
                 core_block_id[slot] <= blocks_dispatched;
                 core_thread_count[slot] <= (blocks_dispatched + 8'd1 == total_blocks) ? last_threads : THREADS_PER_BLOCK;
-                blocks_dispatched <= blocks_dispatched + 1;
+                blocks_dispatched <= blocks_dispatched + (split ? 8'd2 : 8'd1);
             end
 
             for (int i = 0; i < NUM_CORES; i++) begin

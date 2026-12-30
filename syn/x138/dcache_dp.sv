@@ -7,6 +7,8 @@
 //   other bases. inv drops them all (a launch list's start: the host may have written), flush writes the changed ones back when the
 //   cache has had nothing to do for a while (busy until then); lbusy: the next launch has to wait.
 // > Region 3 is for lines of which the kernel writes the first word before the others (all that matter): they are not read before.
+// > A bit a half word says what was stored in it (mka, mkb: two copies, one to add to, one to read a beat with its data); only those half words are written back (m_wskip: not
+//   to be written), so another cache may hold and write other words of the same line (two_core.sv). A line that is not changed has none set.
 // > The tags are in block RAMs, one copy for each of the two addresses and one for the sweep: read as an address enters stage 2; a line written then
 //   or while the address waits there comes past the RAM.
 // > Pipeline: 0 choose the two lanes, 1 who else wants these words, base + address, 2 tags (a miss stays here until its lines have come), 3 data.
@@ -22,7 +24,7 @@ module dcache_dp #(
     input wire [20:0] base, input wire [20:0] base1, input wire [20:0] base2, input wire [20:0] base3,
     input wire [CH-1:0] rv, input wire [AW-1:0] ra [CH-1:0], output reg [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
     input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0], input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output reg [CH-1:0] wr,
-    output reg m_req, output reg m_we, output wire [20:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<RW)-1:0] m_wdata,
+    output reg m_req, output reg m_we, output wire [20:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<RW)-1:0] m_wdata, output wire [(2<<RW)-1:0] m_wskip,
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done
 );
     localparam P = 2, CB = $clog2(CH), TW = 21 - LW - IX;
@@ -119,6 +121,22 @@ module dcache_dp #(
     wire [IX-1:0] sx = (st == S_RUN) ? (ag ? '0 : sp) : swn ? li + 1'b1 : li;
     always @(posedge clk) begin if (twe) tags[ti] <= twd; sq <= tags[sx]; end
     assign {old_d0, old_v0, old_t0} = sq;
+    // ---- the stored half words
+    localparam RI = IX + LW - RW, RK = (RW > 0) ? RW : 1; reg cf;             // (cf: S_CLR goes through all of them, after a reset)
+    (* ram_style = "block", no_rw_check *) reg [2*B-1:0] mka [0:(1<<RI)-1]; (* ram_style = "block", no_rw_check *) reg [2*B-1:0] mkb [0:(1<<RI)-1];
+    reg [2*B-1:0] maq, mby, mbq; reg mbv, wcl; reg [RI-1:0] wca;
+    wire [RI-1:0] mx = ld2 ? n2[0][IX+LW:RW+1] : a2[0][IX+LW:RW+1];
+    wire [RK-1:0] mo = (RW > 0) ? a2[0][RK:1] : '0;
+    wire mwe = sdo || wcl || (st == S_CLR && cf);
+    wire [RI-1:0] mwa = sdo ? a2[0][IX+LW:RW+1] : wcl ? wca : {li, k[LW-1:RW]};
+    wire [2*B-1:0] mwd = sdo ? (mbv ? mby : maq) | ((2*B)'(we) << {mo, 1'b0}) : '0;
+    always @(posedge clk) begin
+        if (mwe) mka[mwa] <= mwd; if (ld2) maq <= mka[n2[0][IX+LW:RW+1]];
+        if (mwe && mwa == mx) begin mbv <= 1'b1; mby <= mwd; end else if (ld2) mbv <= 1'b0;
+    end
+    always @(posedge clk) begin if (mwe) mkb[mwa] <= mwd; mbq <= mkb[{li, k[LW-1:RW]}]; end
+    always @(posedge clk) begin wcl <= !reset && st == S_WB && m_wr_next; wca <= {li, k[LW-1:RW]}; end      // (a beat has gone: its bits)
+    assign m_wskip = ~mbq;
     // ---- 3: the answer
     reg [1:0] o3; reg [CH-1:0] s3; localparam RL = (RW > 0) ? RW : 1; reg [RL-1:0] r3 [1:0];     // (r3: the bank of the port's word)
     always @(posedge clk) begin r3[0] <= RL'(a2[0][RL:1]); r3[1] <= RL'(a2[1][RL:1]); end
@@ -133,7 +151,7 @@ module dcache_dp #(
     always @(posedge clk) begin
         rr <= '0; wr <= '0;
         if (reset) begin
-            st <= S_CLR; li <= '0; k <= '0; v1 <= 1'b0; v2 <= 1'b0; taken <= '0; m_req <= 1'b0; m_we <= 1'b0; dty <= 1'b0; nd <= 1'b0; ag <= 1'b0; sp <= '0; idl <= '0; pfl <= 1'b0; pin <= 1'b0; swb <= 1'b0;
+            st <= S_CLR; cf <= 1'b1; li <= '0; k <= '0; v1 <= 1'b0; v2 <= 1'b0; taken <= '0; m_req <= 1'b0; m_we <= 1'b0; dty <= 1'b0; nd <= 1'b0; ag <= 1'b0; sp <= '0; idl <= '0; pfl <= 1'b0; pin <= 1'b0; swb <= 1'b0;
         end else begin
             taken <= (taken & ~(rr | wr)) | ((v1 && (!v2 || go)) ? m1[0] | m1[1] : '0);
             if (adv1) begin
@@ -157,7 +175,7 @@ module dcache_dp #(
             case (st)
                 S_RUN: begin
                     k <= '0; swb <= 1'b0;
-                    if (pfl && ag && !dty) begin pfl <= 1'b0; ag <= 1'b0; end
+                    if (pfl && ag && !dty && !(pin && act)) begin pfl <= 1'b0; ag <= 1'b0; end
                     else if (pfl && !act && (pin || (&idl))) begin li <= ag ? '0 : sp; if (ag) nd <= 1'b0; ag <= 1'b0; st <= S_SWEEP; end
                     else if (pin && !pfl) begin pin <= 1'b0; li <= '0; st <= S_CLR; end
                     else if (miss) begin
@@ -178,7 +196,10 @@ module dcache_dp #(
                 S_SWEEP: if (act) begin sp <= li; st <= S_RUN; end
                     else if (swc) begin lt <= old_t0; swb <= 1'b1; k <= '0; m_req <= 1'b1; m_we <= 1'b1; st <= S_WB; end
                     else begin li <= li + 1'b1; if (&li) begin st <= S_RUN; dty <= nd; if (!ag) pfl <= 1'b0; end end
-                default: begin li <= li + 1'b1; dty <= 1'b0; if (&li) st <= S_RUN; end
+                default: begin
+                    if (cf) k <= k + LW'(B);
+                    if (!cf || (&k[LW-1:RW])) begin li <= li + 1'b1; dty <= 1'b0; if (&li) begin st <= S_RUN; cf <= 1'b0; end end
+                end
             endcase
             if (flush) begin pfl <= 1'b1; ag <= 1'b1; end
         end

@@ -56,7 +56,7 @@ module top_ddr2 #(
     end
     wire ck, calib, ddr_rst;                                      // the controller's own clock, 100 MHz
     reg [2:0] rs, cs; always @(posedge clk_g) rs <= {rs[1:0], !(rst_n && lock && calib)}; always @(posedge ck) cs <= {cs[1:0], !(rst_n && lock && calib) || ddr_rst};
-    wire [XN-1:0] rq, we, ax, wn, rv, dn; wire [21*XN-1:0] ad; wire [6*XN-1:0] nb; wire [128*XN-1:0] wd, rd; wire [15:0] fb;
+    wire [XN-1:0] rq, we, ax, wn, rv, dn; wire [21*XN-1:0] ad; wire [6*XN-1:0] nb; wire [128*XN-1:0] wd, rd; wire [15:0] fb; wire [8*XN-1:0] wk;
     always @(posedge clk_g) dout <= calib;
     // the picture's own PLL: 50 MHz x 25.25 = 1262.5 MHz; / 10 the serial clock (both edges), / 50 the pixels: 25.25 MHz, 60.1 Hz
     wire clk_ser, clk_pix, vlock; wire [9:0] fx, fy; wire row_start, frame_start; wire [9:0] sym [0:3]; wire [3:0] ser; reg [2:0] rv_; wire rp = rv_[2];
@@ -81,14 +81,14 @@ module top_ddr2 #(
     two_core #(.TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES)) sys (
         .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .btn_reset(rs[2]), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
-        .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd));
+        .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_wskip(wk), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd));
     // (ports 12 and 13 are the DMA's second pair: dmem_mb PN = 2)
-    wire cr, ce, wr, wv, qv; wire [2:0] cm; wire [28:0] ca; wire [255:0] cd, q;
-    // (core 1's ports 14 .. 27: in its own memory, but for the picture's; no scan-out. The second gatherer: both cores' odd lines)
-    ddr_ports #(.XN(XN), .WIDE({2{14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000)}}), .RD({14'b00001110101110, 14'b00001111101111}), .WR({2{14'b00110011010000}}), .WG({2{14'b00100000000000}}), .BK({14'b11011111101111, 14'd0})) ports (.clk(clk_g), .rst(rs[2]), .req(rq), .we(we), .addr(ad), .nb(nb), .wdata(wd), .ack(ax), .wr_next(wn), .rd_valid(rv), .done(dn), .rdata(rd),
+    wire cr, ce, wr, wv, qv; wire [2:0] cm; wire [28:0] ca; wire [255:0] cd, q; wire [31:0] cw;
+    // (core 1's ports 14 .. 27: no scan-out, no host port. The second gatherer: both cores' odd lines)
+    ddr_ports #(.XN(XN), .WIDE({2{14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000)}}), .RD({14'b00001110101110, 14'b00001111101111}), .WR({14'b00110010010000, 14'b00110011010000}), .WG({2{14'b00100000000000}})) ports (.clk(clk_g), .rst(rs[2]), .req(rq), .we(we), .addr(ad), .nb(nb), .wdata(wd), .wskip(wk), .wr_mask(cw), .ack(ax), .wr_next(wn), .rd_valid(rv), .done(dn), .rdata(rd),
         .ck(ck), .crst(cs[2]), .cmd_ready(cr), .cmd_en(ce), .cmd(cm), .c_addr(ca), .wr_rdy(wr), .wr_en(wv), .wr_data(cd), .rd_v(qv), .rd_data(q));
     ddr3_x ddr (.clk(clk), .pll_stop(stop), .memory_clk(mclk), .pll_lock(lock), .rst_n(rst_n), .clk_out(ck), .ddr_rst(ddr_rst), .init_calib_complete(calib),
-        .cmd_ready(cr), .cmd(cm), .cmd_en(ce), .addr(ca), .wr_data_rdy(wr), .wr_data(cd), .wr_data_en(wv), .wr_data_end(wv), .wr_data_mask(32'd0), .rd_data(q), .rd_data_valid(qv), .rd_data_end(),
+        .cmd_ready(cr), .cmd(cm), .cmd_en(ce), .addr(ca), .wr_data_rdy(wr), .wr_data(cd), .wr_data_en(wv), .wr_data_end(wv), .wr_data_mask(cw), .rd_data(q), .rd_data_valid(qv), .rd_data_end(),
         .sr_req(1'b0), .ref_req(1'b0), .sr_ack(), .ref_ack(), .burst(1'b1),
         .O_ddr_addr(ddr_addr), .O_ddr_ba(ddr_bank), .O_ddr_cs_n(ddr_cs), .O_ddr_ras_n(ddr_ras), .O_ddr_cas_n(ddr_cas), .O_ddr_we_n(ddr_we), .O_ddr_clk(ddr_ck), .O_ddr_clk_n(ddr_ck_n),
         .O_ddr_cke(ddr_cke), .O_ddr_odt(ddr_odt), .O_ddr_reset_n(ddr_reset_n), .O_ddr_dqm(ddr_dm), .IO_ddr_dq(ddr_dq), .IO_ddr_dqs(ddr_dqs), .IO_ddr_dqs_n(ddr_dqs_n));

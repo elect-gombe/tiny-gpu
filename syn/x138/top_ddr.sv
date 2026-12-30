@@ -84,7 +84,7 @@ module top_ddr #(
         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd));
     // (ports 12 and 13 are the DMA's second pair: dmem_mb PN = 2)
     wire cr, ce, wr, wv, qv; wire [2:0] cm; wire [28:0] ca; wire [255:0] cd, q;
-    ddr_ports #(.XN(XN), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000)), .RD(14'b00001111101111), .WR(14'b00110011010000)) ports (.clk(clk_g), .rst(rs[2]), .req(rq), .we(we), .addr(ad), .nb(nb), .wdata(wd), .ack(ax), .wr_next(wn), .rd_valid(rv), .done(dn), .rdata(rd),
+    ddr_ports #(.XN(XN), .WIDE(14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000)), .RD(14'b00001111101111), .WR(14'b00110011010000)) ports (.clk(clk_g), .rst(rs[2]), .req(rq), .we(we), .addr(ad), .nb(nb), .wdata(wd), .wskip('0), .wr_mask(), .ack(ax), .wr_next(wn), .rd_valid(rv), .done(dn), .rdata(rd),
         .ck(ck), .crst(cs[2]), .cmd_ready(cr), .cmd_en(ce), .cmd(cm), .c_addr(ca), .wr_rdy(wr), .wr_en(wv), .wr_data(cd), .rd_v(qv), .rd_data(q));
     ddr3_x ddr (.clk(clk), .pll_stop(stop), .memory_clk(mclk), .pll_lock(lock), .rst_n(rst_n), .clk_out(ck), .ddr_rst(ddr_rst), .init_calib_complete(calib),
         .cmd_ready(cr), .cmd(cm), .cmd_en(ce), .addr(ca), .wr_data_rdy(wr), .wr_data(cd), .wr_data_en(wv), .wr_data_end(wv), .wr_data_mask(32'd0), .rd_data(q), .rd_data_valid(qv), .rd_data_end(),

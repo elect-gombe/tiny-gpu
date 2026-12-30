@@ -37,7 +37,7 @@ module dmem_mb #(
     input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output wire [CH-1:0] wr,
     output reg [2:0] sm_out,        // the oldest slot in use, as the kernel counts (mod 2^(SLW + 1)), / 2^(SLW - 2)
     // the cache's port (32 bits, CRW = 2: 128)
-    output wire m_req, output wire m_we, output wire [20:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<CRW)-1:0] m_wdata,
+    output wire m_req, output wire m_we, output wire [20:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<CRW)-1:0] m_wdata, output wire [(2<<CRW)-1:0] m_wskip,
     input wire m_rd_valid, input wire [(32<<CRW)-1:0] m_rdata, input wire m_done,
     // the DMA's ports (128 bits), requests may follow each other before the data has come
     // PN = 2, two of each: a port takes every other burst of 32 words of the list, every other record
@@ -191,7 +191,7 @@ module dmem_mb #(
     dcache_dp #(.RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
         .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(c_rv), .ra(ra), .rr(c_rr), .rd(c_rd), .rd_hi(c_rh),
         .wv(c_wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(c_wr), .m_nb(m_nb),
-        .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));
+        .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));
     wire [15:0] s_q [NS-1:0], s_qh [NS-1:0], v_q [NB-1:0];
     generate for (g = 0; g < NS; g = g + 1) begin : an
         wire [63:0] r = sa_q[LS'(g) ^ (q_k[2] ? sfl(q_m) : LS'(0))];

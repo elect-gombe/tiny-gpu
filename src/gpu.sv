@@ -109,6 +109,7 @@ module gpu #(
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address_q [DATA_MEM_NUM_CHANNELS-1:0],   // WIDE + MEMQ: from a register, good from a read's second cycle on
     input wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_ready,
     input wire [2:0] sm_out,                                                                // SMH
+    input wire split = 1'b0,                 // dispatch: every other block only
     input wire sm_rec4,                                                                     // dispatch: records of four slots
 
     // Raster unit (RASTER = 1): host registers, status, colour buffer read-back
@@ -294,8 +295,9 @@ module gpu #(
     dispatch #(
         .NUM_CORES(NUM_SLOTS),
         .USE((CWARPS != 0 && CWARPS < NUM_SLOTS) ? CWARPS : NUM_SLOTS),
-        .THREADS_PER_BLOCK(THREADS_PER_BLOCK)
+        .THREADS_PER_BLOCK(THREADS_PER_BLOCK), .PART(CORE)
     ) dispatch_instance (
+        .split(split),
         .clk(clk),
         .reset(reset),
         .start(start),

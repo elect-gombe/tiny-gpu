@@ -33,7 +33,9 @@
 //
 // MCU = 1: a CPU on the chip (mcu/rv_pipe.sv) gives the same commands, x_we / x_a / x_d (a store a command, as in the 20K's spi_host.sv): x_a 0..31 REG,
 // 32..39 CTRL, 64..71 MEMWR's words (the eighth starts the burst; the address: a store to 128), 131 MEMRD. CTRL 0 bit 2 from the SPI lets the CPU go.
-module spi_host_x #(parameter MCU = 0) (
+module spi_host_x #(parameter MCU = 0, parameter PAIRED = 0) (
+    output reg [1:0] l_cnt, input wire [1:0] l_cnt_i,      // (PAIRED) launches finished and written back; the other core's
+    output reg l_split,                // this launch's threads are shared out (it has no list: nothing of it is in the on-chip memories)
     input wire clk,
     input wire reset,
     input wire sclk, input wire mosi, input wire cs_n,
@@ -98,7 +100,7 @@ module spi_host_x #(parameter MCU = 0) (
     always @(posedge clk) begin
         reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
-            bc <= 3'd0; n <= 6'd0; l_c <= 2'd0; l_first <= 1'b1; ic_v <= 2'b00; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0; l_keep <= 1'b0; mcu_run <= 1'b0; f_act <= 1'b0; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; nx_last <= 1'b0; l_go <= 1'b0;
+            bc <= 3'd0; n <= 6'd0; l_cnt <= 2'd0; l_split <= 1'b0; l_c <= 2'd0; l_first <= 1'b1; ic_v <= 2'b00; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= 21'h1C0000; dbase1 <= 21'h1D0000; dbase2 <= 21'h1E0000; dbase3 <= 21'h1F0000; pbase <= 13'h1BFC; ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0; l_keep <= 1'b0; mcu_run <= 1'b0; f_act <= 1'b0; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; nx_last <= 1'b0; l_go <= 1'b0;
         end else begin
             if (s_cs[1]) begin bc <= 3'd0; if (MCU == 0 || !wdone && !wb_we) n <= 6'd0; end      // (the CPU's commands count with no chip select)
             if (rise) begin
@@ -130,7 +132,7 @@ module spi_host_x #(parameter MCU = 0) (
                 endcase
             end
             if (c_we) case (c_a)
-                3'd0: begin l_keep <= 1'b0; l_first <= 1'b1; ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (MCU != 0 && c_d[2]) mcu_run <= 1'b1; end
+                3'd0: begin l_split <= 1'b0; l_keep <= 1'b0; l_first <= 1'b1; ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (MCU != 0 && c_d[2]) mcu_run <= 1'b1; end
                 3'd1: begin dcr_we <= 1'b1; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; end        // (a list's: written after the reset)
                 3'd2: dbase <= {c_d[20:3], 3'b000};
                 3'd3: dbase1 <= {c_d[20:3], 3'b000};
@@ -160,7 +162,8 @@ module spi_host_x #(parameter MCU = 0) (
             if (l_end) begin f_bsy <= 1'b0; l_addr <= l_addr + 18'd1; if (ls == L_CN) l_c <= l_c - 2'd1; else begin nx_v <= 1'b1; if (nx_last) f_act <= 1'b0; end end
             if (nx_take) nx_tk <= 1'b1;
             case (ls)
-                L_RD: if (nx_v && nx_tk && l_ok && !(nx_rec && l_ybusy)) begin
+                L_RD: if (nx_v && nx_tk && l_ok && !(nx_rec && l_ybusy) && (PAIRED == 0 || l_cnt == l_cnt_i)) begin
+                    l_split <= PAIRED != 0 && nx_ent == 13'd0;
                     l_last <= nx_last; dcr_d <= nx_thr; n_ent <= nx_ent; dbase <= nx_b0; dbase1 <= nx_b1; dbase2 <= nx_b2; dbase3 <= nx_b3; pbase <= nx_p;
                     l_keep <= ic_v[nx_p[2]] ? ic_p[nx_p[2]] == nx_p[12:3] : |ic_v;
                     ic_p[nx_p[2]] <= nx_p[12:3]; ic_v[nx_p[2]] <= 1'b1; if (ic_v[nx_p[2]] && ic_p[nx_p[2]] != nx_p[12:3]) ic_v[!nx_p[2]] <= 1'b0;
@@ -173,7 +176,7 @@ module spi_host_x #(parameter MCU = 0) (
                 L_GO: if (!dcr_we) begin ctl_start <= 1'b1; ls <= L_RUN; end
                 L_RUN: begin
                     l_first <= 1'b0;
-                    if (k_done) begin if (!l_last) ls <= L_RD; else if (l_idle) ls <= L_IDLE; end
+                    if (k_done) begin l_cnt <= l_cnt + 2'd1; if (!l_last) ls <= L_RD; else if (l_idle) ls <= L_IDLE; end
                 end
                 default: ;
             endcase
