@@ -66,6 +66,7 @@ module gpu #(
     parameter HASCMP = 1,                    // 0: no FCMP
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter WQ = 8,                        // raster_x: quads the walker looks at in a cycle
+    parameter BLD = 0,                       // raster_x: see-through triangles
     parameter XM = 0,                        // 1: raster_x with DDR3 ports (gx_*)
     parameter CORES = 1, parameter CORE = 0, // XM: the bands this one draws
     parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
@@ -373,6 +374,8 @@ module gpu #(
             wire [15:0] r_tq_a [THREADS_PER_BLOCK-1:0]; wire r_tq_l; wire [7:0] r_tq_f [THREADS_PER_BLOCK-1:0];     // (TEX.L: raster_x only)
             wire [DATA_MEM_DATA_BITS-1:0] r_tr_d [THREADS_PER_BLOCK-1:0];
             wire r_emit_valid, r_emit_ok, r_emit_pre;
+            wire [W-1:0] r_emit_okw; wire [5:0] r_emit_a [THREADS_PER_BLOCK-1:0];
+            if (!(RA && XM)) begin : eokw assign r_emit_okw = '1; end
             wire [WBI-1:0] r_emit_pre_w;
             wire [WBI-1:0] r_emit_w;
             wire [DATA_MEM_DATA_BITS-1:0] r_emit_color [THREADS_PER_BLOCK-1:0];
@@ -386,7 +389,7 @@ module gpu #(
             wire r_pf_we; wire [RB-1:0] r_pf_a; wire [31:0] r_pf_d [THREADS_PER_BLOCK-1:0];
             if (RA && XM) begin : rast
                 assign gfx_req = 1'b0; assign gfx_we = 1'b0; assign gfx_addr = 21'd0; assign gfx_nb = 6'd1; assign gfx_wdata = 32'd0; assign vm_q = 16'd0; assign vm_q2 = 16'd0;
-                raster_x #(.WQ(WQ), .RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
+                raster_x #(.WQ(WQ), .BLD(BLD), .RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .SREC(SREC), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
@@ -404,7 +407,7 @@ module gpu #(
                     .x_rd_valid(gx_rd_valid), .x_rdata(gx_rdata), .x_done(gx_done), .reg_ready(reg_ready),
                     .emit_pre(r_emit_pre), .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid), .emit_w(r_emit_w), .emit_color(r_emit_color),
-                    .emit_z(r_emit_z), .emit_ok(r_emit_ok),
+                    .emit_z(r_emit_z), .emit_ok(r_emit_ok), .emit_okw(r_emit_okw), .emit_a(r_emit_a),
                     .fb_clk(fb_clk), .fb_raddr(fb_raddr), .fb_rdata(fb_rdata),
                     .c_ty(r_c_ty), .c_t16(r_c_t16), .c_raddr(r_c_raddr), .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d));
             end else if (RA) begin : rast
@@ -596,7 +599,7 @@ module gpu #(
                     .emit_w(r_emit_w),
                     .emit_color(r_emit_color),
                     .emit_z(r_emit_z),
-                    .emit_ok(r_emit_ok),
+                    .emit_ok(r_emit_ok), .emit_okw(r_emit_okw), .emit_a(r_emit_a),
                     .c_raddr(r_c_raddr), .c_t16(r_c_t16), .c_ty(r_c_ty),
                     .c_q(r_c_q), .c2_q(r_c2_q), .preload_f_we(r_pf_we), .preload_fa(r_pf_a), .preload_fd(r_pf_d)
                 );

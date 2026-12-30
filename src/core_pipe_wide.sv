@@ -189,6 +189,10 @@ module core_pipe_wide #(
     output reg [DATA_MEM_DATA_BITS-1:0] emit_color [THREADS_PER_BLOCK-1:0],
     output reg [DATA_MEM_DATA_BITS-1:0] emit_z [THREADS_PER_BLOCK-1:0],
     input wire emit_ok,                                    // the ROP takes EMITs (not clearing)
+`ifdef TG_BIG
+    input wire [WARPS-1:0] emit_okw,                       // ... of this warp (see-through quads are drawn in order: raster_x.sv)
+    output reg [5:0] emit_a [THREADS_PER_BLOCK-1:0],       // the colour register's bits 31:27 how much of the colour, 16 it is added
+`endif
     // triangle constants (raster ATTR = 0): LDC rd, rs, #k reads 16-bit word k after the 32-bit
     // word address in lane 0's rs (the same value to every lane); LDC.32 a register pair
     output wire [10:0] c_raddr [(THREADS_PER_BLOCK+3)/4-1:0],     // one a quad of lanes; bit 10: FMA's constant has a number of 16 or more (raster.sv: the slot's upper half; raster_x.sv: the frame's)
@@ -541,7 +545,7 @@ module core_pipe_wide #(
         for (int w = 0; w < WARPS; w = w + 1) begin
             iss_rdy[w] = can_issue[w] && !(SWAP && s1_l1) && !(ib_fp[w] && fp_recent) && !(ib_fp[w] && !ib_fmul[w] && mul_recent) &&
 `ifdef TG_BIG
-                !(ib_tex[w] && (tex_pending || (TEXC && tex_none))) && !(ib_emit[w] && !emit_ok) &&
+                !(ib_tex[w] && (tex_pending || (TEXC && tex_none))) && !(ib_emit[w] && !(emit_ok && emit_okw[w])) &&
 `else
                 !(ib_tex[w] && (tex_pending || (TEXC && tex_credit == 4'd0))) && !(ib_emit[w] && !emit_ok) &&
 `endif
@@ -1663,6 +1667,9 @@ module core_pipe_wide #(
             emit_w <= s2_w;
             for (int l = 0; l < T; l = l + 1) begin
                 emit_color[l] <= s2_rs[l];
+`ifdef TG_BIG
+                emit_a[l] <= {s2_rs_hi[l][15:11], s2_rs_hi[l][0]};
+`endif
                 emit_z[l] <= s2_rt[l] ^ {s2_ins[4], {(D-1){1'b0}}};      // EMITRZ: int16 -> 0 .. 65535
             end
         end
