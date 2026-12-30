@@ -243,6 +243,7 @@ static void ubo(struct cc *c, nir_intrinsic_instr *i)
 static int varying(struct cc *c, int loc, int comp, int kind)
 {
    for (int j = 0; j < c->nvar; j++) if (c->var[j].loc == loc && c->var[j].comp == comp) return c->var[j].reg;
+   if (loc < 64 && c->k->flat[loc / 8] >> (4 * (loc % 8) + comp) & 1) kind = 2;
    int n = numbers(c, kind == 2 ? 1 : 3), r; uint32_t *q = c->in + 4 * c->nin++; q[0] = loc; q[1] = comp; q[2] = kind; q[3] = n;
    if (kind == 2) r = ldk(c, R, enc(n));
    else { r = plane(c, n); r = kind ? r : fp(c, FMUL, reg(c, F), r, c->w); }
@@ -593,6 +594,29 @@ static const nir_shader_compiler_options opts = {
 };
 static int type_size(const struct glsl_type *t, bool bindless) { (void)bindless; return glsl_count_attribute_slots(t, false); }
 static unsigned type_size_u(const struct glsl_type *t, bool bindless) { return type_size(t, bindless); }
+void tg_handed_on(const struct nir_shader *nir, uint8_t to[256])
+{
+   nir_shader *s = nir_shader_clone(NULL, nir); memset(to, 0, 256);
+   NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_u, nir_lower_io_use_interpolated_input_intrinsics); NIR_PASS(_, s, nir_lower_vars_to_ssa); NIR_PASS(_, s, nir_opt_copy_prop); NIR_PASS(_, s, nir_opt_dce);
+   bool twice[256] = { false };
+   nir_foreach_block(b, nir_shader_get_entrypoint(s)) nir_foreach_instr(q, b) {
+      if (q->type != nir_instr_type_intrinsic) continue;
+      nir_intrinsic_instr *i = nir_instr_as_intrinsic(q); if (i->intrinsic != nir_intrinsic_store_output) continue;
+      if (!nir_src_is_const(i->src[1])) { memset(to, 0, 256); break; }
+      for (unsigned j = 0, l = nir_intrinsic_io_semantics(i).location + nir_src_as_uint(i->src[1]); j < nir_src_num_components(i->src[0]) && l < 64; j++) {
+         if (!(nir_intrinsic_write_mask(i) >> j & 1)) continue;
+         unsigned at = 4 * l + nir_intrinsic_component(i) + j; nir_scalar x = nir_scalar_chase_movs(nir_get_scalar(i->src[0].ssa, j)); uint8_t v = 0;
+         if (nir_scalar_is_const(x)) v = 255;
+         else if (nir_scalar_is_intrinsic(x)) {
+            nir_intrinsic_instr *p = nir_def_as_intrinsic(x.def);
+            if (p->intrinsic == nir_intrinsic_load_input && nir_src_is_const(p->src[0])) { unsigned a = nir_intrinsic_base(p) + nir_src_as_uint(p->src[0]); if (a < 16) v = 1 + 4 * a + nir_intrinsic_component(p) + x.comp; }
+            else if (p->intrinsic == nir_intrinsic_load_ubo && nir_src_is_const(p->src[0]) && nir_src_is_const(p->src[1])) v = 255;
+         }
+         to[at] = twice[at] ? 0 : v; twice[at] = true;
+      }
+   }
+   ralloc_free(s);
+}
 
 static void better(nir_shader *s, bool algebra)
 {

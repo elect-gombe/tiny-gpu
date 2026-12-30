@@ -1,0 +1,22 @@
+The input capture session uses the clipboard session, which needs this source, also without remote desktop
+
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -163,6 +163,8 @@
+   'backends/meta-color-store.h',
+   'backends/meta-clipboard-session.c',
+   'backends/meta-clipboard-session.h',
++  'core/meta-selection-source-remote.c',
++  'core/meta-selection-source-remote.h',
+   'backends/meta-connector.c',
+   'backends/meta-connector.h',
+   'backends/meta-crtc-mode.c',
+@@ -470,8 +472,6 @@
+     'backends/meta-stream-window.h',
+     'backends/meta-stream.c',
+     'backends/meta-stream.h',
+-    'core/meta-selection-source-remote.c',
+-    'core/meta-selection-source-remote.h',
+   ]
+ endif
+ 

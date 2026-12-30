@@ -162,6 +162,28 @@ Mesa 26.3 の CPU 描画 (softpipe) に GPU を足した形です。GPU で描�
 - Ubuntu の Linux 6.8 は、32 ビットの RISC-V で 64 ビットの引数を持つシステムコール (`fallocate` など) に間違った値を渡す。実機の AE350 でも起きるので `driver/test/linux/rv32-syscalls.patch` が要ります。
 - Mesa に入れたモデルのスレッドごとの変数が大きすぎて、ライブラリが読み込めなかった。
 
+## Mutter と SpiderMonkey (`driver/gnome`)
+
+GNOME の画面合成の部分、Mutter 51.2 (Wayland だけ、GLES2) が 32 ビットの RISC-V の Linux で動き、この GPU の命令で描きます。起動は systemd、ログインは logind と PAM で、普通の利用者 `desk` として動きます。
+
+| ファイル | 役割 |
+|---|---|
+| `prepare.sh`, `mutter_defconfig`, `package/`, `external.*`, `Config.in`, `users.txt` | Buildroot 2026.11 に無い部品 (`BR2_EXTERNAL`)。Wayland 1.26 と設定の定義 51 への入れ替え |
+| `package/mutter/0001`, `0002` | Mutter への修正: RGB565 の画面を使う、遠隔操作なしでも組み立てられる |
+| `disk.sh`, `root/` | ディスク作り、起動の仕組み。カーネルの引数は `tg=cpu`、`tg.debug=N`、`tg.run=プログラム,引数;..`、`tg.shell=..` |
+| `spidermonkey/` | GNOME の JavaScript の部品 (140)。Rust の標準ライブラリも自分で作る。JIT は無い |
+
+起動は `driver/desktop/run.sh` に、このディスクと `desktop.config` のカーネルを渡します。
+
+確かめたこと:
+
+- 端末のウィンドウを元の大きさに戻す、文字を打つ、マウスを動かす操作を CPU 描画の画面と比べて、違いは最大 9/255 (307,200 画素のうち約 20,000 画素)。
+- 端末と回る三角形を出してウィンドウを動かす間、描画 166 回が GPU、10 回が CPU。CPU に残るのは、640x480 より大きい絵 (影の下ごしらえ) 4 回、ステンシル 4 回、色のマスク 2 回。
+- 本物の仕事 12 回を回路シミュレーションでやり直し、画面は全部同じ。頂点の仕事 2 回で 204 語が違うが、全部 NaN 同士 (書き方が違うだけ。使わない予備の頂点)。
+- SpiderMonkey の試験 21 項目 (`spidermonkey/test.js`) が全部正しい。
+
+そのために足したもの: 三角形の中で変わらない入力 (Mutter の色など) は、三角形ごとの数を 3 個でなく 1 個にする (`tg_nir.c` の `tg_handed_on`、`tg_pipe.c` の `level`)。28 個までという制限に Mutter の背景が収まらなかったため。
+
 ## GPU のメモリの大きさ
 
 DDR3 は 1 GB あります。GPU の回路は、組み立てるときの `MA` (番地のビット数) で届く範囲が決まります。ドライバは device tree の名前で 2 つを区別します。

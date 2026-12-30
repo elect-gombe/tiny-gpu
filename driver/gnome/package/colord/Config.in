@@ -1,0 +1,6 @@
+config BR2_PACKAGE_COLORD
+	bool "colord (library only)"
+	select BR2_PACKAGE_LCMS2
+	select BR2_PACKAGE_LIBGUDEV
+	select BR2_PACKAGE_LIBGUSB
+	select BR2_PACKAGE_SQLITE

@@ -1,0 +1,31 @@
+Firefox 140's build system: 32-bit RISC-V as a target
+--- a/build/moz.configure/init.configure
++++ b/build/moz.configure/init.configure
+@@ -562,6 +562,9 @@
+     elif cpu.startswith("aarch64"):
+         canonical_cpu = "aarch64"
+         endianness = "little"
++    elif cpu in ("riscv32", "riscv32gc"):
++        canonical_cpu = "riscv32"
++        endianness = "little"
+     elif cpu in ("riscv64", "riscv64gc"):
+         canonical_cpu = "riscv64"
+         endianness = "little"
+--- a/python/mozbuild/mozbuild/configure/constants.py
++++ b/python/mozbuild/mozbuild/configure/constants.py
+@@ -73,6 +73,7 @@
+     "mips64": 64,
+     "ppc": 32,
+     "ppc64": 64,
++    "riscv32": 32,
+     "riscv64": 64,
+     "s390": 32,
+     "s390x": 64,
+@@ -129,6 +130,7 @@
+         ("m68k", "__m68k__"),
+         ("mips64", "__mips64"),
+         ("mips32", "__mips__"),
++        ("riscv32", "__riscv && __riscv_xlen == 32"),
+         ("riscv64", "__riscv && __riscv_xlen == 64"),
+         ("loongarch64", "__loongarch64"),
+         ("sh4", "__sh__"),

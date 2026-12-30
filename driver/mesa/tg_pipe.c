@@ -22,7 +22,7 @@
 #include "../user/tg_draw.h"
 
 enum { FW = 640, FH = 480, STREAM = 1 << 20 };
-struct tg_variant { struct tg_variant *next; struct tg_key key; struct tg_shader *s; char why[100]; };
+struct tg_variant { struct tg_variant *next; struct tg_key key; struct tg_shader *s; char why[100]; uint8_t on[256]; };       /* on: tg_handed_on(), of a vertex shader */
 struct tg_tex { struct tg_tex *next; unsigned stamp; enum pipe_format format; uint8_t swz[4], first, last; struct tg_texture t; };
 struct tg_pipe {
    struct tg_ctx *c[2]; struct tg_bo frame[2]; int n; struct tg_bo *chunk[256]; int nchunk; u32 used;      /* chunks: the vertices and constants of the draw calls that wait */
@@ -136,6 +136,7 @@ static bool not_for_gpu(struct tg_pipe *t, const char *f, ...)
    for (k = 0; k < t->nwhy && strcmp(t->why[k].s, s); k++) ;
    if (k == t->nwhy && k < 32) { strcpy(t->why[k].s, s); t->nwhy++; if (debug > 1) fprintf(stderr, "tinygpu: by the CPU: %s\n", s); }
    if (k < 32) t->why[k].n++;
+   if (debug > 2) fprintf(stderr, "tinygpu: draw by the CPU: %s\n", s);
    return false;
 }
 
@@ -144,6 +145,7 @@ static struct tg_variant *variant(struct tg_pipe *t, struct tg_variant **l, cons
    for (struct tg_variant *v = *l; v; v = v->next) if (!memcmp(&v->key, k, sizeof *k)) return v;
    struct tg_variant *v = CALLOC_STRUCT(tg_variant); size_t n; int ni; uint32_t *f; v->key = *k; v->next = *l; *l = v; f = tg_compile(nir, k, &n, v->why, sizeof v->why, &ni);
    if (f) { v->s = tg_shader_load(t->c[0], f, n); if (!v->s) strcpy(v->why, "a shader that the driver does not load"); free(f); }
+   if (nir->info.stage == MESA_SHADER_VERTEX) tg_handed_on(nir, v->on);
    if (debug > 1) fprintf(stderr, "tinygpu: %s shader%s: %d instructions %s\n", nir->info.stage == MESA_SHADER_VERTEX ? "vertex" : "pixel", k->blend ? " (blend)" : "", f ? ni : 0, v->why);
    return v;
 }
@@ -184,6 +186,18 @@ static const struct tg_texture *texture(struct softpipe_context *sp, struct pipe
 }
 
 static int factor(unsigned f) { return f == PIPE_BLENDFACTOR_ONE ? TG_ONE : f == PIPE_BLENDFACTOR_ZERO ? TG_ZERO : f == PIPE_BLENDFACTOR_SRC_ALPHA ? TG_SRC_ALPHA : f == PIPE_BLENDFACTOR_INV_SRC_ALPHA ? TG_ONE_MINUS_SRC_ALPHA : -1; }
+
+/* is this number of the vertices the same at the three corners of every triangle? */
+static bool level(const struct tg_state *s, const struct tg_key *k, int attr, int comp, int prim, const void *src, unsigned size, uint32_t lo, uint32_t count)
+{
+   int kind = k->attr[attr].kind; if (!kind || !k->attr[attr].stride || (kind < 5 && comp >= kind)) return true;
+   const struct tg_bo *b = s->vbo[k->attr[attr].vb]; const uint8_t *m = (const uint8_t *)b->map + s->vbo_at[k->attr[attr].vb] + k->attr[attr].at + (kind == 5 ? comp : 4 * comp); uint32_t a = 0;
+   for (uint32_t j = 0; j < count; j++) {
+      uint32_t i = !size ? j : (size == 1 ? ((const uint8_t *)src)[j] : size == 2 ? ((const uint16_t *)src)[j] : ((const uint32_t *)src)[j]) - lo, x = 0; memcpy(&x, m + (size_t)k->attr[attr].stride * i, kind == 5 ? 1 : 4);
+      if (!j || (prim == TG_TRIANGLES && j % 3 == 0)) a = x; else if (x != a) return false;
+   }
+   return true;
+}
 
 static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pipe_draw_info *info, const struct pipe_draw_start_count_bias *dr)
 {
@@ -286,6 +300,9 @@ static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pip
       }
    }
    struct tg_variant *vv = variant(t, &sp->vs->tg, vn, &vk), *fv[2], *fb_[2];
+   if (dr->count <= 1024) for (int l = 0; l < 64; l++) if (fn->info.inputs_read >> l & 1) for (int j = 0; j < 4; j++) {      /* (a triangle has room for few numbers; one that does not change takes 1, not 3) */
+      int on = vv->on[4 * l + j]; if (on == 255 || (on && level(&s, &vk, (on - 1) / 4, (on - 1) % 4, prim, src, info->index_size, lo, dr->count))) fk.flat[l / 8] |= 1u << (4 * (l % 8) + j);
+   }
    for (int j = 0; j < planes; j++) {
       struct tg_key k = fk; k.half = planes == 2; if (k.half) memcpy(k.ch, ch + 2 * j, 2); if (!k.half || (k.ch[0] != 3 && k.ch[1] != 3)) k.alpha = k.asrc = k.adst = 0;
       struct tg_key p = k; p.alpha = p.asrc = p.adst = 0; k.blend = 1; k.keep = z && s.blend; fv[j] = variant(t, &sp->fs->tg, fn, &p); fb_[j] = variant(t, &sp->fs->tg, fn, &k);

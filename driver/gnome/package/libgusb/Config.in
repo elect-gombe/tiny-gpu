@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBGUSB
+	bool "libgusb"
+	select BR2_PACKAGE_LIBGLIB2
+	select BR2_PACKAGE_LIBUSB
+	select BR2_PACKAGE_JSON_GLIB

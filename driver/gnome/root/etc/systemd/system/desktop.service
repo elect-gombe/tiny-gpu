@@ -1,0 +1,18 @@
+[Unit]
+Description=The desktop on the GPU
+After=systemd-user-sessions.service systemd-logind.service dbus.service systemd-udev-settle.service
+Wants=systemd-logind.service
+Conflicts=getty@tty1.service
+[Service]
+User=desk
+PAMName=desktop
+Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_VTNR=1
+TTYPath=/dev/tty1
+ExecStartPre=+/usr/lib/tinygpu/gpu-up
+EnvironmentFile=-/run/desktop.env
+ExecStart=/usr/lib/tinygpu/desktop
+StandardOutput=append:/h/desktop.log
+StandardError=inherit
+TimeoutStartSec=300
+[Install]
+WantedBy=multi-user.target

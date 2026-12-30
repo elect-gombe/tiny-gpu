@@ -1,0 +1,5 @@
+source "$BR2_EXTERNAL_TINYGPU_PATH/package/adwaita-cursors/Config.in"
+source "$BR2_EXTERNAL_TINYGPU_PATH/package/libgusb/Config.in"
+source "$BR2_EXTERNAL_TINYGPU_PATH/package/colord/Config.in"
+source "$BR2_EXTERNAL_TINYGPU_PATH/package/libei/Config.in"
+source "$BR2_EXTERNAL_TINYGPU_PATH/package/mutter/Config.in"
