@@ -182,11 +182,13 @@ module raster_x #(
     wire [4:0] rw_addr = hw_we ? hw_addr : reg_addr;
     wire [31:0] rw_wdata = hw_we ? hw_data : reg_wdata;
     reg [MA-1:0] fb_base, r_base, b_base, a_base;
+    reg [17:0] size;                   // TILE: the picture, register 2: 1 << 17 | 1 << 16 | ((lines - 1) & 63) << 8 | (tiles down - 1) << 4 | (tiles across - 1); after a reset FB_W x FB_H
     reg clear_go;
     always @(posedge clk) begin
         clear_go <= 1'b0;
         tex_inval <= 1'b0;
         if (reset) begin
+            size <= {2'b11, 2'b00, 6'(FB_H - 1), 4'((FB_H - 1) / 64), 4'((FB_W - 1) / 64)};
             tex_base <= MA'(0);
             tex_lw <= 4'd6; tex_lh <= 4'd6;
             mode <= 1'b0; r28 <= 1'b0;
@@ -201,7 +203,7 @@ module raster_x #(
                     npre <= (reg_wdata[3:1] == 3'd0 || reg_wdata[3:1] > 3'd5) ? 3'd5 : reg_wdata[3:1];
                 end
                 5'd1: clear_go <= rw_wdata[1] && !BAND;
-                5'd2: if (BAND) begin h_bx0 <= rw_wdata[CB-1:0]; h_bx1 <= rw_wdata[16+CB-1:16]; end
+                5'd2: if (TILE) size <= rw_wdata[17:0]; else if (BAND) begin h_bx0 <= rw_wdata[CB-1:0]; h_bx1 <= rw_wdata[16+CB-1:16]; end
                       else begin h_bx0 <= rw_wdata[7:0]; h_bx1 <= rw_wdata[15:8]; h_by0 <= rw_wdata[23:16]; h_by1 <= rw_wdata[31:24]; end
                 5'd25: if (BAND) begin h_by0 <= rw_wdata[CB-1:0]; h_by1 <= rw_wdata[16+CB-1:16]; end
                 5'd28: fb_base <= rw_wdata[MA-1:0];
@@ -350,7 +352,7 @@ module raster_x #(
     wire slot_ok;                      // no warp holds the constant slot the next record goes to
     wire rec_got, rec_take;
     reg [SLB-1:0] pslot, n_slot;       // slot of the record being read; of the next triangle taken
-    tri_setup #(.CB(CB), .EW(EW), .SLB(SLB), .FB_W(FB_W), .FB_H(FB_H), .TILE(TILE), .BH(TILE ? 64 : 12)) setup (.clk(clk), .reset(reset), .band_y0(band_y0), .band_x0(band_x0),
+    tri_setup #(.CB(CB), .EW(EW), .SLB(SLB), .FB_W(TILE ? 1024 : FB_W), .FB_H(TILE ? 1024 : FB_H), .TILE(TILE), .BH(TILE ? 64 : 12)) setup (.clk(clk), .reset(reset), .band_y0(band_y0), .band_x0(band_x0),
         .i_v(rt_v), .i_ready(rt_ready), .i_p0(rt_p0), .i_p1(rt_p1), .i_p2(rt_p2), .i_neg(rt_neg), .i_z(rt_z), .i_slot(n_slot),
         .o_v(ts_v), .o_ready(ts_ready), .o_x0(ts_x0), .o_x1(ts_x1), .o_y0(ts_y0), .o_y1(ts_y1), .o_e(ts_e), .o_a(ts_a), .o_b(ts_b), .o_org(ts_org), .o_z(ts_z), .o_slot(ts_slot),
         .busy(tri_busy), .near_s(pslot), .near_n(SLB'(2 * RQ + 1)), .near(tz_near));
@@ -978,7 +980,7 @@ module raster_x #(
         wire [MA-1:0] ba [2:0]; wire [5:0] bn [2:0];
         for (genvar q = 0; q < 3; q = q + 1) begin : bx assign x_addr[2+q] = ba[q]; assign x_nb[2+q] = bn[q]; end
         band_ctl #(.MA(MA), .XM(1), .LIT(1), .SREC(SREC), .CORES(CORES), .CORE(CORE), .CB(CB), .BHB(BHB), .H12(H12), .TILE(TILE), .RQ(RQ), .PAIRS(PAIRS), .FB_W(FB_W), .FB_H(FB_H), .PP(PP), .ZS(0), .EW(EW), .ATTR(ATTR), .SUBMIT(SUBMIT), .HALF(HALF)) ctl (
-            .clk(clk), .reset(reset), .ext(1'b0), .full(r28), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base),
+            .clk(clk), .reset(reset), .ext(1'b0), .full(r28), .fb_base(fb_base), .r_base(r_base), .b_base(b_base), .a_base(a_base), .size(size),
             .cmd_bin(cmd && reg_wdata[0]), .cmd_frame(cmd && reg_wdata[2]), .cmd_render(cmd && reg_wdata[3]), .cmd_last(reg_wdata[20:16]),
             .cmd_count(cmd && reg_wdata[4]), .count(reg_wdata[31:16]),
             .bin_busy(bin_busy), .render_busy(render_busy),

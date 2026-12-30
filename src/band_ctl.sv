@@ -162,11 +162,10 @@ module band_ctl #(
     reg fl_e;                                    // such a one is written: nothing to clear behind it
     wire te_put;
 `ifdef TG_BIG
-    localparam [3:0] LTX = 4'((FB_W - 1) / 64), LTY = 4'((FB_H - 1) / 64);
     // CORES = 2: the tiles in a checkerboard: this unit draws those whose column + row is CORE (mod 2)
     localparam [3:0] TST = 4'((CORES > 1) ? 2 : 1), TX0 = 4'((CORES > 1) ? CORE : 0);
     function automatic [3:0] nrow(input [3:0] ty); nrow = (CORES > 1) ? {3'd0, ~ty[0] ^ TX0[0]} : 4'd0; endfunction      // the first column of the row after ty
-    wire b_lx = 5'(b_tx) + 5'(TST) > 5'(LTX), b_ly = b_ty == LTY, w_lx = 5'(w_tx) + 5'(TST) > 5'(LTX), w_ly = w_ty == LTY;
+    wire b_lx = 5'(b_tx) + 5'(TST) > 5'(size[3:0]), b_ly = b_ty == size[7:4], w_lx = 5'(w_tx) + 5'(TST) > 5'(size[3:0]), w_ly = w_ty == size[7:4];
     assign band_x0 = TILE ? CB'({b_tx, 6'd0}) : '0;
 `else
     localparam [3:0] TST = 4'd1, TX0 = 4'd0; function automatic [3:0] nrow(input [3:0] ty); nrow = 4'd0; endfunction
@@ -528,7 +527,8 @@ module band_ctl #(
     wire signed [16:0] fx1 = ($signed({xmx[15], xmx}) - 17'sd8) >>> 4;           // the last pixel centre in the box
 `ifdef TG_BIG
     wire signed [16:0] bx0_n = fx0[16] ? 17'sd0 : {fx0[16:1], 1'b0};
-    wire signed [16:0] bx1_n = (fx1 > FB_W - 1) ? FB_W - 1 : fx1;
+    localparam XM1 = TILE ? 1023 : FB_W - 1;       // (TILE: past the picture's last tile nothing is drawn)
+    wire signed [16:0] bx1_n = (fx1 > XM1) ? XM1 : fx1;
     wire x_empty = fx0 > bx1_n || fx1[16];
 `else
     // TILE: clipped to the tile's columns (R_CY) or lines (R_BY)
@@ -818,7 +818,7 @@ module band_ctl #(
             if (fl_busy && !fl_clr && fl_dn) begin
                 fl_k <= 8'd0; o_k <= 8'd0;
 `ifdef TG_BIG
-                if (TILE ? 6'(fl_line) == (f_ty == LTY ? 6'((FB_H - 1) % 64 - 1) : 6'd62) : fl_line == BH - (XM ? 2 : 1) || fl_y0 + fl_line == FB_H - 1) begin
+                if (TILE ? 6'(fl_line) == (f_ty == size[7:4] ? {size[13:9], 1'b0} : 6'd62) : fl_line == BH - (XM ? 2 : 1) || fl_y0 + fl_line == FB_H - 1) begin
                     fl_clr <= 1'b1; clr_go <= !fl_e; clr_set <= fl_set;
 `else
                 if (TILE ? 6'(fl_line) == (f_ty == size[7:4] ? size[13:8] : 6'd63) : fl_line == BH - (XM ? 2 : 1) || fl_y0 + fl_line == FB_H - 1) begin

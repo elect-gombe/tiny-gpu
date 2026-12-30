@@ -37,12 +37,15 @@ module tri_setup #(parameter CB = 10, parameter EW = 24, parameter SLB = 5, para
         assign ea[k] = ng[2] ? yb - ya : ya - yb;
         assign eb[k] = ng[2] ? xa - xb : xb - xa;
         assign es[k] = pa[k] + pb[k] - {32'd0, !tl[k]};
+        // TILE: inside a tile an edge's value moves by less than 2^22 (63 columns, 63 lines, slopes of 16 bits), so one further away than that keeps its sign: cut off there, 24 bits
+        // do for a picture of 1024 x 1024 too
+        wire signed [28:0] ev = es[k][32:4]; wire far = TILE && !(&ev[28:22] || ~|ev[28:22]);
         assign o_e[k] = e5[k]; assign o_a[k] = a5[k]; assign o_b[k] = b5[k];
         always @(posedge clk) if (en) begin
             a3[k] <= ea[k]; bb3[k] <= eb[k];
             dx[k] <= $signed({3'b000, cx0[2], 4'b1000}) - xa; dy[k] <= $signed({3'b000, cy0[2], 4'b1000}) - ya;
             pa[k] <= a3[k] * dx[k]; pb[k] <= bb3[k] * dy[k]; tl[k] <= (a3[k] > 0) || (a3[k] == 0 && bb3[k] > 0); a4[k] <= a3[k]; b4[k] <= bb3[k];
-            e5[k] <= es[k][EW+3:4]; a5[k] <= a4[k]; b5[k] <= b4[k];
+            e5[k] <= far ? EW'($signed({ev[28], {22{!ev[28]}}})) : es[k][EW+3:4]; a5[k] <= a4[k]; b5[k] <= b4[k];
         end
     end
     assign o_x0 = cx0[5]; assign o_x1 = cx1[5]; assign o_y0 = cy0[5]; assign o_y1 = cy1[5]; assign o_org = org5; assign o_z = z[5]; assign o_slot = sl[5];
