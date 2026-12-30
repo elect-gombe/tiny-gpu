@@ -111,12 +111,13 @@ module band_host_system #(
         assign rst_h = h; assign rst_m = m;
     end else begin : rsw assign rst_h = btn_reset; assign rst_m = btn_reset; end endgenerate
     wire [6:0] st_a, st_b; reg [6:0] st_q; assign st_o = st_a; always @(posedge clk) st_q <= rst_h ? 7'b0100100 : st_i;
-    assign st_a = {reg_we, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
+    wire l_pd; wire [11:0] l_n;                  // the launch list: its last one was a pass; how many are done
+    assign st_a = {reg_we, (h_done || l_pd) && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
     assign st_b = PAIRED ? {st_a[6] || st_q[6], st_a[5] && st_q[5], st_a[4] || st_q[4], st_a[3] || st_q[3], st_a[2] && st_q[2], st_a[1] || st_q[1], st_a[0] || st_q[0]} : st_a;
     wire [1:0] nx_md; wire k_rec4, nx_h;
     wire nx_new, nx_rec, nx_take, l_go, l_ok, l_ybusy; wire [12:0] nx_ent; wire [MA-1:0] nx_b1;
     reg [1:0] lc_q; always @(posedge clk) lc_q <= rst_h ? 2'd0 : lc_i; wire l_split;
-    spi_host_x #(.MA(MA), .MCU(MCU), .PAIRED(PAIRED)) host (.l_cnt(lc_o), .l_cnt_i(lc_q), .l_split(l_split), .mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(rst_h), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
+    spi_host_x #(.MA(MA), .MCU(MCU), .PAIRED(PAIRED)) host (.r_busy(busy), .l_pd(l_pd), .l_n(l_n), .l_cnt(lc_o), .l_cnt_i(lc_q), .l_split(l_split), .mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(rst_h), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
         .status({2'b00, st_b[5:0]}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
@@ -131,7 +132,7 @@ module band_host_system #(
     generate if (MCU != 0 && !SLAVE) begin : mc
         wire [20:0] cp_a21; assign cp_addr = MA'(cp_a21); wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [MA-17:0] fl;
         wire io_ready = x_b == 4'd0 && !st_b[6] && !st_b[3] && !st_b[4];
-        wire [31:0] io_q = io_a[9] ? rb_q : {field, 23'd0, rx_s[1], |shown[MA-1:16], st_b[5:0]};
+        wire [31:0] io_q = io_a[9] ? rb_q : {field, 11'd0, l_n, rx_s[1], |shown[MA-1:16], st_b[5:0]};
         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
             ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG)) cpu (.clk(clk), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done),

@@ -182,13 +182,13 @@ module raster_x #(
     wire [4:0] rw_addr = hw_we ? hw_addr : reg_addr;
     wire [31:0] rw_wdata = hw_we ? hw_data : reg_wdata;
     reg [MA-1:0] fb_base, r_base, b_base, a_base;
-    reg [17:0] size;                   // TILE: the picture, register 2: 1 << 17 | 1 << 16 | ((lines - 1) & 63) << 8 | (tiles down - 1) << 4 | (tiles across - 1); after a reset FB_W x FB_H
+    reg [18:0] size;                   // TILE: the picture, register 2: keep << 18 (the old colours stay: band_ctl.sv) | 1 << 17 | 1 << 16 | ((lines - 1) & 63) << 8 | (tiles down - 1) << 4 | (tiles across - 1); after a reset FB_W x FB_H
     reg clear_go;
     always @(posedge clk) begin
         clear_go <= 1'b0;
         tex_inval <= 1'b0;
         if (reset) begin
-            size <= {2'b11, 2'b00, 6'(FB_H - 1), 4'((FB_H - 1) / 64), 4'((FB_W - 1) / 64)};
+            size <= {3'b011, 2'b00, 6'(FB_H - 1), 4'((FB_H - 1) / 64), 4'((FB_W - 1) / 64)};
             tex_base <= MA'(0);
             tex_lw <= 4'd6; tex_lh <= 4'd6;
             mode <= 1'b0; r28 <= 1'b0;
@@ -203,7 +203,7 @@ module raster_x #(
                     npre <= (reg_wdata[3:1] == 3'd0 || reg_wdata[3:1] > 3'd5) ? 3'd5 : reg_wdata[3:1];
                 end
                 5'd1: clear_go <= rw_wdata[1] && !BAND;
-                5'd2: if (TILE) size <= rw_wdata[17:0]; else if (BAND) begin h_bx0 <= rw_wdata[CB-1:0]; h_bx1 <= rw_wdata[16+CB-1:16]; end
+                5'd2: if (TILE) size <= rw_wdata[18:0]; else if (BAND) begin h_bx0 <= rw_wdata[CB-1:0]; h_bx1 <= rw_wdata[16+CB-1:16]; end
                       else begin h_bx0 <= rw_wdata[7:0]; h_bx1 <= rw_wdata[15:8]; h_by0 <= rw_wdata[23:16]; h_by1 <= rw_wdata[31:24]; end
                 5'd25: if (BAND) begin h_by0 <= rw_wdata[CB-1:0]; h_by1 <= rw_wdata[16+CB-1:16]; end
                 5'd28: fb_base <= rw_wdata[MA-1:0];
@@ -856,6 +856,7 @@ module raster_x #(
         assign f_addr = {fb_raddr[AB-1:XB+1], fb_raddr[XB-1:1]};
     end
     reg [1:0] f_bank;
+    wire ld_we; wire [5:0] ld_line; wire [3:0] ld_x; wire [63:0] ld_d;      // a tile's old colours (band_ctl.sv, R_LD)
     wire [15:0] f_rd [0:3];
     assign fb_rdata = f_rd[f_bank];
     wire [31:0] fl_rdata = {f_rd[1], f_rd[0]};
@@ -897,9 +898,11 @@ module raster_x #(
                 for (genvar s = 0; s < 2; s = s + 1) begin : cs
                     (* no_rw_check *) reg [15:0] cbuf [0:BN/2-1]; reg [15:0] q; assign cr[s] = q;
                     wire cc = clr_step && c_addr[BA-1] == 1'(s), rd = r_v && oa[24] && r_addr[BA-1] == 1'(s);
-                    wire [BA-2:0] fa = cc ? c_addr[BA-2:0] + (BA-1)'(CELLS / 2) : rd ? r_addr[BA-2:0] : gb >= 2 ? f_addr2[BA-2:0] : f_addr[BA-2:0];
-                    always @(posedge clk) if (cc || (w_pass[gb] && w_addr[BA-1] == 1'(s))) cbuf[wa[BA-2:0]] <= cc ? clear_color : w_mix;
-                    always @(posedge clk) if (cc) cbuf[fa] <= clear_color; else q <= cbuf[fa];        // (no read in a write's cycle: this chip has no read-before-write)
+                    wire lb = ld_we && band_set == 1'(s) && ld_line[0] == 1'(gb >> 1);       // (nothing is drawn or read in this half then)
+                    wire [BA-2:0] ca = lb ? (BA-1)'({ld_line[5:1], ld_x, 1'b0}) : wa[BA-2:0];
+                    wire [BA-2:0] fa = lb ? (BA-1)'({ld_line[5:1], ld_x, 1'b1}) : cc ? c_addr[BA-2:0] + (BA-1)'(CELLS / 2) : rd ? r_addr[BA-2:0] : gb >= 2 ? f_addr2[BA-2:0] : f_addr[BA-2:0];
+                    always @(posedge clk) if (lb || cc || (w_pass[gb] && w_addr[BA-1] == 1'(s))) cbuf[ca] <= lb ? ld_d[16*(gb & 1) +: 16] : cc ? clear_color : w_mix;
+                    always @(posedge clk) if (cc || lb) cbuf[fa] <= lb ? ld_d[32 + 16*(gb & 1) +: 16] : clear_color; else q <= cbuf[fa];        // (no read in a write's cycle: this chip has no read-before-write)
                 end
                 wire [15:0] c_old = lwc_valid[gb] && hc ? lw_c[gb] : cr[ds];
                 blend mix (.s(w_color[gb]), .d(c_old), .a(w_a[gb][5:1]), .add(w_a[gb][0]), .on(w_bl), .y(w_mix));
@@ -993,7 +996,7 @@ module raster_x #(
             .m_req(), .m_we(), .m_addr(), .m_nb(), .m_ack(1'b0), .m_wr_next(1'b0), .m_wdata(), .m_rd_valid(1'b0), .m_rdata(32'd0), .m_done(1'b0),
             .x_req(x_req[4:2]), .x_we(x_we[4:2]), .x_addr(ba), .x_nb(bn), .x_wdata(x_wdata), .x_ack(x_ack[4:2]), .x_wr_next(x_wr_next), .x_rd_valid(x_rd_valid[4:2]),
             .rt_v(rt_v), .rt_ready(rt_ready), .rt_p0(rt_p0), .rt_p1(rt_p1), .rt_p2(rt_p2), .rt_neg(rt_neg), .rt_z(rt_z),
-            .o_req(x_req[5]), .o_addr(x_addr[5]), .o_ack(x_ack[5]), .o_wr_next(x_wr_next2), .o_done(x_done[5]), .o_k(o_k), .x_rec(x_rdata[2]), .x_y(x_rdata[4][31:0]), .x_done(x_done[4:2]), .bw_we(bw_we), .bw_k(bw_k), .bw_d(bw_d), .bw_ty(bw_ty), .n_tri_bands(n_tri_bands), .n_carry(n_carry));
+            .o_req(x_req[5]), .o_addr(x_addr[5]), .o_ack(x_ack[5]), .o_wr_next(x_wr_next2), .o_done(x_done[5]), .o_k(o_k), .x_rec(x_rdata[2]), .x_y(x_rdata[4][31:0]), .x_done(x_done[4:2]), .ld_we(ld_we), .ld_line(ld_line), .ld_x(ld_x), .ld_d(ld_d), .bw_we(bw_we), .bw_k(bw_k), .bw_d(bw_d), .bw_ty(bw_ty), .n_tri_bands(n_tri_bands), .n_carry(n_carry));
     end endgenerate
 
     assign busy = qf_any || e_any || (EQB && r_vq) || tc_busy || scan_busy || scanning || wp_v || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go || render_busy;

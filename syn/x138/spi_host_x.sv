@@ -33,6 +33,9 @@
 //
 // MCU = 1: a CPU on the chip (mcu/rv_pipe.sv) gives the same commands, x_we / x_a / x_d (a store a command, as in the 20K's spi_host.sv): x_a 0..31 REG,
 // 32..39 CTRL, 64..71 MEMWR's words (the eighth starts the burst; the address: a store to 128), 131 MEMRD. CTRL 0 bit 2 from the SPI lets the CPU go.
+// A pass in the list (word 0 bit 2): 32 words. 0 {bit 2, bit 0: the last one}, 1 number of pairs << 16, 2 .. 5 bases, 6 program base, 7 unused; 8 .. 15 the host registers
+// 0, 1a, 1b, 17, 2, 1c, 1d, 1f; 16 .. 31 the constants (register 12). It starts when everything before it is written and the raster unit is idle, and the next one of the list
+// when its picture is written. A list that ends with a pass is done (status bit 5) then too. l_n: how many of the list are done.
 module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) (
     output reg [1:0] l_cnt, input wire [1:0] l_cnt_i,      // (PAIRED) launches finished and written back; the other core's
     output reg l_split,                // this launch's threads are shared out (it has no list: nothing of it is in the on-chip memories)
@@ -63,6 +66,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
     input wire x_we, input wire [7:0] x_a, input wire [31:0] x_d,
     input wire k_done,                 // the kernel (and its write-back) is done
     output wire l_busy,
+    input wire r_busy, output reg l_pd, output reg [11:0] l_n,      // the raster unit works; the last one done was a pass; how many of the list are done
     output reg l_first,                // a list's first launch or one of the host's: the data cache drops its lines (the host may have written)
     output reg l_keep,                 // in reset, the instruction cache keeps its words (not at a list's first launch, nor when another program comes into its half)
     output wire nx_new, output wire nx_rec, output reg [1:0] nx_md, output reg nx_h, output reg [12:0] nx_ent, output reg [MA-1:0] nx_b1, input wire nx_take,       // the next launch's list, until the data memory has taken it
@@ -81,12 +85,14 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
     reg [7:0] ob;
     reg wdone;                         // a data word is complete in sr
     // launch list
-    localparam L_IDLE = 3'd0, L_RD = 3'd1, L_REL = 3'd2, L_THR = 3'd3, L_GO = 3'd4, L_RUN = 3'd5, L_RST = 3'd6, L_CN = 3'd7;
-    reg [2:0] ls; reg [2:0] lk; reg l_last;
+    localparam L_IDLE = 3'd0, L_RD = 3'd1, L_REL = 3'd2, L_THR = 3'd3, L_GO = 3'd4, L_RUN = 3'd5, L_RST = 3'd6, L_CN = 3'd7, L_PS = 4'd8;
+    reg nx_ps, c_ps, l_gd; reg [2:0] pk; reg [4:0] pc; reg [15:0] p_n;      // the next one is a pass; the current one is; its number of pairs
+    function automatic [4:0] preg(input [2:0] k); case (k) 3'd0: preg = 5'h00; 3'd1: preg = 5'h1a; 3'd2: preg = 5'h1b; 3'd3: preg = 5'h17; 3'd4: preg = 5'h02; 3'd5: preg = 5'h1c; 3'd6: preg = 5'h1d; default: preg = 5'h1f; endcase endfunction
+    reg [3:0] ls; reg [2:0] lk; reg l_last;
     reg [1:0] l_c; reg nx_c;             // l_c: reads of 8 constants left, before the next descriptor's
     reg f_act, f_bsy, nx_v, nx_tk, nx_last; reg [9:0] nx_thr; reg [MA-1:0] nx_b0, nx_b2, nx_b3; reg [MA-9:0] nx_p;
-    assign nx_rec = nx_b2 != MA'(0);      // it writes records
-    assign nx_new = nx_v && !nx_tk;
+    assign nx_rec = nx_b2 != MA'(0) && !nx_ps;      // it writes records
+    assign nx_new = nx_v && !nx_tk && !nx_ps && !c_ps;      // (its list is read while a kernel runs, not while a pass does)
     assign l_busy = (ls != L_IDLE);
     wire c_we = wdone && cmd == 3'd7;           // a control register is written
     wire [2:0] c_a = reg_addr[2:0];
@@ -100,6 +106,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
     always @(posedge clk) begin
         reg_we <= 1'b0; dcr_we <= 1'b0; wb_we <= 1'b0; m_go <= 1'b0; wdone <= 1'b0;
         if (reset) begin
+            nx_ps <= 1'b0; c_ps <= 1'b0; l_gd <= 1'b0; l_pd <= 1'b0; l_n <= 12'd0; pk <= 3'd0; pc <= 5'd0;
             bc <= 3'd0; n <= 6'd0; l_cnt <= 2'd0; l_split <= 1'b0; l_c <= 2'd0; l_first <= 1'b1; ic_v <= 2'b00; reg_pend <= 1'b0; ctl_reset <= 1'b0; ctl_start <= 1'b0; dbase <= MA'('h1C0000); dbase1 <= MA'('h1D0000); dbase2 <= MA'('h1E0000); dbase3 <= MA'('h1F0000); pbase <= (MA-8)'('h1BFC); ls <= L_IDLE; n_ent <= 13'd0; l_req <= 1'b0; l_last <= 1'b0; lk <= 3'd0; l_keep <= 1'b0; mcu_run <= 1'b0; f_act <= 1'b0; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; nx_last <= 1'b0; l_go <= 1'b0;
         end else begin
             if (s_cs[1]) begin bc <= 3'd0; if (MCU == 0 || !wdone && !wb_we) n <= 6'd0; end      // (the CPU's commands count with no chip select)
@@ -132,24 +139,24 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
                 endcase
             end
             if (c_we) case (c_a)
-                3'd0: begin l_split <= 1'b0; l_keep <= 1'b0; l_first <= 1'b1; ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (MCU != 0 && c_d[2]) mcu_run <= 1'b1; end
+                3'd0: begin l_pd <= 1'b0; l_split <= 1'b0; l_keep <= 1'b0; l_first <= 1'b1; ctl_reset <= c_d[0]; ctl_start <= c_d[1]; if (MCU != 0 && c_d[2]) mcu_run <= 1'b1; end
                 3'd1: begin dcr_we <= 1'b1; dcr_d <= c_d[9:0]; n_ent <= c_d[28:16]; end        // (a list's: written after the reset)
                 3'd2: dbase <= {c_d[MA-1:3], 3'b000};
                 3'd3: dbase1 <= {c_d[MA-1:3], 3'b000};
                 3'd4: dbase2 <= {c_d[MA-1:3], 3'b000};
                 3'd5: dbase3 <= {c_d[MA-1:3], 3'b000};
                 3'd6: pbase <= {c_d[MA-1:10], 2'b00};
-                default: begin l_cnt <= 2'd0; l_c <= 2'd0; l_addr <= c_d[MA-1:3]; f_act <= 1'b1; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; ls <= L_RD; l_keep <= 1'b0; l_first <= 1'b1; ic_v <= 2'b00; l_last <= 1'b0; ctl_reset <= 1'b1; ctl_start <= 1'b0; end
+                default: begin l_pd <= 1'b0; l_n <= 12'd0; c_ps <= 1'b0; nx_ps <= 1'b0; l_cnt <= 2'd0; l_c <= 2'd0; l_addr <= c_d[MA-1:3]; f_act <= 1'b1; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; ls <= L_RD; l_keep <= 1'b0; l_first <= 1'b1; ic_v <= 2'b00; l_last <= 1'b0; ctl_reset <= 1'b1; ctl_start <= 1'b0; end
             endcase
             // the next descriptor
-            l_go <= 1'b0;
+            l_go <= 1'b0; l_gd <= 1'b0;
             if (l_ack) l_req <= 1'b0;
             if (!f_bsy && ((f_act && !nx_v && l_c == 2'd0) || (ls == L_CN && l_c != 2'd0))) begin l_req <= 1'b1; f_bsy <= 1'b1; end
-            if (l_we && ls == L_CN) begin reg_we <= 1'b1; reg_addr <= 5'd12; reg_wdata <= l_d; end
+            if (l_we && ls == L_CN) begin reg_we <= 1'b1; reg_addr <= (c_ps && l_c == 2'd3) ? preg(pk) : 5'd12; reg_wdata <= l_d; pk <= pk + 3'd1; end
             else if (l_we) begin
                 lk <= lk + 3'd1;
                 case (lk)
-                    3'd0: begin nx_last <= l_d[0]; nx_c <= l_d[1]; end
+                    3'd0: begin nx_last <= l_d[0]; nx_c <= l_d[1]; nx_ps <= l_d[2]; end
                     3'd1: begin nx_thr <= l_d[9:0]; nx_ent <= l_d[28:16]; nx_md <= {l_d[29], l_d[30]}; nx_h <= l_d[31]; end
                     3'd2: nx_b0 <= {l_d[MA-1:3], 3'b000};
                     3'd3: nx_b1 <= {l_d[MA-1:3], 3'b000};
@@ -162,21 +169,33 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
             if (l_end) begin f_bsy <= 1'b0; l_addr <= l_addr + 1'b1; if (ls == L_CN) l_c <= l_c - 2'd1; else begin nx_v <= 1'b1; if (nx_last) f_act <= 1'b0; end end
             if (nx_take) nx_tk <= 1'b1;
             case (ls)
-                L_RD: if (nx_v && nx_tk && l_ok && !(nx_rec && l_ybusy) && (PAIRED == 0 || l_cnt == l_cnt_i)) begin
+                L_RD: if (nx_v && nx_ps) begin
+                    if (l_idle && !l_ybusy && (!r_busy || ctl_reset)) begin      // (in reset, as at the start of a list, it says busy)
+                        l_split <= 1'b0; l_last <= nx_last; p_n <= {nx_h, nx_md[0], nx_md[1], nx_ent}; n_ent <= 13'd0; dbase <= nx_b0; dbase1 <= nx_b1; dbase2 <= nx_b2; dbase3 <= nx_b3; pbase <= nx_p;
+                        l_keep <= ic_v[nx_p[2]] ? ic_p[nx_p[2]] == nx_p[12:3] : |ic_v;
+                        ic_p[nx_p[2]] <= nx_p[12:3]; ic_v[nx_p[2]] <= 1'b1; if (ic_v[nx_p[2]] && ic_p[nx_p[2]] != nx_p[12:3]) ic_v[!nx_p[2]] <= 1'b0;
+                        nx_v <= 1'b0; c_ps <= 1'b1; l_pd <= 1'b0; pk <= 3'd0; pc <= 5'd0; l_c <= 2'd3; l_gd <= 1'b1; ctl_reset <= 1'b1; ctl_start <= 1'b0; ls <= L_RST;
+                    end
+                end else if (nx_v && nx_tk && l_ok && !(nx_rec && l_ybusy) && (PAIRED == 0 || l_cnt == l_cnt_i)) begin
                     l_split <= PAIRED != 0 && nx_ent == 13'd0;
                     l_last <= nx_last; dcr_d <= nx_thr; n_ent <= nx_ent; dbase <= nx_b0; dbase1 <= nx_b1; dbase2 <= nx_b2; dbase3 <= nx_b3; pbase <= nx_p;
                     l_keep <= ic_v[nx_p[2]] ? ic_p[nx_p[2]] == nx_p[12:3] : |ic_v;
                     ic_p[nx_p[2]] <= nx_p[12:3]; ic_v[nx_p[2]] <= 1'b1; if (ic_v[nx_p[2]] && ic_p[nx_p[2]] != nx_p[12:3]) ic_v[!nx_p[2]] <= 1'b0;
-                    nx_v <= 1'b0; nx_tk <= 1'b0; l_c <= {nx_c, 1'b0}; l_go <= 1'b1; ctl_reset <= 1'b1; ctl_start <= 1'b0; ls <= L_RST;
+                    nx_v <= 1'b0; nx_tk <= 1'b0; l_c <= {nx_c, 1'b0}; l_go <= 1'b1; l_gd <= 1'b1; l_pd <= 1'b0; ctl_reset <= 1'b1; ctl_start <= 1'b0; ls <= L_RST;
                 end
-                L_RST: if (pf_idle && !l_go) begin ctl_reset <= 1'b0; ls <= L_CN; end
-                L_CN: if (l_c == 2'd0) ls <= L_REL;
+                L_RST: if (pf_idle && !l_gd) begin ctl_reset <= 1'b0; ls <= L_CN; end
+                L_CN: if (l_c == 2'd0) ls <= c_ps ? L_PS : L_REL;
+                L_PS: begin                          // the frame begins, the count, go; then until its picture is written
+                    if (!(&pc)) pc <= pc + 5'd1;
+                    reg_addr <= 5'd1; reg_we <= pc == 5'd8 || pc == 5'd10 || pc == 5'd12; reg_wdata <= pc == 5'd8 ? 32'd4 : pc == 5'd10 ? {p_n, 16'h0010} : 32'd8;
+                    if ((&pc) && !r_busy) begin c_ps <= 1'b0; l_pd <= 1'b1; l_first <= 1'b1; l_n <= l_n + 12'd1; ls <= l_last ? L_IDLE : L_RD; end      // (l_first: the picture may be read by the next kernel)
+                end
                 L_REL: ls <= L_THR;
                 L_THR: begin dcr_we <= 1'b1; ls <= L_GO; end
                 L_GO: if (!dcr_we) begin ctl_start <= 1'b1; ls <= L_RUN; end
                 L_RUN: begin
                     l_first <= 1'b0;
-                    if (k_done && (!l_last || l_idle)) begin l_cnt <= l_cnt + 2'd1; ls <= l_last ? L_IDLE : L_RD; end      // (once a launch: a list's last one waits here until all is written, and the cores wait differently long)
+                    if (k_done && (!l_last || l_idle)) begin l_cnt <= l_cnt + 2'd1; l_n <= l_n + 12'd1; ls <= l_last ? L_IDLE : L_RD; end      // (once a launch: a list's last one waits here until all is written, and the cores wait differently long)
                 end
                 default: ;
             endcase

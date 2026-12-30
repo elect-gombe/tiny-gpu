@@ -35,6 +35,8 @@
 // TILE = 1 (XM, PAIRS): tiles of 64 x 64 pixels instead of bands, a picture of FB_W x FB_H up to 1024 x 1024, 512 words of the memory a
 // line. The table's word is {max y - 8 (bits 15:10), max x - 8 (15:10), depth class (4), min y (15:10), min x (15:10), 0000}, the one of
 // the 20K's circuit with tiles. Every tile is drawn and written out, one without a triangle too (it only comes out clear).
+// XM, size bit 18 (the host's register 2): the picture stays: a tile with triangles starts from the colours the memory has (R_LD reads them through the records' port),
+// one without is left alone. The depth starts afresh either way.
 module band_ctl #(
     parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter XM = 0,               // 1: DDR3, a memory port for every client (x_*: 0 records, 128 bits, 1 write-out, 2 y table)
@@ -77,7 +79,7 @@ module band_ctl #(
     input wire [MA-1:0] r_base,
     input wire [MA-1:0] b_base,       // unused (kept for the host register map)
     input wire [MA-1:0] a_base,       // y table
-    input wire [17:0] size,         // TILE
+    input wire [18:0] size,         // TILE
     input wire cmd_bin,
     input wire cmd_frame,
     input wire cmd_render,
@@ -144,6 +146,7 @@ module band_ctl #(
     // XM: triangles for tri_setup.sv, the second line of the write-out
     output wire rt_v, input wire rt_ready, output wire [31:0] rt_p0, output wire [31:0] rt_p1, output wire [31:0] rt_p2, output wire rt_neg, output wire [15:0] rt_z,
     output wire o_req, output wire [MA-1:0] o_addr, input wire o_ack, input wire o_wr_next, input wire o_done, output reg [7:0] o_k,
+    output reg ld_we, output reg [5:0] ld_line, output reg [3:0] ld_x, output wire [63:0] ld_d,      // XM: the tile's old colours, four pixels a cycle, to the buffer band_set
     output reg bw_we, output reg [3:0] bw_k, output reg [127:0] bw_d, output reg [1:0] bw_ty,       // XM: a record's words 4 k .. 4 k + 3, its kind
 
     (* keep *) output reg [31:0] n_tri_bands,    // statistics: triangle-band loads
@@ -197,12 +200,13 @@ module band_ctl #(
     assign c_rd_valid[0] = 1'b0; assign c_rd_valid[4:1] = a_rd_valid;
     assign c_done[0] = 1'b0; assign c_done[4:1] = a_done;
     wire [31:0] yr = XM ? x_y : m_rdata;
-    assign x_req = {a_req[3], a_req[1], a_req[0]}; assign x_we = 3'b010; assign x_addr[0] = a_addr[0]; assign x_addr[1] = a_addr[1]; assign x_addr[2] = a_addr[3];
-    assign x_nb[0] = a_nb[0]; assign x_nb[1] = a_nb[1]; assign x_nb[2] = a_nb[3]; assign x_wdata = a_wdata[1];
+    wire ld_on, ld_end; reg ld_rq; wire [MA-1:0] ld_a;    // the tile's old colours come through the records' port (no record is on its way then)
+    assign x_req = {a_req[3], a_req[1], ld_on ? ld_rq : a_req[0]}; assign x_we = 3'b010; assign x_addr[0] = ld_on ? ld_a : a_addr[0]; assign x_addr[1] = a_addr[1]; assign x_addr[2] = a_addr[3];
+    assign x_nb[0] = ld_on ? 6'd4 : a_nb[0]; assign x_nb[1] = a_nb[1]; assign x_nb[2] = a_nb[3]; assign x_wdata = a_wdata[1];
     generate if (XM) begin : xarb
         assign m_req = 1'b0; assign m_we = 1'b0; assign m_addr = MA'(0); assign m_nb = 6'd1; assign m_wdata = 32'd0;
-        assign a_ack = {x_ack[2], 1'b0, x_ack[1:0]}; assign a_wr_next = {2'b00, x_wr_next, 1'b0};
-        assign a_rd_valid = {x_rd_valid[2], 2'b00, x_rd_valid[0]}; assign a_done = {x_done[2], 1'b0, x_done[1:0]};
+        assign a_ack = {x_ack[2], 1'b0, x_ack[1], x_ack[0] && !ld_on}; assign a_wr_next = {2'b00, x_wr_next, 1'b0};
+        assign a_rd_valid = {x_rd_valid[2], 2'b00, x_rd_valid[0] && !ld_on}; assign a_done = {x_done[2], 1'b0, x_done[1], x_done[0] && !ld_on};
     end else begin : sarb
     sd_arb #(.MA(MA), .N(4)) arb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
         .c_wdata(a_wdata), .c_ack(a_ack), .c_wr_next(a_wr_next), .c_rd_valid(a_rd_valid), .c_done(a_done),
@@ -305,7 +309,7 @@ module band_ctl #(
     // ------------------------------------------------------------------
     localparam R_IDLE = 4'd0, R_CLR = 4'd1, R_BAND = 4'd2, R_FETCH = 4'd3,
                R_CHK = 4'd4, R_WR = 4'd5, R_END = 4'd6, R_NEXT = 4'd7, R_DONE = 4'd8,
-               R_WAITNOPP = 4'd9, R_TZ = 4'd10, R_BX = 4'd11, R_ZW = 4'd12, R_CY = 4'd13, R_BY = 4'd14;      // (R_CY, R_BY: PAIRS)
+               R_WAITNOPP = 4'd9, R_TZ = 4'd10, R_BX = 4'd11, R_ZW = 4'd12, R_CY = 4'd13, R_BY = 4'd14, R_LD = 4'd15;      // (R_CY, R_BY: PAIRS)
     localparam ZSE = ZS && PP;                  // R_NEXT goes through a Z clear (R_ZW)
     localparam [3:0] R_GO = TILE ? R_TZ : (ZSE && !XM) ? R_ZW : R_NEXT;       // (XM: the walker waits for the Z clear, not the records)
 `ifdef TG_BIG
@@ -428,7 +432,35 @@ module band_ctl #(
     assign rt_v = XM && (rs == R_BAND) && (nc != '0) && !skip2nd;
     assign rt_p0 = n_base[n_ct][0]; assign rt_p1 = n_2nd ? n_base[n_ct][2] : n_base[n_ct][1]; assign rt_p2 = n_2nd ? n_v3[n_ct] : n_base[n_ct][2];
     assign rt_neg = n_2nd ? n_neg2[n_ct] : n_neg[n_ct]; assign rt_z = n_zmin[n_ct];
-    wire f_go = !ATTR && render_busy && hq_any && !hq_end && ((PAIRS != 0 ? {1'b0, nf} : {1'b0, nf} + nc) < (RQB+2)'(RQ)) && !c2_req && slot_ok;
+    wire f_go = !ATTR && render_busy && hq_any && !hq_end && ((PAIRS != 0 ? {1'b0, nf} : {1'b0, nf} + nc) < (RQB+2)'(RQ)) && !c2_req && slot_ok && !(XM && rs == R_LD);
+    // the tile's old colours: a line is a burst of 32 words, 8 beats; up to two lines are asked for or wait here, and go on at four pixels a cycle
+    wire keep = XM != 0 && TILE != 0 && size[18];
+    generate if (XM != 0 && TILE != 0) begin : ldg
+        reg [2:0] rf; reg on, h; reg [6:0] lq; reg [1:0] lw; reg [3:0] wp; reg [4:0] rp; reg [4:0] bn; reg [127:0] q; reg last;     // records on their way; lines asked for, not gone on yet; beats here
+        (* ram_style = "distributed" *) reg [127:0] lb [0:15];
+        wire [5:0] le = b_ty == size[7:4] ? {size[13:9], 1'b1} : 6'd63;
+        wire go = bn != 5'd0, fin = go && (&rp[3:0]); reg [5:0] dl;
+        assign ld_on = on; assign ld_a = fb_base + MA'({b_ty, lq[5:0], b_tx, 5'd0}); assign ld_d = h ? q[127:64] : q[63:0]; assign ld_end = last;
+        always @(posedge clk) begin
+            if (on && x_rd_valid[0]) lb[wp] <= x_rec;
+            q <= lb[rp[4:1]]; h <= rp[0]; ld_we <= on && go; ld_line <= dl; ld_x <= rp[3:0];
+            if (reset) begin rf <= '0; on <= 1'b0; ld_rq <= 1'b0; last <= 1'b0; ld_we <= 1'b0; end
+            else begin
+                rf <= rf + 3'(c2_req && c_ack[1]) - 3'(c_done[1]);
+                if (!on) begin
+                    lq <= '0; lw <= '0; wp <= '0; rp <= '0; bn <= '0; dl <= '0; last <= 1'b0; on <= rs == R_LD && !c2_req && rf == '0 && !last;
+                end else begin
+                    if (ld_rq && x_ack[0]) begin ld_rq <= 1'b0; lq <= lq + 7'd1; end
+                    else if (!ld_rq && lw != 2'd2 && lq <= {1'b0, le}) ld_rq <= 1'b1;
+                    lw <= lw + 2'(!ld_rq && lw != 2'd2 && lq <= {1'b0, le}) - 2'(fin);
+                    if (x_rd_valid[0]) wp <= wp + 4'd1;
+                    if (go) rp <= rp + 5'd1;
+                    bn <= bn + 5'(x_rd_valid[0]) - 5'(go && rp[0]);
+                    if (fin) begin dl <= dl + 6'd1; if (dl == le) begin on <= 1'b0; last <= 1'b1; end end
+                end
+            end
+        end
+    end else begin : nld assign ld_on = 1'b0; assign ld_a = '0; assign ld_d = '0; assign ld_end = 1'b0; always @(*) begin ld_we = 1'b0; ld_line = '0; ld_x = '0; ld_rq = 1'b0; end end endgenerate
 `ifdef TG_BIG
     reg take_d; reg [15:0] t_zmin;
     always @(posedge clk) begin
@@ -875,7 +907,7 @@ module band_ctl #(
                 R_TZ: if (nf != '0 || nc != '0 || hq_any) begin              // TILE: the first pair (or none) is known
                     if (nf != '0 || nc != '0 || !hq_end) begin zclr_go <= 1'b1; rs <= R_ZW; end
                     else if (te_put) begin
-                        te_w <= te_w + 5'd1; b_tx <= b_lx ? nrow(b_ty) : b_tx + TST; if (b_lx) b_ty <= b_ty + 4'd1;
+                        te_w <= te_w + 5'(!keep); b_tx <= b_lx ? nrow(b_ty) : b_tx + TST; if (b_lx) b_ty <= b_ty + 4'd1;
 `ifdef TG_BIG
                         if (b_lx) band_y0 <= band_y0 + CB'(64);        // (the setup clips by it)
 `endif
@@ -954,7 +986,8 @@ module band_ctl #(
                     end
                 end
                 R_WAITNOPP: if (!fl_busy && !fl_req) rs <= R_NEXT;
-                R_ZW: if (!zclr_go && !zclr_busy) rs <= R_NEXT;
+                R_ZW: if (!zclr_go && !zclr_busy) rs <= keep ? R_LD : R_NEXT;
+                R_LD: if (ld_end) rs <= R_NEXT;
                 R_DONE: if (!fl_busy && !fl_req && !fl_pend && !(TILE && te_any)) rs <= R_IDLE;
                 default: rs <= R_IDLE;
             endcase
