@@ -12,6 +12,7 @@
 //   (512 words). fb_x, fb_y are the screen's then. A line of the screen is 5 pieces of 128 pixels, 32 or 64 words; the block RAM is a ring of 8.
 //   The pixel side says when it has left a piece (then the next one is read into its place) and when the frame is over (the first 8 follow).
 module fb_scan #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter TILE = 0,
     parameter FB_W = 320,
     parameter FB_H = 240
@@ -19,13 +20,13 @@ module fb_scan #(
     input wire clk,                    // GPU / SDRAM clock
     input wire reset,
     input wire wide,                   // TILE; taken with base
-    input wire [20:0] base,            // SDRAM word address of the frame, taken when row 0 is read (in the vertical blanking)
-    output reg [20:0] shown,           // the one on the screen
+    input wire [MA-1:0] base,            // SDRAM word address of the frame, taken when row 0 is read (in the vertical blanking)
+    output reg [MA-1:0] shown,           // the one on the screen
     output reg field,                  // changes with every frame of the screen, when base is taken
     // SDRAM client port
     output reg m_req,
     output wire m_we,
-    output wire [20:0] m_addr,
+    output wire [MA-1:0] m_addr,
     output wire [5:0] m_nb,
     input wire m_ack,
     input wire m_rd_valid,
@@ -133,7 +134,7 @@ end else begin : ring
         end
     end
     assign m_we = 1'b0;
-    assign m_addr = shown + (w ? 21'({row, pc, 6'd0}) : 21'({row[9:1], pc, 5'd0}));
+    assign m_addr = shown + (w ? MA'({row, pc, 6'd0}) : MA'({row[9:1], pc, 5'd0}));
     assign m_nb = w ? 6'd8 : 6'd4;
 end endgenerate
 endmodule

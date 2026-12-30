@@ -1,0 +1,60 @@
+; #version 450
+; layout(location = 0) in vec3 pos;  layout(location = 1) in vec2 uv;  layout(location = 2) in vec4 color;  layout(push_constant) uniform P { mat4 mvp; };
+; layout(location = 0) out vec2 o_uv;  layout(location = 1) out vec4 o_color;
+; void main() { gl_Position = mvp * vec4(pos, 1); o_uv = uv; o_color = color; }
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %pos %uv %color %o_uv %o_color %pv
+OpDecorate %pos Location 0
+OpDecorate %uv Location 1
+OpDecorate %color Location 2
+OpDecorate %o_uv Location 0
+OpDecorate %o_color Location 1
+OpMemberDecorate %PV 0 BuiltIn Position
+OpDecorate %PV Block
+OpMemberDecorate %P 0 ColMajor
+OpMemberDecorate %P 0 Offset 0
+OpMemberDecorate %P 0 MatrixStride 16
+OpDecorate %P Block
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%v2 = OpTypeVector %float 2
+%v3 = OpTypeVector %float 3
+%v4 = OpTypeVector %float 4
+%m4 = OpTypeMatrix %v4 4
+%i0 = OpConstant %int 0
+%f1 = OpConstant %float 1.0
+%P = OpTypeStruct %m4
+%pP = OpTypePointer PushConstant %P
+%pm = OpTypePointer PushConstant %m4
+%pc = OpVariable %pP PushConstant
+%PV = OpTypeStruct %v4
+%pPV = OpTypePointer Output %PV
+%pv = OpVariable %pPV Output
+%pi2 = OpTypePointer Input %v2
+%pi3 = OpTypePointer Input %v3
+%pi4 = OpTypePointer Input %v4
+%po2 = OpTypePointer Output %v2
+%po4 = OpTypePointer Output %v4
+%pos = OpVariable %pi3 Input
+%uv = OpVariable %pi2 Input
+%color = OpVariable %pi4 Input
+%o_uv = OpVariable %po2 Output
+%o_color = OpVariable %po4 Output
+%main = OpFunction %void None %fn
+%l0 = OpLabel
+%10 = OpAccessChain %pm %pc %i0
+%11 = OpLoad %m4 %10
+%12 = OpLoad %v3 %pos
+%13 = OpCompositeConstruct %v4 %12 %f1
+%14 = OpMatrixTimesVector %v4 %11 %13
+%15 = OpAccessChain %po4 %pv %i0
+OpStore %15 %14
+%16 = OpLoad %v2 %uv
+OpStore %o_uv %16
+%17 = OpLoad %v4 %color
+OpStore %o_color %17
+OpReturn
+OpFunctionEnd

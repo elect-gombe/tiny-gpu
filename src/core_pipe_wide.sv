@@ -843,7 +843,7 @@ module core_pipe_wide #(
         endfunction
         always @(posedge clk) for (int w = 0; w < WARPS; w = w + 1) begin
             if (reset || warp_reset[w]) far_v[w] <= 1'b0;
-            else if (SMH && q_v && q_ld && q_en[0] && q_w == w[WB-1:0] && DATA_MEM_ADDR_BITS > 16 && q_addr[0][RGB -: 2] == 2'd2 && !(DATA_MEM_ADDR_BITS > 18 && q_addr[0][DATA_MEM_ADDR_BITS-1])) begin far_v[w] <= 1'b1; {fa2[w], fa1[w], fa0[w]} <= q_addr[0][SMB +: 3]; end
+            else if (SMH && q_v && q_ld && q_en[0] && q_w == w[WB-1:0] && DATA_MEM_ADDR_BITS > 16 && q_addr[0][RGB -: 2] == 2'd2 && !(DATA_MEM_ADDR_BITS > 18 && (q_addr[0][DATA_MEM_ADDR_BITS-1] || q_addr[0][(DATA_MEM_ADDR_BITS > 22) ? 22 : 0]))) begin far_v[w] <= 1'b1; {fa2[w], fa1[w], fa0[w]} <= q_addr[0][SMB +: 3]; end
             sm_far[w] <= SMH && far_v[w] && !warp_reset[w] && (SMF ? f24({fa2[w], fa1[w], fa0[w]} - sm_out) : f34({fa2[w], fa1[w], fa0[w]}, sm_out));
         end
         wire q_end = q_v && r_ok && (&(q_done | q_last));

@@ -40,9 +40,15 @@ FMT = {"r32f": (1, "float"), "rg32f": (2, "float"), "rgb32f": (3, "float"), "rgb
 LAMBDA = "__attribute__((always_inline))"
 
 
+DEST, DRAW = 152, 4096                                      # "blend": bytes of the constant memory; from DRAW on there is no memory, only numbers of the triangle
+
+
 class Cpp:
     """state: what the pipeline knows, all optional: {"entry": name, "spec": {id: number}, "vertex": {location: {"binding", "stride", "offset", "format", "rate"}},
     "images": {(set, binding): {"filter": "linear" | "nearest", "wrap": "repeat" | "clamp" | "mirror", "format": "rgba8" | "r32f" | "r32ui", "size": (w, h) (optional: a program for images of this size), ...}}, "color": "rgba8" | "rgb565"}
+    "blend": True (138K, pixel shaders): the colour is colour * (a0 + a1 * alpha) + what is there * (b0 + b1 * alpha), a0, a1, b0, b1: words DRAW .. of the constants (numbers of the triangle: "draw"); a0 < 0: only what is there;
+    what is there: a picture of rgb565, rows of 2048 bytes, whose address is at byte DEST of the constant memory. "draw": [byte or (set, binding), ..]: words of the constant memory (of a descriptor: address
+    and size) that are not the same for all triangles of a picture: they become flat numbers of the triangle, in info["varyings"] with "kind": "draw", "component": the byte
     138K: "screen": {"size": (w, h), "perspective": [(location, component), ..]}: a vertex's record starts with what the triangles' program would work out for each corner of each triangle:
     x and y on the screen (12.4, 16 bits each, stopped at +-2048 pixels), z / w, 1 / w (outputs "Screen" 0, 1, 2), and the outputs named are divided by w ("divided"); no gl_Position, no point size
     138K: an image in the raster unit's texture: {"at": (x, y), "size": (w, h), "filter": "nearest", "wrap": "inside", "format": "rgb565" | "d15"}, nearest texels (TEX), or
@@ -464,8 +470,13 @@ class Cpp:
         elif self.model == "Fragment":
             c = self.info.pop("color", {}); x = [c.get(j, "1.f" if j == 3 else "0.f") for j in range(4)]; z = self.info.pop("depth", None)
             self.info["late_z"] = z is not None
+            if self.st.get("blend") and any(i.op in ("Kill", "TerminateInvocation", "DemoteToHelperInvocation") for i in self.mod):
+                raise Err("blend and discard: the triangles that only keep the picture would be discarded too")
+            if self.st.get("blend"):                        # (driver/: the picture so far is in memory; "blend" in Cpp's description)
+                r += [f"float al_ = {x[3]}, A_ = __tg_cf({DRAW + 4}u) * al_ + __tg_cf({DRAW}u), B_ = __tg_cf({DRAW + 12}u) * al_ + __tg_cf({DRAW + 8}u); auto o_ = texel<RGB565>::of(there());"]
+                x = [f"({x[j]}) * A_ + o_.v[{j}] * B_" for j in range(3)] + [x[3]]
             q = "0u" if not c else f"rgb565({x[0]}, {x[1]}, {x[2]})" if self.st.get("color") == "rgb565" else " | ".join(f"unorm({x[j]}, 255.f) << {8 * j}" for j in range(4))
-            r.append(f"__tg_emit({q}, {z or 'plane(0)'});")
+            r.append(f"q_ = {q}; z_ = {z or 'plane(0)'};" if self.st.get("blend") else f"__tg_emit({q}, {z or 'plane(0)'});")
         return r
 
     # ---- functions
@@ -486,9 +497,13 @@ class Cpp:
         o.append('extern "C" void sh_main() {'); o.append("    " + " ".join(f"{a} {b};" for a, b in mem) + f" G g{{{', '.join(b for _, b in mem)}}};")
         if self.model == "Fragment":
             o.append("    float dx = __tg_srf(SR_DX), dy = __tg_srf(SR_DY); auto plane = [=](int k) " + LAMBDA + " { return __tg_tf(k + 2) * dy + (__tg_tf(k + 1) * dx + __tg_tf(k)); };")
-            if any(v["kind"] == "perspective" for v in self.info["varyings"]):
-                o.append("    float w = rcp(plane(3));")
-        o += ["    " + x for x in init] + [f"    f{self.entry[1]}(g);"] + ["    " + x for x in self.finish()] + ["}"]
+        fini = self.finish
+        if self.model == "Fragment" and self.st.get("blend"):      # (a0 < 0: only what is there, by a short way: the driver begins a picture that goes on so)
+            o.append(f"    auto there = [=]() {LAMBDA} {{ uint x = __tg_sr(SR_PX); return space<1>::ld<uint>((space<1>::p)(__tg_c({DEST}u) + __tg_sr(SR_PY) * 2048u + (x & ~1u) * 2u)) >> ((x & 1u) << 4) & 0xffffu; }};")
+            o.append(f"    uint q_; float z_; if (__tg_cf({DRAW}u) < 0.f) {{ q_ = there(); z_ = plane(0); }} else {{"); fini = lambda: self.finish() + ["}", "__tg_emit(q_, z_);"]
+        if self.model == "Fragment" and any(v["kind"] == "perspective" for v in self.info["varyings"]):
+            o.append("    float w = rcp(plane(3));")
+        o += ["    " + x for x in init] + [f"    f{self.entry[1]}(g);"] + ["    " + x for x in fini()] + ["}"]
         return "\n".join(o) + "\n"
 
     def function(self, f):

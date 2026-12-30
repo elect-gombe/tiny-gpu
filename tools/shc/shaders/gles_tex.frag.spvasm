@@ -1,0 +1,37 @@
+; #version 450
+; layout(location = 0) in vec2 uv;  layout(location = 1) in vec4 color;  layout(location = 0) out vec4 o;  layout(set = 1, binding = 0) uniform sampler2D tex;
+; void main() { o = texture(tex, uv) * color; }
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %uv %color %o
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %uv Location 0
+OpDecorate %color Location 1
+OpDecorate %o Location 0
+OpDecorate %tex DescriptorSet 1
+OpDecorate %tex Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%v2 = OpTypeVector %float 2
+%v4 = OpTypeVector %float 4
+%img = OpTypeImage %float 2D 0 0 0 1 Unknown
+%simg = OpTypeSampledImage %img
+%psimg = OpTypePointer UniformConstant %simg
+%tex = OpVariable %psimg UniformConstant
+%pi2 = OpTypePointer Input %v2
+%pi4 = OpTypePointer Input %v4
+%po4 = OpTypePointer Output %v4
+%uv = OpVariable %pi2 Input
+%color = OpVariable %pi4 Input
+%o = OpVariable %po4 Output
+%main = OpFunction %void None %fn
+%l0 = OpLabel
+%10 = OpLoad %simg %tex
+%11 = OpLoad %v2 %uv
+%12 = OpImageSampleImplicitLod %v4 %10 %11
+%13 = OpLoad %v4 %color
+%14 = OpFMul %v4 %12 %13
+OpStore %o %14
+OpReturn
+OpFunctionEnd

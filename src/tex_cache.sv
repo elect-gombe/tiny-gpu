@@ -23,6 +23,7 @@
 //   cleared every line, and none is filled without a TEX, so the shaders never see what a kernel left there.
 // > inval clears every line; the host starts it by writing the texture registers.
 module tex_cache #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter WB = 2,
     parameter T = 4,
     parameter D = 16,
@@ -34,7 +35,7 @@ module tex_cache #(
     input wire reset,
     input wire [3:0] tw,               // log2 texture width (TS..8)
     input wire [3:0] th,               // log2 texture height (TS..8)
-    input wire [20:0] tbase,           // SDRAM word address of tile (0, 0)
+    input wire [MA-1:0] tbase,           // SDRAM word address of tile (0, 0)
     input wire inval,
     output wire busy,
 
@@ -52,7 +53,7 @@ module tex_cache #(
 
     // SDRAM (one read request of a whole tile per fill)
     output reg m_req,
-    output wire [20:0] m_addr,
+    output wire [MA-1:0] m_addr,
     output wire [5:0] m_nb,
     input wire m_ack,
     input wire m_rd_valid,

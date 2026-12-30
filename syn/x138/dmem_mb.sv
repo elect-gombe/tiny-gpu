@@ -15,8 +15,9 @@
 // > All else (headers, matrices) goes through a cache (dcache_dp.sv).
 // > A lane asks in cycle t, is answered in t + 1.
 module dmem_mb #(
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter CH = 8,
-    parameter AW = 18,          // address bits; 23: with bit 22 set it is one of the whole memory (dcache_dp)
+    parameter AW = 18,          // address bits; MA + 2: with the top one set it is one of the whole memory (dcache_dp)
     parameter IX = 9,           // log2 of the data cache's lines (128 bytes each)
     parameter SLW = 9,
     parameter CRW = 0,          // the data cache's RW
@@ -34,20 +35,20 @@ module dmem_mb #(
     input wire [12:0] n_ent,
     output wire busy,
     // launches follow each other in one ring of slots: the next one's list comes in while the current kernel runs, the last one's records go out
-    input wire nx_new, input wire nx_pr, input wire [1:0] nx_md, input wire nx_h, output wire k_rec4, input wire [12:0] nx_ent, input wire [20:0] nx_b1, output wire nx_take, input wire l_go, output wire l_ok, output wire l_ybusy,
-    input wire [20:0] base, input wire [20:0] base1, input wire [20:0] base2, input wire [20:0] base3,
+    input wire nx_new, input wire nx_pr, input wire [1:0] nx_md, input wire nx_h, output wire k_rec4, input wire [12:0] nx_ent, input wire [MA-1:0] nx_b1, output wire nx_take, input wire l_go, output wire l_ok, output wire l_ybusy,
+    input wire [MA-1:0] base, input wire [MA-1:0] base1, input wire [MA-1:0] base2, input wire [MA-1:0] base3,
     input wire [CH-1:0] rv, input wire [AW-1:0] ra [CH-1:0], input wire [AW-1:0] raq [CH-1:0],
     output wire [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
     input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0],
     input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output wire [CH-1:0] wr,
     output reg [2:0] sm_out,        // the oldest slot in use, as the kernel counts (mod 2^(SLW + 1)), / 2^(SLW - 2)
     // the cache's port (32 bits, CRW = 2: 128)
-    output wire m_req, output wire m_we, output wire [20:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<CRW)-1:0] m_wdata, output wire [(2<<CRW)-1:0] m_wskip,
+    output wire m_req, output wire m_we, output wire [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<CRW)-1:0] m_wdata, output wire [(2<<CRW)-1:0] m_wskip,
     input wire m_rd_valid, input wire [(32<<CRW)-1:0] m_rdata, input wire m_done,
     // the DMA's ports (128 bits), requests may follow each other before the data has come
     // PN = 2, two of each: a port takes every other burst of 32 words of the list, every other record
-    output reg [1:0] r_req, output reg [20:0] r_addr [1:0], output reg [5:0] r_nb [1:0], input wire [1:0] r_ack, input wire [1:0] r_rd_valid, input wire [127:0] r_rdata [1:0],
-    output reg [1:0] w_req, output reg [20:0] w_addr [1:0], output wire [5:0] w_nb [1:0], input wire [1:0] w_ack, input wire [1:0] w_wr_next, output wire [127:0] w_wdata [1:0], input wire [1:0] w_done
+    output reg [1:0] r_req, output reg [MA-1:0] r_addr [1:0], output reg [5:0] r_nb [1:0], input wire [1:0] r_ack, input wire [1:0] r_rd_valid, input wire [127:0] r_rdata [1:0],
+    output reg [1:0] w_req, output reg [MA-1:0] w_addr [1:0], output wire [5:0] w_nb [1:0], input wire [1:0] w_ack, input wire [1:0] w_wr_next, output wire [127:0] w_wdata [1:0], input wire [1:0] w_done
 );
     localparam LB = VLB, NB = 1 << LB, RV = 13 - LB;     // the vertex memory's banks (4 or more), their row's bits below the y table's
     localparam LS = SLS, NS = 1 << LS;            // the shared memory's (4 half words a row, a block RAM each)
@@ -76,7 +77,7 @@ module dmem_mb #(
     reg [CH-1:0] gs, gv;                        // granted now
     genvar g;
     generate for (g = 0; g < CH; g = g + 1) begin : ln
-        assign a[g] = 18'(rv[g] ? ra[g] : wa[g]); assign fl[g] = (AW > 18) && (rv[g] ? ra[g][AW-1] : wa[g][AW-1]);
+        assign a[g] = 18'(rv[g] ? ra[g] : wa[g]); localparam OB = (AW > 22) ? 22 : 0; assign fl[g] = (AW > 18) && (rv[g] ? ra[g][AW-1] || ra[g][OB] : wa[g][AW-1] || wa[g][OB]);      // (bit 22: programs made for MA = 21, dcache_dp)
         assign act[g] = (rv[g] || wv[g]) && !ansd[g];
         assign is_s[g] = a[g][17:16] == 2'd2 && !fl[g];
         assign is_v[g] = (a[g][17:15] == 3'd1 || (!rv[g] && a[g][17:15] == 3'd7)) && !fl[g];      // (7: the y table waits in the vertex memory's free half)
@@ -201,7 +202,7 @@ module dmem_mb #(
     // ---- the cache for the rest
     wire [15:0] c_rd [CH-1:0], c_rh [CH-1:0]; wire c_busy, c_lbusy;
     wire [CH-1:0] c_rv = rv & ~is_s & ~is_v, c_wv = wv & ~rv & ~is_s & ~is_v;
-    dcache_dp #(.NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
+    dcache_dp #(.MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
         .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(c_rv), .ra(ra), .rr(c_rr), .rd(c_rd), .rd_hi(c_rh),
         .wv(c_wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(c_wr), .m_nb(m_nb),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));
@@ -238,7 +239,7 @@ module dmem_mb #(
         fr_s8[c] = !sq_g[sq * NS + c] || (wd[sq * NS + c][3] && (SREC >= 3 || wd[sq * NS + c][2])); fr_s24[c] = !sq_g[sq * NS + c] || (|wd[sq * NS + c][3:2]);
     end
     // the launch whose list comes in
-    reg i_run; reg [12:0] i_n; reg [20:0] i_ad; reg i_m; reg [1:0] i_md; reg io_eq; reg nx_tk; reg [12:0] nx_p;
+    reg i_run; reg [12:0] i_n; reg [MA-1:0] i_ad; reg i_m; reg [1:0] i_md; reg io_eq; reg nx_tk; reg [12:0] nx_p;
     reg i_h, io_h;                              // its pairs have 8 words; all that is on its way is of such ones
     reg [3:0] hf; reg [2:0] hf_w, hf_r, frw;    // the bursts on their way (4 at most): of this kind; rows come in of the first one
     wire fh = SREC != 0 && hf[hf_r[1:0]];
@@ -250,11 +251,11 @@ module dmem_mb #(
     wire i_go4 = i_run && i_md[1] && i_fr && io_eq;          // (records of 64 words: the slots are only taken, once all lists have come; PN = 1)
     assign nx_take = nx_new && !nx_tk && !i_run;
     reg [4:0] wo;                               // write-outs asked for and not done
-    reg [9:0] y_n; reg [20:0] y_b3; reg fl_d;
+    reg [9:0] y_n; reg [MA-1:0] y_b3; reg fl_d;
     reg [31:0] snt;                             // pairs sent or given back, from op on (low 5 bits)
     // the launch whose slots leave: o_left pairs more, then what its last burst brought too much, then the current launch (o_lag)
-    reg o_lag; reg [11:0] o_left; reg [20:0] o_ad; reg o_m, o_r4; reg [CB:0] ow;      // (ow: which half record of its warp)
-    wire [20:0] o_st = !o_r4 ? (o_m ? 21'd32 : 21'd16) : !(&ow[CB-1:0]) ? 21'd64 : ow[CB] ? 21'd32 : 21'(32 - 64 * (CH - 1));
+    reg o_lag; reg [11:0] o_left; reg [MA-1:0] o_ad; reg o_m, o_r4; reg [CB:0] ow;      // (ow: which half record of its warp)
+    wire [MA-1:0] o_st = !o_r4 ? (o_m ? MA'(32) : MA'(16)) : !(&ow[CB-1:0]) ? MA'(64) : ow[CB] ? MA'(32) : MA'(32 - 64 * (CH - 1));
     wire [SLW-1:0] oi = wq_p[SLW-1:0];
     wire os = (PN > 1) && wq_p[1];                          // the port of the next record
     wire [1:0] o_k;                             // of its group: {8 words, 24}
@@ -304,10 +305,10 @@ module dmem_mb #(
         end else begin
             // lists: the next launch's follows as soon as the last one's is asked for
             for (int s = 0; s < 2; s = s + 1) if (r_req[s] && r_ack[s]) r_req[s] <= 1'b0;
-            if (nx_take) begin i_run <= nx_ent != 13'd0; i_n <= nx_ent; i_ad <= nx_b1 + 21'd8; nx_p <= rq_p; i_m <= nx_pr && !nx_md[0]; i_md <= nx_md; nx_tk <= 1'b1; i_h <= SREC != 0 && nx_h; end
+            if (nx_take) begin i_run <= nx_ent != 13'd0; i_n <= nx_ent; i_ad <= nx_b1 + MA'(8); nx_p <= rq_p; i_m <= nx_pr && !nx_md[0]; i_md <= nx_md; nx_tk <= 1'b1; i_h <= SREC != 0 && nx_h; end
             io_h <= SREC != 0 && i_run && i_h && !nx_take && 13'(in_p - nx_p) < 13'd4096;
             if (i_go) begin
-                r_req[in_s] <= 1'b1; r_addr[in_s] <= i_ad; r_nb[in_s] <= 6'd4; rq_p <= rq_p + (i_h ? 13'd8 : 13'd4); i_ad <= i_ad + 21'd32; i_n <= i_n - (i_h ? 13'd8 : 13'd4);
+                r_req[in_s] <= 1'b1; r_addr[in_s] <= i_ad; r_nb[in_s] <= 6'd4; rq_p <= rq_p + (i_h ? 13'd8 : 13'd4); i_ad <= i_ad + MA'(32); i_n <= i_n - (i_h ? 13'd8 : 13'd4);
                 if (i_n <= (i_h ? 13'd8 : 13'd4)) i_run <= 1'b0;
                 gm[rq_p[SLW-1:LS+1]] <= i_m; if (i_h) gm[GB'((rq_p + 13'd4) >> (LS + 1))] <= i_m;
                 hf[hf_w[1:0]] <= i_h; hf_w <= hf_w + 3'd1;
@@ -345,8 +346,8 @@ module dmem_mb #(
             y_wq <= y_wr; if (y_wq) y_used <= 1'b1;
             // (yph: the last kernel's table is still going out; this one, short, has none, or it would not have been started)
             fl_d <= flush;                       // (a cycle later: a store of the flush's own cycle is in y_used by then; timing)
-            if (fl_d && y_us && !yph) begin yph <= 1'b1; y_n <= n_ent[10:1]; y_b3 <= base3 + 21'h4000; yk <= '0; yq <= '0; end
-            if (do_yq) begin w_req[0] <= 1'b1; w_h[0] <= 3'd1; w_addr[0] <= y_b3 + {11'd0, yq}; yq <= yq + 10'd8; end
+            if (fl_d && y_us && !yph) begin yph <= 1'b1; y_n <= n_ent[10:1]; y_b3 <= base3 + MA'('h4000); yk <= '0; yq <= '0; end
+            if (do_yq) begin w_req[0] <= 1'b1; w_h[0] <= 3'd1; w_addr[0] <= y_b3 + MA'(yq); yq <= yq + 10'd8; end
             if (y_take) yk <= yk + 10'd4;
             if (yph && yk >= y_n) begin yph <= 1'b0; y_used <= 1'b0; end
             for (int s = 0; s < 2; s = s + 1) begin

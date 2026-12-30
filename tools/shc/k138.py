@@ -33,7 +33,7 @@ SPACE = "gsp"
 def derive(sel, M, V, info):
     """words of the constant memory whose place is the same for a whole triangle (an array indexed by a flat input): more numbers of the triangle, which its setup looks up -> how many there are now
     info["derived"]: [(number, its byte in the constant memory: ("expr", ..) of ("t", number), ("c", byte), ("i", n))]; info["scaled"]: planes that the setup multiplies (scaled())"""
-    total = max([v["tri"] + (1 if v["kind"] == "flat" else 3) for v in info.get("varyings", ())] or [0]); defs = singles(sel, V); found = {}
+    total = max([v["tri"] + (1 if v["kind"] in ("flat", "draw") else 3) for v in info.get("varyings", ())] or [0]); defs = singles(sel, V); found = {}
     def tree(x, n=0):
         if not isinstance(x, V):
             return x[:2] if x[0] in "cit" else None
