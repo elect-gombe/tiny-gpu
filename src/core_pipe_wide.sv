@@ -1134,10 +1134,14 @@ module core_pipe_wide #(
     end
     // LDC: the constant word address is lane 0's rs plus k (bits 17:14), read in READ
     // FMA's constant: word k (bits 4, 10:7) of the warp's constant block (base from the R1 preload: a multiple of the block, 16 or 32)
-    reg [9:0] wt_base [WARPS-1:0][TG-1:0]; reg [1:0] wt_ty [WARPS-1:0][TG-1:0];
-    always @(posedge clk)
-        for (int w = 0; w < WARPS; w = w + 1)
-            if (RASTER && FMA && preload_we[w] && preload_ra == 5'd1) for (int q = 0; q < TG; q = q + 1) begin wt_base[w][q] <= preload_d[4*q][9:0]; wt_ty[w][q] <= preload_d[4*q][11:10]; end
+    // (a register for each warp and quad, not arrays: Gowin makes one memory of registers of the two and reads it with its bits in another order than they are written)
+    wire [9:0] wt_base [WARPS-1:0][TG-1:0]; wire [1:0] wt_ty [WARPS-1:0][TG-1:0];
+    for (genvar w = 0; w < WARPS; w = w + 1) begin : wtw
+        for (genvar q = 0; q < TG; q = q + 1) begin : wtq
+            reg [11:0] r; assign wt_base[w][q] = r[9:0]; assign wt_ty[w][q] = r[11:10];
+            always @(posedge clk) if (RASTER && FMA && preload_we[w] && preload_ra == 5'd1) r <= preload_d[4*q][11:0];
+        end
+    end
 `ifdef TG_BIG
     wire s1_ldk = is_i32(s1_ins) && s1_ins[11:7] == I_LDK && (DUAL == 0 || s1_valid);
     wire s1_cst = s1_ldk || (s1_valid && is_ldc_f(s1_ins));
