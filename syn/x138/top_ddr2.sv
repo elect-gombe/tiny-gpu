@@ -11,6 +11,7 @@ module top_ddr2 #(
     parameter IW = 32,
     parameter RB = 5,
     parameter I32 = 0,
+    parameter WQ = 8,               // quads the triangle walker looks at in a cycle (8 or 4)
     parameter CRW = 0,
     parameter LEAN = 0,
     parameter DUAL = 0,
@@ -78,7 +79,7 @@ module top_ddr2 #(
             .PCLK(clk_pix), .FCLK(clk_ser), .RESET(rvo[i]));
     end
     ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
-    two_core #(.TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES)) sys (
+    two_core #(.TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WQ(WQ), .WARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES)) sys (
         .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .btn_reset(rs[2]), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_wskip(wk), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd));

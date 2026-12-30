@@ -22,6 +22,7 @@ module raster_x #(
     parameter PAIRS = 0,           // band_ctl: a record is two triangles (two constant slots)
     parameter RNB = 5,
     parameter SLB = (T > 16) ? 6 : 5, // log2 constant slots (16 words each; up to 5, a block RAM of 512 words)
+    parameter WQ = 8,              // quads of a row the walker looks at in a cycle (8 or 4): 42 or 21 multipliers
     parameter RQ = 4,              // band_ctl: triangle records read ahead (2 or 4)
     parameter BANDS12 = 1,         // with BAND, BHB = 3, 320 wide: 12 lines a band instead of 8, in the same block RAMs
     parameter BHB = 3,             // with BAND: log2 band height
@@ -305,7 +306,7 @@ module raster_x #(
     // ------------------------------------------------------------------
     // Triangles come from tri_setup.sv. The walker looks at WQ quads (2 WQ x 2 pixels) of a row a cycle; windows with a covered pixel wait in
     // a queue; the covered quads are taken from it one by one, a cycle each, and meet the early Z test on their way to the launcher's queue.
-    localparam WQ = 8, WF = 4;
+    localparam WF = 4;
     localparam EZ = 1;
     wire tz_near; wire tri_busy;
     wire ts_v, ts_ready; wire [CB-1:0] ts_x0, ts_x1, ts_y0, ts_y1; wire signed [EW-1:0] ts_e [0:2]; wire signed [15:0] ts_a [0:2], ts_b [0:2];
@@ -338,12 +339,13 @@ module raster_x #(
     wire [2*WQ-1:0] nu [2:0], nd [2:0];
     for (gi = 0; gi < 3; gi = gi + 1) begin : eg
         wire signed [EW-1:0] dx4 = sdx[gi] <<< 2, dx8 = sdx[gi] <<< 3; wire signed [EW-1:0] b0 = ec[gi] + sdy[gi], b4 = b0 + dx4, b8 = b0 + dx8, b12 = b8 + dx4, u8 = ec[gi] + dx8;
-        assign nu[gi][0] = ec[gi][EW-1]; assign nd[gi][0] = b0[EW-1]; assign nu[gi][8] = u8[EW-1]; assign nd[gi][8] = b8[EW-1];
+        assign nu[gi][0] = ec[gi][EW-1]; assign nd[gi][0] = b0[EW-1];
+        if (WQ == 8) begin : mid assign nu[gi][8] = u8[EW-1]; assign nd[gi][8] = b8[EW-1]; end
         for (gl = 1; gl < 2 * WQ; gl = gl + 1) if (gl != 8) begin : px
             edge2 #(.K0(gl), .K1(gl < 8 ? gl - 4 : gl - 12)) u (.d(sdx[gi][15:0]), .b0(24'(ec[gi])), .b1(24'(gl < 8 ? b4 : b12)), .n0(nu[gi][gl]), .n1(nd[gi][gl]));
         end
     end
-    if (EW > 24 || WQ != 8) begin : bad initial $error("the walker is made for 24 bits and 8 quads"); end
+    if (EW > 24 || (WQ != 8 && WQ != 4)) begin : bad initial $error("the walker is made for 24 bits and 8 or 4 quads"); end
     for (gl = 0; gl < 2 * WQ; gl = gl + 1) begin : wc
         wire [CB:0] px = {1'b0, wx} + gl;
         wire [2:0] n0 = {nu[2][gl], nu[1][gl], nu[0][gl]}, n1 = {nd[2][gl], nd[1][gl], nd[0][gl]};

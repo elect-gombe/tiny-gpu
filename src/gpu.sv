@@ -64,6 +64,7 @@ module gpu #(
     parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
     parameter HASCMP = 1,                    // 0: no FCMP
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
+    parameter WQ = 8,                        // raster_x: quads the walker looks at in a cycle
     parameter XM = 0,                        // 1: raster_x with DDR3 ports (gx_*)
     parameter CORES = 1, parameter CORE = 0, // XM: the bands this one draws
     parameter LIT = 0,                       // PAIRS: 1: a fourth plane, the light at the vertices (band_ctl)
@@ -384,7 +385,7 @@ module gpu #(
             wire r_pf_we; wire [RB-1:0] r_pf_a; wire [31:0] r_pf_d [THREADS_PER_BLOCK-1:0];
             if (RA && XM) begin : rast
                 assign gfx_req = 1'b0; assign gfx_we = 1'b0; assign gfx_addr = 21'd0; assign gfx_nb = 6'd1; assign gfx_wdata = 32'd0; assign vm_q = 16'd0; assign vm_q2 = 16'd0;
-                raster_x #(.RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
+                raster_x #(.WQ(WQ), .RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
