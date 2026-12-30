@@ -22,7 +22,10 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
     // words of this module's own, above the GPU's 1 KB: 0xF8000614: the flash's pins {CS, MOSI, SCK} by hand (this one goes to the lamps too); 0xF8000618: a write sends 32 bits to the
     // flash, the high one first, clk / 4 each, a read waits for the end and gives what came back; 0xF800061C: the interrupts that wait (a write of 1s takes them back)
     reg [2:0] pin; reg [31:0] sh; reg [7:0] fc; reg xh, mi; reg [31:0] xq; reg [1:0] pend, e0; wire fb = fc[7]; wire [31:0] aq; wire ar;
-    wire xs = psel && paddr[10:3] == 8'hC3, xw = xs && penable && pwrite && !fb, xr = xs && penable && !pwrite && !fb && !xh;
+    // xs, sy: from registers, valid from the first cycle of penable on (the bus gives the address a cycle before): straight from the CPU's corner they were 13 gates into ae350_ddr.sv.
+    // What began in the cycle before sy shows in clean; what comes later waits
+    wire xa = paddr[10:3] == 8'hC3; reg xs, sy; always @(posedge clk) begin xs <= psel && xa; sy <= hw_rstn && psel && !xa; end
+    wire xw = xs && penable && pwrite && !fb, xr = xs && penable && !pwrite && !fb && !xh;
     assign fl_cs = pin[2], fl_sck = fb ? fc[1] : pin[0], fl_mosi = fb ? sh[31] : pin[1], pready = xs ? (pwrite ? !fb : xh) : ar, prdata = xh ? xq : aq;
     always @(posedge clk) begin
         xh <= xr; xq <= paddr[2] ? {30'd0, pend} : sh; e0 <= ev; mi <= fl_miso;
@@ -40,7 +43,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
         initial if (CPU_ROM != "") $readmemh(CPU_ROM, rom);
         always @(posedge clk) if (rom_htrans[1]) rq <= rom[rom_haddr[ROM_AW+1:2]];
         assign rom_hrdata = rq, rom_hready = 1'b1, m_req = 1'b0, m_we = 1'b0, m_addr = 21'd0, m_wdata = 32'd0;
-        ae350_ddr mem (.clk(clk), .reset(!hw_rstn), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(psel && !xs), .clean(clean),
+        ae350_ddr mem (.clk(clk), .reset(!hw_rstn), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sy), .clean(clean),
             .m_req(b_req), .m_we(b_we), .m_addr(b_addr), .m_ack(b_ack), .m_wr_next(b_wr_next), .m_wdone(b_wdone), .m_wdata(b_wdata), .m_rd_valid(b_rd_valid), .m_rdata(b_rdata));
     end else begin : first8
     assign b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;
