@@ -820,7 +820,7 @@ def once_for_all(sel, V):
     for _, l in sel.code:
         for m in l:
             if m.op in ("MOV", "MOV.F", "LDK") and m.d in one and not isinstance(m.s[0], V):
-                at[m.op, m.s[0]].append(m)
+                at[m.op, m.d.k, m.s[0]].append(m)          # (the kind too: an F register has fewer bits than an integer wants)
     same = {m.d: l[0].d for l in at.values() for m in l[1:]}; first = [l[0] for l in at.values() if len(l) > 1]; gone = {id(m) for l in at.values() if len(l) > 1 for m in l}
     for _, l in sel.code:
         l[:] = [m for m in l if id(m) not in gone]
