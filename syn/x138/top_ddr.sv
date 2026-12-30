@@ -20,6 +20,7 @@ module top_ddr #(
     parameter LEAN = 0,
     parameter DUAL = 0,
     parameter CPU_BIG = 0,          // (MCU = 2) 1: the CPU has all of the DDR3 (1 GB), by a port of its own (ae350_ddr.sv)
+    parameter AA = 0,               // 1: edges made smooth on the way to the screen (aa_scan.sv), when the program says so
     parameter MCU = 0,              // 1: the soft RISC-V (mcu/rv_pipe.sv); 2: the chip's own (ae350_cpu.sv), its program CPU_ROM
     parameter CPU_ROM = ""
 ) (
@@ -72,8 +73,9 @@ module top_ddr #(
         .ODSEL0(7'd0), .ODSEL0_FRAC(3'd0), .ODSEL1(7'd0), .ODSEL2(7'd0), .ODSEL3(7'd0), .ODSEL4(7'd0), .ODSEL5(7'd0), .ODSEL6(7'd0),
         .DT0(4'd0), .DT1(4'd0), .DT2(4'd0), .DT3(4'd0), .ICPSEL(6'd0), .LPFRES(3'd0), .LPFCAP(2'd0), .PSSEL(3'd0), .PSDIR(1'b0), .PSPULSE(1'b0),
         .ENCLK0(1'b1), .ENCLK1(1'b1), .ENCLK2(1'b1), .ENCLK3(1'b1), .ENCLK4(1'b1), .ENCLK5(1'b1), .ENCLK6(1'b1), .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'd0), .SSCMDSEL_FRAC(3'd0));
+    wire aa_on; reg [1:0] aa_s; always @(posedge clk_pix) aa_s <= {aa_s[0], aa_on};
     always @(posedge clk_pix) rv_ <= {rv_[1:0], !(rst_n && vlock && lock && calib)};
-    video_dvi #(.FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .SCALE(TILE ? 1 : 2)) vid (.clk(clk_pix), .reset(rp), .fb_raddr(), .fb_rdata(fb), .tmds0(sym[0]), .tmds1(sym[1]), .tmds2(sym[2]),
+    video_dvi #(.FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .SCALE(TILE ? 1 : 2), .AA(AA)) vid (.clk(clk_pix), .reset(rp), .aa_on(aa_s[1]), .fb_raddr(), .fb_rdata(fb), .tmds0(sym[0]), .tmds1(sym[1]), .tmds2(sym[2]),
         .frame_start(frame_start), .fb_x(fx), .fb_y(fy), .row_start(row_start));
     assign sym[3] = 10'b0000011111;                                // the pixel clock on the clock pair
     // the reset of each serializer from a register of its own beside its pads: it has to be there within half a cycle of clk_ser (3.8 ns), and one for all four was up to 2.2 ns late
@@ -85,7 +87,7 @@ module top_ddr #(
     end
     ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
     band_host_system #(.MA(MA), .TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .CPU_BIG(CPU_BIG), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WQ(WQ), .BLD(BLD), .RH(RH), .SREC(SREC), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(0), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
-        .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(), .btn_reset(rs[2]), .led_done(), .led_x(), .pc_we_o(), .pc_a_o(), .pc_d_o(), .pc_we(1'b0), .pc_a(8'd0), .pc_d(32'd0), .st_o(), .st_i(7'd0), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
+        .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(), .aa_on(aa_on), .btn_reset(rs[2]), .led_done(), .led_x(), .pc_we_o(), .pc_a_o(), .pc_d_o(), .pc_we(1'b0), .pc_a(8'd0), .pc_d(32'd0), .st_o(), .st_i(7'd0), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd),
         .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(pax[XP-1]), .b_wr_next(pwn[XP-1]), .b_wdone(pwd[XP-1]), .b_rd_valid(prv[XP-1]), .b_rdata(prd[128*(XP-1) +: 128]));

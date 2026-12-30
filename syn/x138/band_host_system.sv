@@ -59,7 +59,7 @@ module band_host_system #(
     output wire led_done,
     output wire led_x,
     // (MCU) a serial line, bit by bit by the program; the lamps
-    output reg uart_tx, input wire uart_rx, output reg [5:0] mcu_led,
+    output reg uart_tx, input wire uart_rx, output reg [5:0] mcu_led, output reg aa_on,    // aa_on: smooth edges (aa_scan.sv): the LEDs' word with bit 31 set: bit 30 (the LEDs stay)
     input wire core_clk,                // (MCU = 2)
     // (PAIRED) the CPU's commands of the first one; what each says to the other: {a register is written, h_done, hm_busy, reg_pend, reg_ready, busy, scan_busy}
     output wire pc_we_o, output wire [7:0] pc_a_o, output wire [31:0] pc_d_o, input wire pc_we, input wire [7:0] pc_a, input wire [31:0] pc_d,
@@ -144,13 +144,13 @@ module band_host_system #(
         always @(posedge clk) x_b <= {x_b[2:0], cpu_we || st_b[6] || st_b[4]};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
         always @(posedge clk) begin
             rx_s <= {rx_s[0], uart_rx};
-            if (rst_h) begin uart_tx <= 1'b1; mcu_led <= 6'd0; fl <= '0; end
-            else if (cpu_we && cpu_a[7:6] == 2'b10 && cpu_a[2]) begin if (cpu_a[1]) fl <= (MA > 21 && cpu_d[31]) ? cpu_d[MA-17:0] : (MA-16)'(cpu_d[4:0]); else if (cpu_a[0]) mcu_led <= cpu_d[5:0]; else uart_tx <= cpu_d[0]; end
+            if (rst_h) begin uart_tx <= 1'b1; mcu_led <= 6'd0; aa_on <= 1'b0; fl <= '0; end
+            else if (cpu_we && cpu_a[7:6] == 2'b10 && cpu_a[2]) begin if (cpu_a[1]) fl <= (MA > 21 && cpu_d[31]) ? cpu_d[MA-17:0] : (MA-16)'(cpu_d[4:0]); else if (cpu_a[0]) begin if (cpu_d[31]) aa_on <= cpu_d[30]; else mcu_led <= cpu_d[5:0]; end else uart_tx <= cpu_d[0]; end
         end
         assign cpu_we = io_we && io_ready, cpu_a = io_a[9:2], mb_a = io_a[4:2], mb_s = io_a[9], flip = {fl, 16'd0};
     end else begin : nmc
         assign cpu_we = SLAVE ? pc_we : 1'b0, cpu_a = SLAVE ? pc_a : 8'd0, cpu_d = SLAVE ? pc_d : 32'd0, mb_a = 3'd0, mb_s = 1'b0, flip = MA'(0), cp_req = 1'b0, cp_we = 1'b0, cp_addr = MA'(0), cp_wd = 32'd0, b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;
-        always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 6'd0; end
+        always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 6'd0; aa_on <= 1'b0; end
     end endgenerate
     assign led_done = !busy;
 

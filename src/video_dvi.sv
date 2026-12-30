@@ -10,6 +10,7 @@ module video_dvi #(
     parameter FB_W = 128,
     parameter FB_H = 96,
     parameter SCALE = 5,
+    parameter AA = 0,                   // 1: edges made smooth on the way (aa_scan.sv; 640 x 480 only): the picture comes 4 lines and 17 pixels later
     parameter TAB = 1                   // 1: the encoders are two block RAMs (tmds_tab.sv), 0: logic (260 LUTs)
 ) (
     input wire clk,                     // pixel clock
@@ -20,6 +21,7 @@ module video_dvi #(
     output wire [9:0] rcp_q,            //          rcp_q to a register on clk_gpu
 `endif
     input wire reset,
+    input wire aa_on,                   // (AA) 0: the picture as it is
     output reg [$clog2(FB_W*FB_H)-1:0] fb_raddr,
     input wire [15:0] fb_rdata,
     output wire [9:0] tmds0,
@@ -79,17 +81,28 @@ module video_dvi #(
 
     // one cycle for the buffer read
     reg de1, hs1, vs1;
-    always @(posedge clk) begin de1 <= de0; hs1 <= hs0; vs1 <= vs0; end
-    wire [7:0] r = {fb_rdata[15:11], fb_rdata[15:13]};
-    wire [7:0] g = {fb_rdata[10:5], fb_rdata[10:9]};
-    wire [7:0] b = {fb_rdata[4:0], fb_rdata[4:2]};
+    wire [15:0] fb_px;
+    generate if (AA) begin : smooth
+        localparam LAT = 17, LINES = 4;
+        reg [9:0] h1, v1; always @(posedge clk) begin h1 <= hc; v1 <= vc; end
+        aa_scan #(.W(HV), .H(VV), .VR(LINES)) u (.clk(clk), .on(aa_on), .hc(h1), .vc(v1), .px(fb_rdata), .q(fb_px));
+        // where the picture that comes out is: hc, vc of LAT pixels and LINES lines ago
+        wire back = hc < LAT; wire [9:0] h2 = back ? hc + 10'(HT - LAT) : hc - 10'(LAT), v = vc - 10'(LINES) - back, v2 = vc < LINES + back ? v + 10'(VT) : v;
+        always @(posedge clk) begin de1 <= h2 < HV && v2 < VV; hs1 <= !(h2 >= HV + HFP && h2 < HV + HFP + HS); vs1 <= !(v2 >= VV + VFP && v2 < VV + VFP + VS); end
+    end else begin : plain
+        assign fb_px = fb_rdata;
+        always @(posedge clk) begin de1 <= de0; hs1 <= hs0; vs1 <= vs0; end
+    end endgenerate
+    wire [7:0] r = {fb_px[15:11], fb_px[15:13]};
+    wire [7:0] g = {fb_px[10:5], fb_px[10:9]};
+    wire [7:0] b = {fb_px[4:0], fb_px[4:2]};
 
 `ifdef TG_BIG
     generate if (TAB) begin : tab
         wire [13:0] q0, q1, q2;
-        tmds_tab #(.SIX(0)) t0 (.clk(clk), .rst(reset), .a({q0[13:10], !de1, de1 ? fb_rdata[4:0] : {3'd0, vs1, hs1}}), .q(q0),
-                                .rst_b(reset), .b({q2[13:10], !de1, de1 ? fb_rdata[15:11] : 5'd0}), .qb(q2));
-        tmds_tab #(.SIX(1)) t1 (.clk(clk), .rst(reset || !de1), .a({q1[13:10], fb_rdata[10:5]}), .q(q1), .rst_b(1'b1), .b(10'd0), .qb());
+        tmds_tab #(.SIX(0)) t0 (.clk(clk), .rst(reset), .a({q0[13:10], !de1, de1 ? fb_px[4:0] : {3'd0, vs1, hs1}}), .q(q0),
+                                .rst_b(reset), .b({q2[13:10], !de1, de1 ? fb_px[15:11] : 5'd0}), .qb(q2));
+        tmds_tab #(.SIX(1)) t1 (.clk(clk), .rst(reset || !de1), .a({q1[13:10], fb_px[10:5]}), .q(q1), .rst_b(1'b1), .b(10'd0), .qb());
         assign tmds0 = q0[9:0] ^ 10'h354; assign tmds1 = q1[9:0] ^ 10'h354; assign tmds2 = q2[9:0] ^ 10'h354;
 `else
     generate if (TAB == 2) begin : tab3
@@ -107,14 +120,14 @@ module video_dvi #(
         always @(posedge clk5) begin got_r <= rd_r; if (got_r) qr <= qo; end
         assign rcp_q = qo[9:0];
         always @(posedge clk5) begin if (rd_g) qb <= qa; if (rd_b) sg <= qa[13:10]; end
-        wire [4:0] lo_b = {fb_rdata[4:2], de1 ? fb_rdata[1:0] : {vs1, hs1}};
-        tmds_tab3 t (.clk(clk5), .ce(rd_b || rd_g), .a(grn ? {de1 ? sg : 4'd13, fb_rdata[10] || !de1, fb_rdata[9:7], fb_rdata[6:5] & {2{de1}}} : {de1 ? qb[14:10] : 5'd27, lo_b}), .q(qa),
-                     .ce_b(mid || rd_r), .b(mid ? {3'b111, rcp_a} : {de1 ? qr[14:10] : 5'd27, fb_rdata[15:13], fb_rdata[12:11] & {2{de1}}}), .qb(qo));
+        wire [4:0] lo_b = {fb_px[4:2], de1 ? fb_px[1:0] : {vs1, hs1}};
+        tmds_tab3 t (.clk(clk5), .ce(rd_b || rd_g), .a(grn ? {de1 ? sg : 4'd13, fb_px[10] || !de1, fb_px[9:7], fb_px[6:5] & {2{de1}}} : {de1 ? qb[14:10] : 5'd27, lo_b}), .q(qa),
+                     .ce_b(mid || rd_r), .b(mid ? {3'b111, rcp_a} : {de1 ? qr[14:10] : 5'd27, fb_px[15:13], fb_px[12:11] & {2{de1}}}), .qb(qo));
         assign tmds0 = qb[9:0]; assign tmds1 = qa[9:0]; assign tmds2 = qr[9:0];
     end else if (TAB) begin : tab
         wire [13:0] q0, q2;
-        tmds_tab #(.SIX(0)) t0 (.clk(clk), .rst(reset), .a({q0[13:10], !de1, de1 ? fb_rdata[4:0] : {3'd0, vs1, hs1}}), .q(q0),
-                                .rst_b(reset), .b({q2[13:10], !de1, de1 ? fb_rdata[15:11] : 5'd0}), .qb(q2));
+        tmds_tab #(.SIX(0)) t0 (.clk(clk), .rst(reset), .a({q0[13:10], !de1, de1 ? fb_px[4:0] : {3'd0, vs1, hs1}}), .q(q0),
+                                .rst_b(reset), .b({q2[13:10], !de1, de1 ? fb_px[15:11] : 5'd0}), .qb(q2));
         tmds_encode e1 (.clk(clk), .reset(reset), .d(g), .c(2'b00), .de(de1), .q(tmds1));      // green: no block RAM of its own
         assign tmds0 = q0[9:0] ^ 10'h354; assign tmds2 = q2[9:0] ^ 10'h354;
 `endif
