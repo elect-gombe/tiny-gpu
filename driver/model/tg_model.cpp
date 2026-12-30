@@ -15,7 +15,7 @@
 #include "tg_model.h"
 
 typedef uint32_t u32; typedef uint64_t u64; typedef int64_t i64;
-enum { L = 32, W = 640, H = 480, TW = 128, TH = 32, SLOTS = 8 };		// lanes of a warp; the frame; a worker's piece of it; warps that the core holds
+enum { L = 32, MAX = 1024, TW = 128, TH = 32, SLOTS = 8 };		// lanes of a warp; the biggest picture; a worker's piece of it; warps that the core holds
 #define LANES for (int l = 0; l < L; l++)
 template <class A, class B> static inline A as(B b) { A a; static_assert(sizeof a == sizeof b); memcpy(&a, &b, sizeof a); return a; }
 
@@ -72,7 +72,7 @@ struct Tri { u32 t[28]; int ox, oy, x0, x1, y0, y1; i64 e[3], a[3], b[3]; int zm
 struct tgm {
 	u32 *m; u32 words; int ma; int nw; struct tgm_stats st = {}; std::string err; std::mutex em;
 	u32 reg[32] = {}, uni[16] = {}, cfk = 0, pbase = 0; bool done = false; std::map<u32, std::unique_ptr<Prog>> progs;
-	std::vector<uint16_t> zb = std::vector<uint16_t>(W * H), cb = std::vector<uint16_t>(W * H);
+	std::vector<uint16_t> zb = std::vector<uint16_t>(MAX * MAX), cb = std::vector<uint16_t>(MAX * MAX);
 	// workers
 	std::vector<std::thread> th; std::mutex mx; std::condition_variable go, fin; std::function<void(int, int)> job; std::atomic<int> next{0}; int total = 0, left = 0; u64 turn = 0; bool quit = false;
 
@@ -211,7 +211,8 @@ void tgm::launch(u32 at)
 
 void tgm::pass()
 {
-	bool big = reg[0] >> 5 & 1; u32 n = reg[1] >> 16 >> big, rec = reg[29], yt = reg[31], fb = reg[28]; const Prog *p = prog(pbase); std::vector<Tri> tri; std::vector<int> bin[(W / TW) * (H / TH)];
+	bool big = reg[0] >> 5 & 1; u32 n = reg[1] >> 16 >> big, rec = reg[29], yt = reg[31], fb = reg[28]; const Prog *p = prog(pbase); std::vector<Tri> tri; 
+	const int W = (reg[2] & 15) * 64 + 64, H = (reg[2] >> 4 & 15) * 64 + (reg[2] >> 8 & 63) + 1, NX = (W + TW - 1) / TW, NY = (H + TH - 1) / TH; std::vector<std::vector<int>> bin(NX * NY);
 
 	if ((u64)fb + 512 * H > words || (u64)rec + (u64)n * (32 << big) > words || (u64)yt + (n << big) > words) { fail("a pass outside the memory (frame %x, records %x)", fb, rec); return; }
 	for (u32 k = 0; k < n; k++) {
@@ -231,7 +232,7 @@ void tgm::pass()
 				q.a[i] = A * 16; q.b[i] = B * 16; q.e[i] = A * (8 - x[i]) + B * (8 - y[i]) - !tl;			// (at the pixel 0, 0)
 			}
 			for (int j = 0; j < (big ? 28 : 12); j++) q.t[j] = r[j > 11 ? 20 + 16 * t + j : !t ? j : j == 11 ? 29 : 17 + j];
-			for (int b = q.y0 / TH; b <= q.y1 / TH; b++) for (int a = q.x0 / TW; a <= q.x1 / TW; a++) bin[b * (W / TW) + a].push_back(tri.size());
+			for (int b = q.y0 / TH; b <= q.y1 / TH; b++) for (int a = q.x0 / TW; a <= q.x1 / TW; a++) bin[b * NX + a].push_back(tri.size());
 			tri.push_back(q);
 		}
 	}
@@ -242,9 +243,9 @@ void tgm::pass()
 		if (i.op == BAD && ends) break;
 		ends |= i.op == EMIT;
 	}
-	std::atomic<u64> ran{0}, wn{0}, px{0}; std::fill(zb.begin(), zb.end(), 0xFFFF); std::fill(cb.begin(), cb.end(), (uint16_t)reg[23]);
-	all((W / TW) * (H / TH), [&](int k, int id) {
-		static thread_local std::unique_ptr<Warp> own; if (!own) own.reset(new Warp()); Warp &x = *own; struct Quad { int x, y; u32 on, t; } q[L / 4]; int nq = 0; u64 cn = 0, cw = 0, cp = 0; int X0 = k % (W / TW) * TW, Y0 = k / (W / TW) * TH; if (bin[k].empty()) return;
+	std::atomic<u64> ran{0}, wn{0}, px{0}; std::fill_n(zb.begin(), W * H, 0xFFFF); std::fill_n(cb.begin(), W * H, (uint16_t)reg[23]);
+	all(NX * NY, [&](int k, int id) {
+		static thread_local std::unique_ptr<Warp> own; if (!own) own.reset(new Warp()); Warp &x = *own; struct Quad { int x, y; u32 on, t; } q[L / 4]; int nq = 0; u64 cn = 0, cw = 0, cp = 0; int X0 = k % NX * TW, Y0 = k / NX * TH; if (bin[k].empty()) return;
 		x.g = this; x.p = p; x.uni = uni; x.rb = 0; LANES x.R[29].v[l] = 0, x.R[30].v[l] = L | (u32)(id * L) << 16, x.R[31].v[l] = l, x.R[1].v[l] = 0;
 		auto send = [&]() {
 			if (!nq) return;
@@ -276,7 +277,7 @@ void tgm::pass()
 		}
 		send(); ran += cn; wn += cw; px += cp;
 	});
-	all(H / TH, [&](int k, int) { for (int y = k * TH; y < (k + 1) * TH; y++) for (int a = 0; a < W / 2; a++) m[fb + 512 * y + a] = cb[y * W + 2 * a] | (u32)cb[y * W + 2 * a + 1] << 16; });
+	all(NY, [&](int k, int) { for (int y = k * TH; y < std::min(H, (k + 1) * TH); y++) for (int a = 0; a < W / 2; a++) m[fb + 512 * y + a] = cb[y * W + 2 * a] | (u32)cb[y * W + 2 * a + 1] << 16; });
 	st.instructions += ran; st.warps += wn; st.pixels += px; st.passes++;
 }
 

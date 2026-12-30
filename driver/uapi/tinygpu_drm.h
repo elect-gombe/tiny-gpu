@@ -53,14 +53,14 @@ struct drm_tinygpu_gem_mmap {
 /* PASS, 27 words */
 #define TINYGPU_P_FLAGS		1
 #define TINYGPU_P_PROG		2	/* @ */
-#define TINYGPU_P_FB		3	/* @ RGB565, 480 rows of 2048 bytes, 640 pixels each */
+#define TINYGPU_P_FB		3	/* @ RGB565, rows of 2048 bytes; as many and as wide as SIZE says */
 #define TINYGPU_P_RECORDS	4	/* @ 128 bytes a pair of triangles, with RECORDS_64 256; from a multiple of 256 bytes on */
 #define TINYGPU_P_YTABLE	5	/* @ a word a pair, with RECORDS_64 two; from a multiple of 128 bytes on, read up to one of 32 */
 #define TINYGPU_P_PAIRS		6	/* 1 .. 16383, with RECORDS_64 .. 8191 */
 #define TINYGPU_P_CLEAR		7	/* RGB565 */
 #define TINYGPU_P_TEX		8	/* @? the raster unit's texture, or 0 */
 #define TINYGPU_P_TEXSIZE	9	/* log2 of its width | log2 of its height << 4: 3 .. 8 each */
-#define TINYGPU_P_PAD		10
+#define TINYGPU_P_SIZE		10	/* width | height << 16: a multiple of 64, one of 32, up to 1024 each; 0: 640 x 480 */
 #define TINYGPU_P_CONST		11	/* @? c[16] .. c[31] */
 #define TINYGPU_P_WORDS		27
 
@@ -103,7 +103,7 @@ struct drm_tinygpu_wait {
 struct drm_tinygpu_info {
 	__u32 memory;		/* bytes that the GPU reaches */
 	__u32 threads;		/* of a warp: programs are made for this number */
-	__u32 width, height;	/* of a PASS */
+	__u32 width, height;	/* the biggest picture of a PASS */
 	__u32 stride;
 	__u32 pad;
 };

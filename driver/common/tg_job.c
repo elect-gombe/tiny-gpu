@@ -60,7 +60,7 @@ static int tg_launch(struct tg_ck *k, u32 w)
 
 static int tg_pass(struct tg_ck *k, u32 w)
 {
-	const u32 *c = k->c + w; u32 f = c[TINYGPU_P_FLAGS], big = f & TINYGPU_PASS_RECORDS_64, n = c[TINYGPU_P_PAIRS], a, b;
+	const u32 *c = k->c + w; u32 f = c[TINYGPU_P_FLAGS], big = f & TINYGPU_PASS_RECORDS_64, n = c[TINYGPU_P_PAIRS], pw = c[TINYGPU_P_SIZE] & 0xffff, ph = c[TINYGPU_P_SIZE] >> 16, a, b;
 
 	k->bad = w;
 	if (c[0] >> 16 != TINYGPU_P_WORDS)
@@ -72,10 +72,15 @@ static int tg_pass(struct tg_ck *k, u32 w)
 	if (!n || n > (big ? 8191 : 16383))
 		return -EINVAL;
 	k->bad = w + TINYGPU_P_CLEAR;
-	if (c[TINYGPU_P_CLEAR] >> 16 || c[TINYGPU_P_PAD])
+	if (c[TINYGPU_P_CLEAR] >> 16)
+		return -EINVAL;
+	k->bad = w + TINYGPU_P_SIZE;
+	if (!c[TINYGPU_P_SIZE])
+		pw = TG_WIDTH, ph = TG_HEIGHT;
+	if (!pw || !ph || pw > TG_MAX_PICTURE || ph > TG_MAX_PICTURE || pw & 63 || ph & 31)
 		return -EINVAL;
 	if (tg_addr(k, w + TINYGPU_P_PROG, 4096, 4096) ||
-	    tg_addr(k, w + TINYGPU_P_FB, (u64)TG_STRIDE * TG_HEIGHT, TG_FB_ALIGN) ||
+	    tg_addr(k, w + TINYGPU_P_FB, (u64)TG_STRIDE * ph, TG_FB_ALIGN) ||
 	    tg_addr(k, w + TINYGPU_P_RECORDS, (u64)n * (big ? 256 : 128), 256) ||
 	    tg_addr(k, w + TINYGPU_P_YTABLE, ((u64)n * (big ? 8 : 4) + 31) & ~31ull, 128))
 		return -EINVAL;
@@ -155,7 +160,7 @@ u32 tg_reloc_value(const struct drm_tinygpu_reloc *r, const struct tg_bo_range *
 
 u32 tg_build(const u32 *cmds, u32 words, u32 *desc, u32 desc_at, u32 region, struct tg_op *ops)
 {
-	struct tg_op *o = ops; u32 w, j, n = 0, *last = 0;
+	struct tg_op *o = ops; u32 w, j, n = 0, *last = 0, pw, ph;
 #define OP(k, r, v) (*o++ = (struct tg_op){ (k), (r), (v) })
 
 	for (w = 0; w < words; w += cmds[w] >> 16) {
@@ -180,6 +185,7 @@ u32 tg_build(const u32 *cmds, u32 words, u32 *desc, u32 desc_at, u32 region, str
 			continue;
 		}
 		last = 0;
+		pw = c[TINYGPU_P_SIZE] ? c[TINYGPU_P_SIZE] & 0xffff : TG_WIDTH; ph = c[TINYGPU_P_SIZE] ? c[TINYGPU_P_SIZE] >> 16 : TG_HEIGHT;
 		OP(TG_PROGRAM, 0, c[TINYGPU_P_PROG]);
 		OP(TG_REG, 0, (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_RECORDS_64 ? 0x31 : 1) | (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_PIXEL_Y ? 6 : 4));
 		OP(TG_REG, 0x1a, c[TINYGPU_P_TEX]);
@@ -187,8 +193,8 @@ u32 tg_build(const u32 *cmds, u32 words, u32 *desc, u32 desc_at, u32 region, str
 		OP(TG_REG, 0x18, 0);
 		for (j = 0; j < 16; j++)			/* (counted from the write to register 0 on) */
 			OP(TG_REG, 0x0c, c[TINYGPU_P_CONST + j]);
-		/* the size: this circuit draws 640 x 480 whatever is written; one with the register connected needs it */
-		OP(TG_REG, 2, 1u << 17 | 1u << 16 | ((TG_HEIGHT - 1) & 63) << 8 | (TG_HEIGHT - 1) / 64 << 4 | (TG_WIDTH - 1) / 64);
+		/* the size: the 138K's circuit draws 640 x 480 whatever is written, until its register is connected */
+		OP(TG_REG, 2, 1u << 17 | 1u << 16 | ((ph - 1) & 63) << 8 | (ph - 1) / 64 << 4 | (pw - 1) / 64);
 		OP(TG_REG, 0x1c, c[TINYGPU_P_FB]);
 		OP(TG_REG, 0x1d, c[TINYGPU_P_RECORDS]);
 		OP(TG_REG, 0x1f, c[TINYGPU_P_YTABLE]);

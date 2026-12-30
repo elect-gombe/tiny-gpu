@@ -2,7 +2,9 @@
 /* The first things that Mesa has to draw, without a window: tri SCENE OUT.ppm. EGL (surfaceless) and OpenGL ES 2, a frame of 640 x 480.
  * SCENE: 0 a triangle of three colours, 1 a textured square turned in space with a depth test off, 2 windows on top of each other (blending), 3 a loop and branches in the pixel shader, 4 a cube by indices with a depth test into a texture, that shown twice, lines (which the CPU has to draw) between two blended squares,
  * 5 a desktop: windows with round corners and a shadow, each first drawn into a picture with alpha (its values too are compared: DIR/a<k>.ppm), then laid over each other,
- * 6 what Weston does in its first frame: a strip with alpha on a cleared picture, then polygons without an area that have a texture of their own; read after each step */
+ * 6 what Weston does in its first frame: a strip with alpha on a cleared picture, then polygons without an area that have a texture of their own; read after each step,
+ * 7 pictures bigger than the screen, 1024 x 1024 with alpha, 643 x 483 with and 1200 x 700 without: turned triangles over the seams of their parts, a scissor, drawn on after a read; their values are compared (.b<k>), then they are shown small,
+ * 8 the same with 4096 x 4096, first of all a small scissor on the cleared picture */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
@@ -83,6 +85,17 @@ int main(int argc, char **argv)
 		}
 		glBindTexture(GL_TEXTURE_2D, t[0]); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); quad(-1, 1 - 64 / 480.f, 1, 1);
 		glDisable(GL_BLEND); glBindTexture(GL_TEXTURE_2D, t[1]); quad(-1, 1, 1, 1); quad(-1, -1, -1, 1);
+	} else if (scene == 7 || scene == 8) {
+		static const int all[4][3] = { { 1024, 1024, 1 }, { 643, 483, 1 }, { 1200, 700, 0 }, { 4096, 4096, 1 } }; const int (*size)[3] = all + (scene == 8 ? 3 : 0); GLuint fbo, t[3], p = prog(VT, "precision mediump float; varying vec2 uv; uniform sampler2D t; uniform float a; void main() { gl_FragColor = texture2D(t, uv) * a; }"); glGenFramebuffers(1, &fbo); glGenTextures(3, t); texture(GL_NEAREST, GL_REPEAT); GLint pic; glGetIntegerv(GL_TEXTURE_BINDING_2D, &pic);
+		for (int k = 0; k < (scene == 8 ? 1 : 3); k++) {
+			int w = size[k][0], h = size[k][1]; GLenum f = size[k][2] ? GL_RGBA : GL_RGB, ty = size[k][2] ? GL_UNSIGNED_BYTE : GL_UNSIGNED_SHORT_5_6_5; glBindTexture(GL_TEXTURE_2D, t[k]); glTexImage2D(GL_TEXTURE_2D, 0, f, w, h, 0, f, ty, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glBindFramebuffer(GL_FRAMEBUFFER, fbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t[k], 0); glViewport(0, 0, w, h); glClearColor(0, .25f, .5f, .5f); glClear(GL_COLOR_BUFFER_BIT); glBindTexture(GL_TEXTURE_2D, pic); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); unsigned char *a = malloc(w * h * 4);
+			for (int j = 0; j < 3; j++) {
+				float r = .4f + .5f * j, M[16] = { cosf(r), sinf(r), 0, 0, -sinf(r), cosf(r), 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 }; glUniformMatrix4fv(glGetUniformLocation(p, "m"), 1, 0, M); glUniform1f(glGetUniformLocation(p, "a"), 1 - .25f * j); if (j == 1 || (scene == 8 && !j)) glEnable(GL_SCISSOR_TEST), glScissor(w / 5, h / 7, w * 3 / 4, h / 2); quad(-.8f + .1f * j, -.7f, .8f, .6f + .1f * j); glDisable(GL_SCISSOR_TEST);
+				if (j) { char name[600]; FILE *o; glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, a); snprintf(name, sizeof name, "%s.b%d", argv[2], 2 * k + j - 1); if (strcmp(argv[2], "/dev/null") && (o = fopen(name, "wb"))) fwrite(a, w * h, 4, o), fclose(o); }
+			}
+			free(a); glDisable(GL_BLEND); glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, W, H); glBindTexture(GL_TEXTURE_2D, t[k]); glUniformMatrix4fv(glGetUniformLocation(p, "m"), 1, 0, I); glUniform1f(glGetUniformLocation(p, "a"), 1); quad(-1 + .67f * k, -.6f, -.37f + .67f * k, .6f);
+		}
 	} else {
 		prog("attribute vec4 pos; attribute vec2 col; varying vec2 uv; void main() { gl_Position = vec4(pos.xy, 0.0, 1.0); uv = col; }",
 			"precision highp float; varying vec2 uv; void main() { vec2 c = uv * vec2(3.0, 2.4) - vec2(2.2, 1.2), z = vec2(0.0); float n = 0.0; for (int k = 0; k < 40; k++) { if (dot(z, z) > 4.0) break; z = vec2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c; n += 1.0; }"

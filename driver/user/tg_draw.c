@@ -38,7 +38,7 @@ struct pass { const struct tg_shader *fs; struct num slot[16]; u32 n; int depth,
 
 struct tg_ctx {
 	struct tg_winsys *ws; const struct tg_bo *frame; int cleared; u32 clear;
-	int w, h; struct draw *d; u32 nd, md; struct pair *p; u32 np, mp; struct pass *ps; u32 nps, mps;
+	int w, h, fw, fh; struct draw *d; u32 nd, md; struct pair *p; u32 np, mp; struct pass *ps; u32 nps, mps;
 	struct tg_bo tmp[2]; struct tg_stats st;
 	u32 *cmds, nc, mc; struct drm_tinygpu_reloc *rel, *rel2; u32 nr, mr, nr2, mr2; const struct tg_bo **bos; u32 nb, mb;		/* rel2: those in buffers (they come behind the others) */
 };
@@ -220,8 +220,8 @@ int tg_texture_create(struct tg_ctx *c, struct tg_texture *t, u32 w, u32 h, cons
 }
 
 /* ---- state */
-void tg_target(struct tg_ctx *c, const struct tg_bo *f) { c->frame = f; c->w = W; c->h = H; if (!c->nd) c->cleared = 0; }
-void tg_size(struct tg_ctx *c, int w, int h) { c->w = w < W ? w : W; c->h = h < H ? h : H; }
+void tg_target(struct tg_ctx *c, const struct tg_bo *f) { c->frame = f; c->w = c->fw = W; c->h = c->fh = H; if (!c->nd) c->cleared = 0; }
+void tg_size(struct tg_ctx *c, int w, int h) { c->w = w; c->h = h; c->fw = ROUND(w, 64); c->fh = ROUND(h, 32); }
 static u32 pack565(float r, float g, float b) { float v[3] = { r, g, b }; for (int k = 0; k < 3; k++) v[k] = v[k] > 0 ? v[k] < 1 ? v[k] : 1 : 0; return (u32)(v[0] * 31 + .5f) << 11 | (u32)(v[1] * 63 + .5f) << 5 | (u32)(v[2] * 31 + .5f); }
 void tg_clear_bits(struct tg_ctx *c, u32 pixel) { forget(c); c->cleared = 1; c->clear = pixel & 0xffff; }
 void tg_clear(struct tg_ctx *c, float r, float g, float b) { tg_clear_bits(c, pack565(r, g, b)); }
@@ -578,18 +578,18 @@ static int triangles(struct tg_ctx *c)
 	for (u32 k = 0; k < c->nd && !r; k++) {
 		const struct draw *d = c->d + k; const struct tg_shader *vs = d->s.vs, *fs = d->s.fs; const float *vp = d->s.viewport; int pw[4] = { -1, -1, -1, -1 }, aw[MAXV], na = 0; const char *out = (const char *)c->tmp[0].map + d->out_at;
 		/* what may be drawn: viewport, scissor, frame. Where that ends with the frame there is room behind it: fewer triangles to cut */
-		float box[6] = { fmaxf(vp[0], 0), fminf(vp[0] + vp[2], W), fmaxf(H - vp[1] - fmaxf(vp[3], 0), 0), fminf(H - vp[1] - fminf(vp[3], 0), H), 0, 1 };
+		float box[6] = { fmaxf(vp[0], 0), fminf(vp[0] + vp[2], c->w), fmaxf(c->h - vp[1] - fmaxf(vp[3], 0), 0), fminf(c->h - vp[1] - fminf(vp[3], 0), c->h), 0, 1 };
 
 		if (d->s.scissor_on) {
 			const int *s = d->s.scissor;
-			box[0] = fmaxf(box[0], s[0]); box[1] = fminf(box[1], s[0] + s[2]); box[2] = fmaxf(box[2], H - s[1] - s[3]); box[3] = fminf(box[3], H - s[1]);
+			box[0] = fmaxf(box[0], s[0]); box[1] = fminf(box[1], s[0] + s[2]); box[2] = fmaxf(box[2], c->h - s[1] - s[3]); box[3] = fminf(box[3], c->h - s[1]);
 		}
 		if (box[0] >= box[1] || box[2] >= box[3])
 			continue;
 		if (box[0] <= 0) box[0] = -GUARD;
-		if (box[1] >= W) box[1] = W + GUARD;
+		if (box[1] >= c->w) box[1] = c->fw + GUARD;
 		if (box[2] <= 0) box[2] = -GUARD;
-		if (box[3] >= H) box[3] = H + GUARD;
+		if (box[3] >= c->h) box[3] = c->fh + GUARD;
 		for (u32 j = 0; j < vs->out.n; j += 3)
 			if (vs->out.w[j] == 0x100)
 				pw[vs->out.w[j + 1]] = vs->out.w[j + 2];
@@ -612,7 +612,7 @@ static int triangles(struct tg_ctx *c)
 			for (int j = 0; j < 3; j++) {
 				const float *q = (const float *)(out + vs->record * ix[j]); struct vtx *o = v[0] + j; float w = q[pw[3]];
 
-				o->p[0] = w * (vp[0] + vp[2] / 2) + q[pw[0]] * vp[2] / 2; o->p[1] = w * (H - vp[1] - vp[3] / 2) - q[pw[1]] * vp[3] / 2;
+				o->p[0] = w * (vp[0] + vp[2] / 2) + q[pw[0]] * vp[2] / 2; o->p[1] = w * (c->h - vp[1] - vp[3] / 2) - q[pw[1]] * vp[3] / 2;
 				o->p[2] = q[pw[2]]; o->p[3] = w;
 				for (int i = 0; i < na; i++)
 					o->a[i] = aw[i] < 0 ? 0 : q[aw[i]];
@@ -803,7 +803,7 @@ static int passes(struct tg_ctx *c)
 					int g = p->adr_n[i]; r = put_at(c, t, ra + j * (128 << big) + 4 * (g > 11 ? 20 + 16 * s + g : !s ? g : g == 11 ? 29 : 17 + g), p->adr[i]);
 				}
 		}
-		u32 clear = c->clear; struct num h[TINYGPU_P_CONST] = { N(TINYGPU_CMD_PASS | TINYGPU_P_WORDS << 16), N((big ? TINYGPU_PASS_RECORDS_64 : 0) | (fs->pixel_y ? TINYGPU_PASS_PIXEL_Y : 0)), AT(&fs->code, 0), AT(c->frame, 0), AT(t, ra), AT(t, ya), N(n), N(clear), N(0), N(0x66), N(0) };
+		u32 clear = c->clear; struct num h[TINYGPU_P_CONST] = { N(TINYGPU_CMD_PASS | TINYGPU_P_WORDS << 16), N((big ? TINYGPU_PASS_RECORDS_64 : 0) | (fs->pixel_y ? TINYGPU_PASS_PIXEL_Y : 0)), AT(&fs->code, 0), AT(c->frame, 0), AT(t, ra), AT(t, ya), N(n), N(clear), N(0), N(0x66), N((u32)c->fw | (u32)c->fh << 16) };
 		for (int j = 0; j < TINYGPU_P_CONST && !r; j++)
 			r = put(c, h[j]);
 		for (int j = 0; j < 16 && !r; j++)

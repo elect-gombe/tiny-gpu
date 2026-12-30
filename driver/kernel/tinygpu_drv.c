@@ -51,6 +51,7 @@
 #include <drm/drm_simple_kms_helper.h>
 #include <drm/drm_syncobj.h>
 #include <drm/drm_vblank.h>
+#include <drm/drm_gem_atomic_helper.h>
 #include <drm/ttm/ttm_device.h>
 #include <drm/ttm/ttm_resource.h>
 
@@ -61,15 +62,20 @@
 #define TG_MAX_DESC	(TG_DESC / 4 / TG_DESC_WORDS)
 #define TG_TICK		ms_to_ktime(4)			/* without an interrupt */
 #define TG_FRAME	ns_to_ktime(16683333)
+#define TG_CURSOR	64				/* the largest pointer, both ways */
 
 static unsigned int timeout_ms = 5000;
 module_param(timeout_ms, uint, 0444);
+static bool fixed_size;
+module_param(fixed_size, bool, 0444);
+MODULE_PARM_DESC(fixed_size, "the circuit draws pictures of 640 x 480 only");
 MODULE_PARM_DESC(timeout_ms, "a job that takes longer has hung the GPU");
 
 struct tg_device {
 	struct drm_device drm;
 	phys_addr_t base;				/* of the GPU's memory */
 	struct drm_simple_display_pipe pipe;
+	struct tg_cursor *cursor;
 	struct drm_connector connector;
 	void __iomem *io;
 	void __iomem *own;				/* region and descriptors */
@@ -91,6 +97,8 @@ struct tg_device {
 	struct drm_gem_object **lost; u32 lost_n;	/* the buffers of the job that hangs, pinned */
 };
 #define to_tg(d) container_of(d, struct tg_device, drm)
+
+static void tg_cursor_blank(struct tg_device *tg);
 
 struct tg_job {
 	struct work_struct work;
@@ -143,6 +151,7 @@ static irqreturn_t tg_irq(int irq, void *p)
 
 	if (f != tg->field) {
 		tg->field = f;
+		tg_cursor_blank(tg);
 		if (READ_ONCE(tg->vblank_on))
 			drm_crtc_handle_vblank(&tg->pipe.crtc);
 	}
@@ -156,6 +165,7 @@ static enum hrtimer_restart tg_timer(struct hrtimer *t)
 
 	if (ktime_after(now, tg->next_frame)) {
 		tg->next_frame = ktime_add(now, TG_FRAME);
+		tg_cursor_blank(tg);
 		if (READ_ONCE(tg->vblank_on))
 			drm_crtc_handle_vblank(&tg->pipe.crtc);
 	}
@@ -500,7 +510,7 @@ static int tg_ioctl_mmap(struct drm_device *drm, void *data, struct drm_file *fi
 
 static int tg_ioctl_info(struct drm_device *drm, void *data, struct drm_file *file)
 {
-	*(struct drm_tinygpu_info *)data = (struct drm_tinygpu_info){ .memory = to_tg(drm)->pool, .threads = TG_THREADS, .width = TG_WIDTH, .height = TG_HEIGHT, .stride = TG_STRIDE };
+	*(struct drm_tinygpu_info *)data = (struct drm_tinygpu_info){ .memory = to_tg(drm)->pool, .threads = TG_THREADS, .width = fixed_size ? TG_WIDTH : TG_MAX_PICTURE, .height = fixed_size ? TG_HEIGHT : TG_MAX_PICTURE, .stride = TG_STRIDE };
 	return 0;
 }
 
@@ -514,7 +524,8 @@ static const struct drm_ioctl_desc tg_ioctls[] = {
 
 static int tg_dumb_create(struct drm_file *file, struct drm_device *drm, struct drm_mode_create_dumb *a)
 {
-	return drm_gem_vram_fill_create_dumb(file, drm, (256 << 10) >> PAGE_SHIFT, TG_STRIDE, a);
+	/* (a picture for the pointer: the old call for it takes the rows to be next to each other) */
+	return drm_gem_vram_fill_create_dumb(file, drm, (256 << 10) >> PAGE_SHIFT, a->bpp == 32 && a->width <= TG_CURSOR ? 4 : TG_STRIDE, a);
 }
 
 /* ---- the screen: 640 x 480, 60 times a second, nothing to set but which frame */
@@ -522,6 +533,8 @@ static int tg_dumb_create(struct drm_file *file, struct drm_device *drm, struct 
 static const struct drm_display_mode tg_mode = {
 	DRM_MODE("640x480", DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED, 25175, 640, 656, 752, 800, 0, 480, 490, 492, 525, 0, DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC)
 };
+
+#include "tinygpu_cursor.c"
 
 static int tg_get_modes(struct drm_connector *c)
 {
@@ -554,7 +567,27 @@ static int tg_prepare_fb(struct drm_simple_display_pipe *p, struct drm_plane_sta
 	ret = drm_gem_vram_simple_display_pipe_prepare_fb(p, ps);
 	if (g)
 		drm_gem_vram_unpin(g);
+	if (g && !ret) {				/* (for the pointer; the mapping stays the same one as long as the frame is pinned) */
+		struct iosys_map map;
+
+		ret = drm_gem_vmap_unlocked(ps->fb->obj[0], &map);
+		if (ret)
+			drm_gem_vram_simple_display_pipe_cleanup_fb(p, ps);
+	}
 	return ret;
+}
+
+static void tg_cleanup_fb(struct drm_simple_display_pipe *p, struct drm_plane_state *ps)
+{
+	struct drm_framebuffer *now = p->plane.state->fb; struct drm_gem_object *obj = ps->fb ? ps->fb->obj[0] : NULL; struct iosys_map map;
+
+	if (!obj)
+		return;
+	if (!now || now->obj[0] != obj)
+		tg_cursor_forget(to_tg(p->crtc.dev), obj);
+	map = drm_gem_vram_of_gem(obj)->map;		/* (a copy: the call empties what it is given) */
+	drm_gem_vunmap_unlocked(obj, &map);
+	drm_gem_vram_simple_display_pipe_cleanup_fb(p, ps);
 }
 
 static void tg_show(struct drm_simple_display_pipe *p)
@@ -566,6 +599,7 @@ static void tg_show(struct drm_simple_display_pipe *p)
 	at = drm_gem_vram_offset(drm_gem_vram_of_gem(fb->obj[0]));
 	if (WARN_ON(at < 0 || at & ((256 << 10) - 1)))
 		return;
+	tg_cursor_frame(tg, fb->obj[0], drm_gem_vram_of_gem(fb->obj[0])->map.vaddr_iomem);
 	tg_writel(tg, TG_IO_SHOW, (u32)at >> 18 | (tg->wide ? BIT(31) : 32));	/* (taken at the next blanking) */
 }
 
@@ -591,13 +625,13 @@ static void tg_pipe_enable(struct drm_simple_display_pipe *p, struct drm_crtc_st
 	tg_show(p);
 }
 
-static void tg_pipe_disable(struct drm_simple_display_pipe *p) { drm_crtc_vblank_off(&p->crtc); }
+static void tg_pipe_disable(struct drm_simple_display_pipe *p) { drm_crtc_vblank_off(&p->crtc); tg_cursor_forget(to_tg(p->crtc.dev), NULL); }
 static int tg_vblank_enable(struct drm_simple_display_pipe *p) { WRITE_ONCE(to_tg(p->crtc.dev)->vblank_on, true); return 0; }
 static void tg_vblank_disable(struct drm_simple_display_pipe *p) { WRITE_ONCE(to_tg(p->crtc.dev)->vblank_on, false); }
 
 static const struct drm_simple_display_pipe_funcs tg_pipe_funcs = {
 	.mode_valid = tg_mode_valid, .check = tg_pipe_check, .enable = tg_pipe_enable, .disable = tg_pipe_disable, .update = tg_pipe_update,
-	.prepare_fb = tg_prepare_fb, .cleanup_fb = drm_gem_vram_simple_display_pipe_cleanup_fb,
+	.prepare_fb = tg_prepare_fb, .cleanup_fb = tg_cleanup_fb,
 	.enable_vblank = tg_vblank_enable, .disable_vblank = tg_vblank_disable,
 };
 static const struct drm_connector_helper_funcs tg_connector_helper = { .get_modes = tg_get_modes };
@@ -616,8 +650,12 @@ static int tg_screen(struct tg_device *tg)
 
 	if (ret)
 		return ret;
-	drm->mode_config.min_width = drm->mode_config.max_width = TG_WIDTH;
-	drm->mode_config.min_height = drm->mode_config.max_height = TG_HEIGHT;
+	tg->cursor = drmm_kzalloc(drm, sizeof(*tg->cursor), GFP_KERNEL);
+	if (!tg->cursor)
+		return -ENOMEM;
+	spin_lock_init(&tg->cursor->lock); tg->cursor->shown = tg->cursor->put; tg->cursor->next = tg->cursor->put + 1;
+	drm->mode_config.min_width = drm->mode_config.min_height = 1;	/* (the pointer) */
+	drm->mode_config.max_width = TG_WIDTH; drm->mode_config.max_height = TG_HEIGHT;
 	drm->mode_config.preferred_depth = 16;
 	drm->mode_config.funcs = &tg_mode_funcs;
 	drm_connector_helper_add(&tg->connector, &tg_connector_helper);
@@ -625,6 +663,9 @@ static int tg_screen(struct tg_device *tg)
 	if (ret)
 		return ret;
 	ret = drm_simple_display_pipe_init(drm, &tg->pipe, &tg_pipe_funcs, formats, ARRAY_SIZE(formats), modifiers, &tg->connector);
+	if (ret)
+		return ret;
+	ret = tg_cursor_init(tg);
 	if (ret)
 		return ret;
 	ret = drm_vblank_init(drm, 1);

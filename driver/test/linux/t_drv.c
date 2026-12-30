@@ -85,6 +85,31 @@ static int evict(int nb, u32 maxsize, int rounds, int slow)
 }
 
 static u32 num(const char *f) { char b[32]; int d = open(f, O_RDONLY), n = read(d, b, 31); close(d); b[n > 0 ? n : 0] = 0; { u32 v = 0; for (char *q = b; *q >= '0' && *q <= '9'; q++) v = v * 10 + *q - '0'; return v; } }
+/* the pointer: the driver puts it into the frame that is shown, and has to leave every frame as it was. px: the two frames, first[k]: what the program wrote there */
+typedef unsigned short u16;
+static u16 first[2][512 * 480 * 2];
+static int not_as_first(u32 *px, int k, int x, int y, int w, int h)		/* pixels outside of this rectangle that are not what the program wrote */
+{
+	int n = 0; u16 *p = (u16 *)px; for (int j = 0; j < 480; j++) for (int i = 0; i < 640; i++) if (!(i >= x && i < x + w && j >= y && j < y + h)) n += p[1024 * j + i] != first[k][1024 * j + i]; return n;
+}
+static int near(int a, int half) { int d = a - 2 * half; return d >= -2 && d <= 2; }
+static void pointer(int c, u32 crtc, u32 *fb, u32 **px)
+{
+	struct drm_mode_create_dumb d = { .width = 64, .height = 64, .bpp = 32 }; struct drm_mode_map_dumb m = { 0 }; u32 *a; struct drm_mode_cursor2 q = { .flags = DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE, .crtc_id = crtc, .x = 100, .y = 50, .width = 64, .height = 64 }; int now = 0; u16 *p;
+	for (int k = 0; k < 2; k++) memcpy(first[k], px[k], sizeof first[k]);
+	OK(!call(c, DRM_IOCTL_MODE_CREATE_DUMB, &d)); m.handle = q.handle = d.handle; OK(!call(c, DRM_IOCTL_MODE_MAP_DUMB, &m)); a = mmap(0, d.size, 3, MAP_SHARED, c, m.offset); memset(a, 0, d.size);
+	for (int j = 0; j < 20; j++) for (int i = 0; i < 12; i++) a[d.pitch / 4 * (j + 2) + i + 3] = i == 11 ? 0x80000000 : 0xffff8000;	/* 12 x 20 at 3, 2: orange, the last column black by half */
+	OK(!call(c, DRM_IOCTL_MODE_CURSOR2, &q)); nap_us(60000); p = (u16 *)px[0]; OK(p[1024 * 52 + 103] == 0xfc00); OK(p[1024 * 71 + 113] == 0xfc00); u16 v = first[0][1024 * 60 + 114], w = p[1024 * 60 + 114]; OK(near(v >> 11, w >> 11) && near(v >> 5 & 63, w >> 5 & 63) && near(v & 31, w & 31)); OK(!not_as_first(px[0], 0, 103, 52, 12, 20)); OK(!not_as_first(px[1], 1, 0, 0, 0, 0));
+	for (int k = 0; k < 150 && !nbad; k++) {	/* moves (over the edges too) and new frames, in any order */
+		if (rnd(3)) { q.flags = DRM_MODE_CURSOR_MOVE; q.x = (int)rnd(720) - 60; q.y = (int)rnd(560) - 60; OK(!call(c, DRM_IOCTL_MODE_CURSOR2, &q)); }
+		if (rnd(3)) { struct drm_mode_crtc_page_flip f = { .crtc_id = crtc, .fb_id = fb[now ^= 1], .flags = DRM_MODE_PAGE_FLIP_EVENT }; struct drm_event_vblank e; int r = call(c, DRM_IOCTL_MODE_PAGE_FLIP, &f); if (r == -EBUSY) { now ^= 1; nap_us(20000); continue; } OK(!r); OK(read(c, &e, sizeof e) == sizeof e); OK(!not_as_first(px[now ^ 1], now ^ 1, 0, 0, 0, 0)); OK(!not_as_first(px[now], now, q.x + 3, q.y + 2, 12, 20)); }
+		else { nap_us(40000); OK(!not_as_first(px[now], now, q.x + 3, q.y + 2, 12, 20)); p = (u16 *)px[now]; if (q.x + 3 >= 0 && q.x + 3 < 640 && q.y + 2 >= 0 && q.y + 2 < 480) OK(p[1024 * (q.y + 2) + q.x + 3] == 0xfc00); }
+	}
+	q.flags = DRM_MODE_CURSOR_BO; q.handle = 0; OK(!call(c, DRM_IOCTL_MODE_CURSOR2, &q)); nap_us(60000); for (int k = 0; k < 2; k++) OK(!not_as_first(px[k], k, 0, 0, 0, 0)); munmap(a, d.size);
+	if (now) { struct drm_mode_crtc_page_flip f = { .crtc_id = crtc, .fb_id = fb[0], .flags = DRM_MODE_PAGE_FLIP_EVENT }; struct drm_event_vblank e; OK(!call(c, DRM_IOCTL_MODE_PAGE_FLIP, &f)); OK(read(c, &e, sizeof e) == sizeof e); }
+	printf("the pointer: %s\n", nbad ? "WRONG" : "right");
+}
+
 static void screen(void)
 {
 	int c = open("/dev/dri/card0", O_RDWR), old = fd; struct drm_mode_card_res r = { 0 }; u32 cr[4], co[4], en[4], fbs[4], conn, crtc; struct drm_mode_get_connector g = { 0 }; struct drm_mode_modeinfo mo[4]; struct drm_mode_create_dumb d[2]; u32 fb[2], *px[2]; struct drm_mode_crtc s = { 0 }; long long t;
@@ -95,6 +120,7 @@ static void screen(void)
 	s.crtc_id = crtc; s.fb_id = fb[0]; s.set_connectors_ptr = (uintptr_t)&conn; s.count_connectors = 1; s.mode = mo[0]; s.mode_valid = 1; OK(!call(c, DRM_IOCTL_MODE_SETCRTC, &s)); u32 s0 = num("/sys/kernel/debug/tinygpu_fake/show"), s1; OK(mem > 8 << 20 ? s0 >> 31 : s0 & 32); OK((s0 & (mem > 8 << 20 ? 0x7fffffff : 31)) < mem >> 18); t = now_us();
 	for (int k = 1; k <= 30; k++) { struct drm_mode_crtc_page_flip p = { .crtc_id = crtc, .fb_id = fb[k & 1], .flags = DRM_MODE_PAGE_FLIP_EVENT, .user_data = k }; struct drm_event_vblank e = { 0 }; OK(!call(c, DRM_IOCTL_MODE_PAGE_FLIP, &p)); OK(read(c, &e, sizeof e) == sizeof e); OK(e.base.type == DRM_EVENT_FLIP_COMPLETE && e.user_data == (u32)k); s1 = num("/sys/kernel/debug/tinygpu_fake/show"); OK((s1 == s0) == !(k & 1)); }
 	t = now_us() - t; printf("30 frames shown in %d ms (500 is right), the buffers' places %u and %u\n", (int)(t / 1000), s0 & 0x7fffffdf, s1 & 0x7fffffdf); OK(t > 450000 && t < 900000);
+	pointer(c, crtc, fb, px);
 	/* the frame on the screen can not be moved away, however much else is wanted */
 	fd = old; evict(8, mem / 20 * 3, 60, 4); OK(px[0][12345] == 12345); s.fb_id = 0; s.count_connectors = 0; s.mode_valid = 0; OK(!call(c, DRM_IOCTL_MODE_SETCRTC, &s)); for (int k = 0; k < 2; k++) { OK(!call(c, DRM_IOCTL_MODE_RMFB, fb + k)); munmap(px[k], d[k].size); } close(c);
 }

@@ -17,6 +17,7 @@ struct tg_winsys {
 	void (*destroy)(struct tg_winsys *, struct tg_bo *);
 	int (*submit)(struct tg_winsys *, const u32 *cmds, u32 words, const struct drm_tinygpu_reloc *, u32 nrel, const u32 *handles, u32 nbo);
 	int (*finish)(struct tg_winsys *);						/* waits for all that was submitted */
+	u32 max_w, max_h;								/* the biggest picture */
 };
 struct tg_winsys *tg_winsys_drm(int fd);
 
@@ -49,7 +50,7 @@ struct tg_state {
 	int tex_coord[4];				/* the location whose two numbers are its place (for the level), or -1 */
 };
 void tg_target(struct tg_ctx *, const struct tg_bo *frame);				/* before tg_clear(). 640 x 480, RGB565, 2048 bytes a row */
-void tg_size(struct tg_ctx *, int w, int h);						/* only so much of it, from the top left, has to stay right (after tg_target(), which sets all) */
+void tg_size(struct tg_ctx *, int w, int h);						/* after tg_target(): another size, up to 1024 x 1024 (viewport and scissor count from its lowest line). The frame has 2048 bytes a row and h rounded up to 32 rows */
 void tg_clear(struct tg_ctx *, float r, float g, float b);				/* the whole frame, first of all */
 void tg_clear_bits(struct tg_ctx *, u32 pixel);					/* .. to these 16 bits (one half of a picture of 32 bits a pixel) */
 int tg_draw(struct tg_ctx *, const struct tg_state *, int mode, u32 first, u32 count, const uint16_t *index);	/* the index is copied; the buffers must stay as they are until tg_flush() */

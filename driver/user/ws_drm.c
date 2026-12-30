@@ -75,6 +75,6 @@ struct tg_winsys *tg_winsys_drm(int fd)
 	struct ws *s = calloc(1, sizeof *s);
 
 	if (s)
-		s->w = (struct tg_winsys){ create, destroy, submit, finish }, s->fd = fd;
+		{ struct drm_tinygpu_info n = { 0 }; int r = call(fd, DRM_IOCTL_TINYGPU_INFO, &n); s->w = (struct tg_winsys){ create, destroy, submit, finish, r ? 640 : n.width, r ? 480 : n.height }; s->fd = fd; }
 	return s ? &s->w : 0;
 }

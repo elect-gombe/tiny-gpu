@@ -93,7 +93,8 @@ static int finish(struct tg_winsys *w) { (void)w; return 0; }
 
 struct tg_winsys *tg_winsys_model(void)
 {
-	static struct tg_winsys w = { create, destroy, submit, finish };
+	static struct tg_winsys w = { create, destroy, submit, finish, 1024, 1024 }; const char *old = getenv("TINYGPU_OLD_SIZE"); if (old) w.max_w = 640, w.max_h = 480;       /* (as the circuit whose size is fixed) */
+  
 
 	pthread_mutex_lock(&mx);
 	if (!mem) {

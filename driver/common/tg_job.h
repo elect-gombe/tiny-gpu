@@ -22,6 +22,7 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t
 #define TG_WIDTH	640u
 #define TG_HEIGHT	480u
 #define TG_STRIDE	2048u
+#define TG_MAX_PICTURE	1024u		/* a pass: so wide and so high (a circuit with a fixed size draws TG_WIDTH x TG_HEIGHT whatever is written) */
 #define TG_DESC_WORDS	24u		/* a launch's descriptor with its constants */
 #define TG_FB_ALIGN	128u		/* bytes */
 #define TG_MAX_CMD_WORDS 65536u
