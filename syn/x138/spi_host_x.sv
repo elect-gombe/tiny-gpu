@@ -139,7 +139,7 @@ module spi_host_x #(parameter MCU = 0, parameter PAIRED = 0) (
                 3'd4: dbase2 <= {c_d[20:3], 3'b000};
                 3'd5: dbase3 <= {c_d[20:3], 3'b000};
                 3'd6: pbase <= {c_d[20:10], 2'b00};
-                default: begin l_c <= 2'd0; l_addr <= c_d[20:3]; f_act <= 1'b1; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; ls <= L_RD; l_keep <= 1'b0; l_first <= 1'b1; ic_v <= 2'b00; l_last <= 1'b0; ctl_reset <= 1'b1; ctl_start <= 1'b0; end
+                default: begin l_cnt <= 2'd0; l_c <= 2'd0; l_addr <= c_d[20:3]; f_act <= 1'b1; f_bsy <= 1'b0; nx_v <= 1'b0; nx_tk <= 1'b0; ls <= L_RD; l_keep <= 1'b0; l_first <= 1'b1; ic_v <= 2'b00; l_last <= 1'b0; ctl_reset <= 1'b1; ctl_start <= 1'b0; end
             endcase
             // the next descriptor
             l_go <= 1'b0;
@@ -176,7 +176,7 @@ module spi_host_x #(parameter MCU = 0, parameter PAIRED = 0) (
                 L_GO: if (!dcr_we) begin ctl_start <= 1'b1; ls <= L_RUN; end
                 L_RUN: begin
                     l_first <= 1'b0;
-                    if (k_done) begin l_cnt <= l_cnt + 2'd1; if (!l_last) ls <= L_RD; else if (l_idle) ls <= L_IDLE; end
+                    if (k_done && (!l_last || l_idle)) begin l_cnt <= l_cnt + 2'd1; ls <= l_last ? L_IDLE : L_RD; end      // (once a launch: a list's last one waits here until all is written, and the cores wait differently long)
                 end
                 default: ;
             endcase
