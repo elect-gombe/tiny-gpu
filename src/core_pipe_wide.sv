@@ -519,7 +519,12 @@ module core_pipe_wide #(
         winc = (w == WB'(WARPS - 1)) ? '0 : w + 1'b1;
     endfunction
     // the warp looked at first: the last one again (ISSP), or the one after it
+`ifdef TG_BIG
+    reg r_mode_q; always @(posedge clk) r_mode_q <= r_mode;            // (only who goes first: a cycle late does no harm, and the raster unit may be far away)
+    wire [WB-1:0] iss_first = (ISSP && !r_mode_q) ? last_issue : winc(last_issue);
+`else
     wire [WB-1:0] iss_first = (ISSP && !r_mode) ? last_issue : winc(last_issue);
+`endif
     reg [WB-1:0] issue_w;
     reg [WARPS-1:0] iss_hi;            // the ready warps from iss_first on
 `ifdef TG_BIG
