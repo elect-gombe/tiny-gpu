@@ -371,6 +371,12 @@ module band_ctl #(
     always @(posedge clk) if (GRP != 0 && pt_we) begin
         if (pt_f == 2'd0) pt_n[pt_i] <= pt_d[31:16]; if (pt_f == 2'd1) begin pt_r[pt_i] <= pt_d[15:0]; pt_z[pt_i] <= pt_d[16]; end if (pt_f == 2'd2) pt_a[pt_i] <= pt_d[MA-1:0];
     end
+    (* ram_style = "distributed" *) reg [7:0] pt_c [0:15]; reg [7:0] pt_u;        // where each pass's notes begin, 128 pairs a row; rows taken (the passes come in order, from 0 on)
+    wire [16:0] pt_m = {1'b0, pt_d[31:16]} + 17'd127; wire [7:0] pt_b = pt_i == 4'd0 ? 8'd0 : pt_u; wire [10:0] pt_e = {1'b0, pt_m[16:7]} + {3'd0, pt_b}; wire pt_ov = pt_e > 11'd128;
+    always @(posedge clk) begin
+        if (GRP != 0 && pt_we && pt_f == 2'd0) begin pt_c[pt_i] <= {pt_ov, pt_b[6:0]}; pt_u <= pt_ov ? pt_b : pt_e[7:0]; end
+        w_cb <= gon ? pt_c[w_p] : 8'd0;
+    end
     reg [15:0] w_nq; reg [MA-1:0] w_aq; reg w_st;      // the looked for one's number and table, a cycle after w_p, w_tx, w_ty (w_st: not there yet)
     wire [15:0] wn = GRP != 0 ? w_nq : next_id; wire [15:0] w_r = pt_r[w_p]; wire w_in = w_r[11:8] <= w_ty && w_r[15:12] >= w_ty && w_r[3:0] <= w_tx && w_r[7:4] >= w_tx;
     always @(posedge clk) begin w_nq <= !gon ? next_id : w_in ? pt_n[w_p] : 16'd0; w_aq <= gon ? pt_a[w_p] : a_base; end
@@ -659,9 +665,11 @@ module band_ctl #(
     reg [NBB-1:0] cs_lo, cs_hi;                  // so far
     reg cs_we; reg [8:0] cs_wa; reg [CSW-1:0] cs_wd;
     reg sk_v;                                    // cs_q belongs to wtri
-    wire w_first = TILE ? {w_ty, w_tx} == {4'd0, TX0} : wband == NBB'(CORE);
+    // a group: a pass's notes come at its first walk; they begin at row pt_c of the four memories, behind the earlier passes' (bit 7: no room, it goes without)
+    reg [15:0] pt_nd; reg [7:0] w_cb;
+    wire w_first = GRP != 0 && gon ? !pt_nd[w_p] : TILE ? {w_ty, w_tx} == {4'd0, TX0} : wband == NBB'(CORE);
 `ifdef TG_BIG
-    wire sk_chk = !w_first && (wtri[4:0] == 5'd0) && (next_id[15:14] == 2'd0) && !gon;      // (a group's tables have no notes)
+    wire sk_chk = !w_first && (wtri[4:0] == 5'd0) && (gon ? !w_cb[7] : next_id[15:14] == 2'd0);
 `else
     wire sk_chk = SKIP && !w_first && (wtri[4:0] == 5'd0) && (next_id[15:14] == 2'd0);
 `endif
@@ -669,7 +677,7 @@ module band_ctl #(
     wire [3:0] sk_in, sk_h;                      // reaches the band; and is not before wtri
     for (genvar i = 0; i < 4; i = i + 1) begin : csm
         (* ram_style = "block", no_rw_check *) reg [CSW-1:0] cs [0:127]; reg [CSW-1:0] q;
-        always @(posedge clk) begin if (cs_we && cs_wa[1:0] == 2'(i)) cs[cs_wa[8:2]] <= cs_wd; q <= cs[wtri[13:7]]; end
+        always @(posedge clk) begin if (cs_we && cs_wa[1:0] == 2'(i)) cs[cs_wa[8:2]] <= cs_wd; q <= cs[wtri[13:7] + w_cb[6:0]]; end
         assign cs_r[i] = q; assign sk_in[i] = TILE ? t_in(16'(q), w_ty, w_tx) : (q[NBB-1:0] <= wband) && (q[2*NBB-1:NBB] >= wband);
         assign sk_h[i] = sk_in[i] && 2'(i) >= wtri[6:5];
     end
@@ -697,7 +705,7 @@ module band_ctl #(
     wire [NBB-1:0] yb0 = bandof(yq[CB-1:0]), yb1 = bandof(yq[2*CB-1:CB]);
     wire [NBB-1:0] yl = (yq_ne && yb0 < cs_lo) ? yb0 : cs_lo, yh = (yq_ne && yb1 > cs_hi) ? yb1 : cs_hi;
     always @(posedge clk) begin
-        cs_wa <= wtri[13:5]; cs_wd <= TILE ? CSW'(tn_n) : CSW'({yh, yl});
+        cs_wa <= {wtri[13:7] + w_cb[6:0], wtri[6:5]}; cs_wd <= TILE ? CSW'(tn_n) : CSW'({yh, yl});
 `ifndef TG_BIG
         if (SKIP && cs_we) cs[cs_wa] <= cs_wd;
         cs_q <= cs[wtri[13:5]];
@@ -718,7 +726,7 @@ module band_ctl #(
         yq_id <= rid;
         if (reset || (rs == R_IDLE && !go_render)) begin
             y_req <= 1'b0; ybusy <= 1'b0; yend <= 1'b0; wrun <= 1'b0;
-            w_p <= 4'd0; w_st <= 1'b1; wtri <= 16'd0; wband <= NBB'(CORE); wy0 <= CB'(CORE * BH); w_tx <= TX0; w_ty <= 4'd0;
+            w_p <= 4'd0; w_st <= 1'b1; pt_nd <= 16'd0; wtri <= 16'd0; wband <= NBB'(CORE); wy0 <= CB'(CORE * BH); w_tx <= TX0; w_ty <= 4'd0;
         end else begin
             if (go_render) wrun <= 1'b1;
             if (c_ack[4]) y_req <= 1'b0;
@@ -751,7 +759,7 @@ module band_ctl #(
                         y_req <= 1'b1; ybusy <= 1'b1; rid <= {wtri[4:3], 3'b000};
                     end
                 end else if (!hq_full) begin
-                    wtri <= 16'd0; w_st <= gon; w_p <= w_lp ? 4'd0 : w_p + 4'd1;
+                    wtri <= 16'd0; w_st <= gon; if (w_in) pt_nd[w_p] <= 1'b1; w_p <= w_lp ? 4'd0 : w_p + 4'd1;
                     if (w_lp) begin
                     wband <= wband + NBB'(CORES); wy0 <= wy0 + CB'(CORES * BH);
                     w_tx <= w_lx ? nrow(w_ty) : w_tx + TST; if (w_lx) w_ty <= w_ty + 4'd1;
