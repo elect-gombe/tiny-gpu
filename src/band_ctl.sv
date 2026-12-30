@@ -161,9 +161,13 @@ module band_ctl #(
     wire te_put;
 `ifdef TG_BIG
     localparam [3:0] LTX = 4'((FB_W - 1) / 64), LTY = 4'((FB_H - 1) / 64);
-    wire b_lx = b_tx == LTX, b_ly = b_ty == LTY, w_lx = w_tx == LTX, w_ly = w_ty == LTY;
+    // CORES = 2: the tiles in a checkerboard: this unit draws those whose column + row is CORE (mod 2)
+    localparam [3:0] TST = 4'((CORES > 1) ? 2 : 1), TX0 = 4'((CORES > 1) ? CORE : 0);
+    function automatic [3:0] nrow(input [3:0] ty); nrow = (CORES > 1) ? {3'd0, ~ty[0] ^ TX0[0]} : 4'd0; endfunction      // the first column of the row after ty
+    wire b_lx = 5'(b_tx) + 5'(TST) > 5'(LTX), b_ly = b_ty == LTY, w_lx = 5'(w_tx) + 5'(TST) > 5'(LTX), w_ly = w_ty == LTY;
     assign band_x0 = TILE ? CB'({b_tx, 6'd0}) : '0;
 `else
+    localparam [3:0] TST = 4'd1, TX0 = 4'd0; function automatic [3:0] nrow(input [3:0] ty); nrow = 4'd0; endfunction
     wire b_lx = b_tx == size[3:0], b_ly = b_ty == size[7:4], w_lx = w_tx == size[3:0], w_ly = w_ty == size[7:4];
 `endif
 
@@ -592,7 +596,7 @@ module band_ctl #(
     reg [NBB-1:0] cs_lo, cs_hi;                  // so far
     reg cs_we; reg [8:0] cs_wa; reg [CSW-1:0] cs_wd;
     reg sk_v;                                    // cs_q belongs to wtri
-    wire w_first = TILE ? {w_ty, w_tx} == 8'd0 : wband == NBB'(CORE);
+    wire w_first = TILE ? {w_ty, w_tx} == {4'd0, TX0} : wband == NBB'(CORE);
 `ifdef TG_BIG
     wire sk_chk = !w_first && (wtri[4:0] == 5'd0) && (next_id[15:14] == 2'd0);
 `else
@@ -640,7 +644,7 @@ module band_ctl #(
         yq_id <= rid;
         if (reset || (rs == R_IDLE && !go_render)) begin
             y_req <= 1'b0; ybusy <= 1'b0; yend <= 1'b0; wrun <= 1'b0;
-            wtri <= 16'd0; wband <= NBB'(CORE); wy0 <= CB'(CORE * BH); w_tx <= 4'd0; w_ty <= 4'd0;
+            wtri <= 16'd0; wband <= NBB'(CORE); wy0 <= CB'(CORE * BH); w_tx <= TX0; w_ty <= 4'd0;
         end else begin
             if (go_render) wrun <= 1'b1;
             if (c_ack[4]) y_req <= 1'b0;
@@ -666,7 +670,7 @@ module band_ctl #(
                 end else if (!hq_full) begin
                     wtri <= 16'd0;
                     wband <= wband + NBB'(CORES); wy0 <= wy0 + CB'(CORES * BH);
-                    w_tx <= w_lx ? 4'd0 : w_tx + 4'd1; if (w_lx) w_ty <= w_ty + 4'd1;
+                    w_tx <= w_lx ? nrow(w_ty) : w_tx + TST; if (w_lx) w_ty <= w_ty + 4'd1;
                     if (TILE ? w_lx && w_ly : 32'(wband) + CORES > 32'(lastb)) wrun <= 1'b0;
                 end
             end
@@ -828,7 +832,7 @@ module band_ctl #(
             case (rs)
                 R_IDLE: if (go_render) begin
                     go_render <= 1'b0;
-                    band <= NBB'(CORE); band_y0 <= CB'(CORE * BH); band_set <= 1'b0; b_tx <= 4'd0; b_ty <= 4'd0;
+                    band <= NBB'(CORE); band_y0 <= TILE ? CB'(0) : CB'(CORE * BH); band_set <= 1'b0; b_tx <= TX0; b_ty <= 4'd0;
                     clr_go <= 1'b1; clr_set <= 1'b0;
                     rs <= R_CLR;
                 end
@@ -839,7 +843,7 @@ module band_ctl #(
                 R_TZ: if (nf != '0 || nc != '0 || hq_any) begin              // TILE: the first pair (or none) is known
                     if (nf != '0 || nc != '0 || !hq_end) begin zclr_go <= 1'b1; rs <= R_ZW; end
                     else if (te_put) begin
-                        te_w <= te_w + 5'd1; b_tx <= b_lx ? 4'd0 : b_tx + 4'd1; if (b_lx) b_ty <= b_ty + 4'd1;
+                        te_w <= te_w + 5'd1; b_tx <= b_lx ? nrow(b_ty) : b_tx + TST; if (b_lx) b_ty <= b_ty + 4'd1;
 `ifdef TG_BIG
                         if (b_lx) band_y0 <= band_y0 + CB'(64);        // (the setup clips by it)
 `endif
@@ -904,14 +908,14 @@ module band_ctl #(
                     else begin
                         band <= band + NBB'(CORES);
                         band_y0 <= !TILE ? band_y0 + CB'(CORES * BH) : b_lx ? band_y0 + CB'(64) : band_y0;
-                        b_tx <= b_lx ? 4'd0 : b_tx + 4'd1; if (b_lx) b_ty <= b_ty + 4'd1;
+                        b_tx <= b_lx ? nrow(b_ty) : b_tx + TST; if (b_lx) b_ty <= b_ty + 4'd1;
                         if (PP) begin band_set <= !band_set; rs <= R_GO; zclr_go <= ZSE; end
 `else
                     fl_set <= band_set; fl_y0 <= band_y0; f_tx <= b_tx; f_ty <= b_ty; fl_line <= 0; fl_k <= 0; o_k <= 0;
                     if (TILE ? b_lx && b_ly : 32'(band) + CORES > 32'(lastb)) rs <= R_DONE;
                     else begin
                         band <= band + NBB'(CORES); band_y0 <= band_y0 + CB'(CORES * BH);
-                        b_tx <= b_lx ? 4'd0 : b_tx + 4'd1; if (b_lx) b_ty <= b_ty + 4'd1;
+                        b_tx <= b_lx ? nrow(b_ty) : b_tx + TST; if (b_lx) b_ty <= b_ty + 4'd1;
                         if (PP) begin band_set <= !band_set; rs <= R_GO; zclr_go <= ZSE && !TILE; end
 `endif
                         else rs <= R_WAITNOPP;

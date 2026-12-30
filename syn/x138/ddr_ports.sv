@@ -9,7 +9,9 @@ module ddr_ports #(
     parameter XN = 14,
     parameter [XN-1:0] WIDE = 14'b11011010001110,       // 4 words a beat
     parameter [XN-1:0] RD   = 14'b00001111101111,       // ports that read
-    parameter [XN-1:0] WR   = 14'b00110011010000        // ports that write
+    parameter [XN-1:0] WR   = 14'b00110011010000,       // ports that write
+    parameter [XN-1:0] WG   = '0                        // the narrow writers of the second gatherer (none: the last one)
+    , parameter [XN-1:0] BK = '0                        // ports whose addresses are in the memory's second 2^21 words
 ) (
     input wire clk, input wire rst,
     input wire [XN-1:0] req, input wire [XN-1:0] we, input wire [XN*21-1:0] addr, input wire [XN*6-1:0] nb, input wire [XN*128-1:0] wdata,
@@ -28,14 +30,14 @@ module ddr_ports #(
     // ---- requests: five engines (0 wide reads, 1 narrow reads, 2 wide writes, 3, 4 narrow writes), each works on one
     function automatic integer lowest(input [XN-1:0] v); lowest = 0; for (int i = XN - 1; i >= 0; i = i - 1) if (v[i]) lowest = i; endfunction
     function automatic integer highest(input [XN-1:0] v); highest = 0; for (int i = 0; i < XN; i = i + 1) if (v[i]) highest = i; endfunction
-    localparam [XN-1:0] WN = WR & ~WIDE, WB = XN'(1) << highest(WN);
+    localparam [XN-1:0] WN = WR & ~WIDE, WB = (WG != '0) ? WG : XN'(1) << highest(WN);
     localparam [5*XN-1:0] CL = {WB, WN & ~WB, WR & WIDE, RD & ~WIDE, RD & WIDE};
-    reg [4:0] eb; reg [PB-1:0] ep [4:0]; reg [17:0] ea [4:0]; reg [5:0] en [4:0]; wire [4:0] step;       // busy, port, address / 8, bursts left; one goes
+    reg [4:0] eb; reg [PB-1:0] ep [4:0]; reg [18:0] ea [4:0]; reg [5:0] en [4:0]; wire [4:0] step;       // busy, port, address / 8, bursts left; one goes
     wire [4:0] elast; wire [XN-1:0] take [4:0];
     for (genvar e = 0; e < 5; e = e + 1) begin : eng
         reg [XN-1:0] m; wire [XN-1:0] rq = req & ~ack & CL[e*XN +: XN] & ((e < 2) ? ~we : we); wire [XN-1:0] g = pick(rq, m);
         assign elast[e] = en[e] == 6'd1; wire fr = !eb[e] || (step[e] && elast[e]); assign take[e] = fr ? g : '0;
-        reg [17:0] a; reg [5:0] n; always @(*) begin a = '0; n = '0; for (int i = 0; i < XN; i = i + 1) if (CL[e*XN + i] && g[i]) begin a = a | addr[21*i + 3 +: 18]; n = n | nb[6*i +: 6]; end end
+        reg [18:0] a; reg [5:0] n; always @(*) begin a = '0; n = '0; for (int i = 0; i < XN; i = i + 1) if (CL[e*XN + i] && g[i]) begin a = a | {BK[i], addr[21*i + 3 +: 18]}; n = n | nb[6*i +: 6]; end end
         always @(posedge clk) begin
             if (step[e]) begin ea[e] <= ea[e] + 1'b1; en[e] <= en[e] - 1'b1; end
             if (fr) begin eb[e] <= |rq; ep[e] <= num(g); ea[e] <= a; en[e] <= n; if (|rq) m <= ~(g | (g - 1'b1)); end
@@ -45,10 +47,10 @@ module ddr_ports #(
     always @(posedge clk) ack <= rst ? '0 : take[0] | take[1] | take[2] | take[3] | take[4];
 
     // ---- commands
-    (* ram_style = "distributed" *) reg [18:0] cq [0:15];
+    (* ram_style = "distributed" *) reg [19:0] cq [0:15];
     reg [4:0] cw, cwg; reg [4:0] crg, crg1, crg2;       // write pointer; the read pointer, as it comes over
     wire [4:0] cn = cw - bin(crg2); reg croom; always @(posedge clk) croom <= cn < 5'd11 && !rst;      // (of the cycle before: one more may have gone since; and what is under way needs four)
-    reg w2; reg [17:0] w2a; reg [3:0] nout; wire nend; reg [4:0] rout; wire rpop;                          // a write's second half goes; narrow bursts asked for and not yet handed on; bursts asked for and not yet handed on
+    reg w2; reg [18:0] w2a; reg [3:0] nout; wire nend; reg [4:0] rout; wire rpop;                          // a write's second half goes; narrow bursts asked for and not yet handed on; bursts asked for and not yet handed on
     wire rroom = croom && !rst && !w2 && rout < 5'd16;
     assign step[1] = eb[1] && rroom && !nout[3]; assign step[0] = eb[0] && rroom && !step[1];
     wire rgo = step[0] || step[1]; wire cp = rgo || w2;
@@ -89,15 +91,15 @@ module ddr_ports #(
     // ---- what is written: a burst takes two cycles, the words come a cycle after wr_next
     (* ram_style = "distributed" *) reg [127:0] wf [0:15];
     reg [4:0] ww, wwg, wrg, wrg1, wrg2; wire [4:0] wn = ww - bin(wrg2); reg wroom; always @(posedge clk) wroom <= wn < 5'd11;      // (a burst before may still have both beats to come, this one's two: 14)
-    reg s1, d1, d2; reg [1:0] ds; reg [PB-1:0] dp; reg dl; reg [17:0] da;       // second cycle of a burst; its first / second beat is here; from where (0, 1 a wide port, 2, 3 a gatherer), whose, the request's last, address
+    reg s1, d1, d2; reg [1:0] ds; reg [PB-1:0] dp; reg dl; reg [18:0] da;       // second cycle of a burst; its first / second beat is here; from where (0, 1 a wide port, 2, 3 a gatherer), whose, the request's last, address
     wire wok = !s1 && croom && wroom && !rst;
     wire [1:0] gr, ga; wire [127:0] gd [1:0];                          // gatherers: a burst is here, ask the port for a word, the beat to go
     wire [1:0] goN = {gr[1] && !gr[0], gr[0]} & {2{wok}}; wire goW = wok && eb[2] && gr == 2'd0; wire s0 = goW || (|goN);
     assign step[2] = goW, step[4:3] = goN;
     wire [XN-1:0] one = 1;
     assign wr_next = (goW ? one << ep[2] : '0) | (s1 && !ds[1] ? one << dp : '0) | (ga[0] ? one << ep[3] : '0) | (ga[1] ? one << ep[4] : '0);
-    localparam W0 = lowest(WR & WIDE), W1 = highest(WR & WIDE);
-    wire [127:0] wm = ds[1] ? (ds[0] ? gd[1] : gd[0]) : (ds[0] ? wdata[128*W1 +: 128] : wdata[128*W0 +: 128]);
+    reg [XN-1:0] dh; reg [127:0] ww_d; always @(*) begin ww_d = '0; for (int i = 0; i < XN; i = i + 1) if (WR[i] && WIDE[i]) ww_d = ww_d | ({128{dh[i]}} & wdata[128*i +: 128]); end      // (dh: whose, one bit a port)
+    wire [127:0] wm = ds[1] ? (ds[0] ? gd[1] : gd[0]) : ww_d;
     for (genvar k = 0; k < 2; k = k + 1) begin : gt
         localparam E = 3 + k; localparam [XN-1:0] M = CL[E*XN +: XN];
         reg [127:0] g, h1, h0; reg gf, v1, v0; reg [1:0] gi, gk; reg gv; reg [1:0] bc; reg [8:0] gl;       // the beat that fills, two before it; words asked for / here; beats begun; words still to ask for
@@ -117,7 +119,7 @@ module ddr_ports #(
     reg [XN-1:0] wdn;
     always @(posedge clk) begin
         s1 <= s0; if (s0) begin
-            ds <= goN[0] ? 2'd2 : goN[1] ? 2'd3 : 2'(W0 != W1 && ep[2] == PB'(W1));
+            ds <= goN[0] ? 2'd2 : goN[1] ? 2'd3 : 2'd0; dh <= one << ep[2];
             dp <= goN[0] ? ep[3] : goN[1] ? ep[4] : ep[2]; dl <= goN[0] ? elast[3] : goN[1] ? elast[4] : elast[2]; da <= goN[0] ? ea[3] : goN[1] ? ea[4] : ea[2];
         end
         d1 <= s0; d2 <= d1; w2 <= d1; w2a <= da;
@@ -129,18 +131,18 @@ module ddr_ports #(
     end
 
     // ---- the controller's side
-    reg [4:0] cr, cwg1, cwg2, wr, wwg1, wwg2; reg hv; reg [127:0] h1; reg ov, od; reg [18:0] oc; reg [255:0] owd;
+    reg [4:0] cr, cwg1, cwg2, wr, wwg1, wwg2; reg hv; reg [127:0] h1; reg ov, od; reg [19:0] oc; reg [255:0] owd;
     reg cany, wany;       // a command, a beat is there; not known in the cycle after one was taken (ck is twice as fast as clk, so nothing is lost)
-    wire [18:0] ch = cq[cr[3:0]]; wire [127:0] wq = wf[wr[3:0]];
+    wire [19:0] ch = cq[cr[3:0]]; wire [127:0] wq = wf[wr[3:0]];
     wire ofree = (!ov || cmd_ready) && (!od || wr_rdy);
-    wire w_1 = wany && !hv, w_2 = wany && hv && cany && ch[18] && ofree, cgo = cany && ofree && (!ch[18] || w_2);
-    assign cmd_en = ov && cmd_ready, cmd = {2'b00, !oc[18]}, wr_en = od && wr_rdy, wr_data = owd;      // only together with the readies: an enable that waits for its ready locks up the controller (seen on the board)
-    assign c_addr = {1'b0, oc[9:7], 7'd0, oc[17:10], oc[6:0], 3'b000};          // rank, bank, row, column: the next 1,024 words are in the next bank
+    wire w_1 = wany && !hv, w_2 = wany && hv && cany && ch[19] && ofree, cgo = cany && ofree && (!ch[19] || w_2);
+    assign cmd_en = ov && cmd_ready, cmd = {2'b00, !oc[19]}, wr_en = od && wr_rdy, wr_data = owd;      // only together with the readies: an enable that waits for its ready locks up the controller (seen on the board)
+    assign c_addr = {1'b0, oc[9:7], 6'd0, oc[18:10], oc[6:0], 3'b000};          // rank, bank, row, column: the next 1,024 words are in the next bank
     always @(posedge ck) begin
         cwg1 <= cwg; cwg2 <= cwg1; wwg1 <= wwg; wwg2 <= wwg1;
         cany <= cwg2 != gray(cr) && !cgo; wany <= wwg2 != gray(wr) && !w_1 && !w_2;
         if (cmd_ready) ov <= 1'b0; if (wr_rdy) od <= 1'b0;
-        if (cgo) begin ov <= 1'b1; od <= ch[18]; oc <= ch; owd <= {wq, h1}; cr <= cr + 1'b1; crg <= gray(cr + 1'b1); end
+        if (cgo) begin ov <= 1'b1; od <= ch[19]; oc <= ch; owd <= {wq, h1}; cr <= cr + 1'b1; crg <= gray(cr + 1'b1); end
         if (w_1) begin h1 <= wq; hv <= 1'b1; end
         if (w_2) hv <= 1'b0;
         if (w_1 || w_2) begin wr <= wr + 1'b1; wrg <= gray(wr + 1'b1); end

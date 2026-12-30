@@ -21,7 +21,7 @@ module raster_x #(
     parameter BAND = 0,            // 1: band rendering (band_ctl.sv): frame in SDRAM, FB_W x FB_H up to 1023
     parameter PAIRS = 0,           // band_ctl: a record is two triangles (two constant slots)
     parameter RNB = 5,
-    parameter SLB = 6, // log2 constant slots (16 words each; up to 5, a block RAM of 512 words)
+    parameter SLB = (T > 16) ? 6 : 5, // log2 constant slots (16 words each; up to 5, a block RAM of 512 words)
     parameter RQ = 4,              // band_ctl: triangle records read ahead (2 or 4)
     parameter BANDS12 = 1,         // with BAND, BHB = 3, 320 wide: 12 lines a band instead of 8, in the same block RAMs
     parameter BHB = 3,             // with BAND: log2 band height
@@ -211,9 +211,9 @@ module raster_x #(
     wire tex_we = reg_we && reg_addr == 5'd22;
     wire tc_busy;
 
-    // ---- textures: two caches, each looks up its half of the warp's lanes: a quad a cycle, or (TEX.L) the four texels around one lane's place, blended.
+    // ---- textures: two caches (up to 16 lanes: one), each looks up its half of the warp's lanes: a quad a cycle, or (TEX.L) the four texels around one lane's place, blended.
     // One TEX waits in registers (in LUT RAMs, eight of them were 770 LUTs); the warp gets its texels when both caches have sent their last.
-    localparam G = T / 4, KQ = (G + 1) / 2;     // quads; of them in one cache
+    localparam G = T / 4, NTC = (T > 16) ? 2 : 1, KQ = (G + NTC - 1) / NTC;     // quads; of them in one cache
     (* ram_style = "distributed" *) reg [T-1:0] wt_mask [WARPS-1:0];
     reg sg_v, sg_l, sg_pl; reg [WB-1:0] sg_w; reg [T-1:0] sg_m; reg [15:0] sg_a [T-1:0]; reg [7:0] sg_f [T-1:0]; reg [3:0] tk;     // sg_pl: the kind of the last ones
     wire [1:0] c_busy, c_free, c_dv, c_dl; wire [WB-1:0] c_dw [1:0]; wire [1:0] c_dq [1:0]; wire [3:0] c_de [1:0]; wire [15:0] c_dd [1:0][3:0];    // answers: last one, warp, quad, lanes, texels
@@ -236,7 +236,7 @@ module raster_x #(
         end
     end
     for (genvar c = 0; c < 2; c = c + 1) begin : tc
-        if (c < G) begin : on
+        if (c < NTC) begin : on
             (* keep *) wire [31:0] n_look, n_fill;
             wire [23:0] qa [3:0]; wire [3:0] qm;                     // the quad: {fractions, v, u}, lanes that count
             for (genvar l = 0; l < 4; l = l + 1) begin : la
@@ -268,7 +268,7 @@ module raster_x #(
         end
     end
     reg [1:0] jv [WARPS-1:0]; (* ram_style = "distributed" *) reg [RNB-1:0] jrd [WARPS-1:0];
-    localparam [1:0] JA = (G > 1) ? 2'b11 : 2'b01;
+    localparam [1:0] JA = (NTC > 1) ? 2'b11 : 2'b01;
     reg jo; reg [WB-1:0] jw; wire jp = jo && tr_ready;
     always @(posedge clk) begin              // (a register: from here it goes through the write port's choice to every lane; timing)
         if (tq_valid) jrd[tq_w] <= tq_rd;
@@ -953,6 +953,27 @@ module cm_ram #(parameter AB = 10, parameter G = 8) (
     input wire [AB-1:0] ra [G-1:0], output wire [31:0] q [G-1:0]
 );
 `ifdef TG_GOWIN
+    if (G <= 4) begin : sm      // up to 16 lanes: a memory a quad, read with a whole cycle to go (shared by two quads, what is read had half a cycle: the slowest path of the 32 lanes' circuit)
+        reg tg = 1'b0, tg2 = 1'b0, mid /* synthesis syn_preserve = 1 */ = 1'b0; always @(posedge clk) tg <= !tg; always @(posedge clk2) begin tg2 <= tg; mid <= tg == tg2; end
+        reg v0, v1; reg [AB-1:0] a0, a1; reg [31:0] d0, d1;
+        always @(posedge clk) begin v0 <= we0; v1 <= we1; a0 <= wa0; a1 <= wa1; d0 <= wd0; d1 <= wd1; end
+        reg w; reg [AB-1:0] a; reg [31:0] d;
+        always @(posedge clk2) begin w <= mid ? v0 : v1; a <= mid ? a0 : a1; d <= mid ? d0 : d1; end
+        for (genvar g = 0; g < G; g = g + 1) begin : c
+            wire [AB-1:0] rg = ra[g];
+            if (AB <= 9) begin : n
+                wire [31:0] o; assign q[g] = o;
+                SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(32), .BIT_WIDTH_1(32), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+                    .DO(o), .CLKA(clk2), .CEA(w), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
+                    .ADA({9'(a), 5'b01111}), .DI(d), .ADB({9'(rg), 5'b00000}));
+            end else for (genvar h = 0; h < 2; h = h + 1) begin : n
+                wire [31:0] o; assign q[g][16*h +: 16] = o[15:0];
+                SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(16), .BIT_WIDTH_1(16), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+                    .DO(o), .CLKA(clk2), .CEA(w), .CLKB(clk), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
+                    .ADA({10'(a), 4'b0011}), .DI({16'd0, d[16*h +: 16]}), .ADB({10'(rg), 4'b0000}));
+            end
+        end
+    end else begin : sh
     reg tg = 1'b0, tg2 = 1'b0; always @(posedge clk) tg <= !tg; always @(posedge clk2) tg2 <= tg;
     reg v0, v1; reg [AB-1:0] a0, a1; reg [31:0] d0, d1;
     always @(posedge clk) begin v0 <= we0; v1 <= we1; a0 <= wa0; a1 <= wa1; d0 <= wd0; d1 <= wd1; end
@@ -976,6 +997,7 @@ module cm_ram #(parameter AB = 10, parameter G = 8) (
                 .DO(oh), .CLKA(clk2), .CEA(w), .CLKB(clk2), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0), .BLKSELA(3'b000), .BLKSELB(3'b000),
                 .ADA({10'(a), 4'b0011}), .DI({16'd0, d[16*h +: 16]}), .ADB({10'(rg), 4'b0000}));
         end
+    end
     end
 `else
     for (genvar g = 0; g < G; g = g + 1) begin : c

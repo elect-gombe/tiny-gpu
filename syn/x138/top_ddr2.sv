@@ -1,0 +1,96 @@
+`default_nettype none
+// The Tang Console 138K: one core, its memory ports (ddr_ports.sv) and Gowin's DDR3 controller (32 bits at 400 MHz; made by syn/x138/ddr3ip.sh from the IDE's own files).
+// The picture (TILE = 1: 640 x 480; 0: 320 x 240, every pixel 2 x 2) goes out by the HDMI socket as DVI, 640 x 480 at 60 Hz. The host is SPI.
+module top_ddr2 #(
+    parameter TILE = 1,
+    parameter T = 8,
+    parameter WARPS_PER_CORE = 8,
+    parameter FP_LANES = 8,
+    parameter SLW = 10,
+    parameter IX = 9,
+    parameter IW = 32,
+    parameter RB = 5,
+    parameter I32 = 0,
+    parameter CRW = 0,
+    parameter LEAN = 0,
+    parameter DUAL = 0,
+    parameter MCU = 0,              // 1: the soft RISC-V (mcu/rv_pipe.sv); 2: the chip's own (ae350_cpu.sv), its program CPU_ROM
+    parameter CPU_ROM = ""
+) (
+    input wire clk,
+`ifndef TG_NOHOST
+    input wire rst_n, output reg dout,                             // dout: the memory is set up
+    input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,
+`endif
+    output wire uart_tx, input wire uart_rx,                       // (MCU) the board's USB serial line
+    output wire tmds_clk_p, output wire tmds_clk_n, output wire [2:0] tmds_d_p, output wire [2:0] tmds_d_n,
+    output wire [14:0] ddr_addr, output wire [2:0] ddr_bank, output wire ddr_cs, output wire ddr_ras, output wire ddr_cas, output wire ddr_we, output wire ddr_ck, output wire ddr_ck_n,
+    output wire ddr_cke, output wire ddr_odt, output wire ddr_reset_n, output wire [3:0] ddr_dm, inout wire [31:0] ddr_dq, inout wire [3:0] ddr_dqs, inout wire [3:0] ddr_dqs_n
+);
+    localparam XN = 28;
+`ifdef TG_NOHOST
+    // the chip's CPU is the only host: no pin that has no place on the board (Gowin would put it anywhere). Reset: the first 1.3 ms after the bit file
+    reg [16:0] por = 17'd0; always @(posedge clk) if (!por[16]) por <= por + 17'd1;
+    wire rst_n = por[16], spi_sclk = 1'b0, spi_mosi = 1'b0, spi_cs_n = 1'b1;
+    wire spi_miso; reg dout;
+`endif
+    // 50 MHz x 16 = 800 MHz; / 16 the core, / 8 its register files, / 2 the memory (which stops its clock itself while it sets up: pll_stop)
+    wire clk_g, clk2x, mclk, lock, stop;
+    PLL #(.FCLKIN("50"), .IDIV_SEL(1), .FBDIV_SEL(1), .MDIV_SEL(16), .ODIV0_SEL(16), .ODIV1_SEL(8), .ODIV2_SEL(2), .CLKOUT0_EN("TRUE"), .CLKOUT1_EN("TRUE"), .CLKOUT2_EN("TRUE")) pll (
+        .CLKIN(clk), .CLKFB(1'b0), .CLKFBOUT(), .LOCK(lock), .CLKOUT0(clk_g), .CLKOUT1(clk2x), .CLKOUT2(mclk), .CLKOUT3(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+        .RESET(1'b0), .PLLPWD(1'b0), .RESET_I(1'b0), .RESET_O(1'b0), .FBDSEL(6'd0), .IDSEL(6'd0), .MDSEL(7'd0), .MDSEL_FRAC(3'd0),
+        .ODSEL0(7'd0), .ODSEL0_FRAC(3'd0), .ODSEL1(7'd0), .ODSEL2(7'd0), .ODSEL3(7'd0), .ODSEL4(7'd0), .ODSEL5(7'd0), .ODSEL6(7'd0),
+        .DT0(4'd0), .DT1(4'd0), .DT2(4'd0), .DT3(4'd0), .ICPSEL(6'd0), .LPFRES(3'd0), .LPFCAP(2'd0), .PSSEL(3'd0), .PSDIR(1'b0), .PSPULSE(1'b0),
+        .ENCLK0(1'b1), .ENCLK1(1'b1), .ENCLK2(stop), .ENCLK3(1'b1), .ENCLK4(1'b1), .ENCLK5(1'b1), .ENCLK6(1'b1), .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'd0), .SSCMDSEL_FRAC(3'd0));
+    // the chip's CPU: its core clock has to be CLKOUT1 of the PLL at PLL_R[0] (MUG1031); 50 MHz x 16 / 1 = 800 MHz, asynchronous to the buses
+    wire core_clk;
+    if (MCU == 2) begin : gc
+        PLL #(.FCLKIN("50"), .IDIV_SEL(1), .FBDIV_SEL(1), .MDIV_SEL(16), .ODIV1_SEL(1), .CLKOUT1_EN("TRUE")) cpu_pll (
+            .CLKIN(clk), .CLKFB(1'b0), .CLKFBOUT(), .LOCK(), .CLKOUT0(), .CLKOUT1(core_clk), .CLKOUT2(), .CLKOUT3(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+            .RESET(1'b0), .PLLPWD(1'b0), .RESET_I(1'b0), .RESET_O(1'b0), .FBDSEL(6'd0), .IDSEL(6'd0), .MDSEL(7'd0), .MDSEL_FRAC(3'd0),
+            .ODSEL0(7'd0), .ODSEL0_FRAC(3'd0), .ODSEL1(7'd0), .ODSEL2(7'd0), .ODSEL3(7'd0), .ODSEL4(7'd0), .ODSEL5(7'd0), .ODSEL6(7'd0),
+            .DT0(4'd0), .DT1(4'd0), .DT2(4'd0), .DT3(4'd0), .ICPSEL(6'd0), .LPFRES(3'd0), .LPFCAP(2'd0), .PSSEL(3'd0), .PSDIR(1'b0), .PSPULSE(1'b0),
+            .ENCLK0(1'b1), .ENCLK1(1'b1), .ENCLK2(1'b1), .ENCLK3(1'b1), .ENCLK4(1'b1), .ENCLK5(1'b1), .ENCLK6(1'b1), .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'd0), .SSCMDSEL_FRAC(3'd0));
+    end else begin : nc
+        assign core_clk = 1'b0;
+    end
+    wire ck, calib, ddr_rst;                                      // the controller's own clock, 100 MHz
+    reg [2:0] rs, cs; always @(posedge clk_g) rs <= {rs[1:0], !(rst_n && lock && calib)}; always @(posedge ck) cs <= {cs[1:0], !(rst_n && lock && calib) || ddr_rst};
+    wire [XN-1:0] rq, we, ax, wn, rv, dn; wire [21*XN-1:0] ad; wire [6*XN-1:0] nb; wire [128*XN-1:0] wd, rd; wire [15:0] fb;
+    always @(posedge clk_g) dout <= calib;
+    // the picture's own PLL: 50 MHz x 25.25 = 1262.5 MHz; / 10 the serial clock (both edges), / 50 the pixels: 25.25 MHz, 60.1 Hz
+    wire clk_ser, clk_pix, vlock; wire [9:0] fx, fy; wire row_start, frame_start; wire [9:0] sym [0:3]; wire [3:0] ser; reg [2:0] rv_; wire rp = rv_[2];
+    PLL #(.FCLKIN("50"), .IDIV_SEL(1), .FBDIV_SEL(1), .MDIV_SEL(25), .MDIV_FRAC_SEL(2), .ODIV0_SEL(10), .ODIV1_SEL(50), .CLKOUT0_EN("TRUE"), .CLKOUT1_EN("TRUE")) vpll (
+        .CLKIN(clk), .CLKFB(1'b0), .CLKFBOUT(), .LOCK(vlock), .CLKOUT0(clk_ser), .CLKOUT1(clk_pix), .CLKOUT2(), .CLKOUT3(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+        .RESET(1'b0), .PLLPWD(1'b0), .RESET_I(1'b0), .RESET_O(1'b0), .FBDSEL(6'd0), .IDSEL(6'd0), .MDSEL(7'd0), .MDSEL_FRAC(3'd0),
+        .ODSEL0(7'd0), .ODSEL0_FRAC(3'd0), .ODSEL1(7'd0), .ODSEL2(7'd0), .ODSEL3(7'd0), .ODSEL4(7'd0), .ODSEL5(7'd0), .ODSEL6(7'd0),
+        .DT0(4'd0), .DT1(4'd0), .DT2(4'd0), .DT3(4'd0), .ICPSEL(6'd0), .LPFRES(3'd0), .LPFCAP(2'd0), .PSSEL(3'd0), .PSDIR(1'b0), .PSPULSE(1'b0),
+        .ENCLK0(1'b1), .ENCLK1(1'b1), .ENCLK2(1'b1), .ENCLK3(1'b1), .ENCLK4(1'b1), .ENCLK5(1'b1), .ENCLK6(1'b1), .SSCPOL(1'b0), .SSCON(1'b0), .SSCMDSEL(7'd0), .SSCMDSEL_FRAC(3'd0));
+    always @(posedge clk_pix) rv_ <= {rv_[1:0], !(rst_n && vlock && lock && calib)};
+    video_dvi #(.FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .SCALE(TILE ? 1 : 2)) vid (.clk(clk_pix), .reset(rp), .fb_raddr(), .fb_rdata(fb), .tmds0(sym[0]), .tmds1(sym[1]), .tmds2(sym[2]),
+        .frame_start(frame_start), .fb_x(fx), .fb_y(fy), .row_start(row_start));
+    assign sym[3] = 10'b0000011111;                                // the pixel clock on the clock pair
+    // the reset of each serializer from a register of its own beside its pads: it has to be there within half a cycle of clk_ser (3.8 ns), and one for all four was up to 2.2 ns late
+    (* syn_preserve = 1 *) reg [3:0] rvo;
+    always @(posedge clk_pix) rvo <= {4{rv_[1]}};
+    for (genvar i = 0; i < 4; i = i + 1) begin : hd
+        OSER10 s (.Q(ser[i]), .D0(sym[i][0]), .D1(sym[i][1]), .D2(sym[i][2]), .D3(sym[i][3]), .D4(sym[i][4]), .D5(sym[i][5]), .D6(sym[i][6]), .D7(sym[i][7]), .D8(sym[i][8]), .D9(sym[i][9]),
+            .PCLK(clk_pix), .FCLK(clk_ser), .RESET(rvo[i]));
+    end
+    ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
+    two_core #(.TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES)) sys (
+        .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .btn_reset(rs[2]), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
+        .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
+        .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd));
+    // (ports 12 and 13 are the DMA's second pair: dmem_mb PN = 2)
+    wire cr, ce, wr, wv, qv; wire [2:0] cm; wire [28:0] ca; wire [255:0] cd, q;
+    // (core 1's ports 14 .. 27: in its own memory, but for the picture's; no scan-out. The second gatherer: both cores' odd lines)
+    ddr_ports #(.XN(XN), .WIDE({2{14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000)}}), .RD({14'b00001110101110, 14'b00001111101111}), .WR({2{14'b00110011010000}}), .WG({2{14'b00100000000000}}), .BK({14'b11011111101111, 14'd0})) ports (.clk(clk_g), .rst(rs[2]), .req(rq), .we(we), .addr(ad), .nb(nb), .wdata(wd), .ack(ax), .wr_next(wn), .rd_valid(rv), .done(dn), .rdata(rd),
+        .ck(ck), .crst(cs[2]), .cmd_ready(cr), .cmd_en(ce), .cmd(cm), .c_addr(ca), .wr_rdy(wr), .wr_en(wv), .wr_data(cd), .rd_v(qv), .rd_data(q));
+    ddr3_x ddr (.clk(clk), .pll_stop(stop), .memory_clk(mclk), .pll_lock(lock), .rst_n(rst_n), .clk_out(ck), .ddr_rst(ddr_rst), .init_calib_complete(calib),
+        .cmd_ready(cr), .cmd(cm), .cmd_en(ce), .addr(ca), .wr_data_rdy(wr), .wr_data(cd), .wr_data_en(wv), .wr_data_end(wv), .wr_data_mask(32'd0), .rd_data(q), .rd_data_valid(qv), .rd_data_end(),
+        .sr_req(1'b0), .ref_req(1'b0), .sr_ack(), .ref_ack(), .burst(1'b1),
+        .O_ddr_addr(ddr_addr), .O_ddr_ba(ddr_bank), .O_ddr_cs_n(ddr_cs), .O_ddr_ras_n(ddr_ras), .O_ddr_cas_n(ddr_cas), .O_ddr_we_n(ddr_we), .O_ddr_clk(ddr_ck), .O_ddr_clk_n(ddr_ck_n),
+        .O_ddr_cke(ddr_cke), .O_ddr_odt(ddr_odt), .O_ddr_reset_n(ddr_reset_n), .O_ddr_dqm(ddr_dm), .IO_ddr_dq(ddr_dq), .IO_ddr_dqs(ddr_dqs), .IO_ddr_dqs_n(ddr_dqs_n));
+endmodule
+`default_nettype wire

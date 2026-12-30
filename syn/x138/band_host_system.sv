@@ -43,6 +43,8 @@ module band_host_system #(
     parameter HASCMP = 1,
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter FMA = 0,              // with ATTR = 0: FMA with a triangle constant
+    parameter PAIRED = 0,           // 1: two of these draw one frame (two_core.sv): both take every command, both make all the vertices and records (the same words into the same places), each draws its tiles
+    parameter SLAVE = 0,            // (PAIRED) the second one: no scan-out, no CPU of its own; the commands of the first one's CPU come in on pc_*
     parameter MCU = 0,              // 1: a RISC-V (mcu/rv_pipe.sv) gives the commands; it runs from the SDRAM at byte 0x7F0000 once the host has written its program there and set CTRL 0 bit 2
     parameter CPU_ROM = "",             // (MCU = 2) the chip's RISC-V: its program, and 2^CPU_RSTW cycles before it starts
     parameter CPU_RSTW = 23
@@ -55,6 +57,9 @@ module band_host_system #(
     // (MCU) a serial line, bit by bit by the program; the lamps
     output reg uart_tx, input wire uart_rx, output reg [5:0] mcu_led,
     input wire core_clk,                // (MCU = 2)
+    // (PAIRED) the CPU's commands of the first one; what each says to the other: {a register is written, h_done, hm_busy, reg_pend, reg_ready, busy, scan_busy}
+    output wire pc_we_o, output wire [7:0] pc_a_o, output wire [31:0] pc_d_o, input wire pc_we, input wire [7:0] pc_a, input wire [31:0] pc_d,
+    output wire [6:0] st_o, input wire [6:0] st_i,
     // host SPI (mode 0, SCLK <= clk / 8)
     input wire spi_sclk, input wire spi_mosi, input wire spi_cs_n, output wire spi_miso,
     // video side
@@ -91,10 +96,14 @@ module band_host_system #(
     reg start_d, done_d; wire dm_busy;
     always @(posedge clk) begin start_d <= ctl_start; done_d <= g_done; end
     wire h_done = done_d && !dm_busy;
+    // the status: both have to be done (the other's is a cycle old: the CPU waits four after a command)
+    wire [6:0] st_a, st_b; reg [6:0] st_q; assign st_o = st_a; always @(posedge clk) st_q <= btn_reset ? 7'b0100100 : st_i;
+    assign st_a = {reg_we, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
+    assign st_b = PAIRED ? {st_a[6] || st_q[6], st_a[5] && st_q[5], st_a[4] || st_q[4], st_a[3] || st_q[3], st_a[2] && st_q[2], st_a[1] || st_q[1], st_a[0] || st_q[0]} : st_a;
     wire [1:0] nx_md; wire k_rec4;
     wire nx_new, nx_rec, nx_take, l_go, l_ok, l_ybusy; wire [12:0] nx_ent; wire [20:0] nx_b1;
     spi_host_x #(.MCU(MCU)) host (.mcu_run(mcu_run), .x_we(cpu_we), .x_a(cpu_a), .x_d(cpu_d), .clk(clk), .reset(btn_reset), .sclk(spi_sclk), .mosi(spi_mosi), .cs_n(spi_cs_n), .miso(spi_miso),
-        .status({2'b00, h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy}),
+        .status({2'b00, st_b[5:0]}),
         .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata), .reg_ready(reg_ready), .reg_pend(reg_pend),
         .wb_we(wb_we), .wb_a(wb_a), .wb_d(wb_d), .rb_a(rb_a), .rb_q(rb_q),
         .m_go(hm_go), .m_we(hm_we), .m_addr(hm_addr), .ctl_reset(ctl_reset), .ctl_start(ctl_start), .dcr_we(dcr_we), .dcr_d(dcr_d), .n_ent(n_ent), .dbase(dbase), .dbase1(dbase1), .dbase2(dbase2), .dbase3(dbase3), .pbase(pbase),
@@ -104,10 +113,11 @@ module band_host_system #(
     wire [31:0] s_rdata [5:0];                      // the narrow ports' read data (2: the host buffer and the CPU)
     // the CPU. Stores above bit 31: spi_host_x.sv's commands, word addresses; a load: the status word (bit 31: the screen's frames, bit 7: uart_rx, bit 6: the frame at 0x1A0000 is on the
     // screen), from word 136 on the host buffer's. Stores to 132, 133, 134: uart_tx, the lamps, the frame to show from the next blanking on (its word address / 65536)
-    generate if (MCU != 0) begin : mc
+    assign pc_we_o = cpu_we, pc_a_o = cpu_a, pc_d_o = cpu_d;
+    generate if (MCU != 0 && !SLAVE) begin : mc
         wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [4:0] fl;
-        wire io_ready = x_b == 4'd0 && !reg_we && !reg_pend && !hm_busy;
-        wire [31:0] io_q = io_a[9] ? rb_q : {field, 23'd0, rx_s[1], |shown[20:16], h_done && !l_busy, hm_busy, reg_pend, reg_ready, busy, scan_busy};
+        wire io_ready = x_b == 4'd0 && !st_b[6] && !st_b[3] && !st_b[4];
+        wire [31:0] io_q = io_a[9] ? rb_q : {field, 23'd0, rx_s[1], |shown[20:16], st_b[5:0]};
         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
             ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW)) cpu (.clk(clk), .core_clk(core_clk), .reset(btn_reset), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
@@ -115,7 +125,7 @@ module band_host_system #(
             rv_pipe #(.BOOT(64), .START(23'h7F0000)) cpu (.clk(clk), .reset(btn_reset || !mcu_run), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_addr), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done));
         end
-        always @(posedge clk) x_b <= {x_b[2:0], cpu_we || reg_we || hm_busy};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
+        always @(posedge clk) x_b <= {x_b[2:0], cpu_we || st_b[6] || st_b[4]};       // (reg_pend, hm_busy and the raster unit's busy come some cycles later)
         always @(posedge clk) begin
             rx_s <= {rx_s[0], uart_rx};
             if (btn_reset) begin uart_tx <= 1'b1; mcu_led <= 6'd0; fl <= 5'd0; end
@@ -123,7 +133,7 @@ module band_host_system #(
         end
         assign cpu_we = io_we && io_ready, cpu_a = io_a[9:2], mb_a = io_a[4:2], mb_s = io_a[9], flip = {fl, 16'd0};
     end else begin : nmc
-        assign cpu_we = 1'b0, cpu_a = 8'd0, cpu_d = 32'd0, mb_a = 3'd0, mb_s = 1'b0, flip = 21'd0, cp_req = 1'b0, cp_we = 1'b0, cp_addr = 21'd0, cp_wd = 32'd0;
+        assign cpu_we = SLAVE ? pc_we : 1'b0, cpu_a = SLAVE ? pc_a : 8'd0, cpu_d = SLAVE ? pc_d : 32'd0, mb_a = 3'd0, mb_s = 1'b0, flip = 21'd0, cp_req = 1'b0, cp_we = 1'b0, cp_addr = 21'd0, cp_wd = 32'd0;
         always @(posedge clk) begin uart_tx <= 1'b1; mcu_led <= 6'd0; end
     end endgenerate
     assign led_done = !busy;
@@ -224,7 +234,7 @@ module band_host_system #(
         wrn_d <= h_wn;
         if (btn_reset) begin h_req <= 1'b0; hm_busy <= 1'b0; end
         else begin
-            if (hm_go) begin h_req <= 1'b1; hm_busy <= 1'b1; hw_k <= 3'd0; hr_k <= 3'd0; end
+            if (hm_go && !SLAVE) begin h_req <= 1'b1; hm_busy <= 1'b1; hw_k <= 3'd0; hr_k <= 3'd0; end
             if (h_ack) h_req <= 1'b0;
             if (h_fin) hm_busy <= 1'b0;
             if (h_wn) hw_k <= hw_k + 3'd1;
@@ -236,9 +246,10 @@ module band_host_system #(
     assign s_req[2] = p_on && (p_cpu ? cp_req : h_req); assign s_we[2] = p_cpu ? cp_we : hm_we_r; assign s_addr[2] = p_cpu ? cp_addr : {hm_addr_r[20:3], 3'b000};
     assign s_nb[2] = 6'd1; assign s_wdata[2] = p_cpu ? cp_wd : h_wd;
     wire sc_req;
-    assign s_req[0] = sc_req;
+    assign s_req[0] = SLAVE ? 1'b0 : sc_req;
     assign s_wdata[0] = 32'd0;
-    fb_scan #(.TILE(TILE), .FB_W(FB_W), .FB_H(FB_H)) scan (.clk(clk), .reset(btn_reset), .wide(TILE != 0), .base(flip), .shown(shown), .field(field),
+    if (SLAVE) begin : nscan assign sc_req = 1'b0; assign s_we[0] = 1'b0; assign s_addr[0] = 21'd0; assign s_nb[0] = 6'd1; assign shown = 21'd0; assign field = 1'b0; assign fb_d = 16'd0; end
+    else fb_scan #(.TILE(TILE), .FB_W(FB_W), .FB_H(FB_H)) scan (.clk(clk), .reset(btn_reset), .wide(TILE != 0), .base(flip), .shown(shown), .field(field),
         .m_req(sc_req), .m_we(s_we[0]), .m_addr(s_addr[0]), .m_nb(s_nb[0]), .m_ack(s_ack[0]),
         .m_rd_valid(s_rd_valid[0]), .m_rdata(s_rdata[0]), .m_done(s_done[0]),
         .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),

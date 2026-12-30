@@ -6,7 +6,7 @@ module ddr3_user_model #(parameter DL = 22, QD = 16) (
     input ck, input crst, output cmd_ready, input cmd_en, input [2:0] cmd, input [28:0] addr, output wr_rdy, input wr_en, input [255:0] wr_data,
     output reg rd_v, output reg [255:0] rd_data);
     integer now = 0, bus = 0, qh = 0, qt = 0, act [0:7], row [0:7], b, t, w, n_hit = 0, n_miss = 0, n_cmd = 0; reg lastw = 0; integer ref_ = 780;
-    integer due [0:QD-1]; reg [255:0] dat [0:QD-1]; reg isw [0:QD-1]; wire [20:0] wa = {addr[17:10], addr[27:25], addr[9:0]};
+    integer due [0:QD-1]; reg [255:0] dat [0:QD-1]; reg isw [0:QD-1]; wire [21:0] wa = {addr[18:10], addr[27:25], addr[9:0]};
     final $display("DT ddr3: %0d commands, %0d rows hit, %0d missed", n_cmd, n_hit, n_miss);
     integer jit = 1; reg rdy = 0;
     assign cmd_ready = rdy && qt - qh < QD, wr_rdy = cmd_ready;
@@ -16,7 +16,7 @@ module ddr3_user_model #(parameter DL = 22, QD = 16) (
         if (now >= ref_) begin ref_ = ref_ + 780; for (b = 0; b < 8; b = b + 1) begin row[b] = -1; act[b] = now + 26 - 6; end if (bus < now + 26) bus = now + 26; end
         if (cmd_en && cmd_ready) begin
             if ((cmd == 0) != wr_en || cmd > 1) begin $display("SB_ERROR ddr3_user_model: command %0d, data %0d", cmd, wr_en); $finish; end
-            if (addr[2:0] != 0 || addr[28] || addr[24:18] != 0) begin $display("SB_ERROR ddr3_user_model: address %h", addr); $finish; end
+            if (addr[2:0] != 0 || addr[28] || addr[24:19] != 0) begin $display("SB_ERROR ddr3_user_model: address %h", addr); $finish; end
             n_cmd = n_cmd + 1; b = addr[27:25]; t = now > bus ? now : bus; if (lastw && cmd == 1) t = t + 4; else if (!lastw && cmd == 0) t = t + 2;
             if (row[b] != addr[24:10]) begin n_miss = n_miss + 1; if (t < act[b] + 6 - 3) t = act[b] + 6 - 3; act[b] = t + 2; t = t + 3; row[b] = addr[24:10]; end else n_hit = n_hit + 1;
             bus = t + 1; lastw = cmd == 0; isw[qt % QD] = cmd == 0; due[qt % QD] = t + (cmd == 0 ? 2 : DL);
@@ -27,13 +27,13 @@ module ddr3_user_model #(parameter DL = 22, QD = 16) (
     end
 endmodule
 // the ports, the controller's model and its clock (not in step with clk) in the place of ddr_model
-module ddr_dut #(parameter XN = 14, DL = 22, parameter [XN-1:0] WIDE = 0, RD = 14'b01001111101111, WR = 14'b10110011010000) (
+module ddr_dut #(parameter XN = 14, DL = 22, parameter [XN-1:0] WIDE = 0, RD = 14'b01001111101111, WR = 14'b10110011010000, WG = 0, BK = 0) (
     input clk, input rst, input [XN-1:0] req, we, input [XN*21-1:0] addr, input [XN*6-1:0] nb, input [XN*128-1:0] wdata,
     output [XN-1:0] ack, wr_next, rd_valid, done, output [XN*128-1:0] rdata);
     reg ck = 0; initial begin #1.3; forever #2.497 ck = ~ck; end        // (clk: 10 ns here, 20 in truth)
     reg [2:0] cr = 7; always @(posedge ck) cr <= {cr[1:0], rst};
     wire a, b, c, d, e; wire [2:0] m; wire [28:0] ad; wire [255:0] wd, q;
-    ddr_ports #(.XN(XN), .WIDE(WIDE), .RD(RD), .WR(WR)) p (.clk(clk), .rst(rst), .req(req), .we(we), .addr(addr), .nb(nb), .wdata(wdata), .ack(ack), .wr_next(wr_next), .rd_valid(rd_valid), .done(done), .rdata(rdata),
+    ddr_ports #(.XN(XN), .WIDE(WIDE), .RD(RD), .WR(WR), .WG(WG), .BK(BK)) p (.clk(clk), .rst(rst), .req(req), .we(we), .addr(addr), .nb(nb), .wdata(wdata), .ack(ack), .wr_next(wr_next), .rd_valid(rd_valid), .done(done), .rdata(rdata),
         .ck(ck), .crst(cr[2]), .cmd_ready(a), .cmd_en(b), .cmd(m), .c_addr(ad), .wr_rdy(c), .wr_en(d), .wr_data(wd), .rd_v(e), .rd_data(q));
     ddr3_user_model #(.DL(DL)) u (.ck(ck), .crst(cr[2]), .cmd_ready(a), .cmd_en(b), .cmd(m), .addr(ad), .wr_rdy(c), .wr_en(d), .wr_data(wd), .rd_v(e), .rd_data(q));
 endmodule

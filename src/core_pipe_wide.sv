@@ -1564,7 +1564,9 @@ module core_pipe_wide #(
                 .done_wide(fp_done_wide), .res(fp_res), .lane_out(fp_lo), .done_nzp(fp_done_nzp));
         end else begin : nofpu
             assign fp_done_r = 1'b0;
+`ifndef TG_BIG
             assign rcp_a = 7'd0;
+`endif
             assign fp_done_wide = 1'b0;
             assign fp_done_w = '0;
             assign fp_done_op = 4'd0;
