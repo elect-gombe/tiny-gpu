@@ -51,9 +51,10 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
         .rom_haddr(rom_haddr), .rom_htrans(rom_htrans), .rom_hrdata(rom_hrdata), .rom_hready(rom_hready), .sync(psel), .clean(clean),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));
     end endgenerate
+    // APB_CE: all the peripherals' clocks run: one that stands still never answers, and the CPU reads ahead at addresses that no program asked for
     AE350_SOC soc (
         .CORE_CLK(core_clk), .DDR_CLK(clk), .AHB_CLK(clk), .APB_CLK(clk), .RTC_CLK(clk), .POR_N(1'b1), .HW_RSTN(hw_rstn), .CORE_CE(1'b1), .AXI_CE(1'b1), .DDR_CE(1'b1), .AHB_CE(1'b1),
-        .APB_CE(8'h05), .APB2AHB_CE(1'b1), .WAKEUP_IN(1'b0), .GP_INT({14'd0, pend}), .DMA_REQ(8'd0), .ROM_HRDATA(rom_hrdata), .ROM_HREADY(rom_hready), .ROM_HRESP(1'b0),
+        .APB_CE(8'hFF), .APB2AHB_CE(1'b1), .WAKEUP_IN(1'b0), .GP_INT({14'd0, pend}), .DMA_REQ(8'd0), .ROM_HRDATA(rom_hrdata), .ROM_HREADY(rom_hready), .ROM_HRESP(1'b0),
         .ROM_HADDR(rom_haddr), .ROM_HTRANS(rom_htrans), .APB_PADDR(paddr), .APB_PENABLE(penable), .APB_PSEL(psel), .APB_PWDATA(pwdata), .APB_PWRITE(pwrite), .APB_PRDATA(prdata),
         .APB_PREADY(pready), .APB_PSLVERR(1'b0), .EXTS_HRDATA(32'd0), .EXTS_HREADYIN(1'b1), .EXTS_HRESP(1'b0), .EXTM_HADDR(32'd0), .EXTM_HBURST(3'd0), .EXTM_HPROT(4'd0),
         .EXTM_HREADY(1'b0), .EXTM_HSEL(1'b0), .EXTM_HSIZE(3'd0), .EXTM_HTRANS(2'd0), .EXTM_HWDATA(64'd0), .EXTM_HWRITE(1'b0), .DDR_HRDATA(hrdata), .DDR_HREADY(hready),
