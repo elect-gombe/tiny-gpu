@@ -27,7 +27,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
     // xs, sy: from registers, valid from the first cycle of penable on (the bus gives the address a cycle before): straight from the CPU's corner they were 13 gates into ae350_ddr.sv.
     // What began in the cycle before sy shows in clean; what comes later waits
     wire xa = paddr[10:3] == 8'hC3 || paddr[10:3] == 8'hC4; reg xs, sy; always @(posedge clk) begin xs <= psel && xa; sy <= hw_rstn && psel && !xa; end
-    wire sd = paddr[5], sb, xb = sd ? sb : fb; wire [31:0] sq;            // (sd: one of the SD card's two)
+    wire sb; wire [31:0] sq; wire sd = paddr[5]; wire xb = sd ? sb : fb;            // (sd: one of the SD card's two)
     wire xw = xs && penable && pwrite && !xb, xr = xs && penable && !pwrite && !xb && !xh;
     assign fl_cs = pin[2], fl_sck = fb ? fc[1] : pin[0], fl_mosi = fb ? sh[31] : pin[1], pready = xs ? (pwrite ? !xb : xh) : ar, prdata = xh ? xq : aq;
     always @(posedge clk) begin
@@ -82,7 +82,7 @@ module sd_port (
     input wire [2:0] so, se,                                                                   // SPI2's {CS, MOSI, CLK} and which of them it drives
     output wire [2:0] sd_o, input wire [2:0] sd_i
 );
-    reg [5:0] ct, n, dv; reg ck; reg [31:0] sh; wire on = n != 6'd0, go = dw || (dr && ct[4]);
+    reg [5:0] ct, n, dv; reg ck; reg [31:0] sh; wire on = n != 6'd0; wire go = dw || (dr && ct[4]);
     wire [5:0] half = ct[2:1] == 2'd0 ? 6'd63 : ct[2:1] == 2'd1 ? 6'd1 : ct[2:1] == 2'd2 ? 6'd0 : 6'd3;
     assign wt = on && (a || pw), q = !a ? {21'd0, sd_i[2:0], 1'b0, on, ct} : ct[3] ? {24'd0, sh[7:0]} : {sh[7:0], sh[15:8], sh[23:16], sh[31:24]};
     always @(posedge clk) begin
