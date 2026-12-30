@@ -1,0 +1,12 @@
+#!/bin/sh
+# starts Weston on the GPU. On the kernel's command line: tg=model (default): the GPU draws; tg=cpu: Mesa's own drawing on the CPU. tg.run=PROGRAM,ARGUMENT,..: started in it; /h: the folder that the PC shares
+[ "$1" = start ] || exit 0
+opt() { sed -n "s/.*\b$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
+mkdir -p /h /run/user/0; chmod 700 /run/user/0; mount -t 9p -o trans=virtio,version=9p2000.L h /h 2> /dev/null; mount -t debugfs d /sys/kernel/debug 2> /dev/null
+insmod /root/tinygpu.ko share=1 || exit 1
+export XDG_RUNTIME_DIR=/run/user/0 HOME=/root TINYGPU_DEBUG=$(opt tg.debug); [ "$(opt tg)" = cpu ] || export TINYGPU=drm
+k=0; while [ ! -e /dev/dri/card0 ] && [ $k -lt 50 ]; do sleep .1; k=$((k + 1)); done; udevadm settle
+export LIBSEAT_BACKEND=${LIBSEAT_BACKEND:-$([ -S /run/seatd.sock ] && echo seatd || echo builtin)}
+( [ -x /h/before ] && /h/before; weston --backend=drm --renderer=${RENDERER:-gl} --config=/etc/weston.ini --log=/h/weston.log --logger-scopes=log > /h/weston.out 2>&1; echo "weston ended: $?" > /dev/console ) &
+( k=0; while [ ! -S /run/user/0/wayland-1 ] && [ $k -lt 300 ]; do sleep .2; k=$((k + 1)); done; export WAYLAND_DISPLAY=wayland-1; sleep 2; echo "weston is there after $(cut -d' ' -f1 /proc/uptime) s" > /dev/console
+  for p in $(opt tg.run | tr ';' ' '); do $(echo $p | tr ',' ' ') > /h/$(basename ${p%%,*}).out 2>&1 & done; [ -x /h/after ] && /h/after > /h/after.out 2>&1 ) &

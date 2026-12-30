@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: MIT */
+/* The first things that Mesa has to draw, without a window: tri SCENE OUT.ppm. EGL (surfaceless) and OpenGL ES 2, a frame of 640 x 480.
+ * SCENE: 0 a triangle of three colours, 1 a textured square turned in space with a depth test off, 2 windows on top of each other (blending), 3 a loop and branches in the pixel shader, 4 a cube by indices with a depth test into a texture, that shown twice, lines (which the CPU has to draw) between two blended squares,
+ * 5 a desktop: windows with round corners and a shadow, each first drawn into a picture with alpha (its values too are compared: DIR/a<k>.ppm), then laid over each other,
+ * 6 what Weston does in its first frame: a strip with alpha on a cleared picture, then polygons without an area that have a texture of their own; read after each step */
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+enum { W = 640, H = 480 };
+static GLuint sh(GLenum t, const char *s) { GLuint o = glCreateShader(t); GLint ok; char l[4000]; glShaderSource(o, 1, &s, 0); glCompileShader(o); glGetShaderiv(o, GL_COMPILE_STATUS, &ok); if (!ok) { glGetShaderInfoLog(o, sizeof l, 0, l); printf("%s\n", l); exit(1); } return o; }
+static GLuint prog(const char *v, const char *f) { GLuint p = glCreateProgram(); GLint ok; glAttachShader(p, sh(GL_VERTEX_SHADER, v)); glAttachShader(p, sh(GL_FRAGMENT_SHADER, f)); glBindAttribLocation(p, 0, "pos"); glBindAttribLocation(p, 1, "col"); glLinkProgram(p); glGetProgramiv(p, GL_LINK_STATUS, &ok); if (!ok) exit((puts("link"), 1)); glUseProgram(p); return p; }
+static void quad(float x0, float y0, float x1, float y1)
+{
+	static float v[16]; float q[16] = { x0, y0, 0, 1, x1, y0, 1, 1, x0, y1, 0, 0, x1, y1, 1, 0 }; memcpy(v, q, sizeof v);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, v); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, v + 2); glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+static void texture(GLenum filter, GLenum wrap)
+{
+	static unsigned char t[64][64][4]; GLuint o;
+	for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) { int c = (x / 8 + y / 8) & 1; t[y][x][0] = c ? 230 : x * 4; t[y][x][1] = c ? 200 : y * 4; t[y][x][2] = c ? 40 : 160; t[y][x][3] = 255; }
+	glGenTextures(1, &o); glBindTexture(GL_TEXTURE_2D, o); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, t);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+}
+int main(int argc, char **argv)
+{
+	int scene = argc > 1 ? atoi(argv[1]) : 0; EGLDisplay d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, 0); EGLint n; EGLConfig c[64]; EGLContext x; int ok = 0;
+	EGLint ca[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 8, EGL_DEPTH_SIZE, 16, EGL_NONE }, xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE }, pa[] = { EGL_WIDTH, W, EGL_HEIGHT, H, EGL_NONE };
+	if (!eglInitialize(d, 0, 0) || !eglBindAPI(EGL_OPENGL_ES_API) || !eglChooseConfig(d, ca, c, 64, &n) || !n) exit((printf("EGL %x\n", eglGetError()), 1));
+	for (int k = 0; k < n && !ok; k++) { EGLint a; eglGetConfigAttrib(d, c[k], EGL_ALPHA_SIZE, &a); if (!a) c[0] = c[k], ok = 1; }		/* (no alpha in the frame) */
+	x = eglCreateContext(d, c[0], 0, xa); EGLSurface s = eglCreatePbufferSurface(d, c[0], pa); if (!eglMakeCurrent(d, s, s, x)) exit((printf("EGL %x\n", eglGetError()), 1));
+	printf("%s | %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION)); glViewport(0, 0, W, H); glClearColor(.1f, .2f, .3f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	const char *VT = "attribute vec4 pos; attribute vec2 col; varying vec2 uv; uniform mat4 m; void main() { gl_Position = m * vec4(pos.xy, 0.0, 1.0); uv = col; }"; float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+	if (scene == 0) {
+		static const float v[] = { -.8f, -.7f, 1, 0, 0, .8f, -.7f, 0, 1, 0, 0, .8f, 0, 0, 1 };
+		prog("attribute vec4 pos; attribute vec3 col; varying vec3 c; void main() { gl_Position = pos; c = col; }", "precision mediump float; varying vec3 c; void main() { gl_FragColor = vec4(c, 1.0); }");
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 20, v); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 20, v + 2); glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glDrawArrays(GL_TRIANGLES, 0, 3);
+	} else if (scene == 1) {
+		GLuint p = prog(VT, "precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, uv * 3.0 - 1.0); }"); float a = .9f, M[16] = { cosf(a), 0, 0, .6f * sinf(a), 0, 1.2f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1.3f };
+		texture(GL_LINEAR, GL_REPEAT); glUniformMatrix4fv(glGetUniformLocation(p, "m"), 1, 0, M); quad(-.9f, -.9f, .9f, .9f);
+	} else if (scene == 2) {
+		GLuint p = prog(VT, "precision mediump float; varying vec2 uv; uniform sampler2D t; uniform vec4 tint; void main() { vec4 c = texture2D(t, uv) * tint; gl_FragColor = vec4(c.rgb * tint.a, tint.a); }"); texture(GL_NEAREST, GL_CLAMP_TO_EDGE);
+		glUniformMatrix4fv(glGetUniformLocation(p, "m"), 1, 0, I); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+		for (int k = 0; k < 5; k++) { glUniform4f(glGetUniformLocation(p, "tint"), 1 - .15f * k, .5f + .1f * k, 1, k ? .6f : 1); quad(-.9f + .25f * k, -.8f + .2f * k, -.1f + .25f * k, 0 + .2f * k); }
+	} else if (scene == 4) {
+		static const float v[8][3] = { { -1, -1, -1 }, { 1, -1, -1 }, { 1, 1, -1 }, { -1, 1, -1 }, { -1, -1, 1 }, { 1, -1, 1 }, { 1, 1, 1 }, { -1, 1, 1 } }; static const unsigned char cl[8][4] = { { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 }, { 255, 255, 0, 255 }, { 0, 255, 255, 255 }, { 255, 0, 255, 255 }, { 255, 255, 255, 255 }, { 40, 40, 40, 255 } };
+		static const unsigned short ix[36] = { 0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 5, 1, 0, 4, 5, 3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2 }; GLuint fbo, t, rb, p;
+		glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 256, 200, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0); glGenRenderbuffers(1, &rb); glBindRenderbuffer(GL_RENDERBUFFER, rb); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, 256, 200); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb);
+		printf("framebuffer %x\n", glCheckFramebufferStatus(GL_FRAMEBUFFER)); glViewport(0, 0, 256, 200); glClearColor(.5f, .5f, .4f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST);
+		p = prog("attribute vec3 pos; attribute vec4 col; varying vec4 c; uniform vec2 r; void main() { vec3 q = pos * (1.0 - 0.3 * step(0.0, r.y)); q = vec3(q.x * cos(r.x) + q.z * sin(r.x), q.y, q.z * cos(r.x) - q.x * sin(r.x)); q = vec3(q.x + r.y, q.y * cos(0.5) - q.z * sin(0.5), q.z * cos(0.5) + q.y * sin(0.5) + 4.0);"
+			" gl_Position = vec4(q.x * 1.4, q.y * 1.8, (q.z * 11.0 - 20.0) / 9.0, q.z); c = col; }", "precision mediump float; varying vec4 c; void main() { gl_FragColor = c; }");
+		glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, v); glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, cl); glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+		for (int k = 0; k < 2; k++) { glUniform2f(glGetUniformLocation(p, "r"), .6f + k, k ? .5f : -.6f); glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, ix); }
+		glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, W, H); glDisable(GL_DEPTH_TEST); p = prog(VT, "precision mediump float; varying vec2 uv; uniform sampler2D t; uniform float a; void main() { gl_FragColor = vec4(texture2D(t, uv).rgb, a); }"); glUniformMatrix4fv(glGetUniformLocation(p, "m"), 1, 0, I); glUniform1f(glGetUniformLocation(p, "a"), 1); quad(-.9f, -.9f, .5f, .5f);
+		GLuint l = prog("attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }", "precision mediump float; void main() { gl_FragColor = vec4(1.0, 0.8, 0.1, 1.0); }"); static const float ln[] = { -1, -1, 1, 1, -1, 1, 1, -1, -.9f, .02f, .9f, .02f }; glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, ln); glDisableVertexAttribArray(1); glUseProgram(l); glDrawArrays(GL_LINES, 0, 6);
+		glUseProgram(p); glUniform1f(glGetUniformLocation(p, "a"), .7f); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); quad(-.2f, -.2f, .9f, .9f);
+	} else if (scene == 5) {
+		static const float wall[3][4] = { { .16f, .3f, .42f, 1 }, { .5f, .35f, .2f, 1 }, { .2f, .45f, .3f, 1 } }; GLuint fbo, t[3], win, flat, lay; const int N = 8;
+		win = prog("attribute vec2 pos; varying vec2 p; void main() { gl_Position = vec4(pos, 0.0, 1.0); p = (pos * 0.5 + 0.5) * vec2(256.0, 200.0); }",
+			"precision highp float; varying vec2 p; uniform vec4 c; void main() { vec2 q = abs(p - vec2(128.0, 100.0)) - vec2(100.0, 72.0); float d = length(max(q, 0.0)); float a = clamp(12.5 - d, 0.0, 1.0); float s = 0.4 * clamp((26.0 - d) / 14.0, 0.0, 1.0);"
+			" vec3 k = p.y > 160.0 ? c.rgb * 0.5 : c.rgb + 0.1 * floor(p.x / 16.0) / 16.0; gl_FragColor = vec4(k * a, a + s * (1.0 - a)); }");
+		flat = prog("attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }", "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }"); lay = prog(VT, "precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, uv); }");
+		glGenFramebuffers(1, &fbo); glGenTextures(3, t); glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, 256, 200);
+		for (int k = 0; k < 3; k++) {
+			glBindTexture(GL_TEXTURE_2D, t[k]); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 200, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t[k], 0); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT); glUseProgram(win); glUniform4fv(glGetUniformLocation(win, "c"), 1, wall[k]); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); quad(-1, -1, 1, 1);
+			glUseProgram(flat); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); for (int j = 0; j < 5; j++) { glUniform4f(glGetUniformLocation(flat, "c"), .9f, .9f, .8f, .25f * j); quad(-.6f + .22f * j, -.5f, -.42f + .22f * j, .3f - .1f * k); }
+			unsigned char a[256 * 200 * 4]; char name[600]; FILE *o; glReadPixels(0, 0, 256, 200, GL_RGBA, GL_UNSIGNED_BYTE, a); snprintf(name, sizeof name, "%s.a%d", argv[2], k); if (strcmp(argv[2], "/dev/null") && (o = fopen(name, "wb"))) fwrite(a, sizeof a, 1, o), fclose(o);
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, W, H); glUseProgram(lay); glUniformMatrix4fv(glGetUniformLocation(lay, "m"), 1, 0, I); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+		for (int k = 0; k < N; k++) { float x = -1 + 2 * (8 + 50 * k) / 640.f, y = 1 - 2 * (210 + 35 * k + (k & 1) * 20) / 480.f; glBindTexture(GL_TEXTURE_2D, t[k % 3]); quad(x, y, x + 512 / 640.f, y + 400 / 480.f); }
+	} else if (scene == 6) {
+		static unsigned char q[32][640][4], one[4] = { 255, 255, 255, 255 }; GLuint t[2], p = prog(VT, "precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, uv); }"); glUniformMatrix4fv(glGetUniformLocation(p, "m"), 1, 0, I);
+		for (int y = 0; y < 32; y++) for (int k = 0; k < 640; k++) { int a = k % 40 < 20 ? 170 : 255; q[y][k][0] = k * a / 640; q[y][k][1] = 90 * a / 255; q[y][k][2] = y * 8 * a / 255; q[y][k][3] = a; }
+		glGenTextures(2, t);
+		for (int k = 0; k < 2; k++) {
+			glBindTexture(GL_TEXTURE_2D, t[k]); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			if (k) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, one); else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 640, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0), glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 640, 32, GL_RGBA, GL_UNSIGNED_BYTE, q);
+		}
+		glBindTexture(GL_TEXTURE_2D, t[0]); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); quad(-1, 1 - 64 / 480.f, 1, 1);
+		glDisable(GL_BLEND); glBindTexture(GL_TEXTURE_2D, t[1]); quad(-1, 1, 1, 1); quad(-1, -1, -1, 1);
+	} else {
+		prog("attribute vec4 pos; attribute vec2 col; varying vec2 uv; void main() { gl_Position = vec4(pos.xy, 0.0, 1.0); uv = col; }",
+			"precision highp float; varying vec2 uv; void main() { vec2 c = uv * vec2(3.0, 2.4) - vec2(2.2, 1.2), z = vec2(0.0); float n = 0.0; for (int k = 0; k < 40; k++) { if (dot(z, z) > 4.0) break; z = vec2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c; n += 1.0; }"
+			" if (n > 39.5) { if (length(uv - 0.5) > 0.45) discard; gl_FragColor = vec4(0.0, 0.0, 0.1, 1.0); } else gl_FragColor = vec4(0.5 + 0.5 * sin(n * 0.35), sqrt(n / 40.0), 0.5 + 0.5 * cos(n * 0.2), 1.0); }"); quad(-1, -1, 1, 1);
+	}
+	static unsigned char o[H][W][4]; glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, o); printf("error %x\n", glGetError()); FILE *f = fopen(argc > 2 ? argv[2] : "tri.ppm", "wb"); fprintf(f, "P6\n%d %d\n255\n", W, H);
+	for (int y = H - 1; y >= 0; y--) for (int a = 0; a < W; a++) fwrite(o[y][a], 1, 3, f);
+	fclose(f); eglMakeCurrent(d, 0, 0, 0); eglDestroyContext(d, x); eglTerminate(d); return 0;
+}

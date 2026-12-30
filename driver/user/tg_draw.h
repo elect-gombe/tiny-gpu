@@ -1,0 +1,60 @@
+/* SPDX-License-Identifier: MIT */
+/* The part of an OpenGL ES 2 driver below the API: draw calls -> jobs of tinygpu_drm.h. Its functions are cut like those of a Gallium driver (state objects, draw, flush), for Mesa to sit on
+ * later; it needs only libc and the few functions of struct tg_winsys (the DRM device, or a simulator).
+ *
+ * How a frame is drawn (docs/driver-138k.md): draw calls are kept until tg_flush(). Then all vertices go through their shaders on the GPU, the CPU clips and makes the triangles' numbers,
+ * and the pictures are drawn in as few passes as possible: a pass has one pixel program and one set of constants; every pass after the first goes on with the picture in memory. */
+#ifndef TG_DRAW_H
+#define TG_DRAW_H
+#include <stdint.h>
+#include <stddef.h>
+#include "../uapi/tinygpu_drm.h"
+typedef uint32_t u32;
+
+struct tg_bo { u32 handle, size; void *map; };
+struct tg_winsys {
+	int (*create)(struct tg_winsys *, u32 size, u32 flags, struct tg_bo *);		/* mapped too */
+	void (*destroy)(struct tg_winsys *, struct tg_bo *);
+	int (*submit)(struct tg_winsys *, const u32 *cmds, u32 words, const struct drm_tinygpu_reloc *, u32 nrel, const u32 *handles, u32 nbo);
+	int (*finish)(struct tg_winsys *);						/* waits for all that was submitted */
+};
+struct tg_winsys *tg_winsys_drm(int fd);
+
+struct tg_shader;									/* a file of tools/shc/tgsh.py */
+struct tg_ctx;
+struct tg_ctx *tg_create(struct tg_winsys *);
+void tg_destroy(struct tg_ctx *);
+struct tg_shader *tg_shader_load(struct tg_ctx *, const void *file, size_t bytes);		/* NULL: not such a file */
+void tg_shader_free(struct tg_ctx *, struct tg_shader *);
+
+/* A texture of RGBA8 (r in the lowest byte), with all its levels of detail if mip: made here by averaging 2 x 2; which one is used is chosen for each pair of triangles */
+struct tg_texture { struct tg_bo bo; u32 w, h, levels, at[12]; };
+int tg_texture_create(struct tg_ctx *, struct tg_texture *, u32 w, u32 h, const void *rgba, int mip);
+
+enum { TG_TRIANGLES, TG_TRIANGLE_STRIP, TG_TRIANGLE_FAN };
+enum { TG_ZERO, TG_ONE, TG_SRC_ALPHA, TG_ONE_MINUS_SRC_ALPHA };				/* (a colour's own alpha; RGB565 has none to keep) */
+enum { TG_CULL_NONE, TG_CULL_FRONT, TG_CULL_BACK };
+
+struct tg_state {
+	struct tg_shader *vs, *fs, *fs_blend;		/* fs_blend: the same shader compiled with "blend": for blended draws and for all passes but the first */
+	float viewport[4], depth_range[2];		/* x, y (from below), width, height (negative: the other way up); near, far */
+	int scissor_on, scissor[4];
+	int cull, front_cw;
+	int depth_test;					/* 0, or GL_LESS with writes. A pass knows only its own depths: see tg_stats.lost_depth */
+	int blend, src, dst;
+	u32 vs_push[32], fs_push[32];			/* the first 128 bytes of the constant memory */
+	const struct tg_bo *vbo[8]; u32 vbo_at[8];
+	const struct tg_bo *vs_ubo[4], *fs_ubo[4]; u32 vs_ubo_at[4], fs_ubo_at[4];	/* buffers of constants: their addresses are at bytes 256 .. of the constant memory (Mesa's: driver/mesa) */
+	const struct tg_texture *tex[4];		/* set 1, binding 0 .. 3 */
+	int tex_coord[4];				/* the location whose two numbers are its place (for the level), or -1 */
+};
+void tg_target(struct tg_ctx *, const struct tg_bo *frame);				/* before tg_clear(). 640 x 480, RGB565, 2048 bytes a row */
+void tg_size(struct tg_ctx *, int w, int h);						/* only so much of it, from the top left, has to stay right (after tg_target(), which sets all) */
+void tg_clear(struct tg_ctx *, float r, float g, float b);				/* the whole frame, first of all */
+void tg_clear_bits(struct tg_ctx *, u32 pixel);					/* .. to these 16 bits (one half of a picture of 32 bits a pixel) */
+int tg_draw(struct tg_ctx *, const struct tg_state *, int mode, u32 first, u32 count, const uint16_t *index);	/* the index is copied; the buffers must stay as they are until tg_flush() */
+int tg_flush(struct tg_ctx *);								/* 0 or -errno; waits only for the vertices */
+
+struct tg_stats { u32 draws, vertices, launches, triangles, clipped, culled, pairs, passes, kept, lost_depth; };	/* kept: passes that went on with the picture; lost_depth: .. where a depth test had needed the last one's depths */
+const struct tg_stats *tg_stats(const struct tg_ctx *);
+#endif

@@ -1,0 +1,61 @@
+riscv32: system calls with 64-bit arguments (fallocate, sync_file_range, ..) got wrong ones: the wrapper gave one register to each argument.
+Linux has this put right in later versions; Ubuntu's 6.8 source has not.
+
+--- a/arch/riscv/include/asm/syscall_wrapper.h
++++ b/arch/riscv/include/asm/syscall_wrapper.h
+@@ -12,23 +12,34 @@
+ 
+ asmlinkage long __riscv_sys_ni_syscall(const struct pt_regs *);
+ 
++/*
++ * All seven registers go on as they are, to a function that takes the real types: on riscv32 a 64-bit
++ * argument is in two of them, so that the number of registers is not the number of arguments.
++ */
++#define __SYSCALL_SE_DEFINEx(x, prefix, name, ...)					\
++	__diag_push();									\
++	__diag_ignore(GCC, 8, "-Wattribute-alias", "the registers are the same");	\
++	static long __se_##prefix##name(ulong, ulong, ulong, ulong, ulong, ulong, ulong) \
++		__attribute__((alias(__stringify(___se_##prefix##name))));		\
++	__diag_pop();									\
++	static long noinline ___se_##prefix##name(__MAP(x,__SC_LONG,__VA_ARGS__)) __used; \
++	static long ___se_##prefix##name(__MAP(x,__SC_LONG,__VA_ARGS__))
++
+ #define SC_RISCV_REGS_TO_ARGS(x, ...)				\
+-	__MAP(x,__SC_ARGS					\
+-	      ,,regs->orig_a0,,regs->a1,,regs->a2		\
+-	      ,,regs->a3,,regs->a4,,regs->a5,,regs->a6)
++	regs->orig_a0, regs->a1, regs->a2, regs->a3, regs->a4, regs->a5, regs->a6
+ 
+ #ifdef CONFIG_COMPAT
+ 
+ #define COMPAT_SYSCALL_DEFINEx(x, name, ...)						\
+ 	asmlinkage long __riscv_compat_sys##name(const struct pt_regs *regs);		\
+ 	ALLOW_ERROR_INJECTION(__riscv_compat_sys##name, ERRNO);				\
+-	static long __se_compat_sys##name(__MAP(x,__SC_LONG,__VA_ARGS__));		\
+ 	static inline long __do_compat_sys##name(__MAP(x,__SC_DECL,__VA_ARGS__));	\
++	static long __se_compat_sys##name(ulong, ulong, ulong, ulong, ulong, ulong, ulong);	\
+ 	asmlinkage long __riscv_compat_sys##name(const struct pt_regs *regs)		\
+ 	{										\
+ 		return __se_compat_sys##name(SC_RISCV_REGS_TO_ARGS(x,__VA_ARGS__));	\
+ 	}										\
+-	static long __se_compat_sys##name(__MAP(x,__SC_LONG,__VA_ARGS__))		\
++	__SYSCALL_SE_DEFINEx(x, compat_sys, name, __VA_ARGS__)				\
+ 	{										\
+ 		return __do_compat_sys##name(__MAP(x,__SC_DELOUSE,__VA_ARGS__));	\
+ 	}										\
+@@ -51,13 +62,13 @@
+ #define __SYSCALL_DEFINEx(x, name, ...)						\
+ 	asmlinkage long __riscv_sys##name(const struct pt_regs *regs);		\
+ 	ALLOW_ERROR_INJECTION(__riscv_sys##name, ERRNO);			\
+-	static long __se_sys##name(__MAP(x,__SC_LONG,__VA_ARGS__));		\
++	static long __se_sys##name(ulong, ulong, ulong, ulong, ulong, ulong, ulong); \
+ 	static inline long __do_sys##name(__MAP(x,__SC_DECL,__VA_ARGS__));	\
+ 	asmlinkage long __riscv_sys##name(const struct pt_regs *regs)		\
+ 	{									\
+ 		return __se_sys##name(SC_RISCV_REGS_TO_ARGS(x,__VA_ARGS__));	\
+ 	}									\
+-	static long __se_sys##name(__MAP(x,__SC_LONG,__VA_ARGS__))		\
++	__SYSCALL_SE_DEFINEx(x, sys, name, __VA_ARGS__)				\
+ 	{									\
+ 		long ret = __do_sys##name(__MAP(x,__SC_CAST,__VA_ARGS__));	\
+ 		__MAP(x,__SC_TEST,__VA_ARGS__);					\
