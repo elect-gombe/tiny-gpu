@@ -1,12 +1,17 @@
 `default_nettype none
-// a colour over what is there (rgb565): a = 31: all of it. (s w + d (32 - w) + 16) / 32, w = a + (a >> 4); add: d + (s w + 16) / 32, at most full
+// a colour over what is there (rgb565): a = 31: all of it. (s w + d (32 - w) + 16) / 32, w = a + (a >> 4); add: d + (s w + 16) / 32, at most full.
+// One product a colour, d 32 + (s - d) w, in LUTs (five and six bits: a DSP would only make the wires longer)
 module blend (input wire [15:0] s, input wire [15:0] d, input wire [4:0] a, input wire add, input wire on, output wire [15:0] y);
-    wire [5:0] w = {1'b0, a} + 6'(a[4]), v = add ? 6'd32 : 6'd32 - w;
-    function automatic [5:0] ch(input [5:0] p, input [5:0] q, input [5:0] w, input [5:0] v, input [5:0] top);
-        reg [12:0] t; t = 13'(p * w) + 13'(q * v) + 13'd16; ch = t[12:5] > 8'(top) ? top : t[10:5];
-    endfunction
-    wire [5:0] r = ch({1'b0, s[15:11]}, {1'b0, d[15:11]}, w, v, 6'd31), g = ch(s[10:5], d[10:5], w, v, 6'd63), b = ch({1'b0, s[4:0]}, {1'b0, d[4:0]}, w, v, 6'd31);
-    assign y = on ? {r[4:0], g, b[4:0]} : s;
+    wire [5:0] w = {1'b0, a} + 6'(a[4]);
+    wire [17:0] sc = {1'b0, s[15:11], s[10:5], 1'b0, s[4:0]}, dc = {1'b0, d[15:11], d[10:5], 1'b0, d[4:0]}; wire [17:0] r;
+    for (genvar i = 0; i < 3; i = i + 1) begin : c
+        wire [5:0] p = sc[6*i +: 6], q = dc[6*i +: 6]; localparam [5:0] TOP = i == 1 ? 6'd63 : 6'd31;
+        wire signed [6:0] e = $signed({1'b0, p}) - $signed({1'b0, add ? 6'd0 : q});
+        (* syn_dspstyle = "logic" *) wire signed [13:0] m = e * $signed({1'b0, w});
+        wire signed [13:0] t = $signed({3'b000, q, 5'd16}) + m;             // 0 .. 4048 and a half
+        assign r[6*i +: 6] = t[12:5] > 8'(TOP) ? TOP : t[10:5];
+    end
+    assign y = on ? {r[16:12], r[11:6], r[4:0]} : s;
 endmodule
 
 // raster.sv for a warp of 8 lanes: two quads a warp (of one triangle or two), DDR3 ports, wide records, a texture cache a quad.
