@@ -110,7 +110,7 @@ def parse(text):
 
 def uvfix(x, n):
     """TEX.LF: 1.0 is the side of n texels -> 1/256 texels as TEX.L has them, 16ths count (tex_cache_w.sv, uv_fix)"""
-    x = np.asarray(x, np.float64); x = np.where(np.isfinite(x), x, 0); r = np.rint(x * (16 * n)); return (np.fmod(r, 4096).astype(np.int64) - 8 & 4095) << 4
+    x = np.asarray(x, np.float64); x = np.where(np.isfinite(x), x, 0); r = np.rint(x * (16 * n)); return (np.fmod(r, 16384).astype(np.int64) - 8 & 16383) << 4
 
 
 class Machine:

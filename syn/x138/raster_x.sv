@@ -274,14 +274,14 @@ module raster_x #(
             // because the lanes go one after the other one pair of converters serves all of them
             wire [31:0] xm [0:15]; for (genvar q = 0; q < 16; q = q + 1) begin : qx assign xm[q] = sg_x[4 * (c * KQ + (q / 4) % KQ) + q % 4]; end
             localparam MB = 6 + WB;                                 // {last, quad, lane, warp, the lane counts}
-            wire [31:0] xh = xm[tk]; reg [25:0] pu, pv; reg [11:0] iu, iv; reg pf; reg [2:0] pp; reg [MB-1:0] pm [2:0]; wire [11:0] ku, kv12;
+            wire [31:0] xh = xm[tk]; reg [25:0] pu, pv; reg [11:0] iu, iv; reg pf; reg [2:0] pp; reg [MB-1:0] pm [2:0]; wire [13:0] ku, kv12;
             always @(posedge clk) begin
                 pu <= {xh[15:0], ln[7:0], ln[19:18]}; pv <= {xh[31:16], ln[15:8], ln[23:22]}; iu <= {ln[7:0], ln[19:16]}; iv <= {ln[15:8], ln[23:20]}; pf <= sg_lf;
                 pp <= reset ? 3'd0 : {pp[1:0], tk_go && sg_l}; pm[0] <= {tk_last, tk_q, tk[1:0], sg_w, qm[tk[1:0]]}; pm[1] <= pm[0]; pm[2] <= pm[1];
             end
             uv_fix xu (.clk(clk), .x(pu), .lw(tex_lw), .raw(!pf), .i(iu), .y(ku)), xv (.clk(clk), .x(pv), .lw(tex_lh), .raw(!pf), .i(iv), .y(kv12));
-            wire [7:0] u0 = ku[11:4], v0 = kv12[11:4], u1 = u0 + 8'd1, v1 = v0 + 8'd1; wire bl = pp[2]; wire [MB-1:0] bm = pm[2];
-            wire [15:0] ca [3:0]; for (genvar l = 0; l < 4; l = l + 1) begin : cc assign ca[l] = !bl ? qa[l][15:0] : {(l >= 2) ? v1 : v0, (l % 2 == 1) ? u1 : u0}; end
+            wire [9:0] u0 = ku[13:4], v0 = kv12[13:4], u1 = u0 + 10'd1, v1 = v0 + 10'd1; wire bl = pp[2]; wire [MB-1:0] bm = pm[2];
+            wire [19:0] ca [3:0]; for (genvar l = 0; l < 4; l = l + 1) begin : cc assign ca[l] = !bl ? {2'd0, qa[l][15:8], 2'd0, qa[l][7:0]} : {(l >= 2) ? v1 : v0, (l % 2 == 1) ? u1 : u0}; end
             localparam TB = 14 + WB;                                // {last, kind, quad, lane, warp, fractions}
             wire rv, cb; wire [TB-1:0] rt; wire [15:0] rd [3:0];
             tex_cache_w #(.MA(MA), .TB(TB), .NS(8)) cache (.clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval), .busy(cb), .q_n(2'(pp[0]) + 2'(pp[1]) + 2'(pp[2])), .q_free(c_free[c]),
