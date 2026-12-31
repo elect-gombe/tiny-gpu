@@ -11,11 +11,13 @@ module ddr_ports #(
     parameter [XN-1:0] RD   = 14'b00001111101111,       // ports that read
     parameter [XN-1:0] WR   = 14'b00110011010000,       // ports that write
     parameter [XN-1:0] WG   = '0                        // the narrow writers of the second gatherer (none: the last one)
+    , parameter SNP = 0                                 // the port of the CPU (sn_own)
     , parameter AW = 21                                 // an address: 2^AW words (28: the whole 1 GB)
 ) (
     input wire clk, input wire rst,
     input wire [XN-1:0] req, input wire [XN-1:0] we, input wire [XN*AW-1:0] addr, input wire [XN*6-1:0] nb, input wire [XN*128-1:0] wdata, input wire [XN*8-1:0] wskip,      // wskip: half words of wdata that are not written (the wide ports)
     output reg [XN-1:0] ack, output wire [XN-1:0] wr_next, output reg [XN-1:0] rd_valid, output reg [XN-1:0] done, output reg [XN-1:0] wdone, output wire [XN*128-1:0] rdata,
+    output reg sn_v, sn_w, sn_own, output reg [AW-4:0] sn_a,          // the commands in their order, a cycle late: a write, port SNP's, address / 8
     input wire ck, input wire crst,                     // crst: until the controller is calibrated
     input wire cmd_ready, output wire cmd_en, output wire [2:0] cmd, output wire [28:0] c_addr,
     input wire wr_rdy, output wire wr_en, output wire [255:0] wr_data, output wire [31:0] wr_mask, input wire rd_v, input wire [255:0] rd_data
@@ -54,7 +56,9 @@ module ddr_ports #(
     wire rroom = croom && !rst && !w2 && rout < 5'd16;
     assign step[1] = eb[1] && rroom && !nout[3]; assign step[0] = eb[0] && rroom && !step[1];
     wire rgo = step[0] || step[1]; wire cp = rgo || w2;
+    reg w2o;
     always @(posedge clk) begin
+        sn_v <= cp && !rst; sn_w <= w2; sn_own <= w2 ? w2o : step[0] && ep[0] == PB'(SNP); sn_a <= w2 ? w2a : step[1] ? ea[1] : ea[0];
         if (cp) cq[cw[3:0]] <= w2 ? {1'b1, w2a} : {1'b0, step[1] ? ea[1] : ea[0]};
         if (cp) begin cw <= cw + 1'b1; cwg <= gray(cw + 1'b1); end
         crg1 <= crg; crg2 <= crg1; rout <= rout + 5'(rgo) - 5'(rpop);
@@ -123,7 +127,7 @@ module ddr_ports #(
             ds <= goN[0] ? 2'd2 : goN[1] ? 2'd3 : 2'd0; dh <= one << ep[2];
             dp <= goN[0] ? ep[3] : goN[1] ? ep[4] : ep[2]; dl <= goN[0] ? elast[3] : goN[1] ? elast[4] : elast[2]; da <= goN[0] ? ea[3] : goN[1] ? ea[4] : ea[2];
         end
-        d1 <= s0; d2 <= d1; w2 <= d1; w2a <= da;
+        d1 <= s0; d2 <= d1; w2 <= d1; w2a <= da; w2o <= dp == PB'(SNP);
         if (d1 || d2) begin wf[ww[3:0]] <= wm; ww <= ww + 1'b1; wwg <= gray(ww + 1'b1); end
         wrg1 <= wrg; wrg2 <= wrg1;
         wdn <= '0; if (d1 && dl) wdn[dp] <= 1'b1;

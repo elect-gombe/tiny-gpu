@@ -2,16 +2,17 @@
 // Program: a block RAM at 0x80000000 (CPU_ROM, $readmemh). Data: 0x00000000 up, the GPU's memory (ae350_mem). Commands: the extended APB slave at 0xF8000000,
 // the same words as rv_pipe's at 0x80000000. core_clk: PLL_R[0]'s CLKOUT1 (MUG1031), up to 800 MHz; the buses run on clk. The other ties are LiteX's.
 // The program is to turn the caches off first (ae350/start.S) and to "fence" between writing memory and a command that reads it.
-module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW = 23, parameter BIG = 0) (      // BIG: all of the DDR3 (1 GB) at 0, by a port of its own (ae350_ddr.sv), for the caches and an operating system; 0: the first 8 MB (ae350_mem.sv)
+module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW = 23, parameter BIG = 0, parameter L2 = 0) (      // BIG: all of the DDR3 (1 GB) at 0, by a port of its own (ae350_ddr.sv), for the caches and an operating system; 0: the first 8 MB (ae350_mem.sv). L2 (with BIG): a second-level cache of 2^(L2 + 6) bytes (11: 128 KB), 0: none
          // 2^RSTW cycles of reset (23: 0.17 s)
     input  wire        clk, core_clk, reset,
     output wire        io_we, io_re, output wire [9:0] io_a, output wire [31:0] io_d, input wire [31:0] io_q, input wire io_ready,
     output wire        m_req, m_we, output wire [20:0] m_addr, input wire m_ack, m_wr_next, output wire [31:0] m_wdata,
     input  wire        m_rd_valid, input wire [31:0] m_rdata, input wire m_done,
-    output wire        b_req, b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, b_wr_next, b_wdone, b_rd_valid, input wire [127:0] b_rdata,      // (BIG)
+    output wire        b_req, b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, b_wr_next, b_wdone, b_rd_valid, input wire [127:0] b_rdata, input wire sn_v, sn_w, sn_own, input wire [24:0] sn_a,      // (BIG)
     input  wire        rxd, output wire txd,                               // the chip's UART2 (0xF0300000)
     output wire        fl_sck, fl_mosi, fl_cs, input wire fl_miso,         // the board's flash; fl_cs: 1 while it is chosen
     output wire [2:0]  sd_o, input wire [2:0] sd_i,                        // the SD card's slot: {DAT3 = CS (0: chosen), CMD = MOSI, CLK}, {DAT2, DAT1, DAT0 = MISO}
+    input  wire        pe,                                                 // a cycle: triangles that a register started are drawn: as ev[0]
     input  wire [1:0]  ev                                                  // a change to 1 of bit 0 (the drawing is done), any change of bit 1 (the screen's frame): GP_INT[0], [1]
 );
     reg [RSTW:0] rc; wire hw_rstn = rc[RSTW];
@@ -34,7 +35,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
         xh <= xr; xq <= sd ? sq : paddr[2] ? {30'd0, pend} : sh; e0 <= ev; mi <= fl_miso;
         if (psel && penable && pwrite && paddr[10:2] == 9'h185) pin <= pwdata[2:0];
         if (xw && !sd && !paddr[2]) begin sh <= pwdata; fc <= 8'h80; end else if (fb) begin fc <= fc + 1'b1; if (fc[1:0] == 2'd3) sh <= {sh[30:0], mi}; end      // (mi: the pin a cycle before SCK falls)
-        pend <= (pend & ~({2{xw && !sd && paddr[2]}} & pwdata[1:0])) | {ev[1] ^ e0[1], ev[0] && !e0[0]};
+        pend <= (pend & ~({2{xw && !sd && paddr[2]}} & pwdata[1:0])) | {ev[1] ^ e0[1], (ev[0] && !e0[0]) || pe};
         if (!hw_rstn) begin pin <= 3'd0; fc <= 8'd0; xh <= 1'b0; pend <= 2'd0; end
     end
     wire [2:0] so, se; sd_port card (.clk(clk), .rstn(hw_rstn), .cw(xw && sd && !paddr[2]), .dw(xw && sd && paddr[2]), .dr(xr && sd && paddr[2]), .a(paddr[2]), .d(pwdata), .q(sq), .wt(sb), .pw(pwrite), .so(so), .se(se), .sd_o(sd_o), .sd_i(sd_i));
@@ -47,7 +48,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
         initial if (CPU_ROM != "") $readmemh(CPU_ROM, rom);
         always @(posedge clk) if (rom_htrans[1]) rq <= rom[rom_haddr[ROM_AW+1:2]];
         assign rom_hrdata = rq, rom_hready = 1'b1, m_req = 1'b0, m_we = 1'b0, m_addr = 21'd0, m_wdata = 32'd0;
-        ae350_ddr mem (.clk(clk), .reset(!hw_rstn), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sy), .clean(clean),
+        ae350_ddr #(.L2(L2)) mem (.sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .clk(clk), .reset(!hw_rstn), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sy), .clean(clean),
             .m_req(b_req), .m_we(b_we), .m_addr(b_addr), .m_ack(b_ack), .m_wr_next(b_wr_next), .m_wdone(b_wdone), .m_wdata(b_wdata), .m_rd_valid(b_rd_valid), .m_rdata(b_rdata));
     end else begin : first8
     assign b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;

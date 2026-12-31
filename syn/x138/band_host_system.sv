@@ -50,6 +50,7 @@ module band_host_system #(
     parameter SLAVE = 0,            // (PAIRED) the second one: no scan-out, no CPU of its own; the commands of the first one's CPU come in on pc_*
     parameter MCU = 0,              // 1: a RISC-V (mcu/rv_pipe.sv) gives the commands; it runs from the SDRAM at byte 0x7F0000 once the host has written its program there and set CTRL 0 bit 2
     parameter CPU_ROM = "",             // (MCU = 2) the chip's RISC-V: its program, and 2^CPU_RSTW cycles before it starts
+    parameter CPU_L2 = 0,               // (CPU_BIG) its second-level cache: 2 ways of 2^CPU_L2 lines of 32 bytes (0: none)
     parameter CPU_BIG = 0,              // (MCU = 2) 1: it has the whole DDR3, by the port b_
     parameter CPU_RSTW = 23
 ) (
@@ -78,7 +79,7 @@ module band_host_system #(
     // DDR3 ports: 0 scan-out, 1, 2 textures, 3 records, 4 write-out, 5 y table, 6 host, 7 data cache, 8 instructions, 9 list DMA (in), 10 record DMA (out), 11 write-out of the odd lines, 12, 13 the DMAs' second ports
     output wire [13:0] x_req, output wire [13:0] x_we, output wire [14*MA-1:0] x_addr, output wire [14*6-1:0] x_nb, output wire [14*128-1:0] x_wdata,
     input wire [13:0] x_ack, input wire [13:0] x_wr_next, input wire [13:0] x_rd_valid, input wire [13:0] x_done, input wire [14*128-1:0] x_rdata,
-    output wire b_req, output wire b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, input wire b_wr_next, input wire b_wdone, input wire b_rd_valid, input wire [127:0] b_rdata,    // (CPU_BIG) the CPU's
+    output wire b_req, output wire b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, input wire b_wr_next, input wire b_wdone, input wire b_rd_valid, input wire [127:0] b_rdata, input wire sn_v, input wire sn_w, input wire sn_own, input wire [24:0] sn_a,    // (CPU_BIG) the CPU's
     output wire fl_sck, output wire fl_mosi, output wire fl_cs, input wire fl_miso                 // (MCU = 2) the board's flash (ae350_cpu.sv); fl_cs: 1 while it is chosen
     , output wire [2:0] sd_o, input wire [2:0] sd_i                                                 // (MCU = 2) the SD card's slot (ae350_cpu.sv)
 );
@@ -140,10 +141,12 @@ module band_host_system #(
     generate if (MCU != 0 && !SLAVE) begin : mc
         wire [20:0] cp_a21; assign cp_addr = MA'(cp_a21); wire io_we, io_re; wire [9:0] io_a; reg [3:0] x_b; reg [1:0] rx_s; reg [MA-17:0] fl;
         wire io_ready = x_b == 4'd0 && !st_b[6] && !st_b[3] && !st_b[4];
-        wire [31:0] io_q = io_a[9] ? rb_q : {field, 5'd1, 1'b1, hc[12], 4'd1, l_n, rx_s[1], |shown[MA-1:16], st_b[5:0]};
+        wire [31:0] io_q = io_a[9] ? rb_q : {field, 2'd0, 1'(CPU_BIG != 0 && CPU_L2 != 0), 2'd3, 1'b1, hc[12], 4'd1, l_n, rx_s[1], |shown[MA-1:16], st_b[5:0]};
+        // pe: triangles that a register started, no list, are drawn and in the memory (once for all that were started until then). Bit 27 of the status: this is here; bit 28: the CPU has its second level
+        reg pw; wire pq = !busy && !hm_busy && !reg_pend && !cpu_we && x_b == 4'd0; wire pe = pw && pq; always @(posedge clk) pw <= !rst_h && !l_busy && (busy || (pw && !pq));
         reg utx; wire txd2;                         // the line by the program's bits, and by the chip's own UART2
         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
-            ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG)) cpu (.clk(clk), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
+            ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG), .L2(CPU_BIG ? CPU_L2 : 0)) cpu (.sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .pe(pe), .clk(clk), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done),
                 .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(b_ack), .b_wr_next(b_wr_next), .b_wdone(b_wdone), .b_rd_valid(b_rd_valid), .b_rdata(b_rdata),
                 .rxd(uart_rx), .txd(txd2), .fl_sck(fl_sck), .fl_mosi(fl_mosi), .fl_cs(fl_cs), .fl_miso(fl_miso), .sd_o(sd_o), .sd_i(sd_i), .ev({field, st_b[5]}));

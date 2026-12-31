@@ -1,5 +1,5 @@
 // ae350_ddr.sv on ddr_ports.sv and a model of Gowin's DDR3 controller with all of its 1 GB: pipelined AHB transfers against a model byte by byte, while the GPU's ports are busy.
-//   run: verilator --binary --timing -Wno-fatal -DSB_SIM --top-module tb ae350_ddr.sv ddr_ports.sv tb_ae350_ddr.sv && obj_dir/Vtb +seed=1 +n=200000 [+speed]
+//   run: verilator --binary --timing -Wno-fatal -DSB_SIM --top-module tb ae350_ddr.sv ddr_ports.sv tb_ae350_ddr.sv && obj_dir/Vtb +seed=1 +n=200000 [+speed] (-DL2=0: without the second level; -DL2=3: a tiny one, whose lines change all the time)
 `timescale 1ns/1ps
 `default_nettype none
 package mm;                                                     // the memory: words that nobody wrote have a value made from their address
@@ -25,20 +25,24 @@ module ctl_model #(parameter DL = 22, QD = 16) (input wire ck, crst, output wire
         if (qh != qt && now >= due[qh % QD]) begin if (!isw[qh % QD]) begin rd_v <= 1; rd_data <= dat[qh % QD]; end qh++; end
     end
 endmodule
+`ifndef L2
+`define L2 11
+`endif
 module tb;
     import mm::*;
     localparam XN = 14, AW = 28;
     reg clk = 0, ck = 0, rst = 1; always #10 clk = !clk; initial begin #1.3; forever #4.997 ck = !ck; end
     reg [2:0] cr = 7; always @(posedge ck) cr <= {cr[1:0], rst};
     reg [XN-1:0] req = 0, we = 0; reg [XN*AW-1:0] addr = 0; reg [XN*6-1:0] nb = 0; reg [XN*128-1:0] wdata = 0; wire [XN-1:0] ack, wn, rv, dn, wdn; wire [XN*128-1:0] rdata;
+    wire sv, sw, so; wire [AW-4:0] sa;
     wire a, b, c, d, e; wire [2:0] m; wire [28:0] ad; wire [255:0] wd, q;
     wire cq_, cw_; wire [AW-1:0] ca_; wire [127:0] cd_; wire [XN-1:0] rq = {req[13:7], cq_, req[5:0]}, wq = {we[13:7], cw_, we[5:0]};
     wire [XN*AW-1:0] aq = {addr[XN*AW-1:7*AW], ca_, addr[6*AW-1:0]}; wire [XN*6-1:0] nq = {nb[83:42], 6'd1, nb[35:0]}; wire [XN*128-1:0] dq = {wdata[XN*128-1:7*128], cd_, wdata[6*128-1:0]};
-    ddr_ports #(.XN(XN), .AW(AW), .WIDE(14'b11011011001110), .RD(14'b00001111101111), .WR(14'b00110011010000)) p (.clk(clk), .rst(rst), .req(rq), .we(wq), .addr(aq), .nb(nq), .wdata(dq), .ack(ack), .wr_next(wn), .rd_valid(rv), .done(dn), .wdone(wdn), .rdata(rdata),
+    ddr_ports #(.XN(XN), .AW(AW), .WIDE(14'b11011011001110), .RD(14'b00001111101111), .WR(14'b00110011010000), .SNP(6)) p (.sn_v(sv), .sn_w(sw), .sn_own(so), .sn_a(sa), .clk(clk), .rst(rst), .req(rq), .we(wq), .addr(aq), .nb(nq), .wdata(dq), .ack(ack), .wr_next(wn), .rd_valid(rv), .done(dn), .wdone(wdn), .rdata(rdata),
         .ck(ck), .crst(cr[2]), .cmd_ready(a), .cmd_en(b), .cmd(m), .c_addr(ad), .wr_rdy(c), .wr_en(d), .wr_data(wd), .rd_v(e), .rd_data(q));
     int dl; ctl_model u (.ck(ck), .crst(cr[2]), .cmd_ready(a), .cmd_en(b), .cmd(m), .addr(ad), .wr_rdy(c), .wr_en(d), .wr_data(wd), .rd_v(e), .rd_data(q));
     reg [31:0] haddr = 0; reg [1:0] htrans = 0; reg hwrite = 0; reg [2:0] hsize = 0; reg [63:0] hwdata = 0; wire [63:0] hrdata; wire hready; reg sync = 0; wire clean;
-    ae350_ddr #(.AW(AW)) dut (.clk(clk), .reset(rst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sync), .clean(clean),
+    ae350_ddr #(.AW(AW), .L2(`L2)) dut (.sn_v(sv), .sn_w(sw), .sn_own(so), .sn_a(sa), .clk(clk), .reset(rst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sync), .clean(clean),
         .m_req(cq_), .m_we(cw_), .m_addr(ca_), .m_ack(ack[6]), .m_wr_next(wn[6]), .m_wdone(wdn[6]), .m_wdata(cd_), .m_rd_valid(rv[6]), .m_rdata(rdata[6*128 +: 128]));
     int unsigned bad = 0, nt = 0, nsync = 0, ngpu = 0, seed, n; bit speed, gpu;
     // ---- the GPU's ports, in the 8 MB from word GB on: 1, 9 wide reads, 5 a narrow one (nobody writes there: the first values), 4 narrow and 10 wide writes, read back at the end
@@ -74,7 +78,10 @@ module tb;
          do @(negedge clk); while (!clean); nsync++;
         begin automatic bit [4:0] w = p.cw, df; do begin @(negedge ck); df = p.cr - w; end while (df[4] || p.ov); @(negedge ck); end      // what was in the queue at that moment has reached the memory (nothing newer is waited for)
         foreach (rf[x]) begin automatic int unsigned y = rd(x >> 2); if (y[8*x[1:0] +: 8] !== rf[x]) begin bad++; if (bad < 9) $display("after sync: byte %h is %h, not %h", x, y[8*x[1:0] +: 8], rf[x]); end end
-        rf.delete(); for (int i = 0; i < 64; i++) begin automatic int unsigned y = area[$urandom_range(7)] + $urandom_range(255); mem[y >> 2] = $urandom; end      // the GPU changes something meanwhile
+        rf.delete(); for (int i = 0; i < 24; i++) begin automatic int unsigned y = area[$urandom_range(7)] + $urandom_range(511);      // the GPU changes something meanwhile (by port 7), up to the last moment
+            automatic int unsigned g = $urandom, k = 0, h = $urandom_range(2, 1); addr[AW*7 +: AW] = AW'(y >> 5 << 3); nb[6*7 +: 6] = 6'(h); we[7] = 1; req[7] = 1;
+            while (k < 2 * h) begin @(posedge clk); if (ack[7]) req[7] <= 0; if (wn[7]) begin #1; wdata[128*7 +: 128] = {4{g}} ^ {32'd1, 32'd2, 32'd3, 32'(k)}; k++; end end
+            do @(negedge clk); while (!wdn[7]); end
         sync = 0; end endtask
     int t0;
     task automatic rate(string s, int bytes); drain; $display("%s: %0d bytes in %0d cycles, %0d MB/s at 50 MHz", s, bytes, cyc - t0, bytes * 50 / (cyc - t0)); t0 = cyc; endtask
@@ -87,6 +94,7 @@ module tb;
             for (int i = 0; i < 2048; i++) line(32'h3000000 + 32 * i, 1, 0); rate("lines written one after the other", 65536);
             for (int i = 0; i < 1024; i++) begin line(32'h2000000 + 32 * i, 0, 0); line(32'h4000000 + 32 * i, 1, 0); end rate("copied (read + written)", 65536);
             for (int i = 0; i < 1024; i++) line($urandom & 32'h3BFFFFE0, 0, 0); rate("lines read from anywhere", 32768); 
+            for (int i = 0; i < 1024; i++) line(32'h2000000 + 32 * i, 0, 0); drain; t0 = cyc; for (int i = 0; i < 1024; i++) line(32'h2000000 + 32 * (i * 37 % 1024), 0, 0); rate("lines read again, from anywhere in 32 KB", 32768);
             for (int i = 0; i < 2048; i++) one(32'h5000000 + 4 * i, 1, 2, 0); rate("words written one after the other (no cache)", 8192);
         end else while (nt < n) begin
             int unsigned x, k; k = $urandom_range(7); x = area[k];

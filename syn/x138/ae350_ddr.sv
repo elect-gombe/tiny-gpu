@@ -4,16 +4,20 @@
 // > Whole lines go out by themselves while the CPU goes on. Lines written in part are completed first (a fetch), when their place is needed, after IDLE quiet cycles, or for sync.
 // > Up to 4 fetches are under way. After two misses in a row the lines behind are fetched ahead (up to AHEAD of them that nobody has read yet).
 // > sync: the CPU waits (its accesses, not the APB) until sync ends; everything is written back and forgotten, then clean: before a command goes to the GPU, and before its status is read (ae350_apb.sv).
+// > L2 != 0: behind the lines a second level in block RAMs, 2 ways of 2^L2 lines each (11: 128 KB), always the same as the memory. A line that is there comes in two beats instead of from the DDR3.
+//   Every line that the CPU reads or writes back goes into it. sn_*: each command to the memory in its order (ddr_ports.sv): what another port writes is forgotten here, so sync need not empty it.
+//   While a line's words are on their way into it, the line is one of the N (looked at first)
 // The port: a request is one line; reads 4 words a beat, in the order of the requests; writes too, in the cycle after m_wr_next; m_wdone: a later read finds what was written.
 `default_nettype none
-module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64) (           // 2^AW words of memory, 2^LN lines
+module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0) (           // 2^AW words of memory, 2^LN lines
     input  wire        clk, reset,
     input  wire [31:0] haddr, input wire [1:0] htrans, input wire hwrite, input wire [2:0] hsize, input wire [63:0] hwdata,
     output wire [63:0] hrdata, output wire hready,
     input  wire        sync, output wire clean,
     output reg         m_req, output reg m_we, output wire [AW-1:0] m_addr,
     input  wire        m_ack, m_wr_next, m_wdone, output reg [127:0] m_wdata,
-    input  wire        m_rd_valid, input wire [127:0] m_rdata
+    input  wire        m_rd_valid, input wire [127:0] m_rdata,
+    input  wire        sn_v, sn_w, sn_own, input wire [AW-4:0] sn_a            // a command: a write, this port's own, the line
 );
     localparam N = 1 << LN, TW = AW - 3;                       // a line's address: TW bits
     function automatic [LN-1:0] num(input [N-1:0] h); num = '0; for (int i = 0; i < N; i = i + 1) if (h[i]) num = num | LN'(i); endfunction
@@ -31,18 +35,21 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64) (           
     wire rdok = hit && (strb & ~have) == 8'd0;
     reg wbusy; reg [LN-1:0] wl; reg wk;                       // a line goes out
     reg [N-1:0] wbl;                                           // {wbusy, wl}, a bit a line
-    wire [N-1:0] wh = (d_v && d_w && !sync && !m_rd_valid) ? hv & ~wbl : '0;      // the line that takes the CPU's word: not one that goes out (one way in for the CPU's words and the memory's)
-    wire serve = d_v && !sync && (d_w ? |(hv & ~wbl) && !m_rd_valid : rdok), sw = |wh, sr = serve && !d_w;
+    // ---- a line from the second level: into line xl, beat xb now, xn: the second one
+    reg xs, xb, xn; reg [LN-1:0] xl; wire [127:0] xq; wire lok, lhit, p1same, wfin, wcopy;      // (lok: it was looked for, lhit: and is there; p1same: its place may change in this cycle; wcopy, wfin: a line that went out goes in there too, is done)
+    wire fv = m_rd_valid || xs;
+    wire [N-1:0] wh = (d_v && d_w && !sync && !fv) ? hv & ~wbl : '0;      // the line that takes the CPU's word: not one that goes out (one way in for the CPU's words and the memory's)
+    wire serve = d_v && !sync && (d_w ? |(hv & ~wbl) && !fv : rdok), sw = |wh, sr = serve && !d_w;
     assign hready = !d_v || serve;
     // ---- the bytes: two banks of 64 bits (even and odd double words), read by the CPU and by the way out
     reg [LN-1:0] ff [0:3]; reg [1:0] fw, fr; reg [2:0] fc; reg fb;      // whose fetches are under way, in order; the beat that comes
-    wire [LN-1:0] fl = ff[fr];
-    wire [LN:0] ia = m_rd_valid ? {fl, fb} : {hl, d_b[1]}, oa = {wl, wk};
-    wire [15:0] fwe = {16{m_rd_valid}} & ~mk[fl][16*fb +: 16];        // (what the CPU wrote is newer)
+    wire [LN-1:0] fl = m_rd_valid ? ff[fr] : xl; wire fk = m_rd_valid ? fb : xb;
+    wire [LN:0] ia = fv ? {fl, fk} : {hl, d_b[1]}, oa = {wl, wk};
+    wire [15:0] fwe = {16{fv}} & ~mk[fl][16*fk +: 16];        // (what the CPU wrote is newer)
     wire [127:0] cq, oq;
     for (genvar b = 0; b < 16; b = b + 1) begin : by
         (* ram_style = "distributed" *) reg [7:0] ra [0:2*N-1]; (* ram_style = "distributed" *) reg [7:0] rb [0:2*N-1];
-        wire we = fwe[b] || (sw && d_b[0] == 1'(b / 8) && strb[b % 8]); wire [7:0] wd = m_rd_valid ? m_rdata[8*b +: 8] : hwdata[8*(b % 8) +: 8];
+        wire we = fwe[b] || (sw && d_b[0] == 1'(b / 8) && strb[b % 8]); wire [7:0] wd = m_rd_valid ? m_rdata[8*b +: 8] : xs ? xq[8*b +: 8] : hwdata[8*(b % 8) +: 8];
         always @(posedge clk) if (we) begin ra[ia] <= wd; rb[ia] <= wd; end
         assign cq[8*b +: 8] = ra[{hl, d_b[1]}], oq[8*b +: 8] = rb[oa];
     end
@@ -61,30 +68,32 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64) (           
     wire [N-1:0] ph; for (genvar i = 0; i < N; i = i + 1) begin : pc assign ph[i] = v[i] && tag[i] == pa; end
     reg [LN:0] np; always @(*) begin np = '0; for (int i = 0; i < N; i = i + 1) np = np + (LN+1)'(pf[i]); end
     wire miss = d_v && !hit, place_ok = vok && !(v[vi] && (dt[vi] || fp[vi] || pf[vi]));
-    reg mq; wire put = mq && place_ok && !sync;                // (mq: a miss of the cycle before, for speed; nothing took its place since)
+    reg mq, lh; wire put = mq && place_ok && !sync && !xs && !p1same; wire xgo = put && !d_w && lh;                // (mq: a miss of the cycle before, for speed; nothing took its place since)
     wire seq = d_l == last + 1'b1 || (strm && d_l == pa);
     // ---- requests, one at a time
     reg [TW-1:0] ma; assign m_addr = {ma, 3'd0};
     wire go = !m_req && !reset, room = fc < 3'd4;
     reg rr; reg [LN-1:0] rl;                                  // the CPU waits for the rest of line rl (seen in the cycle before, for speed)
-    wire g_read = go && room && !sync && ((put && !d_w) || (rr && !fp[rl]));                                               // what the CPU waits for
+    wire g_read = go && room && !sync && ((put && !d_w && !lh) || (rr && !fp[rl]));                                               // what the CPU waits for
     wire g_out = go && !g_read && cok && dt[ci] && !wbusy && !fp[ci] && cfull;                                         // a line goes out
     wire g_fix = go && !g_read && cok && dt[ci] && !(wbusy && wl == ci) && !fp[ci] && !cfull && room && !full[ci];    // the rest of one
     wire g_ahead = go && !g_read && !g_out && !g_fix && room && strm && pchk && !phere && !mq && !(d_v && hv[vi]) && !sync && place_ok && np < (LN+1)'(AHEAD);
     wire g_f = g_read || g_fix || g_ahead; wire [LN-1:0] gl = g_read ? (put ? vi : rl) : g_fix ? ci : vi;
     wire fend = m_rd_valid && fb;
-    assign clean = v == '0 && fc == 3'd0 && !m_req && !wbusy;
+    assign clean = v == '0 && fc == 3'd0 && !m_req && !wbusy && !xs;
     // the marks and tags, each line for itself
     for (genvar i = 0; i < N; i = i + 1) begin : ln
-        wire nw = (put || g_ahead) && vi == LN'(i), fi = m_rd_valid && fl == LN'(i), wi = wh[i];
+        wire nw = (put || g_ahead) && vi == LN'(i), fi = fv && fl == LN'(i), wi = wh[i];
         always @(posedge clk) begin
             if (nw) begin tag[i] <= put ? d_l : pa; mk[i] <= '0; end
-            else for (int b = 0; b < 32; b = b + 1) if ((fi && fb == 1'(b / 16)) || (wi && d_b == 2'(b / 8) && strb[b % 8])) mk[i][b] <= 1'b1;
+            else for (int b = 0; b < 32; b = b + 1) if ((fi && fk == 1'(b / 16)) || (wi && d_b == 2'(b / 8) && strb[b % 8])) mk[i][b] <= 1'b1;
         end
     end
     always @(posedge clk) begin
         rr <= d_v && !d_w && hit && !rdok && !g_read && !sync && !reset; rl <= hl;
-        mq <= miss && !put && !g_ahead && !sync && !reset;
+        mq <= miss && !put && !g_ahead && !sync && !reset && (d_w || lok); lh <= lhit;
+        if (xgo) begin xs <= 1'b1; xb <= d_b[1]; xn <= 1'b0; xl <= vi; fp[vi] <= 1'b1; end
+        else if (xs && !m_rd_valid) begin xb <= !xb; xn <= 1'b1; if (xn) begin xs <= 1'b0; fp[xl] <= 1'b0; end end
         if (hready) begin d_v <= htrans[1]; d_w <= hwrite; d_a <= haddr[AW+1:0]; strb <= 8'((hsize == 3'd0 ? 8'h01 : hsize == 3'd1 ? 8'h03 : hsize == 3'd2 ? 8'h0f : 8'hff) << haddr[2:0]); end
         if (htrans[1] || d_v || sync) quiet <= '0; else if (!idle) quiet <= quiet + 1'b1;
         // the CPU's access
@@ -97,7 +106,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64) (           
         cok <= |outw; ci <= num(outw); cfull <= |out1;
         if (put) begin
             v[vi] <= 1'b1; pf[vi] <= 1'b0;
-            if (!d_w) begin last <= d_l; strm <= seq; if (!seq) pf <= '0; end
+            if (!d_w) begin last <= d_l; strm <= seq && !lh; if (!seq || lh) pf <= '0; end
         end
         // ahead
         pchk <= strm && !put && !g_ahead; phere <= |ph;
@@ -112,10 +121,72 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64) (           
         if (m_rd_valid) begin fb <= !fb; if (fb) begin fr <= fr + 1'b1; fp[fl] <= 1'b0; end end
         if (g_out) begin wbusy <= 1'b1; wl <= ci; wbl <= bitn(ci); wk <= 1'b0; end
         if (m_wr_next) begin m_wdata <= oq; wk <= !wk; end
-        if (m_wdone) begin wbusy <= 1'b0; wbl <= '0; dt[wl] <= 1'b0; end
+        if (wcopy) wk <= !wk;
+        if (wfin) begin wbusy <= 1'b0; wbl <= '0; dt[wl] <= 1'b0; end
         // forget
         if (sync) begin strm <= 1'b0; pf <= '0; for (int i = 0; i < N; i = i + 1) if (v[i] && !dt[i] && !fp[i] && !(g_f && gl == LN'(i))) v[i] <= 1'b0; end
-        if (reset) begin d_v <= 1'b0; v <= '0; dt <= '0; fp <= '0; pf <= '0; m_req <= 1'b0; wbusy <= 1'b0; wbl <= '0; fw <= '0; fr <= '0; fc <= '0; fb <= 1'b0; strm <= 1'b0; pchk <= 1'b0; vok <= 1'b0; cok <= 1'b0; quiet <= '0; mru <= '0; rot <= '0; last <= '0; end
+        if (reset) begin d_v <= 1'b0; v <= '0; dt <= '0; fp <= '0; pf <= '0; m_req <= 1'b0; wbusy <= 1'b0; wbl <= '0; fw <= '0; fr <= '0; fc <= '0; fb <= 1'b0; strm <= 1'b0; pchk <= 1'b0; xs <= 1'b0; vok <= 1'b0; cok <= 1'b0; quiet <= '0; mru <= '0; rot <= '0; last <= '0; end
     end
+    // ---- the second level
+    generate if (L2 != 0) begin : l2
+        localparam GW = TW - L2;                              // a tag: GW bits, and "there"
+        wire [2*GW+1:0] q1, q2; wire [L2-1:0] di = d_l[L2-1:0];
+        // the CPU's side: looked for with the bus' address; as long as the CPU waits, again with the one that waits
+        reg st, src; wire nst = d_v && !serve;                 // st: it waited in the cycle before; src: q1 is d_l's
+        always @(posedge clk) begin st <= nst && !reset; src <= st == nst && !reset; end
+        // the commands: p0 is looked for, p1 changes the tags. iw: after a reset all are emptied
+        reg p0, p1, p0w, p1w, p0o, p1o; reg [TW-1:0] p0a, p1a; reg [L2:0] iw; wire up_ = iw[L2]; reg [1:0] bw; reg [L2-1:0] bi; reg [GW:0] bt; reg rnd;
+        wire [L2-1:0] pi = p1a[L2-1:0]; wire [1:0] m, th; wire [GW:0] w [1:0];
+        for (genvar k = 0; k < 2; k = k + 1) begin : wy
+            assign w[k] = bw[k] && bi == pi ? bt : q2[(GW+1)*k +: GW+1];              // (the command before changed it in the cycle in which it was read)
+            assign th[k] = w[k][GW], m[k] = th[k] && w[k][GW-1:0] == p1a[TW-1:L2];
+        end
+        reg xw; reg [L2-1:0] xi;
+        wire hold = xs && xi == pi;                            // (not the place from which a line goes to the CPU)
+        wire way = |m ? m[1] : hold ? !xw : !th[0] ? 1'b0 : !th[1] ? 1'b1 : rnd;
+        wire [1:0] tw = !up_ ? 2'b11 : !p1 ? 2'b00 : p1o ? {way, !way} : p1w ? m : 2'b00; wire [L2-1:0] ti = up_ ? pi : iw[L2-1:0]; wire [GW:0] td = {up_ && p1o, p1a[TW-1:L2]};
+        for (genvar k = 0; k < 2; k = k + 1) begin : wt            // a way's tags, for the CPU's side and again for the memory's commands
+            (* ram_style = "block" *) reg [GW:0] t1 [0:(1<<L2)-1]; (* ram_style = "block" *) reg [GW:0] t2 [0:(1<<L2)-1]; reg [GW:0] a1, a2;
+            always @(posedge clk) begin if (tw[k]) t1[ti] <= td; a1 <= t1[st ? di : haddr[5 +: L2]]; end
+            always @(posedge clk) begin if (tw[k]) t2[ti] <= td; a2 <= t2[p0a[L2-1:0]]; end
+            assign q1[(GW+1)*k +: GW+1] = a1, q2[(GW+1)*k +: GW+1] = a2;
+        end
+        always @(posedge clk) begin
+            p0 <= sn_v && (sn_w || sn_own) && !reset; p0w <= sn_w; p0o <= sn_own; p0a <= sn_a; p1 <= p0 && !reset; p1w <= p0w; p1o <= p0o; p1a <= p0a;
+            bw <= tw; bi <= ti; bt <= td; rnd <= rnd ^ (p1 && p1o); if (reset) begin iw <= '0; rnd <= 1'b0; end else if (!up_) iw <= iw + 1'b1;
+        end
+        assign p1same = p1 && pi == di;
+        wire [1:0] h; for (genvar k = 0; k < 2; k = k + 1) begin : hh assign h[k] = q1[(GW+1)*k + GW] && q1[(GW+1)*k +: GW] == d_l[TW-1:L2]; end
+        // (not while another port's write to such a place has yet to be looked at here: its owner may know already that it is done)
+        wire late = (sn_v && sn_w && sn_a[L2-1:0] == di) || (p0 && p0w && p0a[L2-1:0] == di);
+        assign lok = !up_ || (src && !p1same && !late && !(|bw && bi == di)), lhit = up_ && |h; reg lw; always @(posedge clk) lw <= h[1];
+        // whose words come: the reads under way, in their order; dead: its place is another line's by now
+        reg [L2:0] sl [3:0]; reg [3:0] dead; reg [1:0] si, so; reg cv, cd; reg [L2:0] cs;           // cv: the line that went out is to go in, at cs
+        assign wcopy = cv && !m_rd_valid, wfin = wcopy && wk;
+        reg dv; reg [1:0] dh; reg [L2:0] da; reg [127:0] dd;                                         // a beat to write: its half, its place
+        always @(posedge clk) begin
+            if (p1 && p1o && !p1w) begin sl[si] <= {way, pi}; si <= si + 1'b1; end
+            for (int i = 0; i < 4; i = i + 1) if (p1 && p1o && !p1w && si == 2'(i)) dead[i] <= !up_; else if (p1 && p1o && sl[i] == {way, pi}) dead[i] <= 1'b1;
+            if (p1 && p1o && p1w) begin cv <= 1'b1; cs <= {way, pi}; cd <= !up_; end
+            else begin if (wfin) cv <= 1'b0; if (p1 && p1o && cs == {way, pi}) cd <= 1'b1; end
+            if (m_rd_valid && fb) so <= so + 1'b1;
+            dv <= (m_rd_valid ? !dead[so] : wcopy && !cd) && !reset; dh <= (m_rd_valid ? fb : wk) ? 2'b10 : 2'b01; da <= m_rd_valid ? sl[so] : cs; dd <= m_rd_valid ? m_rdata : oq;
+            if (xgo) begin xw <= lw; xi <= di; end
+            if (reset) begin si <= '0; so <= '0; cv <= 1'b0; end
+        end
+        // the words: a way, a half of the line: a RAM of 128 bits
+        wire [127:0] o [3:0]; wire [L2-1:0] ra = xs ? xi : di;
+        for (genvar k = 0; k < 4; k = k + 1) begin : ram
+            (* ram_style = "block" *) reg [127:0] r [0:(1<<L2)-1]; reg [127:0] q;
+            always @(posedge clk) begin if (dv && da[L2] == 1'(k / 2) && dh[k % 2]) r[da[L2-1:0]] <= dd; q <= r[ra]; end
+            assign o[k] = q;
+        end
+        assign xq = xw ? (xb ? o[3] : o[2]) : (xb ? o[1] : o[0]);
+`ifdef SB_SIM
+        integer nh = 0, nm = 0, nk = 0, nd = 0; always @(posedge clk) if (!reset) begin nh <= nh + 32'(xgo); nm <= nm + 32'(put && !d_w && !lh); nk <= nk + 32'(p1 && !p1o && |m); nd <= nd + 32'(p1 && p1o && dead != 4'd0); end
+        final $display("second level: %0d lines from it, %0d from the memory, %0d forgotten after another port's write", nh, nm, nk);
+        reg [1:0] so_n; always @(posedge clk) if (!reset && m_rd_valid && !fb && so == si && fc != 3'd4) begin $display("FAIL second level: words come before their place is known"); $finish; end
+`endif
+    end else begin : nl2 assign xq = 128'd0, lok = 1'b1, lhit = 1'b0, p1same = 1'b0, wcopy = 1'b0, wfin = m_wdone; end endgenerate
 endmodule
 `default_nettype wire
