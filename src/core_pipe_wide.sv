@@ -1303,7 +1303,7 @@ module core_pipe_wide #(
     // CMP (lane 0; branches use lane 0): {rs != rt, rs == rt, 0} (rs - rt against 0 as unsigned numbers)
     wire s2_eq = (s2_rs[0] == s2_rt[0]);
     logic s2_an;
-    always @(*) begin s2_an = 1'b1; for (int l = 0; l < T; l = l + 1) s2_an = s2_an && s2_rs[l][15]; end
+    always @(*) begin s2_an = 1'b1; for (int l = 0; l < T; l = l + 1) s2_an = s2_an && (s2_rs[l][15] || !s2_ten[l]); end      // (a lane without a thread has no vote: the last block of a launch whose count is no multiple of T)
     wire s2_taken = (s2_op == OP_BR) && ((nzp[s2_w] & s2_ins[27:25]) != 3'b000 || (I32 != 0 && (&s2_ins[27:25])));      // (I32: BR also before any CMP)
     // ---- threads that go different ways. A warp has the threads that run (am), where they stop (cj: valid, J) and whether others wait to run
     // up to there (cw). A level of the stack: what all this was before (fa), and the place and threads that wait (fb).
