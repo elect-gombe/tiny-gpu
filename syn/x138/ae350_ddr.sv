@@ -43,7 +43,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     wire wke = wk ^ wn;
     reg [N-1:0] wbl;                                           // {wbusy, wl}, a bit a line
     // ---- a line from the second level: into line xl, beat xb now, xn: the second one
-    reg xs, xb, xn; reg [3:0] xbq /* synthesis syn_preserve = 1 */; reg [LN-1:0] xl; wire [127:0] xq; wire lok, lhit, p1sq, p1same, wfin, wcopy;      // (lok: it was looked for, lhit: and is there; p1same: its place may change in this cycle; wcopy, wfin: a line that went out goes in there too, is done)
+    reg xs, xb, xn; reg [31:0] xbq /* synthesis syn_preserve = 1 */; reg [LN-1:0] xl; wire [127:0] xq; wire lok, lhit, p1sq, p1same, wfin, wcopy;      // (lok: it was looked for, lhit: and is there; p1same: its place may change in this cycle; wcopy, wfin: a line that went out goes in there too, is done)
     wire fv = m_rd_valid || xs; reg xs2 /* synthesis syn_preserve = 1 */;      // (xs2: xs again, for the answer to the CPU alone: timing)
     wire [N-1:0] wh = (d_v && d_w && !sync && !fv) ? hw : '0;      // the line that takes the CPU's word: not one that goes out (one way in for the CPU's words and the memory's)
     wire serve = d_v && !sync && (d_w ? |hw && !(m_rd_valid || xs2) : rdq), sw = |wh, sr = serve && !d_w;
@@ -149,7 +149,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
         rr <= d_v && !d_w && hit && !rdok && !g_read && !sync && !reset; rl <= hl;
         mq <= miss && !put && !g_ahead && !sync && !reset && (d_w || lok); lh <= lhit;
         xs2 <= !reset && (xgo || (xs && !(!m_rd_valid && xn)));
-        if (xgo) begin xs <= 1'b1; xb <= d_b[1]; xbq <= {4{d_b[1]}}; xn <= 1'b0; xl <= vi; fp[vi] <= 1'b1; end
+        if (xgo) begin xs <= 1'b1; xb <= d_b[1]; xbq <= {32{d_b[1]}}; xn <= 1'b0; xl <= vi; fp[vi] <= 1'b1; end
         else if (xs && !m_rd_valid) begin xb <= !xb; xbq <= ~xbq; xn <= 1'b1; if (xn) begin xs <= 1'b0; fp[xl] <= 1'b0; end end
         if (hready) begin d_v <= htrans[1]; d_w <= hwrite; d_a <= haddr[AW+1:0]; strb <= sbn; end
         if (htrans[1] || d_v || sync) quiet <= '0; else if (!idle) quiet <= quiet + 1'b1;
@@ -208,7 +208,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
             assign w[k] = bw[k] && bsm ? bt : q2[(GW+1)*k +: GW+1];              // (the command before changed it in the cycle in which it was read)
             assign th[k] = w[k][GW], m[k] = th[k] && w[k][GW-1:0] == p1a[TW-1:L2];
         end
-        reg xw; reg [3:0] xwq /* synthesis syn_preserve = 1 */; reg [L2-1:0] xi;
+        reg xw; reg [15:0] xwq /* synthesis syn_preserve = 1 */; reg [L2-1:0] xi;
         wire hold = xs && hsm;                                 // (not the place from which a line goes to the CPU)
         wire way = |m ? m[1] : hold ? !xw : !th[0] ? 1'b0 : !th[1] ? 1'b1 : rnd;
         wire [1:0] tw = !up_ ? 2'b11 : !p1 ? 2'b00 : p1o ? {way, !way} : p1w ? m : 2'b00; wire [L2-1:0] ti = up_ ? pi : iw[L2-1:0]; wire [GW:0] td = {up_ && p1o, p1a[TW-1:L2]};
@@ -248,7 +248,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
             else begin if (wfin) cv <= 1'b0; if (p1 && p1o && csp && cs[L2] == way) cd <= 1'b1; end
             if (m_rd_valid && fb) so <= so + 1'b1;
             dv <= (m_rd_valid ? !dead[so] : wcopy && !cd) && !reset; dh <= (m_rd_valid ? fb : wke) ? 2'b10 : 2'b01; da <= m_rd_valid ? sl[so] : cs; dd <= m_rd_valid ? m_rdata : oq;
-            if (xgo) begin xw <= lw; xwq <= {4{lw}}; xi <= di; end
+            if (xgo) begin xw <= lw; xwq <= {16{lw}}; xi <= di; end
             if (reset) begin si <= '0; so <= '0; cv <= 1'b0; end
         end
         // the words: a way, a half of the line: a RAM of 128 bits
@@ -258,7 +258,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
             always @(posedge clk) begin if (dv && da[L2] == 1'(k / 2) && dh[k % 2]) r[da[L2-1:0]] <= dd; q <= r[ra]; end
             assign o[k] = q;
         end
-        for (genvar k = 0; k < 4; k = k + 1) begin : xm assign xq[32*k +: 32] = xwq[k] ? (xbq[k] ? o[3][32*k +: 32] : o[2][32*k +: 32]) : (xbq[k] ? o[1][32*k +: 32] : o[0][32*k +: 32]); end      // (the choice once a word: timing)
+        for (genvar k = 0; k < 32; k = k + 1) begin : xm assign xq[4*k +: 4] = xwq[k/2] ? (xbq[k] ? o[3][4*k +: 4] : o[2][4*k +: 4]) : (xbq[k] ? o[1][4*k +: 4] : o[0][4*k +: 4]); end      // (the way once a byte, the beat once every 4 bits: a net with 32 loads went round, timing)
 `ifdef SB_SIM
         integer nh = 0, nm = 0, nk = 0, nd = 0; always @(posedge clk) if (!reset) begin nh <= nh + 32'(xgo); nm <= nm + 32'(put && !d_w && !lh); nk <= nk + 32'(p1 && !p1o && |m); nd <= nd + 32'(p1 && p1o && dead != 4'd0); end
         final $display("second level: %0d lines from it, %0d from the memory, %0d forgotten after another port's write", nh, nm, nk);
