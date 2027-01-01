@@ -69,6 +69,7 @@ for n,p in enumerate(P):
     if (key,o) in seen and not any(f'!{o&~2}'==x for x in sys.argv[3:]): q=seen.pop((key,o)); pairs.append((q,n) if a>o else (n,q)); late='>%d'%(o&~2) in sys.argv[3:]; gone.add(min(q,n) if late else max(q,n))      # (>address: at the place of the second one)
     else: seen[key,a]=n
 pos=[]; two={}
+if 'L0' in sys.argv[3:]: pairs[:]=[]; gone.clear()
 # stores of two words side by side: S in the arguments. (the values: of one file, and none that belongs to another pair)
 STO=re.compile(r'\s*ST(\.F)? \[\w+(?: \+ #(\d+))?\], ([RF])\d+, @g'); taken={}; spairs=[]; seen={}
 for lo,hi in pairs: taken[web[lo][0]]=taken[web[hi][0]]=(web[lo][0],web[hi][0])

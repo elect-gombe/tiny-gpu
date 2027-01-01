@@ -27,17 +27,17 @@ edit('work/vs2_in.s','work/vs2v_in.s',[('    SHL R7, R7, #1\n','    SHL R7, R7, 
 # constants in the instructions instead of registers (room for the pairs)
 import re
 import sys
-for f in(() if '64' in sys.argv else ('su1','su2')):
-    p=E('work/%s_in.s'%f); L=open(p).read().split('\n'); i7=L.index('    MOV R7, #0'); i27=L.index('    MOV R27, #8'); L[i7]=L[i27]=''
+for f in(('su1','su2') if '32' in sys.argv else ()):      # (32 registers: needs fregs32.py)
+    p=E('work/%sk_in.s'%f); L=open(p.replace('k_in','_in')).read().split('\n'); i7=L.index('    MOV R7, #0'); i27=L.index('    MOV R27, #8'); L[i7]=L[i27]=''
     def sub(reg,val,start):
         for n in range(start+1,len(L)):
-            l=L[n]; m=re.match(r'    (\S+) (R\d+), (R\d+), (R\d+)$',l)
-            if re.match(r'    (?!ST|CMOV)\S+ %s,'%reg,l): return
-            if re.search(r'\b%s\b'%reg,l):
+            l=L[n]
+            if re.search(r', .*\b%s\b'%reg,l) or re.match(r'    (ST|CMOV)\S* .*\b%s\b'%reg,l):
                 if l=='    SUB R0, %s, R0'%reg and val==0: L[n]='    MUL R0, R0, #-1'; continue
-                assert m and m.group(4)==reg and m.group(1) in('MIN16','MAX16'),l; L[n]='    %s %s, %s, F%d'%(m.group(1),m.group(2),m.group(3),900+val)
-    L[i7]='    MOV.F F900, #0x00000000f'      # (KEEP: an F register has no lowest 6 bits: 0 can be there, 8 and 16368 not)
-    sub('R7',0,i7); 
+                k=re.match(r'    (M(?:IN|AX)16 R\d+, R\d+), %s$'%reg,l); assert k,l; L[n]='    %s, F%d'%(k.group(1),900+val)
+            if re.match(r'    (?!ST|CMOV)\S+ %s,'%reg,l): return
+    L[i7]='    MOV.F F900, #0x00000000f'; L[i27]='    MOV.F F908, #0x00000008f'; i2=L.index('    MOV R2, #16368'); L[i2]='    MOV.F F17268, #0x00003ff0f'
+    sub('R7',0,i7); sub('R27',8,i27); sub('R2',16368,i2)
     def sink(l):      # down to its first use
         k=L.index(l); d=l.split()[1].strip(','); n=next(n for n in range(k+1,len(L)) if re.search(r'\b%s\b'%d,L[n])); L.insert(n,l); L.pop(k)
     for l in('    SHL R5, R8, #1','    LDK R25, #17','    LDK R23, #16'): sink(l)

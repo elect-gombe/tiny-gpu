@@ -117,11 +117,11 @@ Packed: the bones' turns (not their shifts), x and y of a place, the texture's s
 Not looked at: precision, the size of the instruction, and the record's new form, which the drawing side would have to read. Two whole words a load (two registers written) needs no new form of the data and loses no precision;
 its bound is -3.0 to -3.7 % of the picture from the vertices alone. The second word is free in this bound, so the real gain is smaller.
 
-**Two whole words a load and a store, 64 registers (pair_load.py, pair_store.py, regs64.py; programs: pair_vs.py, pair_setup.py, pair_ops.py, pair_scene.py).**
+**Two whole words a load and a store, 64 registers (pair_load.py, pair_store.py, fregs32.py, regs64.py; programs: pair_vs.py, pair_setup.py, pair_ops.py, pair_scene.py).**
 
 - `LD2 rd, [..]` / `ST2 [..], rt`: two words, rd (rt) even and the next one, from an address of 8 bytes. They lie in two neighbouring banks at the same row of the same line: one look at the tags, so two lanes' pairs a cycle. A load's second word goes to the registers one cycle later through the same port; a store reads its second word in one more READ cycle, in which nothing issues.
 - 64 integer and 64 F registers a thread (RB = 6). One half of the register file's block RAMs is empty today, so this needs no block RAM. The sixth bits: 40, 41, 42 (32 .. 38 belong to the pixel instructions); with a number in 63:32 they are 15 (rd) and 16 (rs); ST: 26 (rs), 25 (rt).
-- F registers keep all 32 bits (they lost the lowest 6), so integers can live there. The FP unit itself still takes those 6 for 0. MIN16 and MAX16 can take an F register as their second operand (ins[5]); I32 instructions could before. Checked with the constants 8 and 16368 in F registers: the same picture.
+- fregs32.py, a change of its own: F registers keep all 32 bits (they lost the lowest 6), so integers can live there. The FP unit itself still takes those 6 for 0. MIN16 and MAX16 can take an F register as their second operand (ins[5], in pair_load.py); I32 instructions could before. Checked with the constants 8 and 16368 in F registers: the same picture.
 - Data: the mesh as x y normal kind (16 bytes) and z by itself; the textures' steps 4 words apart instead of 3. "x, y + depth": also a vertex' x, y beside its depth and light.
 
 All pictures below have 0 words unlike and the same hits. Base: with list_rows.
@@ -162,3 +162,34 @@ All pictures the same, no errors. At 70 MHz: 245 two banks 1,264,610, four 1,180
 Two banks (two_banks_bound.py): the four-bank cache, held to one word from the even and one from the odd banks a cycle. Not a circuit of two banks: it keeps the four-bank cache's stage more and its choice of one group of four lanes a cycle, which two banks would not need to have.
 
 Size of the added parts (ahead_size.v, yosys): the first lane about 490 LUTs, the second about 350, some 90 flip-flops, without the cache's control.
+
+**Two words a load and a store on one bank (pair_one_bank.py), at 80 MHz.** The cache with one bank keeps four words side by side in its block RAMs, all read at the same row. The second word is the neighbour's: no second bank, no second address, no second tag. So LD2 and ST2 do not need the four-bank cache. One lane's pair a cycle.
+
+Cycles against one bank as it is (245 1,381,371, 160 1,534,403, 90 1,358,129):
+
+| | 245 | 160 | 90 |
+|---|---|---|---|
+| LD2 only | 1,308,644 (-5.3 %) | 1,454,202 (-5.2 %) | 1,280,593 (-5.7 %) |
+| ST2 only | 1,321,523 (-4.3 %) | | 1,290,200 (-5.0 %) |
+| both | 1,246,728 (-9.7 %) | 1,391,096 (-9.3 %) | 1,218,267 (-10.3 %) |
+| both, lanes chosen ahead | 1,217,228 (-11.9 %) | 1,363,653 (-11.1 %) | 1,182,138 (-13.0 %) |
+| LD2 only, **32 registers** | 1,305,925 (-5.5 %) | | 1,278,997 (-5.8 %) |
+| both, **32 registers**, "x, y + depth" | 1,222,876 (-11.5 %) | 1,376,235 (-10.3 %) | 1,188,577 (-12.5 %) |
+| that, lanes chosen ahead | **1,204,472 (-12.8 %)** | **1,351,477 (-11.9 %)** | **1,169,118 (-13.9 %)** |
+| for comparison: four banks at the same clock | 1,198,538 (-13.2 %) | | 1,169,590 (-13.9 %) |
+
+Pictures the same but for the known pixel (423,126) in three runs of 245; no errors. Programs without the new instructions: as with the look-ahead alone (245, window, terrain, knot, random mix).
+
+**64 registers are not needed for this.** pair_setup.py with `32` puts the constants 0, 8 and 16368 into F registers (fregs32.py, MIN16/MAX16 with an F operand) and the setup fits into 29 integer and 28 F registers.
+
+Size, yosys, the added parts alone (pair_one_bank_size.v): LD2 640 LUTs, 512 flip-flops; ST2 about 450 LUTs, 128 RAM16SDP4, 544 flip-flops, and a READ cycle more a store. Control not counted, nothing synthesized.
+
+**Registers of 64 bits, two operations of a thread at once (SIMD): bounds.** The second instruction of a pair costs no issue cycle; its register reads and writes are taken as free. Four banks, 66.7 MHz; pictures the same.
+
+| | 245 | 90 | window |
+|---|---|---|---|
+| the same operation, aligned registers, no moves (what SIMD would be) | -3.1 % | -2.1 % | -5.6 % |
+| any two independent instructions | -5.2 % | -4.9 % | -16.6 % |
+| SIMD on top of LD2, ST2 and the look-ahead | -5.2 % | -4.2 % | |
+
+The register file's free half does not help: the ports are the limit, so 2 more block RAMs a lane (32). A second FP unit is about 10,200 LUTs for 16 lanes (synthesis report), a second integer unit 5,700 without shifts (yosys), 8,000 to 10,000 with them (a guess): 14,000 to 20,000 LUTs in all. Not worth it now: the two-word loads and stores give more for about 1,100.
