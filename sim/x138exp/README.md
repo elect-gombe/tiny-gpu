@@ -441,3 +441,15 @@ Gowin, `P4` = 1, `QMG` = 3: `NB` 4 -> 8: LUT 71,646 -> 71,818, FF +85; with `NS`
 **VOTE and BRALL in one** (`brv.diff`, parameter `BRV`, for 138k-fast80 with `QMG`): the figure's pixel program asks five times whether all lanes agree, a compare and a branch each time: 21 % of the instructions while drawing. `BRV rs, L` (BR with nzp = 0 and ins[24], rs at [22:18]): goes to L if bit 15 of rs is set in every lane that runs. `fuse.py` changes a scene's program, 62 -> 57 instructions. A circuit without it never takes that branch: a picture comes out, but wrong or slow; software has to ask first: bit 27 of 0xF800061C says that the circuit has it.
 
 Gowin, with `NB` = 8, `NS` = 4: `BRV` 0 -> 1: LUT 71,856 -> 71,860, FF and the rest the same, no group of registers deeper; with 0 the netlist is the one from before (120,284 parts). The status bit 27 came after these runs and was not synthesized. Random triangles, a desktop, knot and a mixed picture with `BRV` = 1 and `NB` = 8: the same pictures. The branch itself was only tried in the figure's program, no random test.
+
+## Mesa on the circuit, `QMG` off and on; programs of more than 512 instructions (2027-01-02, simulated)
+
+Source: 138k-fast80 c92a559, `P4` = 1, CTRL bit 6 never set. Jobs as Mesa hands them to the GPU: `tri.c` scenes 0 to 7 and 9 to 11, and 26 programs of GTK 4 (shadows, round borders, gradients; 14 of them with `fwidth`); `one_job.sh` runs one and compares the whole memory afterwards.
+
+* **`QMG` = 3 changes nothing in any of 118 jobs**: the 256 MB are the same bit for bit, and the same as the C++ model's but for the sign of NaNs in 8 jobs, which is so with `QMG` = 0 too. Mesa works `fwidth` out from the triangle's planes and looks at no neighbour, so its passes do not need bit 6. Time of all jobs together -0.9 %; most -0.3 to -1 %, the best -3.3 %, the worst job +0.1 %.
+* A program of ours that does look at its neighbours (the desktop demo) has 29 other pixels without bit 6, as before: the comparison would show it.
+* Left out: scene 8 (4096 x 4096, too much to keep), and ten GTK programs that the driver does not give to the GPU (too long, or too few registers).
+
+**A fault of the circuit came out of it, with `QMG` = 0 too: a program of more than 512 instructions goes wrong.** An instruction cache refill made its SDRAM address as `{pbase[MA-9:2], pf_line[5:0], 4'b0000}` when instructions have 64 bits, and bit 9 of the instruction's number (`pf_line[6]`) was lost: from instruction 512 on the program's beginning comes again. The GTK jobs with such programs (the longest: 926 instructions) never ended. It is there since the 138K's first circuit with 64-bit instructions (be374f3). Figure and window programs are shorter. The model runs them rightly, so tests on the model do not see it.
+
+`long-programs/pc9.diff`: the bit is added to the base in the cycle that takes the line. An OR is not enough, a program may begin at any multiple of 4 KB (`TINYGPU_BO_PROGRAM`): with a program moved by 4 KB the OR hangs, the sum is right. Synthesis (`P4` = 1, `QMG` = 3): LUT the same, +16 FF, +16 ALU, no register group deeper. Not placed, not on the board.
