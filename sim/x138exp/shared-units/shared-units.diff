@@ -1,0 +1,311 @@
+diff --git a/src/core_pipe_wide.sv b/src/core_pipe_wide.sv
+index afad141..09918e0 100644
+--- a/src/core_pipe_wide.sv
++++ b/src/core_pipe_wide.sv
+@@ -125,6 +125,8 @@ module core_pipe_wide #(
+     parameter P2L = 0,             // NB, one bank of data cache: 1: LD2 rd, [rs + #k] (LD with ins[17]): two words, rd (even) and rd + 1, from an address of 8 bytes in the data cache. They are written one after the other
+     parameter AHD = 2,             // NB, one bank: the op at the head of P is looked at ahead: 2: its first lane and the next one that wants another word, 1: the first lane, 0: no
+     parameter P2S = 0,             // the same: 1: ST2 [rs + #k], rt (ST with ins[27]): two words, rt (even) and rt + 1. rt + 1 is read a cycle after rt: no instruction issues in between
++    parameter PXG = 1,             // lanes that share a pixel unit (px8): 1, 2, 4. One then takes PXG cycles, its result comes PXG - 1 later, and no FP instruction issues in the PXG - 1 cycles after it
++    parameter CVG = 1,             // lanes that share a converter to integers (FMAI, FMULI, FCVT): 1, 2. The same
+     parameter FALL = 0,            // RF2X = 2, F26: 1: F registers keep all 32 bits (loads, LDC.F, MOV.F, the preload), and MIN16, MAX16 may have one as rt (ins[5]). The FP unit still takes the lowest 6 for 0
+     parameter SB = 0               // 1: scoreboard: a warp keeps issuing while earlier instructions are
+                                    //    in flight (in order; stalls on a busy source / destination)
+@@ -335,13 +337,20 @@ module core_pipe_wide #(
+     localparam L_INT = 3;
+     localparam L_FP = 2 + FP_IREG + FPP + FP_FPIPE;
+     localparam L_FPM = L_FP + ((FMA != 0) ? 2 : 0);      // FMA: a multiply's products enter 2 cycles late
+-    localparam L_FPX = L_FPM + 1;                        // FMAI: its integer a cycle after that
++    localparam CVD = (CVG == 2 && T % 4 == 0 && T == FP_LANES && FMA != 0 && FPRF != 0 && FP16 == 0 && DUAL == 0 && RF2X == 2) ? 1 : 0;      // a converter for two lanes: a cycle later, and one behind the other
++    localparam L_FPX = L_FPM + 1 + CVD;                  // FMAI: its integer a cycle after that
+     localparam RSVN = L_FPX + 1;
+     localparam RCS = RCP1 && (RCP != 0) && FPRF != 0 && FP16 == 0 && FMA != 0 && FPP == 1 && FP_FPIPE == 3;     // four lanes share a reciprocal unit: a thread a cycle
+     // the reservations that can come at all (one write port a file, UW, with the FP unit of the 138K): integers after 3 cycles, LDC.F after 4, the FP unit's integers after L_FP + 1, L_FPX; F after L_FP, L_FPM, FRCP after L_FP + 4.
+     // (synthesis finds the others constant only after its LUTs are made: LUTs that look at ground stayed in the choice of a warp, and a level with them)
++`ifdef TG_NOPX
++    localparam PXU = 1'b0;      // (left out: 3,000 LUTs and 64 DSPs in the middle of the core; band_host_system.sv's status says so in bit 30)
++`else
++    localparam PXU = (I32 != 0) && (FMA != 0) && (FPRF != 0) && (FP16 == 0) && (IW == 64) && (DUAL == 0) && (T == FP_LANES);
++`endif
++    localparam PXD = (PXU && (PXG == 2 || PXG == 4) && T % 4 == 0 && RF2X == 2) ? PXG - 1 : 0, XD = (PXD > CVD) ? PXD : CVD;      // a pixel unit for PXG lanes: so many cycles later
+     localparam RMK = (RF2X == 2) && RCS;
+-    localparam [RSVN-1:0] RIM = RMK ? (RSVN'(1) << (L_INT - 1)) | (RSVN'(1) << L_INT) | (RSVN'(1) << L_FP) | (RSVN'(1) << (L_FPX - 1)) : ~RSVN'(0);
++    localparam [RSVN-1:0] RIM = RMK ? (RSVN'(1) << (L_INT - 1)) | (RSVN'(1) << L_INT) | (RSVN'(1) << (L_FP + CVD)) | (RSVN'(1) << (L_FP + PXD)) | (RSVN'(1) << (L_FPX - 1)) : ~RSVN'(0);
+     localparam [RSVN-1:0] RFM = RMK ? (RSVN'(1) << (L_FP - 1)) | (RSVN'(1) << (L_FPM - 1)) | (RSVN'(1) << (L_FP + 3)) : ~RSVN'(0);
+     localparam XF2I = (FMA != 0) && (FPRF != 0) && (FP16 == 0);      // FCVT kind 1 uses the converter behind the FP unit too
+     // PXU (138K): four bytes at once and RGB565, FCVT kind 1 with ins[37:35] not 0: it takes the converter's way out of the FP unit (px8 in fpu32r.sv).
+@@ -349,11 +358,6 @@ module core_pipe_wide #(
+     // 2: LERP8 rd, rs, rt: each byte (rs * (256 - f) + rt * f + 128) >> 8; ins[38]: rt is 0
+     // 5: MOD565 rd, rs, rt: 565 each, rs * (rt + 1) >> 5 (green: 6) a colour; 6: HADD565 rd, rs, rt: rt[12:8] to red and blue, rt[12:7] to green, held at the top; the upper half word is 0
+     // 3: PK565 rd, rs: 8888 to 565, rounded; 4: UP565 rd, rs: 565 in rs[15:0] to 8888, alpha 255; ins[38]: red and blue change places
+-`ifdef TG_NOPX
+-    localparam PXU = 1'b0;      // (left out: 3,000 LUTs and 64 DSPs in the middle of the core; band_host_system.sv's status says so in bit 30)
+-`else
+-    localparam PXU = (I32 != 0) && (FMA != 0) && (FPRF != 0) && (FP16 == 0) && (IW == 64) && (DUAL == 0) && (T == FP_LANES);
+-`endif
+     function automatic is_px(input [IW-1:0] ins); reg [63:0] i; begin i = 64'(ins); is_px = PXU && (ins[31:28] == OP_FCVT) && (ins[11:10] == 2'd1) && (i[37:35] != 3'd0); end endfunction
+     function automatic is_fmai(input [IW-1:0] ins);  // rd (integer) = int(rs * C[k] + ..), or FMUL.I: int(rs * rt)
+         is_fmai = (FMA != 0) && (FPRF != 0) && (ins[31:28] == OP_FMUL) && ins[5];
+@@ -363,7 +367,7 @@ module core_pipe_wide #(
+     endfunction
+     // write-back of an FP instruction whose result goes to the integer file
+     function automatic [3:0] l_fpi(input [IW-1:0] ins);
+-        l_fpi = 4'(is_fmai(ins) ? L_FPX : (XF2I && ins[11:10] == 2'd1) ? L_FP + 1 : L_FP);
++        l_fpi = 4'(is_fmai(ins) ? L_FPX : (XF2I && ins[11:10] == 2'd1) ? L_FP + 1 + ((XD != 0 && is_px(ins)) ? PXD : CVD) : L_FP);
+     endfunction
+     // FPRF = 1: which file each operand / result uses
+     localparam FR = (FPRF != 0) && (FP_LANES > 0) && (D == 16) && (FP32 != 0) && (FP16 == 0);
+@@ -477,7 +481,7 @@ module core_pipe_wide #(
+     reg [FPP:0] fp_hist;               // fp_hist[k]: an FP instruction issued k+1 cycles ago
+     reg [3:0] rcp_hist; reg rcp_rec;   // rcp_rec: one of them (its own register: timing)
+ `ifdef TG_BIG
+-    reg fpr_q, mul_q; reg [WARPS-1:0] fpw /* synthesis syn_preserve = 1 */, muw /* synthesis syn_preserve = 1 */; wire fp_recent = fpr_q;      // (fpw, muw: a copy a warp)      // (each said a cycle ahead, one register: the choice of a warp begins with them: timing)
++    reg fpr_q, mul_q; reg [WARPS-1:0] cvw /* synthesis syn_preserve = 1 */, fpw /* synthesis syn_preserve = 1 */, muw /* synthesis syn_preserve = 1 */; wire fp_recent = fpr_q;      // (fpw, muw: a copy a warp)      // (each said a cycle ahead, one register: the choice of a warp begins with them: timing)
+ `else
+     wire fp_recent = ((FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0])) || (RCS && rcp_rec);
+ `endif
+@@ -513,9 +517,10 @@ module core_pipe_wide #(
+ `ifdef TG_BIG
+     localparam SWAP = ((DUAL == 3) && (RF2X != 0)) || (RF2X == 2);     // rf_2x: reads half a cycle after the issue's end. LDC, whose constant's address comes from a register, then is in READ for two cycles (s1_l1: the first)
+     reg s1_l1; reg s1_bk; wire s1_b = (P2S != 0) ? s1_bk : s1_l1; reg [1:0] s1_sq /* synthesis syn_preserve = 1 */;      // P2S: s1_bk: nobody issues after an LDC or an ST2; s1_sq: READ has an ST2 for the first time
+-    localparam DW = 27 + 2 * RSVN;
++    localparam DW = 29 + 2 * RSVN;
+     function automatic [DW-1:0] pdec(input [IW-1:0] ins);
+-        pdec = {is_i32(ins) && ins[12],          // the second operand is the immediate (ib_im)
++        pdec = {PXD != 0 && is_px(ins), CVD != 0 && is_fp(ins) && fp_i(ins) && !is_px(ins) && (is_fmai(ins) || ins[31:28] == OP_FCVT),      // takes a shared pixel unit, converter (ib_pxs, ib_cvs)
++                is_i32(ins) && ins[12],          // the second operand is the immediate (ib_im)
+                 s_f(ins) || !spr(fs(ins)), !(is_i32(ins) && ins[12]) && (t_f(ins) || !spr(ft(ins))),          // rs, rt come from the register file, not special numbers or the immediate (ib_xr, ib_xt)
+                 is_mem(ins), is_fp(ins), is_fmul(ins), is_tex(ins), is_emit(ins), is_last(ins), is_br(ins),
+                 w_int(ins) && (wb_f(ins) || !spr(fd(ins))), wb_f(ins), ins[31:28] == OP_CMP,
+@@ -542,11 +547,11 @@ module core_pipe_wide #(
+     wire [WARPS-1:0] ib_st2;
+     wire [WARPS-1:0] ib_ldk, ib_ldc;       // ib_ldk: takes the constants' read port in READ (LDK, LDC)
+     wire [WARPS-1:0] ib_syn;           // waits for all its warp's writes (they go by the threads that run)
+-    wire [WARPS-1:0] ib_im, ib_xr, ib_xt, ib_mem, ib_fp, ib_fmul, ib_tex, ib_emit, ib_last, ib_br, ib_hw, ib_hf, ib_cmp, ib_rs, ib_rt, ib_sf, ib_tf, ib_s32, ib_nz;
++    wire [WARPS-1:0] ib_pxs, ib_cvs, ib_im, ib_xr, ib_xt, ib_mem, ib_fp, ib_fmul, ib_tex, ib_emit, ib_last, ib_br, ib_hw, ib_hf, ib_cmp, ib_rs, ib_rt, ib_sf, ib_tf, ib_s32, ib_nz;
+     wire [3:0] ib_wf [WARPS-1:0]; wire [RSVN-1:0] ib_ri [WARPS-1:0], ib_rf [WARPS-1:0];
+     generate for (gw = 0; gw < WARPS; gw = gw + 1) begin : ibcls
+         wire [3:0] z; assign ib_syn[gw] = z[0]; assign ib_ldk[gw] = z[1]; assign ib_ldc[gw] = z[2]; assign ib_st2[gw] = z[3];
+-        assign {ib_im[gw], ib_xr[gw], ib_xt[gw], ib_mem[gw], ib_fp[gw], ib_fmul[gw], ib_tex[gw], ib_emit[gw], ib_last[gw], ib_br[gw], ib_hw[gw], ib_hf[gw], ib_cmp[gw],
++        assign {ib_pxs[gw], ib_cvs[gw], ib_im[gw], ib_xr[gw], ib_xt[gw], ib_mem[gw], ib_fp[gw], ib_fmul[gw], ib_tex[gw], ib_emit[gw], ib_last[gw], ib_br[gw], ib_hw[gw], ib_hf[gw], ib_cmp[gw],
+                 ib_rs[gw], ib_rt[gw], ib_sf[gw], ib_tf[gw], ib_s32[gw], ib_nz[gw], z, ib_wf[gw], ib_ri[gw], ib_rf[gw]} = ibd[gw];
+     end endgenerate
+     wire iss_mem = |(iss_oh & ib_mem), iss_fp = |(iss_oh & ib_fp), iss_fmul = |(iss_oh & ib_fmul), iss_tex = |(iss_oh & ib_tex);
+@@ -566,7 +571,7 @@ module core_pipe_wide #(
+     end endgenerate
+ `endif
+     wire [WARPS-1:0] ib_rcp;           // (RCS) FRCP: the only one that writes F so late
+-    generate for (gw = 0; gw < WARPS; gw = gw + 1) begin : ibrc assign ib_rcp[gw] = ib_rf[gw][RSVN-1]; end endgenerate
++    generate for (gw = 0; gw < WARPS; gw = gw + 1) begin : ibrc assign ib_rcp[gw] = ib_rf[gw][RSVN-1-CVD]; end endgenerate
+     wire iss_rcp = |(iss_oh & ib_rcp);
+ `ifndef TG_BIG
+     always @(posedge clk) rcp_hist <= (rst_q || !RCS) ? 4'd0 : {rcp_hist[2:0], issue_fire && iss_rcp};
+@@ -598,7 +603,7 @@ module core_pipe_wide #(
+     always @(*) begin
+         for (int w = 0; w < WARPS; w = w + 1) begin
+ `ifdef TG_BIG
+-            iss_rdy[w] = can_issue[w] && !(SWAP && s1_b) && !(ib_fp[w] && (fpw[w] || (!ib_fmul[w] && muw[w]))) &&
++            iss_rdy[w] = can_issue[w] && !(SWAP && s1_b) && !(ib_fp[w] && (fpw[w] || (!ib_fmul[w] && muw[w]))) && !(CVD != 0 && ib_cvs[w] && cvw[w]) &&
+ `else
+             iss_rdy[w] = can_issue[w] && !(SWAP && s1_l1) && !(ib_fp[w] && fp_recent) && !(ib_fp[w] && !ib_fmul[w] && mul_recent) &&
+ `endif
+@@ -675,11 +680,15 @@ module core_pipe_wide #(
+         end
+     end
+     wire [IW-1:0] ibn; for (genvar q = 0; q < 4; q = q + 1) begin : ibq wire [IW-1:0] x = ibuf[iwc[q].w]; assign ibn[q*(IW/4) +: IW/4] = x[q*(IW/4) +: IW/4]; end
+-    wire rcp_n = RCS && ((|rcp_hist[2:0]) || ((issue_fire || issue_f) && iss_rcp)); wire [FPP:0] fph_n = {fp_hist[FPP-1:0], iss_fp};
++    // PXG: no FP instruction while the units are taken. It also keeps the results in the order of issue (sb_fpc counts on that)
++    reg [1:0] px_h; wire iss_pxs = issue_fire && (|(iss_oh & ib_pxs)), sh_n = (PXD != 0 && (iss_pxs || (PXD > 1 && (|px_h))));
++    always @(posedge clk) px_h <= (rst_q || PXD < 2) ? 2'd0 : {px_h[0], iss_pxs};
++    wire rcp_n = (RCS && ((|rcp_hist[2:0]) || ((issue_fire || issue_f) && iss_rcp))) || sh_n; wire [FPP:0] fph_n = {fp_hist[FPP-1:0], iss_fp};
+     always @(posedge clk) begin
+         rcp_rec <= !rst_q && rcp_n;
+         fpr_q <= !rst_q && (rcp_n || ((FPP > 1) && (|fph_n[(FPP > 1 ? FPP - 2 : 0):0]))); mul_q <= !rst_q && (FMA != 0) && ((|mul_hist[1:0]) || iss_fmul);
+-        fpw <= {WARPS{!rst_q && (rcp_n || ((FPP > 1) && (|fph_n[(FPP > 1 ? FPP - 2 : 0):0])))}}; muw <= {WARPS{!rst_q && (FMA != 0) && ((|mul_hist[1:0]) || iss_fmul)}};
++        fpw <= {WARPS{!rst_q && (rcp_n || ((FPP > 1) && (|fph_n[(FPP > 1 ? FPP - 2 : 0):0])))}} | ((CVD != 0 && !rst_q && issue_fire) ? iss_oh & ib_cvs : WARPS'(0));      // (CVG: the same warp's next FP instruction a cycle later: its result must not come first)
++        cvw <= {WARPS{CVD != 0 && !rst_q && issue_fire && (|(iss_oh & ib_cvs))}}; muw <= {WARPS{!rst_q && (FMA != 0) && ((|mul_hist[1:0]) || iss_fmul)}};
+     end
+ `ifdef SB_SIM
+     always @(posedge clk) if (!rst_q && (fpr_q != (((FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0])) || (RCS && rcp_rec)) || mul_q != ((FMA != 0) && (|mul_hist)))) $display("SB_ERROR t=%0t fpr_q, mul_q", $time);
+@@ -1919,14 +1928,28 @@ module core_pipe_wide #(
+     reg xi_v; reg [TG-1:0] xi_vq /* synthesis syn_preserve = 1 */; reg [WB-1:0] xi_w; reg [RB-1:0] xi_rd; wire [15:0] xi_d [T-1:0]; wire [31:0] fp_lo [FP_LANES-1:0];
+     wire fp_x = (FMA != 0) && (FPRF != 0) && (fp_done_op == 4'h9);
+     assign fp_done = fp_done_r && !fp_x;
++    wire [KG-1:0] px_z; reg [KG-1:0] xpx /* synthesis syn_preserve = 1 */;      // xpx (XD): what is written is the pixel unit's
++    if (XD != 0) begin : xil      // results on their way: [k]: k cycles more
++        reg [XD:1] v, x; reg [WB-1:0] w [XD:1]; reg [RB-1:0] d [XD:1]; wire [XD:0] e; wire [XD:0] m; wire i = fp_done_r && fp_x;
++        for (genvar k = 0; k <= XD; k = k + 1) begin : q assign e[k] = i && ((px_z[0] ? PXD : CVD) == k); end
++        always @(posedge clk) begin
++            for (int k = 1; k < XD; k = k + 1) begin v[k] <= !rst_q && (e[k] || v[k+1]); x[k] <= e[k] ? px_z[0] : x[k+1]; w[k] <= e[k] ? fp_done_w : w[k+1]; d[k] <= e[k] ? fp_done_rd : d[k+1]; end
++            v[XD] <= !rst_q && e[XD]; x[XD] <= px_z[0]; w[XD] <= fp_done_w; d[XD] <= fp_done_rd;
++            xi_v <= !rst_q && (e[0] || v[1]); xi_vq <= {TG{!rst_q && (e[0] || v[1])}}; xpx <= {KG{e[0] ? px_z[0] : x[1]}}; xi_w <= e[0] ? fp_done_w : w[1]; xi_rd <= e[0] ? fp_done_rd : d[1];
++`ifdef SB_SIM
++            for (int k = 0; k < XD; k = k + 1) if (!rst_q && e[k] && v[k+1]) $display("SB_ERROR t=%0t xil: two results in one place", $time);
++`endif
++        end
++    end else
+     always @(posedge clk) begin
+-        xi_v <= !rst_q && fp_done_r && fp_x; xi_vq <= {TG{!rst_q && fp_done_r && fp_x}}; xi_w <= fp_done_w; xi_rd <= fp_done_rd;
++        xpx <= '0; xi_v <= !rst_q && fp_done_r && fp_x; xi_vq <= {TG{!rst_q && fp_done_r && fp_x}}; xi_w <= fp_done_w; xi_rd <= fp_done_rd;
+     end
+     // FMAI, FMULI, FCVT to an integer, ins[34:32]: a field of a pixel. 0: an int16; 1: 0 .. 31 at bit 0, 2: 0 .. 63 at bit 5, 3: 0 .. 31 at bit 11,
+     // 4: 0 .. 255 at bit 0, 5: 0 .. 255 at bit 8, 6: 0 .. 65535 (below 0: 0, above: the largest; the other bits are 0).
+     // FCVTU from one: 1, 2, 3 as above, 4 .. 7: byte 0 .. 3 of rs. (fkc: a copy for every four lanes: timing)
+     wire [2:0] fp_pfk; wire [12:0] fkc [KG-1:0];
+ `ifdef TG_BIG
++    wire cv_d = fp_done_r && fp_x && !px_z[0];      // CVD: a result for the converters: the even lanes' now, the odd ones' (and its kind) in the next cycle
+     function automatic [12:0] fkdec(input [2:0] k);      // {which bits: 15:11, 10:8, 7:5, 4:0; without a sign; the place: 14 - it; the exponent from which it is too large}
+         case (k)
+             3'd1: fkdec = {4'b0001, 1'b1, 4'd14, 4'd4}; 3'd2: fkdec = {4'b0110, 1'b1, 4'd9, 4'd5}; 3'd3: fkdec = {4'b1000, 1'b1, 4'd3, 4'd4};
+@@ -1934,7 +1957,7 @@ module core_pipe_wide #(
+             default: fkdec = {4'b1111, 1'b0, 4'd14, 4'd14};
+         endcase
+     endfunction
+-    for (genvar q = 0; q < KG; q = q + 1) begin : fkq reg [12:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) r <= fkdec(fp_pfk); assign fkc[q] = r; end
++    for (genvar q = 0; q < KG; q = q + 1) begin : fkq reg [12:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) if (CVD == 0 || !cv_d) r <= fkdec(fp_pfk); assign fkc[q] = r; end
+     function automatic [15:0] fld(input [3:0] k, input [31:0] x);      // k[3]: a field (k[2:0] is not 0): none has more than 8 bits
+         reg [7:0] y; begin case (k[2:0])
+             3'd1: y = {3'd0, x[4:0]}; 3'd2: y = {2'd0, x[10:5]}; 3'd3: y = {3'd0, x[15:11]};
+@@ -1955,8 +1978,33 @@ module core_pipe_wide #(
+     for (genvar q = 0; q < KG; q = q + 1) begin : fkq assign fkc[q] = '0; end
+ `endif
+     // PXU: EXEC's operands are taken in one register more (FP_IREG: two, the factor's memory lies between them), then the DSPs' three; what comes out is there with the converter's register x, which is 0 then
+-    wire [KG-1:0] px_z; wire [31:0] px_q [T-1:0];
+-    generate if (PXU) begin : pxu
++    wire [31:0] px_q [T-1:0];
++    generate if (PXD != 0) begin : pxs      // a unit for G lanes side by side, one after the other: EXEC's operands wait in a, b (hs), the results in y's shift registers till the last is there
++        localparam G = PXD + 1, GB = (G == 4) ? 2 : 1; reg [3+FP_IREG:1] v; wire p_in = !rst_q && s2_fpv && is_px(s2_ins);
++        always @(posedge clk) v <= {v[2+FP_IREG:1], p_in};
++        for (genvar q = 0; q < KG; q = q + 1) begin : c reg z /* synthesis syn_preserve = 1 */; always @(posedge clk) z <= !rst_q && v[3+FP_IREG]; assign px_z[q] = z; end
++        for (genvar u = 0; u < T / G; u = u + 1) begin : un
++            reg [PXD:0] hs /* synthesis syn_preserve = 1 */; reg [GB-1:0] n /* synthesis syn_preserve = 1 */; reg [3+FP_IREG:1] r /* synthesis syn_preserve = 1 */; reg [3:0] m1, m2, m3, m4; reg [2:0] b1; reg [WB-1:0] w1; reg [1:0] o;
++            wire hd = hs[0]; wire [2:0] me = FP_IREG ? m4[2:0] : m3[2:0]; wire ve = r[3+FP_IREG];      // hs: lanes that wait; r: one is in this stage
++            always @(posedge clk) begin
++                hs <= p_in ? (PXD+1)'((1 << PXD) - 1) : hs >> 1; n <= hd ? n + 1'b1 : '0; r <= {r[2+FP_IREG:1], p_in || (!rst_q && hd)};
++                if (!hd) begin m1 <= s2_ins[38:35]; b1 <= s2_ins[34:32]; w1 <= s2_w; end
++                m2 <= m1; m3 <= m2; m4 <= m3; o <= {ve && (me == 3'd3 || me == 3'd5 || me == 3'd6), ve && (me == 3'd2 || me == 3'd4)};
++            end
++            wire [31:0] a [G-1:0], b [G-1:0]; wire [G-1:0] e; wire [31:0] y;
++            for (genvar j = 0; j < G; j = j + 1) begin : l
++                localparam L = u * G + j; reg [31:0] ar, br; reg er; always @(posedge clk) if (!hd) begin ar <= {s2_rs_hi[L], s2_rs[L]}; br <= {s2_rt_hi[L], s2_rt[L]}; er <= s2_ten[L]; end
++                assign a[j] = ar, b[j] = br, e[j] = er;
++                if (j == G - 1) begin : d0 assign px_q[L] = y; end
++                else begin : dn reg [31:0] s [G-2-j:0]; always @(posedge clk) begin s[G-2-j] <= y; for (int k = 0; k < G - 2 - j; k = k + 1) s[k] <= s[k+1]; end assign px_q[L] = s[0]; end
++            end
++            px8 #(.WB(WB + GB), .R(FP_IREG), .LW(FP_IREG)) x (.clk(clk), .m(m1), .mr(m2), .by(b1), .w({n, w1}), .we(r[1] && m1[2:0] == 3'd1 && e[n]), .a_(a[n]), .b_(b[n]), .o(o), .y(y));
++        end
++`ifdef SB_SIM
++        always @(posedge clk) if (!rst_q && px_z[0] && !(fp_done_r && fp_x)) $display("SB_ERROR t=%0t PXU: not with the FP unit's result", $time);
++        always @(posedge clk) if (p_in && un[0].hs[0]) $display("SB_ERROR t=%0t PXU: its lanes still wait", $time);
++`endif
++    end else if (PXU) begin : pxu
+         reg [3+FP_IREG:1] v; reg [3:0] m1, m2, m3, m4; wire [2:0] me = FP_IREG ? m4[2:0] : m3[2:0]; wire ve = v[3+FP_IREG]; reg [2:0] b1; reg [WB-1:0] w1;
+         always @(posedge clk) begin
+             v <= {v[2+FP_IREG:1], !rst_q && s2_fpv && is_px(s2_ins)}; m4 <= m3; m1 <= s2_ins[38:35]; b1 <= s2_ins[34:32]; w1 <= s2_w; m2 <= m1; m3 <= m2;
+@@ -1981,7 +2029,20 @@ module core_pipe_wide #(
+         assign px_z = '0; for (gl = 0; gl < T; gl = gl + 1) begin : l assign px_q[gl] = 32'd0; end
+     end endgenerate
+     // (one converter a lane of the FP unit: the last pass's results come with done, the others' as many cycles earlier)
+-    generate for (gl = 0; gl < FP_LANES; gl = gl + 1) begin : xic
++    generate if (CVD != 0) begin : xcs      // a converter for two lanes side by side
++`ifdef TG_BIG
++        reg [KG-1:0] s /* synthesis syn_preserve = 1 */; always @(posedge clk) s <= {KG{!rst_q && cv_d}};
++        for (gl = 0; gl < T; gl = gl + 2) begin : c
++            reg [31:0] h; always @(posedge clk) h <= fp_lo[gl+1]; wire [31:0] f = s[gl / 4] ? h : fp_lo[gl]; wire [15:0] xv; reg [15:0] x0, x1;
++            if (DSP1) begin : fd f2i16d #(.FLD(1)) u_f2i (.f(f), .c(fkc[gl / 4]), .y(xv)); end else begin : fl assign xv = f2i16(f); end
++            always @(posedge clk) begin x1 <= xv; x0 <= x1; end
++            assign xi_d[gl] = xpx[gl / 4] ? px_q[gl][15:0] : x0, xi_d[gl+1] = xpx[gl / 4] ? px_q[gl+1][15:0] : x1;
++        end
++`ifdef SB_SIM
++        always @(posedge clk) if (!rst_q && s[0] && cv_d) $display("SB_ERROR t=%0t xcs: two results one behind the other", $time);
++`endif
++`endif
++    end else for (gl = 0; gl < FP_LANES; gl = gl + 1) begin : xic
+         localparam P = T / FP_LANES;
+ `ifdef TG_BIG
+         reg [15:0] x [P-1:0]; wire [15:0] xv;
+@@ -1995,7 +2056,7 @@ module core_pipe_wide #(
+ `endif
+             for (int i = 0; i < P - 1; i = i + 1) x[i] <= x[i+1];
+         end
+-        for (genvar p = 0; p < P; p = p + 1) begin : o assign xi_d[p * FP_LANES + gl] = x[p] | px_q[gl][15:0]; end
++        for (genvar p = 0; p < P; p = p + 1) begin : o if (XD != 0) begin : s assign xi_d[p * FP_LANES + gl] = xpx[gl / 4] ? px_q[gl][15:0] : x[p]; end else begin : n assign xi_d[p * FP_LANES + gl] = x[p] | px_q[gl][15:0]; end end
+     end endgenerate
+     wire [2:0] fp_done_nzp;
+     generate
+@@ -2557,7 +2618,7 @@ module core_pipe_wide #(
+ `ifdef TG_BIG
+                 rf_u2x #(.AB(AB), .SWAP(1)) rf (.clk(clk), .clk2(clk2), .mid(rf_mid[gl]),
+                     .wei(a_any && (a_all || a_am[gl]) && !(s3_wq[gl / 4] ? s3_no[gl] : NB != 0 && a_lhq[gl / 4] && shlsu.r_nm[gl])), .wai(a_wa), .wai_q(a_wq[gl / 4]), .waf_q(b_wq[gl / 4]),
+-                    .wdi({s3_wq[gl / 4] ? s3_val_hi[gl] : (lsu_out_hi[gl] & {16{a_lhq[gl / 4] && (ml_f[mw] || shlsu.r_two)}}) | px_q[gl][31:16],
++                    .wdi({s3_wq[gl / 4] ? s3_val_hi[gl] : (lsu_out_hi[gl] & {16{a_lhq[gl / 4] && (ml_f[mw] || shlsu.r_two)}}) | (px_q[gl][31:16] & {16{XD == 0 || (xpx[gl / 4] && xi_vq[gl / 4])}}),
+                           (s3_wq[gl / 4] ? s3_val[gl] : xi_vq[gl / 4] ? xi_d[gl] : a_txq[gl / 4] ? tex_res[gl] : a_ld ? lsu_out[gl] : preload_d[gl]) & ((FALL == 0 && a_fm[gl / 4]) ? FMSK : 16'hFFFF)}),
+                     .wef(b_any && (pl_f || b_am[gl])), .waf(b_wa),
+                     .wdf((b_fq[gl / 4] ? fp_res[gl] : (pl_f || LDA) ? preload_fd[gl] : {lsu_out_hi[gl] & {16{ld_f || shlsu.r_two}}, lsu_out[gl]}) & {16'hFFFF, (FALL == 0 && b_wa[AB]) ? FMSK : 16'hFFFF}),
+diff --git a/src/fpu32r.sv b/src/fpu32r.sv
+index 75e234b..b763a0d 100644
+--- a/src/fpu32r.sv
++++ b/src/fpu32r.sv
+@@ -530,14 +530,16 @@ endmodule
+ 
+ // One lane of the PXU (core_pipe_wide.sv): four a * c + b * d + 128 of 12 bits, a DSP each, registers at their inputs, products and outputs.
+ // The blend factor waits in LUT RAM, a word a warp; by: which bits of a it comes from. m[2:0]: 1 SETF, 2 LERP8, 3 PK565, 4 UP565, 5 MOD565, 6 HADD565; o: a cycle before y (bytes, 565)
+-module px8 #(parameter WB = 3, parameter R = 0) (       // R: a register more, behind the factor's memory (mr: m a cycle later)
++module px8 #(parameter WB = 3, parameter R = 0, parameter LW = 0) (       // R: a register more, behind the factor's memory (mr: m a cycle later); LW (R): the factor is written from there
+     input wire clk, input wire [3:0] m, input wire [3:0] mr, input wire [2:0] by, input wire [WB-1:0] w, input wire we, input wire [31:0] a_, input wire [31:0] b_,
+     input wire [1:0] o, output reg [31:0] y
+ );
+     (* ram_style = "distributed" *) reg [8:0] fm [(1<<WB)-1:0];
+-    wire [7:0] ab = a_[8*by[1:0] +: 8];
+-    always @(posedge clk) if (we) fm[w] <= by[2] ? {1'b0, ab} + 9'(ab[7]) : a_[8:0];
+-    wire [31:0] a, b; wire [8:0] f; wire [8:0] g = 9'd256 - f; wire [3:0] n;
++    wire [31:0] a, b; wire [31:0] aw; wire [2:0] byw; wire [WB-1:0] ww; wire wew; wire [7:0] ab = aw[8*byw[1:0] +: 8];
++    generate if (LW && R) begin : lw reg [2:0] y1; reg [WB-1:0] w1; reg e1; always @(posedge clk) begin y1 <= by; w1 <= w; e1 <= we; end assign aw = a, byw = y1, ww = w1, wew = e1; end
++    else begin : nlw assign aw = a_, byw = by, ww = w, wew = we; end endgenerate
++    always @(posedge clk) if (wew) fm[ww] <= byw[2] ? {1'b0, ab} + 9'(ab[7]) : aw[8:0];
++    wire [8:0] f; wire [8:0] g = 9'd256 - f; wire [3:0] n;
+     generate if (R) begin : r1 reg [31:0] ar, br; reg [8:0] fr; always @(posedge clk) begin ar <= a_; br <= b_; fr <= fm[w]; end assign a = ar, b = br, f = fr, n = mr; end
+     else begin : r0 assign a = a_, b = b_, f = fm[w], n = m; end endgenerate
+     wire l = !n[2] && !n[0], u = n[2], s = n[3], mo = n[0], ha = n[1]; wire [11:0] c2;      // (mo, ha: where u) MOD565 a * (b + 1) >> 5, 6, 5; HADD565 a + b[12:8], [12:7], [12:8], held at the top
+diff --git a/src/gpu.sv b/src/gpu.sv
+index 8a5521d..e90da7f 100644
+--- a/src/gpu.sv
++++ b/src/gpu.sv
+@@ -68,6 +68,7 @@ module gpu #(
+     parameter HASCMP = 1,                    // 0: no FCMP
+     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
+     parameter P2L = 0, parameter P2S = 0, parameter AHD = 2,    // core_pipe_wide: LD2, ST2
++    parameter PXG = 1, parameter CVG = 1,    // core_pipe_wide: lanes that share a pixel unit, a converter
+     parameter FALL = 0,                      // core_pipe_wide: F registers of 32 bits
+     parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
+     parameter WQ = 8,                        // raster_x: quads the walker looks at in a cycle
+@@ -547,7 +548,7 @@ module gpu #(
+                     .RASTER(RA),
+ `ifdef TG_BIG
+                     .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .SMF(SMF), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? 1 : TEXQ),
+-                    .ICK(ICK), .DUAL(DUAL), .RCP1(LEAN), .DSP1(LEAN), .RF2X(RF2X), .I32(I32), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
++                    .ICK(ICK), .DUAL(DUAL), .PXG(PXG), .CVG(CVG), .RCP1(LEAN), .DSP1(LEAN), .RF2X(RF2X), .I32(I32), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
+ `else
+                     .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .SMF(SMF), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? (THREADS_PER_BLOCK > 8 ? 4 : 8) : TEXQ),
+                     .ICK(ICK), .RF2X(RF2X), .CM2X(CM2X), .RCPX(RCPX), .I32(I32), .RCP1(RCP1), .STQ(STQ), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
+diff --git a/syn/x138/band_host_system.sv b/syn/x138/band_host_system.sv
+index de5a6a1..66cc54e 100644
+--- a/syn/x138/band_host_system.sv
++++ b/syn/x138/band_host_system.sv
+@@ -21,6 +21,7 @@ module band_host_system #(
+     parameter P2L = 0,             // NB, BK = 1: the core has LD2, two words a load (core_pipe_wide.sv)
+     parameter AHD = 2,             // the data cache looks at the next op (core_pipe_wide.sv)
+     parameter P2S = 0,             // the same: ST2
++    parameter PXG = 1, parameter CVG = 1,      // lanes that share a pixel unit (1, 2, 4), a converter to integers (1, 2)
+     parameter FALL = 0,            // F registers keep all 32 bits
+     parameter NS = 2,              // NB: memory ops of the core that wait for their lines beside the others (core_pipe_wide.sv)
+     parameter WARPS_PER_CORE = 4,
+@@ -307,7 +308,7 @@ module band_host_system #(
+     gpu #(.AHD(AHD), .FALL(FALL), .P2L(P2L), .P2S(P2S), .NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
+         .NUM_CORES(1), .XM(1), .CORES(CORES), .CORE(CORE), .CWARPS(CWARPS), .BLK(BLK), .THREADS_PER_BLOCK(T), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
+         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(PAIRED != 0 ? SLW + 3 : 0), .SMF(PAIRED), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+-        .ICACHE_LINES(1024), .ICK(1), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),
++        .ICACHE_LINES(1024), .ICK(1), .PXG(PXG), .CVG(CVG), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),
+         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
+         .TEXC(1), .TILE(TILE), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
+     ) gpu_instance (

@@ -249,4 +249,19 @@ So 4 units cost about 1 % at the worst, 8 nothing that can be seen.
 
 Without the XOR the gain is about half (-3.1 / -3.3 % in 245 / 90). Pictures the same but for the known pixel in 245; random tests 0 wrong; with `BK` = 1 the cycles of fc67c59. Size by yosys: the cache 4,924 -> 7,645 LUTs, 805 -> 1,101 flip-flops, 20 -> 23 block RAMs, the core about 860 LUTs more, wires between them about 1,630 -> 1,726.
 
-**Condition:** the bank is chosen before the base is added. A base that cached addresses use must be a multiple of 256 bytes, otherwise the data are wrong without a sign (the simulation has a check). Addresses of the whole memory have no base and are free.
+**The base.** The bank has to follow from the whole address, but it is chosen before the base is added. `BA` = 1 (default): sixteen bits made from the bases' low bits when they are written put it right; any base will do, about 140 LUTs more, two or three LUTs more before the choosers. `BA` = 0: without them; then the bases that cached addresses use must be multiples of 256 bytes, and if one was not, bit 24 of 0xF800061C says so until the reset (data are wrong then). The same cycles with both. pair_random.py with bases 8 words apart: `BA` = 1 0 wrong in 4 seeds, `BA` = 0 about 15,000 of 91,000 wrong and the bit set.
+
+**Pixel units and converters shared by lanes, in a form for synthesis (shared-units/shared-units.diff, on fc67c59; after-two-banks.diff: the same on top of two-banks.diff; simulated, not synthesized).** `PXG` (1, 2, 4): lanes that share a pixel unit, `CVG` (1, 2): lanes that share a converter to integers. The lanes of a unit lie side by side (0..3, 4..7, ..). A shared pixel unit gives its results PXG - 1 cycles later, and no FP instruction issues in those cycles after it (the way FRCP does it already); a shared converter a cycle later, and the next conversion, or FP instruction of the same warp, waits one cycle. So results still come in the order of issue, which the scoreboard counts on. Cycles at 80 MHz, LD2, ST2, FALL on:
+
+| | 1, 1 | PXG 4 | PXG 4, CVG 2 | with two banks: PXG 4 | PXG 4, CVG 2 |
+|---|---|---|---|---|---|
+| 245, new programs | 1,200,784 | +0.1 % | +0.2 % | 1,120,072 | 1,124,370 |
+| 160 | 1,350,850 | 0.0 % | 0.0 % | 1,274,100 | 1,276,890 |
+| 90 | 1,164,232 | +0.1 % | +0.4 % | 1,083,760 | 1,089,583 |
+| 245, old programs | 1,351,253 | +0.1 % | +0.6 % | 1,226,674 | 1,227,861 |
+| window | 483,334 | 0 | 0 | 468,446 | 468,446 |
+| terrain / knot / mix | | 0 | +0.7 / +1.7 / +0.1 % | | |
+
+Real overlays (tg_2d), PXG 4 and CVG 2: a window +0.4 %, half transparent +1.2 %, a page 0.0 %. Size of these parts alone, yosys, LUTs and carries / flip-flops / DSPs of the pixel units: 6,877 / 3,024 / 64; PXG 4: 4,794 / 2,212 / 16; PXG 4, CVG 2: 3,644 / 2,260 / 16; PXG 2, CVG 2: 4,365 / 2,534 / 32. (Gowin's synthesis makes less of all of them.) A LUT more stands before a shared converter.
+
+units_random.py makes programs in which FP, conversions, pixel instructions and integers lie close together, partly in some lanes only; the results are compared with those of the circuit that shares nothing: 16 seeds of 42,924 words, 0 unlike (8 of them with two banks too). Two faults put in on purpose (a rule for waiting left out) were found.
