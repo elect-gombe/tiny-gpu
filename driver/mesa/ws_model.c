@@ -130,7 +130,7 @@ static int import(struct tg_winsys *w, int fd, struct tg_bo *b)
 
 struct tg_winsys *tg_winsys_model(void)
 {
-	static struct tg_winsys w = { create, destroy, submit, finish, NULL, 1024, 1024 }; const char *im = getenv("TGM_IMPORT"), *old = getenv("TINYGPU_OLD_SIZE"); w.import = im && atoi(im) && !getenv("TINYGPU_DUMP") ? import : NULL; if (old) w.max_w = 640, w.max_h = 480; const char *m = getenv("TINYGPU_MORE"); w.more = (m ? (u32)atoi(m) & (TG_MORE_FIELDS | TG_MORE_PIXELS | TG_MORE_LD2 | TG_MORE_ST2) : 0) | (dma_caps() & TG_CAP_COPY ? TG_MORE_COPY : 0) | (dma_caps() & TG_CAP_MERGE ? TG_MORE_MERGE : 0) | (dma_caps() & TG_CAP_HALF ? TG_MORE_HALF : 0);       /* (as the circuit whose size is fixed) */
+	static struct tg_winsys w = { create, destroy, submit, finish, NULL, 1024, 1024 }; const char *im = getenv("TGM_IMPORT"), *old = getenv("TINYGPU_OLD_SIZE"); w.import = im && atoi(im) && !getenv("TINYGPU_DUMP") ? import : NULL; if (old) w.max_w = 640, w.max_h = 480; const char *m = getenv("TINYGPU_MORE"); w.more = (m ? (u32)atoi(m) & (TG_MORE_FIELDS | TG_MORE_PIXELS | TG_MORE_LD2 | TG_MORE_ST2) : 0) | TG_MORE_NEIGHBOURS | (dma_caps() & TG_CAP_COPY ? TG_MORE_COPY : 0) | (dma_caps() & TG_CAP_MERGE ? TG_MORE_MERGE : 0) | (dma_caps() & TG_CAP_HALF ? TG_MORE_HALF : 0);       /* (as the circuit whose size is fixed) */
   
 
 	pthread_mutex_lock(&mx);

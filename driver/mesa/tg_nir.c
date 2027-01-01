@@ -929,7 +929,9 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int ti
    for (uint32_t j = 0; j < 4 && !vs; j++) desc[nd++] = 1 << 16 | j, desc[nd++] = TG_C_TEX + 16 * j;
    if (!vs && key->blend) for (uint32_t j = 0; j < 4; j++) { uint32_t *q = c->in + 4 * c->nin++; q[0] = ~0u; q[1] = TG_C_BLEND + 4 * j; q[2] = 3; q[3] = 6 + j; }
    uint32_t cnt[9] = { 2 * n, 0, 4 * c->nin, vs ? 3 * c->nout : 0, c->nslot, 0, vs ? 0 : 4, nd, nf }, tot = 15; for (int j = 0; j < 9; j++) tot += cnt[j];
-   out = malloc(4 * tot); uint32_t *q = out, h[6] = { 0x48534754, 1, (vs ? 0 : 1) | (uint32_t)c->pixel_y << 8, vs ? 4 * c->number : 0, 0, vs ? 0 : c->number }; memcpy(q, h, 24); memcpy(q + 6, cnt, 36); q += 15;
+   /* threads see each other only through the memory, and no pixel shader from here stores anything (derivatives() needs no neighbour). If one ever does: its pass asks for whole squares (TINYGPU_PASS_NEIGHBOURS) */
+   bool looks = false; for (int k = 0; k < c->n && !vs; k++) looks |= c->i[k].kind == NORMAL && (c->i[k].w >> 28 & 15) == 6 && (c->i[k].w >> 7 & 31) == ST;
+   out = malloc(4 * tot); uint32_t *q = out, h[6] = { 0x48534754, 1, (vs ? 0 : 1) | (uint32_t)c->pixel_y << 8 | (uint32_t)looks << 9, vs ? 4 * c->number : 0, 0, vs ? 0 : c->number }; memcpy(q, h, 24); memcpy(q + 6, cnt, 36); q += 15;
    for (int k = 0, pc = 0; k < c->n; k++) {
       struct ins *i = &c->i[k]; uint64_t w = i->w; if (i->kind == LABEL) continue;
 #define NO_OF(x) ((x) < 0 ? 0u : (uint32_t)c->v[x].color)

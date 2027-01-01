@@ -96,6 +96,6 @@ struct tg_winsys *tg_winsys_drm(int fd)
 			const char *m = getenv("TINYGPU_MORE"); s->w.more = m ? (u32)atoi(m) & (TG_MORE_FIELDS | TG_MORE_PIXELS | TG_MORE_LD2 | TG_MORE_ST2) : r ? 0 : (n.features & TINYGPU_INFO_FIELDS ? TG_MORE_FIELDS : 0) | (n.features & TINYGPU_INFO_PIXELS ? TG_MORE_PIXELS : 0) |
 				(n.features & TINYGPU_INFO_LD2 ? TG_MORE_LD2 : 0) | (n.features & TINYGPU_INFO_ST2 ? TG_MORE_ST2 : 0);
 			if (!r)						/* (TINYGPU_MORE is about the instructions) */
-				s->w.more |= (n.features & TINYGPU_INFO_COPY ? TG_MORE_COPY : 0) | (n.features & TINYGPU_INFO_MERGE ? TG_MORE_MERGE : 0) | (n.features & TINYGPU_INFO_HALF ? TG_MORE_HALF : 0); }
+				s->w.more |= (n.features & TINYGPU_INFO_COPY ? TG_MORE_COPY : 0) | (n.features & TINYGPU_INFO_MERGE ? TG_MORE_MERGE : 0) | (n.features & TINYGPU_INFO_HALF ? TG_MORE_HALF : 0) | (n.features & TINYGPU_INFO_NEIGHBOURS ? TG_MORE_NEIGHBOURS : 0); }
 	return s ? &s->w : 0;
 }

@@ -13,7 +13,7 @@ static u32 bits(float f) { u32 u; memcpy(&u, &f, 4); return u; }
 static float flt(u32 u) { float f; memcpy(&f, &u, 4); return f; }
 
 /* ---- shaders */
-struct tg_shader { u32 *file, stage, pixel_y, record, frame, numbers; struct { const u32 *w; u32 n; } prog, data, in, out, slot, derived, scaled, desc, form; struct tg_bo code; u32 data_at; };
+struct tg_shader { u32 *file, stage, pixel_y, neighbours, record, frame, numbers; struct { const u32 *w; u32 n; } prog, data, in, out, slot, derived, scaled, desc, form; struct tg_bo code; u32 data_at; };
 
 /* ---- a number that may be an address: v = the number for a buffer at 0, bo: which one, or NULL */
 struct num { u32 v; const struct tg_bo *bo; int mode; };
@@ -68,7 +68,7 @@ struct tg_shader *tg_shader_load(struct tg_ctx *c, const void *file, size_t byte
 	memcpy(f, file, bytes);
 	if (f[0] != 0x48534754 || f[1] != 1)
 		goto bad;
-	s->stage = f[2] & 255; s->pixel_y = f[2] >> 8; s->record = f[3]; s->frame = f[4]; s->numbers = f[5];
+	s->stage = f[2] & 255; s->pixel_y = f[2] >> 8 & 1; s->neighbours = f[2] >> 9 & 1; s->record = f[3]; s->frame = f[4]; s->numbers = f[5];
 	for (int k = 0; k < 9; k++) {
 		if (f[6 + k] > n - at)
 			goto bad;
@@ -905,7 +905,7 @@ static int passes(struct tg_ctx *c)
 					a.v += a.bo == c->frame ? off : 0; r = put_at(c, t, NUMBER(g, s), a);
 				}
 		}
-		u32 clear = c->clear; struct num h[TINYGPU_P_CONST] = { N(TINYGPU_CMD_PASS | TINYGPU_P_WORDS << 16), N((big ? TINYGPU_PASS_RECORDS_64 : 0) | (fs->pixel_y ? TINYGPU_PASS_PIXEL_Y : 0)), AT(&fs->code, 0), AT(c->frame, c->off + off), AT(t, ra), AT(t, ya), N(n), N(clear), N(0), N(0x66), N((u32)b[2] | (u32)b[3] << 16) };
+		u32 clear = c->clear; struct num h[TINYGPU_P_CONST] = { N(TINYGPU_CMD_PASS | TINYGPU_P_WORDS << 16), N((big ? TINYGPU_PASS_RECORDS_64 : 0) | (fs->pixel_y ? TINYGPU_PASS_PIXEL_Y : 0) | (fs->neighbours && c->ws->more & TG_MORE_NEIGHBOURS ? TINYGPU_PASS_NEIGHBOURS : 0)), AT(&fs->code, 0), AT(c->frame, c->off + off), AT(t, ra), AT(t, ya), N(n), N(clear), N(0), N(0x66), N((u32)b[2] | (u32)b[3] << 16) };
 		for (int j = 0; j < TINYGPU_P_CONST && !r; j++)
 			r = put(c, h[j]);
 		for (int j = 0; j < 16 && !r; j++) {

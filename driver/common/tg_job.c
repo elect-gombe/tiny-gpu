@@ -86,7 +86,7 @@ static int tg_pass(struct tg_ck *k, u32 w)
 	if (c[0] >> 16 != TINYGPU_P_WORDS)
 		return -EINVAL;
 	k->bad = w + TINYGPU_P_FLAGS;
-	if (f & ~(TINYGPU_PASS_RECORDS_64 | TINYGPU_PASS_PIXEL_Y | TINYGPU_PASS_SHORT_RECORDS))
+	if (f & ~(TINYGPU_PASS_RECORDS_64 | TINYGPU_PASS_PIXEL_Y | TINYGPU_PASS_SHORT_RECORDS | TINYGPU_PASS_NEIGHBOURS))
 		return -EINVAL;
 	if (f & TINYGPU_PASS_SHORT_RECORDS && (big || !k->table))	/* (no table: it would be drawn with another job's) */
 		return -EINVAL;
@@ -327,7 +327,7 @@ u32 tg_build(const u32 *cmds, u32 words, u32 *desc, u32 desc_at, u32 region, str
 			continue;
 		}
 		pw = c[TINYGPU_P_SIZE] ? c[TINYGPU_P_SIZE] & 0xffff : TG_WIDTH; ph = c[TINYGPU_P_SIZE] ? c[TINYGPU_P_SIZE] >> 16 : TG_HEIGHT;
-		mode = (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_RECORDS_64 ? 0x31 : 1) | (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_PIXEL_Y ? 6 : 4);
+		mode = (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_RECORDS_64 ? 0x31 : 1) | (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_PIXEL_Y ? 6 : 4) | (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_NEIGHBOURS ? 0x40 : 0);	/* (0x40: only circuits with QMG look at it) */
 		size = 1u << 17 | 1u << 16 | ((ph - 1) & 63) << 8 | (ph - 1) / 64 << 4 | (pw - 1) / 64;
 		pairs = (c[TINYGPU_P_PAIRS] << (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_RECORDS_64 ? 1 : 0)) << 16;
 		if (caps & TG_CAP_ONE_LIST) {

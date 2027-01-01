@@ -104,6 +104,14 @@ int main(void)
 	static const u32 want[][2] = { {0, 0}, {39, 0x7f0000 / 4}, {32, 1}, {38, 0x100000}, {32, 0}, {0, 5}, {0x1a, 0x90000}, {0x1b, 0x67}, {0x18, 0} };
 	for (int j = 0; j < 9; j++) OK(f.log[j][0] == want[j][0] && f.log[j][1] == want[j][1]);
 	OK(f.log[10][0] == 12 && f.log[10][1] == (0x800000 + 0x240000 + 512) / 2 && f.log[f.k - 2][1] == (36 << 16 | 0x10) && f.log[f.k - 1][1] == 8 && f.log[f.k - 3][1] == 4 && turns >= 6);
+	/* a program that looks at its neighbours: 0x40 in register 0, in the list's word 8 the same; the flag behind it does not exist */
+	for (int j = 0; j < 16; j++) {
+		k = good(); cmds[39] = (u32)j; if (j & 4) { OK(chk(k) == -EINVAL); continue; }
+		u32 w = (j & 1 ? 0x31 : 1) | (j & 2 ? 6 : 4) | (j & 8 ? 0x40 : 0), at = 0; static u32 d[256]; static struct tg_op o[256]; if (chk(k)) { OK(j & 1); continue; }
+		u32 c = tg_build(cmds, 65, d, 0x7f0000, 0x7d0000, o, 0); for (u32 i = 1; i < c; i++) if (o[i].kind == TG_REG && !o[i].reg && o[i - 1].kind == TG_PROGRAM) { OK(o[i].val == w); at++; }
+		OK(at == 1); tg_build(cmds, 65, d, 0x7f0000, 0x7d0000, o, TG_CAPS(1 << 20)); OK(d[48 + 8] == w);
+	}
+	k = good(); cmds[39] = 16; OK(chk(k) == -EINVAL);
 	/* one thing wrong at a time */
 #define BAD(...) do { k = good(); __VA_ARGS__; if (chk(k) != -EINVAL) { printf("allowed: %s\n", #__VA_ARGS__); exit(1); } bad++; } while (0)
 	int bad = 0;
@@ -134,7 +142,7 @@ int main(void)
 		OK(d[1] == (512 | 512 << 16) && d[3] == (0x240000 + 128) / 4 - 8 && !d[4] && d[25] == (512 | 1024 << 16 | 1u << 31) && d[24 + 3] == (0x240000 + 32768) / 4 - 8 && d[24 + 4] == (0x400000 + 65536) / 4 && d[24 + 8 + 3] == (0x800000 + 0x240000 + 512) / 2 && d[48] == 5 && d[0] == 2 && d[24] == 2);
 		free(o); free(d);
 		BAD2(c[0] = 4 | 48 << 16); BAD2(c[V] = 3 | 19 << 16); BAD2(c[V + 2] = 8); BAD2(c[V + 2] = 528); BAD2(c[V + 2] = 992); BAD2(c[S + 2] = 528); BAD2(c[V + 3] = 2); BAD2(c[V + 5] = 8); BAD2(q[1].delta = 64); BAD2(q[4].delta = 65536 + 64); BAD2(q[1].delta = (1 << 18) - 512 * 32 + 128); BAD2(q[3].delta = (1 << 18) - 512 * 32 + 128);
-		BAD2(q[4].delta = (1 << 20) - 512 * 128 + 128); BAD2(q[1].mode = 2); BAD2(memmove(q + 4, q + 5, 5 * sizeof *q); nq--); BAD2(memmove(q + 1, q + 2, 8 * sizeof *q); nq--); BAD2(c[D + 1] = 5); BAD2(c[D + 1] = 8); BAD2(c[0] = 1 | 49 << 16); BAD2(c[S + 3] = 0);
+		BAD2(q[4].delta = (1 << 20) - 512 * 128 + 128); BAD2(q[1].mode = 2); BAD2(memmove(q + 4, q + 5, 5 * sizeof *q); nq--); BAD2(memmove(q + 1, q + 2, 8 * sizeof *q); nq--); BAD2(c[D + 1] = 5); BAD2(c[D + 1] = 16); BAD2(c[0] = 1 | 49 << 16); BAD2(c[S + 3] = 0);
 		NEW(); q[3].delta = (1 << 18) - 512 * 32; q[4].delta = (1 << 20) - 512 * 128; OK(!CHK(caps));
 		/* no table before the pass */
 		NEW(); for (int j = 0; j < nq; j++) q[j].at -= 49; OK(tg_check(c + 49, W - 49, q, nq, bo, 4, &n, &err, caps) == -EINVAL && err == D - 49 + 1); c[D + 1] = 0; OK(!tg_check(c + 49, W - 49, q, nq, bo, 4, &n, &err, caps) && n.ops == 3);

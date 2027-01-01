@@ -94,6 +94,8 @@ struct drm_tinygpu_gem_mmap {
 
 #define TINYGPU_PASS_RECORDS_64	0x1	/* 28 numbers a triangle, not 12 */
 #define TINYGPU_PASS_PIXEL_Y	0x2	/* the program wants the pixel's row in R3 (its column is always in R2) */
+#define TINYGPU_PASS_NEIGHBOURS	0x8	/* (INFO_NEIGHBOURS) the program looks at what the other three threads of its 2 x 2 pixels have (dFdx, dFdy, fwidth done that way). A circuit that puts the
+				 * pixels of two such squares together then leaves this pass alone; without the flag some pixels come out wrong there. The other circuits do not care */
 #define TINYGPU_PASS_SHORT_RECORDS 0x4	/* the words of YTABLE may have a kind in their bits 1 .. 0 (and the records in theirs): a TABLE has to come before it in this job. Not with RECORDS_64 */
 
 /* COPY, 10 words. It begins when all commands before it are done, those behind it begin when it is done; COPYs one after the other may run as one. Every byte that it names has to lie in the buffer of its
@@ -171,6 +173,8 @@ struct drm_tinygpu_info {
 #define TINYGPU_INFO_HALF	0x100	/* .. and HALF, UPPER, SPLIT */
 #define TINYGPU_INFO_LD2	0x200	/* LD2: two words of the same 8 bytes at once. A circuit without it does an LD */
 #define TINYGPU_INFO_ST2	0x400	/* ST2 */
+#define TINYGPU_INFO_NEIGHBOURS	0x800	/* (the driver, not the circuit) PASS_NEIGHBOURS is allowed */
+#define TINYGPU_INFO_LD4	0x1000	/* LD4 and ST4: four words of the same 16 bytes */
 
 #define DRM_IOCTL_TINYGPU_GEM_CREATE	DRM_IOWR(DRM_COMMAND_BASE + DRM_TINYGPU_GEM_CREATE, struct drm_tinygpu_gem_create)
 #define DRM_IOCTL_TINYGPU_GEM_MMAP	DRM_IOWR(DRM_COMMAND_BASE + DRM_TINYGPU_GEM_MMAP, struct drm_tinygpu_gem_mmap)
