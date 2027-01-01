@@ -283,3 +283,30 @@ Cycles at 80 MHz on fc67c59 with P2L = P2S = FALL = 1, against the same circuit 
 | B | +0.1 % | +0.1 % | +0.1 % | +3.4 % | +3.0 % | +0.6 % | +2.2 % |
 
 Size of what stands round the multipliers, a lane, yosys (`mulshare/lane_size.sv`; LUT without LUT1 + ALU / FF): as now 194 / 150, A1 244 / 150, A2 243 / 137 (and the DSP's own input registers), B 224 / 248. So 16 lanes need about 800 (A) or 480 (B) LUTs MORE; 16 (A) or 40 (B) of 298 DSP places come free, of which about 162 are in use. The integer multiplier's path is at about 0 ns of slack at 80 MHz in routed circuits, so A1's multiplexer in front of it does not fit there. Not written as a circuit, not synthesized.
+
+**LD2 and ST2 by the compilers.** tools/shc: `TG_PAIRS` = 1 (LD2), 2 (ST2), 3 (both), default 0: then every program is the same as before, word by word. Two loads or stores of the two words of one 8 bytes are put side by side where nothing between them is in the way, get neighbouring registers (either order: the word at the address goes with the even register) and become one instruction; order.py keeps them together. The base has to be known as a multiple of 8 bytes: from sums, shifts and products, a launch's addresses are taken to be such multiples, and an address that comes out of memory can be given as `x & ~3`. Only for circuits with `P2L`, `P2S` (and `FALL`). sim32.py stops at an odd register or another base.
+
+| program | instructions | with pairs | LD2 / ST2 |
+|---|---:|---:|---:|
+| knot_vs | 69 | 65 | 1 / 3 |
+| knot_setup | 246 | 238 | 7 / 1 |
+| terrain_setup | 234 | 224 | 11 / 0 |
+| toon_setup | 412 | 408 | 0 / 4 |
+| toon_vs_dance | 181 | 171 | 10 / 0 |
+| toon_light_vs_dance | 115 | 105 | 10 / 0 |
+
+Tests (without a circuit): the old ones with the switch at 0 and at 3, and test_pairs.py, random programs whose two addresses are the same memory in some threads and not in others: 160 programs, 1,429 LD2, 1,420 ST2, 0 wrong. `wide` of test.py does not run on this branch (sim/sched.py lacks `cost`), with and without this change.
+
+**The same in the Mesa driver, and wait fields.** (The driver is not on this branch.) Its programs had wait fields of 0, "wait for everything". With sbann.py's rule in the driver, and then LD2 and ST2, on the simulated circuit (one bank, `PXG` = 4, 80 MHz timing), cycles of all launches of a picture, every word of the memory compared with the driver's model, 0 wrong:
+
+| picture | before | wait fields | LD2, ST2 alone | both |
+|---|---:|---:|---:|---:|
+| one triangle | 298,080 | -4.0 % | 0.0 % | -4.0 % |
+| a textured surface | 1,377,792 | -14.8 % | 0.0 % | -14.8 % |
+| two passes | 2,934,720 | -7.6 % | 0.0 % | -7.7 % |
+| instances, blended | 1,726,176 | -2.4 % | -0.2 % | -2.6 % |
+| large pixel shaders | 7,355,952 | -5.3 % | -2.5 % | -7.5 % |
+
+The desktop's 2D program, wait fields only: window -1.8 %, glass -2.4 %, page -2.0 %, random rectangles -2.0 to -2.1 %.
+
+**A mistake found by that comparison:** circuits with `LEAN` = 1 (`DSP1`; all for the board) have no MULHU, but the driver used it for whole numbers divided by a number (`n % 5` gave 5, not 0). Products of 16-bit halves instead: 0 wrong.

@@ -193,7 +193,7 @@ struct Bones {
     float m[12];
     INL Bones(int b) {
         EXACT
-        mem<0, float> p((b & 0xFFF) + sdram(MATS)), q((b >> 12 & 0xFFF) + sdram(MATS)); float t = to_float(b >> 24) * .0078125f;
+        mem<0, float> p((b & 0xFFC) + sdram(MATS)), q((b >> 12 & 0xFFC) + sdram(MATS)); float t = to_float(b >> 24) * .0078125f;
         UNROLL for (int k = 0; k < 12; k++) m[k] = p[k];
         if (b >> 24) { UNROLL for (int k = 0; k < 12; k++) m[k] = (q[k] - m[k]) * t + m[k]; }
     }

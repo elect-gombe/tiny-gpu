@@ -1255,8 +1255,10 @@ def encode(line, at=None, pc=None):
             return None
         l, j = at[a[1]], at[a[2]]; return (l | (l == j) << 10 | j << 16 | (pc + 1 == j) << 26) << 32 | 6 << 28 | _reg(a[0])[0] << 18 | 1 << 12 | OP[op] << 7
     base = {"BITS": "MOV"}.get(base, base)
-    if base not in OP or any(x[0] in "ct" and "[" in x for x in a):
+    if base not in (*OP, "LD2", "ST2") or any(x[0] in "ct" and "[" in x for x in a):
         return None
+    if base in ("LD2", "ST2"):                              # two words of the same 8 bytes, the one at the address into (from) the even register
+        r = _reg(a[base == "ST2"])[0]; assert r % 2 == 0 and a[-1] == "@g", line; return encode(line.replace(base, base[:2], 1)) | 1 << (17 if base == "LD2" else 27)
     d = s = t = (0, 0); n = None
     if base in ("LD", "ST"):
         kind = SPACE.index(a[-1][1])
@@ -1300,8 +1302,9 @@ def decode(w, name=None):
         return "JOIN"
     n, op = w >> 32, NAME[w >> 7 & 31]; reg = lambda at, f: f"{'RF'[w >> f & 1]}{w >> at & 31}"; d, s, t = reg(23, 4), reg(18, 6), reg(13, 5); i = n - 2 ** 32 if n >> 31 else n
     if op in ("LD", "ST"):
+        two = "2" * (w >> (17 if op == "LD" else 27) & 1)
         ad = f"[{s} + #{i}]" if i else f"[{s}]"
-        return f"ST{'.F' if t[0] == 'F' else ''} {ad}, {t}, @{SPACE[w >> 23 & 3]}" if op == "ST" else f"LD{'.F' if d[0] == 'F' else ''} {d}, {ad}, @{SPACE[w >> 13 & 3]}"
+        return f"ST{two}{'.F' if t[0] == 'F' else ''} {ad}, {t}, @{SPACE[w >> 23 & 3]}" if op == "ST" else f"LD{two}{'.F' if d[0] == 'F' else ''} {d}, {ad}, @{SPACE[w >> 13 & 3]}"
     fnum = op in ("MOV", "CMOV") and d[0] == "F" or op.startswith("CMPF")
     x = (f"#0x{n:08x}f" if fnum else f"#{i}") if w >> 12 & 1 else t
     if op in ("BNZ", "BZ"):

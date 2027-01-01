@@ -78,8 +78,12 @@ def _info(w, fr=False):
             reads.add(X(rs, 6))
         if not (w >> 12) & 1:
             reads.add(X(rt, 5))
-        if k < 18 or k == 19:
+        if k < 18 or k in (19, 23):
             writes.add(X(rd, 4))
+        if k == 17 and w >> 17 & 1:                # LD2, ST2: the register after it too
+            writes.add(X(rd + 1, 4))
+        if k == 18 and w >> 27 & 1:
+            reads.add(X(rt + 1, 5))
     elif op in (0x3, 0x4, 0x5):
         kind, reads, writes = "int", {I(rs), I(rt)}, {I(rd)}
     elif op == 0x2:

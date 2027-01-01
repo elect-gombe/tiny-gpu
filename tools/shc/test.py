@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""All tests of the shader compiler, side by side: python3 tools/shc/test.py [cpp programs spv wide]     (default: all; JOBS: processes in all, default 8). Without a circuit."""
+"""All tests of the shader compiler, side by side: python3 tools/shc/test.py [cpp pairs programs spv wide]     (default: all; JOBS: processes in all, default 8). Without a circuit."""
 import os
 import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PARTS = dict(cpp=("test_cpp.py", 2), programs=("programs.py", 2), spv=("test_spv.py", 2), wide=("wide/test.py", 2))      # (processes, of 8)
+PARTS = dict(cpp=("test_cpp.py", 2), pairs=("test_pairs.py", 1), programs=("programs.py", 2), spv=("test_spv.py", 2), wide=("wide/test.py", 2))      # (processes, of 8)
 
 
 def main():

@@ -1,4 +1,5 @@
 """LLVM IR -> assembly for a core with 32-bit integer registers and branches that each thread takes on its own (docs/vulkan-shaders.md has the instructions)."""
+import os
 import struct
 
 from llir import Reader
@@ -566,12 +567,81 @@ class Select:
 
 
 # ---- registers
+PAIRS = int(os.environ.get("TG_PAIRS", 0))                  # 1: LD2, 2: ST2, 3: both: two words of the same 8 bytes with one instruction. For circuits with P2L, P2S only; the launch's addresses have to be multiples of 8 bytes
+
+
+def eights(code, launch):
+    """registers -> the largest power of two up to 4 that divides them (addresses in 16-bit words: 4 are 8 bytes). A launch's addresses are multiples of 4: the driver keeps to that; in a C++ shader they are the numbers of frame(k) that are used as addresses and in sums and for nothing else"""
+    defs = {}; slots = launch.slots if launch else []; raw = getattr(getattr(launch, "sel", None), "raw", False); part = lambda n: 4 if n % 4 == 0 else 2 if n % 2 == 0 else 1
+    for _, l in code:
+        for m in l:
+            if m.d:
+                defs.setdefault(m.d, []).append(m)
+    other = {x for _, l in code for m in l for j, x in enumerate(m.reads()) if not (m.op in ("ADD", "SUB", "MOV") or m.op == "CMOV" and x is not m.s[0] or m.op.split(".")[0] in ("LD", "ST") and j == 0)} if raw else ()
+    val = {v: 4 for v in defs}; get = lambda x: val.get(x, 1) if isinstance(x, V) else part(x[1]) if x[0] == "i" else 1
+    def one(m):
+        s = m.s; n = s[-1][1] if s and not isinstance(s[-1], V) and s[-1][0] == "i" else None
+        if m.op == "LDK":
+            k = s[0][1] - 16; return 4 if raw and k >= 0 and m.d not in other or not raw and 0 <= k < len(slots) and slots[k][0] in ("half", "const", "private", "shared", "srhalf") else 1
+        if m.op == "MOV":
+            return get(s[0])
+        if m.op in ("ADD", "SUB", "OR", "XOR", "MIN", "MAX"):
+            return min(map(get, s))
+        if m.op == "CMOV":
+            return min(val[m.d], get(s[1]))
+        if m.op == "AND":
+            return max(map(get, s))
+        if m.op == "MUL":
+            return min(4, get(s[0]) * get(s[1]))
+        return min(4, get(s[0]) << min(n & 31, 2)) if m.op == "SHL" and n is not None else 1
+    while True:
+        new = {v: min(one(m) for m in l) for v, l in defs.items()}
+        if new == val:
+            return val
+        val = {v: min(val[v], n) for v, n in new.items()}
+
+
+def stops(a, b, h):
+    """may the store a not go down past b, or the other half of the load a not come up past it?"""
+    o = b.op.split(".")[0]
+    if o not in ("LD", "ST"):
+        return b.effect()
+    if h == o == "LD" or b.q[1] in "sp":
+        return False
+    return not (b.s[0] is a.s[0] and b.q[1] == "g" and b.q[0] != (a.q[0] ^ 2 if h == "LD" else a.q[0]))
+
+
+def pairs(code, launch):
+    """the other half of the same 8 bytes comes next to the first, where nothing is in the way -> {value: the one that should get the register beside it}. Alloc.text makes LD2 and ST2 of what did get them"""
+    if not PAIRS or not launch:
+        return {}
+    val = eights(code, launch); mate = {}; mem = lambda m, h: m.op.split(".")[0] == h and len(m.q) == 2 and m.q[1] == "g" and val.get(m.s[0], 1) == 4
+    for h, bit in (("LD", 1), ("ST", 2)):
+        for _, l in code:
+            k = 0
+            while PAIRS & bit and k < len(l):
+                a = l[k]; k += 1
+                if not mem(a, h) or a.d is a.s[0]:
+                    continue
+                for j in range(k, len(l)):
+                    b = l[j]; x, y = (a.d, b.d) if h == "LD" else (a.s[-1], b.s[-1] if b.s else None)
+                    if mem(b, h) and b.s[0] is a.s[0] and a.q[0] ^ b.q[0] == 2 and x is not y and x.k == y.k and not (h == "ST" and (x in mate or y in mate)):
+                        if h == "LD" and not any(y in (*m.reads(), m.d) for m in l[k: j]):
+                            l.insert(k, l.pop(j)); k += 1; mate[x], mate[y] = y, x
+                        elif h == "ST":
+                            l.insert(j - 1, l.pop(k - 1)); k += 1 if j == k else -1; mate[x], mate[y] = y, x
+                        break
+                    if b.d is a.s[0] or h == "ST" and b.d is x or stops(a, b, h):
+                        break
+    return mate
+
+
 class Alloc:
     def __init__(self, code, nreg, frame, nv, launch=None, eager=False):
         """eager: a copy's two sides get one register even where that may make the result harder to colour"""
         self.eager = eager; self.launch = launch; self.pins = launch.pins if launch else {}      # (138K: registers with a place of their own, where the threads' own memory is)
         self.code = [(b, l) for b, l in code]; self.nreg = nreg; self.frame = frame; self.nv = nv; self.spills = 0
-        self.dce(); self.order(); self.col = None
+        self.dce(); self.order(); self.col = None; self.mate = pairs(self.code, launch)
         while self.col is None:
             self.col = self.color()
         self.verify()
@@ -687,9 +757,18 @@ class Alloc:
                 g[x].discard(v)
                 if len(g[x]) == self.nreg[x.k] - 1:
                     low.append(x)
-        col, bad = {v: c for v, c in self.pins.items() if v in adj}, []
+        col, bad = {v: c for v, c in self.pins.items() if v in adj}, []; mate = {}
+        for x, y in self.mate.items():                      # (after joined copies: whoever has one place in two pairs keeps the first)
+            x, y = find(x), find(y)
+            if x is not y and x in adj and y in adj and x not in self.pins and y not in self.pins and mate.get(x, y) is y and mate.get(y, x) is x:
+                mate[x], mate[y] = y, x
         for v in reversed(stack):
-            n = self.nreg[v.k]; h = hint.get(v, n); c = next((c for c in ([h] if h < n else []) + list(range(n)) if all(col.get(x) != c for x in adj[v])), None)
+            n = self.nreg[v.k]; h = hint.get(v, n); p = mate.get(v)
+            if p is not None:
+                free = lambda u, c: c < n and all(col.get(x) != c for x in adj[u]); c = next((c for c in (([col[p] ^ 1] if p in col else []) if p in col or p in bad else ([h] if h < n else []) + list(range(n))) if free(v, c) and (p in col or free(p, c ^ 1))), None)
+                if c is not None:
+                    col[v] = c; continue
+            c = next((c for c in ([h] if h < n else []) + list(range(n)) if all(col.get(x) != c for x in adj[v])), None)
             if c is None:
                 bad.append(v)
             else:
@@ -780,7 +859,7 @@ class Alloc:
             self.skip()
         if any(("quad", 0) in m.s for _, l in self.code for m in l):      # (four threads' memories are found by a mask)
             self.frame = 1 << (self.frame - 1).bit_length()
-        meet = self.meet(); idx = {b: k for k, (b, _) in enumerate(self.code)}; lab = lambda b: f"L{idx[b]}"; reg = lambda v: f"{v.k}{self.col[self.find(v)]}"; out = []; used = set(); n = {}; joins = set()
+        meet = self.meet(); eight = eights(self.code, self.launch) if PAIRS and self.launch else {}; idx = {b: k for k, (b, _) in enumerate(self.code)}; lab = lambda b: f"L{idx[b]}"; reg = lambda v: f"{v.k}{self.col[self.find(v)]}"; out = []; used = set(); n = {}; joins = set()
         def o(x):
             if isinstance(x, V):
                 return reg(x)
@@ -793,7 +872,8 @@ class Alloc:
             return f"{x[0]}[{x[1]}]" if x[0] in "ct" else f"#{x[1] - 2 ** 32 if x[1] >> 31 else x[1]}"
         for k, (b, l) in enumerate(self.code):
             nxt = self.code[k + 1][0] if k + 1 < len(self.code) else None; body = []
-            for m in l:
+            fused = False
+            for i, m in enumerate(l):
                 s = [o(x) for x in m.s]
                 if m.op in ("MOV", "MOV.F") and s[0] == reg(m.d):
                     continue
@@ -823,6 +903,15 @@ class Alloc:
                     continue
                 if m.op.split(".")[0] in ("LD", "ST", "ATOM", "CAS", "LDC"):
                     mem = m.op[0] == "S" or m.op[0] in "AC"; base = s[: len(s) - 1] if mem else s; off, sp, *k = m.q; off += k[0] * self.frame // 2 if k else 0
+                    if fused:
+                        fused = False; continue
+                    w = l[i + 1] if i + 1 < len(l) else None; h = m.op.split(".")[0]
+                    if PAIRS & {"LD": 1, "ST": 2}.get(h, 0) and w is not None and w.op == m.op and sp == "g" and w.q[1:] == m.q[1:] == ("g",) and off ^ w.q[0] == 2 and o(w.s[0]) == s[0] and eight.get(m.s[0], 1) == 4:
+                        x, y = (reg(m.d), reg(w.d)) if h == "LD" else (s[-1], o(w.s[-1]))
+                        if int(x[1:]) ^ 1 == int(y[1:]) and x != s[0]:
+                            fused = True; m = M(h + "2" + m.op[2:], m.d, m.s, m.q)
+                            if int(x[1:]) & 1:              # (the even register's word is the one at the address)
+                                off ^= 2; m.d = w.d; s = [o(z) for z in w.s]; base = s[:1]
                     ad = "[" + " + ".join(base + ([f"#{off}"] if off or not base else [])) + "]"; ops = ([] if m.d is None else [reg(m.d)]) + [ad] + (s[-1:] if mem else []); body.append(f"{m.op} {', '.join(ops)}" + (f", @{sp}" if sp != "c" else "")); continue
                 if m.op in ("FMA", "FMAC", "FMAI") and self.launch:
                     body.append(f"{m.op} {', '.join([reg(m.d)] + s)}, #{m.q}"); continue

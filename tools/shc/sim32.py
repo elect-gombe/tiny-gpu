@@ -233,6 +233,9 @@ class Warp:
             for k in np.nonzero(on)[0]:
                 m.emitted[self.lo + k] = (int(c[k]), float(z[k]), not self.helper[k])
             return
+        if h == "ST2":
+            x = (a[0][0], a[0][1], a[0][2] ^ 2)             # (the base is a multiple of 8 bytes)
+            assert a[1][1] % 2 == 0 and not (self.addr(a[0])[on] - U(a[0][2] * 2 & 0xFFFFFFFF) & 7).any(), "ST2: an odd register or a base that is no multiple of 8 bytes"; self.memory("ST", "ST", a, on); return self.memory("ST", "ST", [x, (a[1][0], a[1][1] + 1), *a[2:]], on)
         if h in ("ST", "ATOM", "CAS"):
             return self.memory(op, h, a, on)
         d = a[0]
@@ -246,6 +249,12 @@ class Warp:
             r = once(FLT["FMUL"](*(flush(self.F[a[k][1]]).astype(np.float64) for k in (1, 2)))) if m.fp18 else self.F[a[1][1]] * self.F[a[2][1]]; r = np.clip(ftoi(flush(r) if m.fp18 else r, -2 ** 31, 2 ** 31 - 1).view(np.int32), -32768, 32767).astype(U) & U(0xFFFF)
         elif h == "SR":
             n = a[1][1]; v = self.helper.astype(U) if n == "helper" else self.sr[n]; r = v.astype(FL) if op == "SR.F" else v.astype(np.int64).astype(U)
+        elif h == "LD2":                                    # the word at the address and the other one of the same 8 bytes
+            q = self.addr(a[1], a[2][1]); assert d[1] % 2 == 0 and not (q[on] - U(a[1][2] * 2 & 0xFFFFFFFF) & 7).any(), "LD2: an odd register or a base that is no multiple of 8 bytes"; op = op.replace("2", ""); v = [np.zeros(self.n, U) for _ in "ab"]
+            for k in np.nonzero(on)[0]:
+                for j in (0, 1):
+                    b, w = self.space("g", (q[k] >> 2) ^ j, k); v[j][k] = b[w]
+            self.put((d[0], d[1] + 1), v[1], on); r = v[0]
         elif h == "LD":
             q = self.addr(a[1], a[2][1]); assert not (q[on] & 3).any(), "an address that is no word's"; w = q >> 2; s = a[2][1]; r = np.zeros(self.n, U)
             for k in np.nonzero(on)[0]:
@@ -302,7 +311,7 @@ class Warp:
     def put(self, d, r, on):
         if d[0] == "F":
             r = r if r.dtype == FL else r.astype(U).view(FL); op = self.m.code[self.stack[-1][0] - 1][0]
-            r = cut(r) if self.m.k138 and self.m.fp18 and (op in INT or op.split(".")[0] in ("MOV", "CMOV", "BITS", "LD", "LDK")) else self.rnd(r); self.F[d[1]][on] = r[on]
+            r = cut(r) if self.m.k138 and self.m.fp18 and (op in INT or op.split(".")[0] in ("MOV", "CMOV", "BITS", "LD", "LD2", "LDK")) else self.rnd(r); self.F[d[1]][on] = r[on]
         else:
             self.R[d[1]][on] = r.astype(U)[on]
 

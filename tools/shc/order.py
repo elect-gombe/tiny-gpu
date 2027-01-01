@@ -67,9 +67,22 @@ def exe():
     return e
 
 
+def units(l):
+    """[places in l]: two loads, or stores, that will be one instruction (core32.pairs) stay together"""
+    import core32
+    o = []; i = 0
+    while i < len(l):
+        a, b = l[i], l[i + 1] if i + 1 < len(l) else None
+        two = b is not None and core32.PAIRS & {"LD": 1, "ST": 2}.get(a.op.split(".")[0], 0) and a.op == b.op and a.q[1:] == b.q[1:] == ("g",) and a.s[0] is b.s[0] and a.q[0] ^ b.q[0] == 2 and a.d is not a.s[0]
+        o.append([i, i + 1] if two else [i]); i += len(o[-1])
+    return o
+
+
 def question(l, inn, out, loop, kind, cap, evals):
     """order.cpp's input"""
-    ops, prec, vals = graph(l, inn, out, loop); num = lambda s: " ".join(map(str, (len(s), *sorted(s)))); vals = [x for x in vals if x[0] not in cap["free"]]
+    ops, prec, vals = graph(l, inn, out, loop); us = units(l); n = len(l); no = {i: u for u, x in enumerate(us) for i in x}; t = lambda s, me: {no[i] if i < n else len(us) + i - n for i in s} - {me}
+    ops, prec, vals = [t(set().union(*(ops[i] for i in x)), u) for u, x in enumerate(us)], [t(set().union(*(prec[i] for i in x)), u) for u, x in enumerate(us)], [(v, a, b, sorted({no[i] for i in s})) for v, a, b, s in vals]; l = [l[x[0]] for x in us]
+    num = lambda s: " ".join(map(str, (len(s), *sorted(s)))); vals = [x for x in vals if x[0] not in cap["free"]]
     c = [CLS.index(classof(m)) for m in l]
     return f"{evals} {SEED} {kind} {len(l)} {len(vals)} {cap[I]} {cap[F]}\n" + "".join(f"{k} {num(o)} {num(p)}\n" for k, o, p in zip(c, ops, prec)) + "".join(f"{int(v.k == F)} {int(a)} {int(b)} {num(s)}\n" for v, a, b, s in vals)
 
@@ -86,7 +99,7 @@ def search(l, inn, out, loop, kind, cap, evals, note=None):
     a, b = open(f).read().split("\n")[:2]
     if note is not None:
         note.append((len(l), *(int(x) / 100 for x in a.split())))
-    return [l[int(i)] for i in b.split()]
+    us = units(l); return [l[i] for u in b.split() for i in us[int(u)]]
 
 
 def order(a, launch, pixel, alloc, nreg, evals=None, note=None):
