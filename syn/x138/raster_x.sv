@@ -706,7 +706,12 @@ module raster_x #(
     assign preload_f_we = pl_wr && (PF1 ? pl_k < 3'd2 : pl_k != 3'd0);
     assign preload_fa = PF1 ? RNB'(pl_k[0]) : RNB'(pl_k[1]);
     wire pf_1 = pl_busy && (pl_k == 3'd0);
-    (* syn_preserve = 1 *) reg pf_s; always @(posedge clk) pf_s <= !(reset || !mode || sw_rdy) && (accept || (pf_s && !preload_ok));      // (the same beside accept, where it counts, from a register: timing)
+    // the warps' state is cleared while rst_r || !mode || sw_rdy. rst_r: reset a cycle later, from here (timing: reset comes from far away). It lasts two cycles at least, mode is 0 from its second one on
+    (* syn_preserve = 1 *) reg rst_r; always @(posedge clk) rst_r <= reset;
+`ifdef SB_SIM
+    reg rst_r2; always @(posedge clk) begin rst_r2 <= rst_r; if (rst_r && !rst_r2 && !reset) $display("SB_ERROR t=%0t raster_x: a reset of one cycle", $time); end
+`endif
+    (* syn_preserve = 1 *) reg pf_s; always @(posedge clk) pf_s <= !(rst_r || !mode || sw_rdy) && (accept || (pf_s && !preload_ok));      // (the same beside accept, where it counts, from a register: timing)
     for (genvar h = 0; h < G / 2; h = h + 1) begin : pc
         wire [15:0] c = pl_a[2 * h] ? (pl_n[0] ? b_fy[2 * h + 1] : b_fy[2 * h]) : (pl_n[0] ? b_fx[2 * h + 1] : b_fx[2 * h]);
         reg [15:0] cq; always @(posedge clk) cq <= {c[15:4] + 12'(pl_n[1]), c[3:0]};
@@ -755,7 +760,7 @@ module raster_x #(
             b_x[q] <= qh[q][CB-1:0]; b_y[q] <= qh[q][2*CB-1:CB]; b_mask[4*q +: 4] <= 4'(q) < q_tk ? qh[q][2*CB +: 4] : 4'd0;
             b_slot[q] <= qh[q][QE-33 -: SLB]; {b_fy[q], b_fx[q]} <= qh[q][QE-1 -: 32];
         end
-        if (reset || !mode || sw_rdy) begin      // (another pass: its warps start with its program's first instruction)
+        if (rst_r || !mode || sw_rdy) begin      // (another pass: its warps start with its program's first instruction)
             running <= {WARPS{1'b0}};
             warm <= {WARPS{1'b0}};
             warp_reset <= {WARPS{1'b1}};
