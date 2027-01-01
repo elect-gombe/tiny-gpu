@@ -116,3 +116,27 @@ Packed: the bones' turns (not their shifts), x and y of a place, the texture's s
 
 Not looked at: precision, the size of the instruction, and the record's new form, which the drawing side would have to read. Two whole words a load (two registers written) needs no new form of the data and loses no precision;
 its bound is -3.0 to -3.7 % of the picture from the vertices alone. The second word is free in this bound, so the real gain is smaller.
+
+**Two whole words a load and a store, 64 registers (pair_load.py, pair_store.py, regs64.py; programs: pair_vs.py, pair_setup.py, pair_ops.py, pair_scene.py).**
+
+- `LD2 rd, [..]` / `ST2 [..], rt`: two words, rd (rt) even and the next one, from an address of 8 bytes. They lie in two neighbouring banks at the same row of the same line: one look at the tags, so two lanes' pairs a cycle. A load's second word goes to the registers one cycle later through the same port; a store reads its second word in one more READ cycle, in which nothing issues.
+- 64 integer and 64 F registers a thread (RB = 6). One half of the register file's block RAMs is empty today, so this needs no block RAM. The sixth bits: 40, 41, 42 (32 .. 38 belong to the pixel instructions); with a number in 63:32 they are 15 (rd) and 16 (rs); ST: 26 (rs), 25 (rt).
+- F registers keep all 32 bits (they lost the lowest 6), so integers can live there. The FP unit itself still takes those 6 for 0. MIN16 and MAX16 can take an F register as their second operand (ins[5]); I32 instructions could before. Checked with the constants 8 and 16368 in F registers: the same picture.
+- Data: the mesh as x y normal kind (16 bytes) and z by itself; the textures' steps 4 words apart instead of 3. "x, y + depth": also a vertex' x, y beside its depth and light.
+
+All pictures below have 0 words unlike and the same hits. Base: with list_rows.
+
+| picture | base | LD2 | LD2 + ST2 | + "x, y + depth" | LD2 + ST2, EC = 2 | + "x, y + depth" |
+|---|---|---|---|---|---|---|
+| 245 | 1,171,262 | 1,132,741 * (-3.3 %) | 1,114,325 (-4.9 %) | 1,105,475 (-5.6 %) | 1,066,365 (-9.0 %) | 1,067,322 (-8.9 %) |
+| 160 | 1,325,698 | | 1,260,629 (-4.9 %) | 1,251,543 (-5.6 %) | 1,218,683 (-8.1 %) | 1,214,853 (-8.4 %) |
+| 90 | 1,137,753 | 1,089,016 * (-4.3 %) | 1,074,672 (-5.5 %) | 1,058,333 (-7.0 %) | 1,022,551 (-10.1 %) | 1,025,737 (-9.8 %) |
+
+(* with "x, y + depth".) With EC = 2 the layout "x, y + depth" gives nothing more: leave it out. By stage, 245, base -> LD2 + ST2 with EC = 2: vertices 221,692 -> 195,160, setup 423,811 -> 349,010, drawing 464,898 -> 466,508.
+Old programs on the new circuit: 245, window, desk, knot and terrain draw the same pictures in the same time (without EC).
+
+Not measured: what the 64 registers give by themselves. The setup with LD2 + ST2 needs 35 integer registers the way pair_ops.py gives them out, and has 29.
+
+Size, yosys, of the added parts alone (pair_size.v; not the circuit, no timing): LD2 about 2,600 LUTs and 512 flip-flops (yosys takes 4 LUTs for each 4:1 choice where 2 and a MUX2 do: then about 1,600); ST2 about 900 LUTs, 128 RAM16SDP4, 640 flip-flops (yosys also counts 2,151 LUT1, which are wires into its wide multiplexers). The wider register numbers (comparators, multiplexers) are not counted.
+
+Models for simulation: the second words go between the core and the cache by name, and ST2's second word is taken from the register file's array by name. Not looked at for timing.
