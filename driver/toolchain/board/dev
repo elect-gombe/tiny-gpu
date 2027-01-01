@@ -1,0 +1,15 @@
+#!/bin/sh
+# dev [PROGRAM ..]: a shell (or PROGRAM) with gcc, g++, clang, make, python3, emacs, tgcc: /root/dev.sq over the desktop's files. Works in the desktop's terminal and on the serial line.
+# dev-new.sq, if it is there, lies over dev.sq: the newer assembler filter, tg-gcc, tg-g++, tg-finish (driver/toolchain/board/layer.sh); take the file away: as before.
+# /root is the card; everything else that is changed there stays in memory until the next start
+q=${DEVSQ:-/root/dev.sq}; n=${DEVNEW-/root/dev-new.sq}; r=/dt; b=/; [ -d /na/usr ] && b=/na
+if ! [ -d $r/usr ]; then
+	[ -e $q ] || { echo "no $q" >&2; exit 1; }
+	mkdir -p $r /dt-lo /dt-new /dt-w; mount -t squashfs -o loop,ro $q /dt-lo || exit 1
+	lo=/dt-lo:$b; [ -n "$n" ] && [ -e "$n" ] && mount -t squashfs -o loop,ro "$n" /dt-new && lo=/dt-new:$lo
+	mount -t tmpfs t /dt-w && mkdir -p /dt-w/up /dt-w/wk && mount -t overlay -o lowerdir=$lo,upperdir=/dt-w/up,workdir=/dt-w/wk o $r || exit 1
+	for m in dev proc sys run tmp root; do mkdir -p $r/$m; mount --bind /$m $r/$m; done; mount --bind /dev/shm $r/dev/shm; mount --bind /dev/pts $r/dev/pts
+fi
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin HOME=/root LANG=C.UTF-8 TERM=${TERM:-linux} PS1='dev:\w# '
+C=chroot; command -v chroot > /dev/null || C="$r/lib/ld-musl-riscv32.so.1 --library-path $r/lib:$r/usr/lib $r/bin/busybox chroot"
+[ $# = 0 ] && set -- bash; exec $C $r /bin/sh -c 'cd "$0" 2> /dev/null; exec "$@"' "$PWD" "$@"	# (in the folder where it was called, if it is there too)

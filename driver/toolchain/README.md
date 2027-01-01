@@ -9,6 +9,7 @@
 bash setup.sh DIR            # 2 つのファイル (Bootlin の道具一式、musl) をダウンロードし、和を確かめて DIR に作る。約 30 秒とダウンロードの時間
 bash setup.sh DIR FOLDER     # ダウンロード済みなら、その FOLDER を使う
 bash test/test.sh DIR        # 試験。qemu-riscv32 が要る (QEMU=場所)。約 10 秒
+bash test/system.sh DIR KERNEL_BUILD FIRMWARE    # QEMU の中の Linux で、A 命令が例外になることと、置き換えで何も失われないこと。約 15 秒
 ```
 
 ## 使う
@@ -55,13 +56,23 @@ DIR/bin/tg-finish prog       # 最後に必ず。strip し、libstdc++ と libgc
 |---|---|
 | `as.c` | アセンブラの前に立つプログラム。アトミック命令、メモリの `fence`、`nds.*` (binutils 2.46 が知らない) を直す |
 | `norw.py` | できあがったプログラムやライブラリの中のアトミック命令を直す |
+| `count.py` | プログラムの中の A 命令、ファームウェアが行う命令、印の数を数える (フォルダごと) |
+| `board/` | ボードの上の gcc に同じものを足す層 (`dev-new.sq`) と、起動スクリプト `dev` |
 | `linux-6.8-noa.patch` | カーネルの変更。`../boot/linux-6.8-a25.patch` の後に当てる |
 | `musl/` | Buildroot が musl 1.2.6 に当てているパッチ |
 | `test/` | 命令の全部の形、スレッド、C++、Andes の命令 (乱数で作った関数 1000 個を、普通の命令の結果と比べる) |
 
 カーネルは、`as.c` を `-DAS_REAL="\"riscv64-linux-gnu-as の場所\""` で作ってフォルダ K に `as` として置き、`make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- KCFLAGS=-BK/ KAFLAGS=-BK/ Image` で作ります。
 
-ボードの上の gcc にも同じ `as` が要ります: `tg-gcc -Os -DAS_REAL='"/usr/libexec/as.real"' -o as as.c`。実機で試し、上の試験の一部 (20 関数) が正しく通りました。
+ボードの上の gcc にも同じ `as` が要ります。`board/layer.sh DIR dev-new.sq` が作る 0.7 MB の層を `dev.sq` と並べて `/root` に置くと、`dev` がそれを重ねます。ボードの上でも `tg-gcc`、`tg-g++`、`tg-finish` が使えます。
+
+## A 命令が残っていないか (2027-01-01 に調べた結果)
+
+`count.py` で、実機の SD カードにあるもの (デスクトップ、ブラウザ、USB、開発用の道具、SSH、MMD) とカーネルを全部数えました。**A 命令は 0 個**です。
+最初に動く小さな部分 (`libc.so.6` と `ld-linux`) だけは古い方式で、ファームウェアが行う命令が 1444 か所あります。正しく動きますが遅い方式です。
+
+QEMU では `-cpu rv32,a=false` にすると、A 命令は例外になります (プログラムは SIGILL、カーネルは停止)。**この指定がないと、QEMU は A 命令を普通に実行するので、残っていても気付きません。**
+`../test/linux/` と `../desktop/run.sh` は、渡されたカーネルに `CONFIG_RISCV_NOA` があれば自動でこの CPU にします (`../test/linux/cpu.sh`)。
 
 ## 気を付けること
 

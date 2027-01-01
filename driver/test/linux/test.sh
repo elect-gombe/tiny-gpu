@@ -10,21 +10,25 @@
 #
 # "old" is a driver with a mistake put in (the buffers' locks taken before the job's fence is signalled): right if the kernel's lock checker finds it.
 # The kernel is built the first time (a few minutes), from Ubuntu's linux-source-6.8.0. Packages: qemu-system-misc opensbi gcc-riscv64-linux-gnu linux-source-6.8.0 flex bison bc.
+# NOA="SOURCE BUILD HEADERS FILTER" FW=firmware: with a kernel for the board (driver/toolchain: linux-6.8-noa.patch; FILTER: the folder with `as`; the GPU's driver not built in) on a CPU where every A
+# instruction raises an exception. One CPU and no lock checker there, so without "old"
 # All that is made goes to $WORK (~/.cache/tinygpu-linux); each test's console: $WORK/out/NAME/log.
 H=$(cd "$(dirname "$0")" && pwd); WORK=${WORK:-$HOME/.cache/tinygpu-linux}; O=$WORK/out; SEED=1 N=1 SIM= WIDE=
 while getopts s:n:c:w: o; do case $o in s) SEED=$OPTARG;; n) N=$OPTARG;; c) SIM=$(realpath "$OPTARG");; w) WIDE=$(realpath "$OPTARG");; *) exit 2;; esac; done; shift $((OPTIND - 1))
-TESTS=${*:-basic chip chip0 oldgpu evict stress kill screen hang hang2 timer big bad narrow overlap old copy copy2 copy3 lost copyhang copyerr copytimer}; mkdir -p "$O"; export KCFLAGS=-D__data_racy=	# (a word that this source uses and does not define)
+TESTS=${*:-basic chip chip0 oldgpu evict stress kill screen hang hang2 timer big bad narrow overlap old copy copy2 copy3 lost copyhang copyerr copytimer}; S=$WORK/src K=$WORK/kernel HDR=$WORK/hdr; mkdir -p "$O"
+[ -z "$NOA" ] || { read -r S K HDR F <<< "$NOA"; export TG_EXTRA="-B$F/"; TESTS=$(for t in $TESTS; do [ $t = old ] || echo -n "$t "; done); [ -f "$FW" ] || { echo "FW=firmware"; exit 2; }; }
+export KCFLAGS=-D__data_racy=	# (a word that this source uses and does not define)
 MK="make -s -C $WORK/src O=$WORK/kernel ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu-"
 exec 9> "$WORK/lock"; flock -n 9 || { echo "another test.sh is at work in $WORK"; exit 2; }
 
-if ! cmp -s "$H/kernel.config" "$WORK/built"; then
+if [ -z "$NOA" ] && ! cmp -s "$H/kernel.config" "$WORK/built"; then
 	echo "building the kernel (log: $WORK/kernel.log)"
 	[ -e "$WORK/src/Makefile" ] || { tar=$(ls /usr/src/linux-source-6.8.0/*.tar.bz2 /usr/src/linux-source-6.8.0.tar.bz2 2> /dev/null | head -1); mkdir -p "$WORK/src" && tar xjf "$tar" -C "$WORK/src" --strip-components=1 && patch -s -p1 -d "$WORK/src" < "$H/rv32-syscalls.patch" || exit 2; }
 	mkdir -p "$WORK/kernel"
 	{ KCONFIG_ALLCONFIG=$H/kernel.config $MK allnoconfig && nice $MK -j"${J:-$(($(nproc) / 2 + 1))}" Image modules && $MK headers_install INSTALL_HDR_PATH="$WORK/hdr"; } > "$WORK/kernel.log" 2>&1 || { tail -5 "$WORK/kernel.log"; exit 2; }
 	cp "$H/kernel.config" "$WORK/built"
 fi
-bash "$H/build.sh" "$WORK/src" "$WORK/kernel" "$WORK/hdr" "$O" > "$O/build.log" 2>&1 || { tail -20 "$O/build.log"; exit 2; }
+bash "$H/build.sh" "$S" "$K" "$HDR" "$O" > "$O/build.log" 2>&1 || { tail -20 "$O/build.log"; exit 2; }
 w=$(grep -cE '(warning|error):' "$O/build.log"); echo "driver built for the fake GPU and for the real one: $w warnings"
 
 if [[ " $TESTS " == *" old "* ]]; then
@@ -33,7 +37,7 @@ if [[ " $TESTS " == *" old "* ]]; then
 	cmp -s "$O/old/kernel/tinygpu_drv.c" "$O/fake/kernel/tinygpu_drv.c" && { echo "old: the mistake could not be put in"; exit 2; }
 	KCFLAGS="$KCFLAGS -DTG_FAKE -DDMA_FAKE -DDMA_TOP=0xc0000000u" $MK M="$O/old/kernel" modules >> "$O/build.log" 2>&1 || exit 2
 fi
-vm() { bash "$H/run.sh" "$WORK/kernel" "$O" "$@"; }
+vm() { bash "$H/run.sh" "$K" "$O" "$@"; }
 one() {
 	local d=/h/t_drv r
 	case $1 in
