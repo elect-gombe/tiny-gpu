@@ -61,23 +61,28 @@ module dcache_dp #(
     reg [15:0] d1, h1; always @(*) begin d1 = '0; h1 = '0; for (int c = 0; c < CH; c = c + 1) begin d1 = d1 | (wd[c] & {16{so[sr][c]}}); h1 = h1 | (wd_hi[c] & {16{so[sr][c]}}); end end
     wire [CH-1:0] mm [1:0][1:0]; reg [CH-1:0] m2 [1:0];      // mm: the lanes each place serves
     wire [CH-1:0] m1 [1:0];                     // the lanes stage 1 serves
-    reg kv, kw; reg [3:0] kxl [(CH+3)/4-1:0]; reg [(CH+3)/4-1:0] kxg, kxh; wire [CH-1:0] kx;      // (see below. kx: the lanes of the choice, kept as: which four, and which of each four)
+    reg kv, kw; reg [4*((CH+3)/4)-1:0] kxl; reg [(CH+3)/4-1:0] kxg, kxh; wire [CH-1:0] kx;      // (see below. kx: the lanes of the choice, kept as: which four, and which of each four)
     wire [CH-1:0] kl_ [1:0];                   // the lanes that load what a place loads
     // (what stage 2 has and what is answered in this cycle asks no more)
     wire [CH-1:0] ask = (rv | wv) & ~(m2[0] | m2[1] | rr | wr | rm);
     wire [1:0] gs; assign gs[0] = sv[0] && !(esh && !sr), gs[1] = sv[1] && !(esh && sr);
-    wire [CH-1:0] asl /* synthesis syn_keep=1 */; assign asl = ask & ~({CH{kv}} & kx) & ~({CH{gs[0] && sw[0]}} & so[0]) & ~({CH{gs[1] && sw[1]}} & so[1]) & ~({CH{dir2}} & elx);      // (without the compares, which come late: timing)
-    wire [CH-1:0] need = asl & ~kl_[0] & ~kl_[1];
+    // (without the compares, which come late. Put together by hand, every net a LUT of four: left alone it became a chain of five; timing)
+    wire [CH-1:0] as0 /* synthesis syn_keep=1 */, as1 /* synthesis syn_keep=1 */, as2 /* synthesis syn_keep=1 */, as3 /* synthesis syn_keep=1 */, as4 /* synthesis syn_keep=1 */, asl /* synthesis syn_keep=1 */, asf /* synthesis syn_keep=1 */;
+    wire [1:0] gw_ /* synthesis syn_keep=1 */; assign gw_ = gs & sw;
+    for (genvar c = 0; c < CH; c = c + 1) begin : asg
+        assign as0[c] = (rv[c] || wv[c]) && !m2[0][c], as1[c] = !(m2[1][c] || rr[c] || wr[c] || rm[c]), as2[c] = !((gw_[0] && so[0][c]) || (gw_[1] && so[1][c])), as3[c] = !(kv && kx[c]), as4[c] = !(dir2 && elx[c]);
+        assign asl[c] = as0[c] && as1[c] && as2[c] && as3[c];
+    end
+    wire [CH-1:0] need = asl & as4 & ~kl_[0] & ~kl_[1];
     // The choice is a register (kv; kx: the lanes in it), their addresses are fetched from it: the places' compares went on through the choosers of all address bits (timing).
     // While it is under way only its own lanes ask no more: another that wants the same word may be chosen too, then nobody asks when it comes to stage 1, and it passes
     // (fol: this lane loads what the lane before it loads; a cycle old, at worst a lane is chosen later: only the first of such a row is chosen, the others are answered with it)
     reg [CH-1:0] fol; wire [CH-1:0] fe; assign fe[0] = 1'b0; for (genvar c = 1; c < CH; c = c + 1) begin : fo wire e; eq_l #(.N(AW)) q (.a(ra[c]), .b(ra[c-1]), .y(e)); assign fe[c] = e && rv[c] && rv[c-1]; end
     always @(posedge clk) fol <= rst_q ? '0 : fe;
-    wire [CH-1:0] asf /* synthesis syn_keep=1 */; assign asf = asl & ~fol;
-    wire [CH-1:0] cnd = asf & ~kl_[0] & ~kl_[1]; wire any0 = |cnd, w0 = !(|rv);      // (an op's lanes all load or all store)
+    localparam FG = (CH + 3) / 4, FB = (FG > 1) ? $clog2(FG) : 1; wire [FG-1:0] fa /* synthesis syn_keep=1 */;
+    assign asf = as4 & ~fol; wire [CH-1:0] cnd /* synthesis syn_keep=1 */; assign cnd = asl & asf & ~kl_[0] & ~kl_[1]; wire any0 = |fa, w0 = !(|rv);      // (an op's lanes all load or all store)
     // (by fours: which four, and which of each four; lane after lane it was a chain of ten LUTs. Nobody uses c0, c1 when no lane asks)
-    localparam FG = (CH + 3) / 4, FB = (FG > 1) ? $clog2(FG) : 1;
-    reg [CB-1:0] c0, c1; reg [FB-1:0] f0, f1; wire [FG-1:0] fa; wire [2*FG-1:0] i0, i1; wire [FG*4-1:0] askp; assign askp = cnd;      // (not named n4: Gowin's synthesis gives its own nets such names, and stopped)
+    reg [CB-1:0] c0, c1; reg [FB-1:0] f0, f1; wire [2*FG-1:0] i0, i1; wire [FG*4-1:0] askp; assign askp = cnd;      // (not named n4: Gowin's synthesis gives its own nets such names, and stopped)
     for (genvar f = 0; f < FG; f = f + 1) begin : four
         assign fa[f] = |askp[4*f +: 4];
         assign i0[2*f +: 2] = {!askp[4*f] && !askp[4*f+1], !askp[4*f] && (askp[4*f+1] || !askp[4*f+2])}; assign i1[2*f +: 2] = {askp[4*f+3] || askp[4*f+2], askp[4*f+3] || (!askp[4*f+2] && askp[4*f+1])};
@@ -92,7 +97,7 @@ module dcache_dp #(
     reg [FB-1:0] kf0, kf1; reg [2*FG-1:0] ki0, ki1;
     // With nothing under way (no choice, both places free) nobody needs to be compared: the choice is made of ask itself and goes into a place at once, a cycle earlier (a chooser of its own: timing)
     // (and only when stage 2 is empty and nobody is being answered, seen from registers: then ask is what the lanes say, and the choice need not wait for it: timing)
-    for (genvar c = 0; c < CH; c = c + 1) begin : kxo assign kx[c] = (kxg[c / 4] && kxl[c / 4][c % 4]) || (NR > 1 && kxh[c / 4] && ki1[2*(c / 4) +: 2] == 2'(c % 4)); end
+    for (genvar c = 0; c < CH; c = c + 1) begin : kxo assign kx[c] = (kxg[c / 4] && kxl[c]) || (NR > 1 && kxh[c / 4] && ki1[2*(c / 4) +: 2] == 2'(c % 4)); end
     reg ran; always @(posedge clk) ran <= run2;
     // (and only for an op's first lane, hv, h: to look for it here was a long way to the registers of the address; dirk: it wants this memory)
     wire [CH-1:0] as_ = rv | wv; wire dirk; wire dir = hv && !kv && sv == 2'b00 && !v2 && !ran, wd_ = !(|rv); wire [FG*4-1:0] askd; assign askd = (rv | wv) & ~fol; assign dirk = dir && as_[h[CB-1:0]];
@@ -353,9 +358,9 @@ module dcache_dp #(
             if (!kv || !sv[sn]) begin
                 // (a store that went in at once: the last lane's is the next)
                 kv <= dirk ? wd_ && (|fad) && (fd0 != fd1 || h[1:0] != id1[2*fd1 +: 2]) : any0; kw <= w0; kf0 <= dirk ? fd1 : f0; kf1 <= f1; ki0 <= dirk ? id1 : i0; ki1 <= i1;
-                for (int f = 0; f < FG; f = f + 1) begin
-                    kxg[f] <= dirk ? fd1 == FB'(f) : f0 == FB'(f); kxh[f] <= NR > 1 && !dirk && !w0 && f1 == FB'(f);
-                    for (int c = 0; c < 4; c = c + 1) kxl[f][c] <= dirk ? id1[2*f +: 2] == 2'(c) : i0[2*f +: 2] == 2'(c);
+                for (int f = 0; f < FG; f = f + 1) begin      // (the first that asks; if nobody does, kv is 0 and anything will do)
+                    kxg[f] <= dirk ? fd1 == FB'(f) : (f == FG - 1 || fa[f]) && !(|(fa & FG'((1 << f) - 1))); kxh[f] <= NR > 1 && !dirk && !w0 && f1 == FB'(f);
+                    for (int c = 0; c < 4; c = c + 1) kxl[4*f + c] <= dirk ? id1[2*f +: 2] == 2'(c) : (c == 3 || askp[4*f + c]) && !(|(askp[4*f +: 4] & 4'((1 << c) - 1)));
                 end
             end
             for (int s = 0; s < 2; s = s + 1) if (sn == s[0] && !sv[s]) begin
