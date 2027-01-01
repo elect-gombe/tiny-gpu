@@ -340,9 +340,20 @@ Pictures: 90 and 160 the same; 245 differs in one pixel, known from before (two 
 
 **LD4 / ST4.** LD4 is LD with ins[17:16], ST4 is ST with ins[27:26]; register and address (16 bytes) are multiples of four. A row of the data cache already holds four words, so its memories and its port to DDR3 stay as they are. The registers take four cycles instead of one; an ST4 waits in the LSU until its last word has come.
 The two low address bits of an ST4 (halfwords) say which words are left alone: 1: word 3; 2: word 2; 3: words 0 and 3. The setup's record needs this: its words 3, 6, 20 and 23 are put there once, before all frames, and must not be written. LD4 in the vertices alone: -1.3 %; most of the gain is the setup, 29 -> 12 store lines.
-ins[26] is the sixth bit of a register in a core with 64 registers: with those another bit is needed. Not tried: LD4 / ST4 from the compiler, two banks.
+ins[26] is the sixth bit of a register in a core with 64 registers: with those another bit is needed. Not tried: LD4 / ST4 from the compiler.
 
-**Pixels put together.** Behind the early depth test a quad has only 2.3 to 2.7 pixels. Quads of one triangle that leave each other room share four lanes; every pixel then needs its own x, y. Not simulated with anti-aliasing nor with several passes a tile.
+Size, from Gowin's synthesis with the settings of f82 (PXG=4, one bank): LUT 68,042 -> 70,374 (+2,332: core +2,014, data cache +275), FF 45,365 -> 46,542 (+1,177), LUT-RAM 1,363 -> 1,619, block RAMs and ALU as before. Not placed or routed, so its clock is unknown. No new pipeline stage; the registers take four cycles, an ST4 two more in the LSU.
+
+With two banks (`two_banks_port.py`, then the same `quad_core.py`), against one bank with LD2 / ST2:
+
+| | 245 | 90 | 160 |
+|---|---|---|---|
+| two banks | -6.0 % | -6.7 % | -5.9 % |
+| one bank, LD4 / ST4 | -7.8 % | -8.8 % | -7.2 % |
+| two banks, LD4 / ST4 | -10.7 % | -11.8 % | -9.9 % |
+
+**Pixels put together.** Behind the early depth test a quad has only 2.3 to 2.7 pixels. Quads of one triangle that leave each other room share four lanes; every pixel then needs its own x, y. Anti-aliasing works on the finished picture at scan-out, so this does not reach it.
+**It breaks programs that look at their neighbours** (`fwidth`, `dFdx`, `dFdy`): a neighbouring lane may now hold a pixel of elsewhere. A desktop of several passes a tile, whose picture colours pixels by `fwidth`, came out with 31 to 42 other pixels; with that one instruction taken out of its program it was the same everywhere, passes and blending included. So the circuit needs a bit per program that turns this off, set by the compiler. Smaller warps alone (`fewer_quads.py`) change nothing. Six more scenes (textures, knots, waves, random triangles) were the same.
 
 **Other shapes** (`pixel-merging/emit.py`, offline, lanes used against 2x2, frames 245 / 90 / 160, window): 1x2 across -23 / -20 / -22 %, -1 %; 1 pixel -44 / -34 / -40 %, -2 %; 4x2 +55 / +38 / +46 %, +2 %; 4x4 more than twice. 1x2 needs 8 sets of constants a warp instead of 4, 1 pixel 16; putting quads together (-31 / -23 / -29 % offline, mirrored) keeps 4.
 
