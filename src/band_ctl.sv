@@ -208,12 +208,13 @@ module band_ctl #(
     assign c_done[0] = 1'b0; assign c_done[4:1] = a_done;
     wire [31:0] yr = XM ? x_y : m_rdata;
     wire ld_on, ld_end; reg ld_rq; wire [MA-1:0] ld_a;    // the tile's old colours come through the records' port (no record is on its way then)
-    assign x_req = {a_req[3], a_req[1], ld_on ? ld_rq : a_req[0]}; assign x_we = 3'b010; assign x_addr[0] = ld_on ? ld_a : a_addr[0]; assign x_addr[1] = a_addr[1]; assign x_addr[2] = a_addr[3];
-    assign x_nb[0] = ld_on ? 6'd4 : a_nb[0]; assign x_nb[1] = a_nb[1]; assign x_nb[2] = a_nb[3]; assign x_wdata = a_wdata[1];
+    wire nt_on; wire nt_rq; wire [MA-1:0] nt_ad; wire r_own = !ld_on && !nt_on;      // (nt_*: the notes' pass, below)
+    assign x_req = {a_req[3], a_req[1], nt_on ? nt_rq : ld_on ? ld_rq : a_req[0]}; assign x_we = 3'b010; assign x_addr[0] = nt_on ? nt_ad : ld_on ? ld_a : a_addr[0]; assign x_addr[1] = a_addr[1]; assign x_addr[2] = a_addr[3];
+    assign x_nb[0] = (ld_on || nt_on) ? 6'd4 : a_nb[0]; assign x_nb[1] = a_nb[1]; assign x_nb[2] = a_nb[3]; assign x_wdata = a_wdata[1];
     generate if (XM) begin : xarb
         assign m_req = 1'b0; assign m_we = 1'b0; assign m_addr = MA'(0); assign m_nb = 6'd1; assign m_wdata = 32'd0;
-        assign a_ack = {x_ack[2], 1'b0, x_ack[1], x_ack[0] && !ld_on}; assign a_wr_next = {2'b00, x_wr_next, 1'b0};
-        assign a_rd_valid = {x_rd_valid[2], 2'b00, x_rd_valid[0] && !ld_on}; assign a_done = {x_done[2], 1'b0, x_done[1], x_done[0] && !ld_on};
+        assign a_ack = {x_ack[2], 1'b0, x_ack[1], x_ack[0] && r_own}; assign a_wr_next = {2'b00, x_wr_next, 1'b0};
+        assign a_rd_valid = {x_rd_valid[2], 2'b00, x_rd_valid[0] && r_own}; assign a_done = {x_done[2], 1'b0, x_done[1], x_done[0] && r_own};
     end else begin : sarb
     sd_arb #(.MA(MA), .N(4)) arb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
         .c_wdata(a_wdata), .c_ack(a_ack), .c_wr_next(a_wr_next), .c_rd_valid(a_rd_valid), .c_done(a_done),
@@ -669,7 +670,8 @@ module band_ctl #(
     reg sk_p;                                    // ... in the next cycle
     // a group: a pass's notes come at its first walk; they begin at row pt_c of the four memories, behind the earlier passes' (bit 7: no room, it goes without)
     reg [15:0] pt_nd; reg [7:0] w_cb;
-    wire w_first = GRP != 0 && gon ? !pt_nd[w_p] : TILE ? {w_ty, w_tx} == {4'd0, TX0} : wband == NBB'(CORE);
+    reg nt_u; wire nt_go, nt_end, nt_we; wire [8:0] nt_wa; wire [15:0] nt_wd;
+    wire w_first = GRP != 0 && gon ? !pt_nd[w_p] : nt_u ? 1'b0 : TILE ? {w_ty, w_tx} == {4'd0, TX0} : wband == NBB'(CORE);
 `ifdef TG_BIG
     wire sk_chk = !w_first && (wtri[4:0] == 5'd0) && (gon ? !w_cb[7] : next_id[15:14] == 2'd0);
 `else
@@ -708,7 +710,7 @@ module band_ctl #(
     wire [NBB-1:0] yb0 = bandof(yq[CB-1:0]), yb1 = bandof(yq[2*CB-1:CB]);
     wire [NBB-1:0] yl = (yq_ne && yb0 < cs_lo) ? yb0 : cs_lo, yh = (yq_ne && yb1 > cs_hi) ? yb1 : cs_hi;
     always @(posedge clk) begin
-        cs_wa <= {wtri[13:7] + w_cb[6:0], wtri[6:5]}; cs_wd <= TILE ? CSW'(tn_n) : CSW'({yh, yl});
+        cs_wa <= nt_on ? nt_wa : {wtri[13:7] + w_cb[6:0], wtri[6:5]}; cs_wd <= nt_on ? CSW'(nt_wd) : TILE ? CSW'(tn_n) : CSW'({yh, yl});
 `ifndef TG_BIG
         if (SKIP && cs_we) cs[cs_wa] <= cs_wd;
         cs_q <= cs[wtri[13:5]];
@@ -731,10 +733,11 @@ module band_ctl #(
             y_req <= 1'b0; ybusy <= 1'b0; yend <= 1'b0; wrun <= 1'b0;
             w_p <= 4'd0; w_st <= 1'b1; pt_nd <= 16'd0; wtri <= 16'd0; wband <= NBB'(CORE); wy0 <= CB'(CORE * BH); w_tx <= TX0; w_ty <= 4'd0;
         end else begin
-            if (go_render) wrun <= 1'b1;
+            if (go_render ? !nt_go : nt_end) wrun <= 1'b1;
+            if (go_render) nt_u <= nt_go;
             if (c_ack[4]) y_req <= 1'b0;
             if (c_rd_valid[4]) rid <= rid + 5'd1;
-            cs_we <= 1'b0;
+            cs_we <= nt_we;
             yend <= c_done[4];
             if (yend) ybusy <= 1'b0;             // (the last word was tested a cycle ago)
             if (yq_t && !(yq_hit && hq_full)) begin
@@ -772,6 +775,31 @@ module band_ctl #(
             end
         end
     end
+    // The notes' pass: before the first tile's walk (128 pairs or more, no group) the whole table is read through the records' port, which nobody
+    // uses then, four words a beat, and each 32 pairs' tiles are noted. {last row, first row, last column, first column}; 0F0F: none
+    generate if (XM && TILE != 0) begin : ntg
+        function automatic [15:0] both(input [15:0] a, input [15:0] b); both = {a[15:12] > b[15:12] ? a[15:12] : b[15:12], a[11:8] < b[11:8] ? a[11:8] : b[11:8], a[7:4] > b[7:4] ? a[7:4] : b[7:4], a[3:0] < b[3:0] ? a[3:0] : b[3:0]}; endfunction
+        reg on, rq; reg [9:0] a, n; reg [11:0] b; reg [2:0] v, l; reg [15:0] r [3:0], p [1:0], s, m; reg [8:0] k [2:0]; reg we; reg [2:0] e;
+        wire [3:0] in4v; for (genvar i = 0; i < 4; i = i + 1) begin : q assign in4v[i] = b < next_id[13:2] || (b == next_id[13:2] && 2'(i) < next_id[1:0]); end
+        assign nt_go = go_render && !gon && next_id[15:14] == 2'd0 && (|next_id[13:7]);
+        assign nt_on = on; assign nt_rq = rq; assign nt_ad = a_base + MA'({a[8:0], 5'd0}); assign nt_we = v[2] && l[2]; assign nt_wa = k[2]; assign nt_end = e[2]; wire [15:0] mn = both(m, s); assign nt_wd = mn;
+        always @(posedge clk) begin
+            for (int i = 0; i < 4; i = i + 1) begin
+                r[i] <= in4v[i] && !x_rec[32*i+31] && !x_rec[32*i+25] ? {in4(x_rec[32*i+26 +: 6]), in4(x_rec[32*i+10 +: 6]), in4(x_rec[32*i+20 +: 6]), in4(x_rec[32*i+4 +: 6])} : 16'h0F0F;
+            end
+            p[0] <= both(r[0], r[1]); p[1] <= both(r[2], r[3]); s <= both(p[0], p[1]);
+            v <= {v[1:0], on && x_rd_valid[0]}; l <= {l[1:0], &b[2:0]}; k[0] <= b[11:3]; for (int i = 1; i < 3; i = i + 1) k[i] <= k[i-1];
+            if (v[2]) m <= l[2] ? 16'h0F0F : mn;
+            e <= {e[1:0], nt_we && 10'(k[2]) + 10'd1 == n};
+            if (reset) begin on <= 1'b0; rq <= 1'b0; v <= '0; e <= '0; end
+            else if (nt_go) begin on <= 1'b1; rq <= 1'b1; a <= '0; b <= '0; m <= 16'h0F0F; n <= 10'((next_id[14:0] + 15'd31) >> 5); end
+            else if (on) begin
+                if (rq && x_ack[0]) begin a <= a + 10'd1; rq <= a + 10'd1 != n; end
+                if (x_rd_valid[0]) b <= b + 12'd1;
+                if (e[2]) on <= 1'b0;
+            end
+        end
+    end else begin : nnt assign nt_on = 1'b0; assign nt_rq = 1'b0; assign nt_ad = '0; assign nt_go = 1'b0; assign nt_end = 1'b0; assign nt_we = 1'b0; assign nt_wa = '0; assign nt_wd = '0; end endgenerate
     wire sc_mvw = sc_mv && !hq_push;
     wire sc_go = sc_mvw || (sc_take && sc_b == hq_r[HQB-1:0]);      // the head leaves the queue
     always @(posedge clk) begin
