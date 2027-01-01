@@ -36,15 +36,16 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     always @(*) begin have = '0; for (int i = 0; i < N; i = i + 1) if (hv[i]) have = have | mk[i][8*d_b +: 8]; end
     wire rdok = hit && (strb & ~have) == 8'd0;
     // rk[i]: the bytes are in line i, looked up in the cycle before with tm (timing: the answer to the CPU was the slowest way in the chip); what the CPU writes in this cycle counts in the next one
-    reg [N-1:0] rk; wire rdq = |(hv & rk);
+    // rh: tm and rk in one; hw: tm, and the line does not go out (timing: the answer's first gates). hw may miss a line for a cycle (gpr: one could go out): then the CPU waits, and nothing is written
+    reg [N-1:0] rk, rh, hw; wire rdq = |rh;
     wire [7:0] sbn = 8'((hsize == 3'd0 ? 8'h01 : hsize == 3'd1 ? 8'h03 : hsize == 3'd2 ? 8'h0f : 8'hff) << haddr[2:0]);
     reg wbusy; reg [LN-1:0] wl; reg wk;                       // a line goes out
     reg [N-1:0] wbl;                                           // {wbusy, wl}, a bit a line
     // ---- a line from the second level: into line xl, beat xb now, xn: the second one
     reg xs, xb, xn; reg [3:0] xbq /* synthesis syn_preserve = 1 */; reg [LN-1:0] xl; wire [127:0] xq; wire lok, lhit, p1sq, p1same, wfin, wcopy;      // (lok: it was looked for, lhit: and is there; p1same: its place may change in this cycle; wcopy, wfin: a line that went out goes in there too, is done)
     wire fv = m_rd_valid || xs; reg xs2 /* synthesis syn_preserve = 1 */;      // (xs2: xs again, for the answer to the CPU alone: timing)
-    wire [N-1:0] wh = (d_v && d_w && !sync && !fv) ? hv & ~wbl : '0;      // the line that takes the CPU's word: not one that goes out (one way in for the CPU's words and the memory's)
-    wire serve = d_v && !sync && (d_w ? |(hv & ~wbl) && !(m_rd_valid || xs2) : rdq), sw = |wh, sr = serve && !d_w;
+    wire [N-1:0] wh = (d_v && d_w && !sync && !fv) ? hw : '0;      // the line that takes the CPU's word: not one that goes out (one way in for the CPU's words and the memory's)
+    wire serve = d_v && !sync && (d_w ? |hw && !(m_rd_valid || xs2) : rdq), sw = |wh, sr = serve && !d_w;
     assign hready = !d_v || serve;
     // ---- the bytes: two banks of 64 bits (even and odd double words), read by the CPU and by the way out
     reg [LN-1:0] ff [0:3]; reg [1:0] fw, fr; reg [2:0] fc; reg fb;      // whose fetches are under way, in order; the beat that comes
@@ -98,6 +99,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     wire g_read = go && room && !sync && ((put && !d_w && !lh) || (rr && !fp[rl]));                                               // what the CPU waits for
     reg [N-1:0] fullq;                                        // full, a cycle later (timing: at worst a line is fetched that was just complete)
     wire g_out = go && !g_read && cok && dt[ci] && !wbusy && !fp[ci] && cfull;                                         // a line goes out
+    wire gpr = go && cok && dt[ci] && !wbusy && !fp[ci] && cfull;      // (g_out without g_read)
     wire g_fix = go && !g_read && cok && dt[ci] && !(wbusy && wl == ci) && !fp[ci] && !cfull && room && !fullq[ci];    // the rest of one
     // the CPU may be at this line: tl: v and six bits of the address, compared in the cycle before, as tm (more often than it is: that also keeps lines of the same place in another array; timing)
     reg [N-1:0] tl; wire near = tl[vn];
@@ -112,6 +114,10 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     always @(posedge clk) if (!reset && d_v && !d_w && rdq && !rdok) begin $display("FAIL cpu cache: rk"); $finish; end
     always @(posedge clk) if (!reset && d_v) for (int i = 0; i < N; i = i + 1) if (!sync && (tm[i] != (v[i] && tag[i] == d_l) || tl[i] != (v[i] && tag[i][5:0] == d_l[5:0]))) begin $display("FAIL cpu cache: tm, tl"); $finish; end
 `endif
+    wire dh6 = d_l[5:0] == ha[5:0], ph6 = paq[5:0] == ha[5:0], pd6 = paq[5:0] == d_l[5:0];
+`ifdef SB_SIM
+    always @(posedge clk) if (!reset && d_v && (rdq != |(hv & rk) || |(hw & ~(hv & ~wbl)))) begin $display("FAIL cpu cache: rh, hw"); $finish; end
+`endif
     for (genvar i = 0; i < N; i = i + 1) begin : ln
         // (tm: for the next access if this one ends now, else for the same again; and against the tag that comes now if one does)
         wire nw = (put || g_ahead) && vi == LN'(i), fi = fv && fl == LN'(i), wi = wh[i];
@@ -123,7 +129,9 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
         always @(posedge clk) rk[i] <= (hready ? kn : ko) && !nw;
         // (tm: v is in it, too: a line that goes, for sync, is seen here a cycle later, and the CPU waits then)
         always @(posedge clk) tm[i] <= (nw || (v[i] && !reset)) && (hready ? (nw ? (put ? dn : an) : tn) : (nw ? (put || ao) : to));
-        always @(posedge clk) tl[i] <= (nw || (v[i] && !reset)) && (hready ? (nw ? (put ? d_l[5:0] : paq[5:0]) : tag[i][5:0]) == ha[5:0] : (nw ? (put || paq[5:0] == d_l[5:0]) : tag[i][5:0] == d_l[5:0]));
+        wire th6 = tag[i][5:0] == ha[5:0], td6 = tag[i][5:0] == d_l[5:0];      // (compared first, chosen last: timing)
+        always @(posedge clk) tl[i] <= (nw || (v[i] && !reset)) && (hready ? (nw ? (put ? dh6 : ph6) : th6) : (nw ? (put || pd6) : td6));
+        always @(posedge clk) begin rh[i] <= !nw && v[i] && !reset && (hready ? kn && tn : ko && to); hw[i] <= (nw || (v[i] && !reset)) && (hready ? (nw ? (put ? dn : an) : tn) : (nw ? (put || ao) : to)) && !(wbl[i] && !wfin) && !(gpr && ci == LN'(i)); end
         always @(posedge clk) begin
             if (nw) begin tag[i] <= put ? d_l : paq; mk[i] <= '0; end
             else for (int b = 0; b < 32; b = b + 1) if ((fi && fk == 1'(b / 16)) || (wi && d_b == 2'(b / 8) && strb[b % 8])) mk[i][b] <= 1'b1;

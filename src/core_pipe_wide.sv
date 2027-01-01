@@ -1146,7 +1146,12 @@ module core_pipe_wide #(
             reg pblk; always @(*) begin pblk = 1'b0; for (int s = 0; s < NS; s = s + 1) if (sl_v[s] && sl_w[s] == h_w && !(h_ld && sl_ld[s])) pblk = 1'b1; end
             wire p_go = pn != 2'd0 && !pblk, p_gq = p_go && !(q_w == h_w && !(h_ld && q_ld));       // P's first can go; also if Q's goes aside
             assign q_rdy = q_w8 && !(|(q_id & dm_busy)) && !(q_sp && srdy);                          // its lines are there: it asks again
-            assign q_park = q_w8 && !q_rdy && (srdy || (sfree && p_gq)) && (!q_ld || r_ok);          // (all places taken: it changes places with the one that goes on)
+            // (pkq: whether another could go on, from the cycle before: once true it stays so until Q is free; at worst Q goes aside a cycle later. It was on the way to all of Q's enables; timing)
+            reg pkq; wire w8n = q_v && (|q_ms) && (&(q_done | q_ms)) && !q_rdy && !q_park, pkn = srdy || (sfree && p_gq); always @(posedge clk) pkq <= !rst_q && w8n && pkn;
+`ifdef SB_SIM
+            always @(posedge clk) if (!rst_q && pkq && !(q_w8 && pkn)) $display("SB_ERROR t=%0t LSU: pkq", $time);
+`endif
+            assign q_park = pkq && !q_rdy && (!q_ld || r_ok);          // (all places taken: it changes places with the one that goes on)
             wire [SB_-1:0] spi = sfree ? sfi : sri;
             assign nx_v = srdy || p_go, nx_ld = srdy ? sl_ld[sri] : h_ld, nx_en = srdy ? sl_en[sri] : pf_en[ph];
             // (the lines each place waits for: all rows change in one cycle, so a register for each, no array: Gowin)
@@ -1175,7 +1180,7 @@ module core_pipe_wide #(
                     if (q_v && q_en[l] && dm_rm[l]) begin q_en[l] <= 1'b0; q_ms[l] <= 1'b1; end
                 end
                 if (q_v && (|(q_en & dm_rm))) begin q_id <= q_id | dm_rm_id; q_sp <= q_sp || dm_rm_sp; end
-                q_w8 <= q_v && (|q_ms) && (&(q_done | q_ms)) && !q_rdy && !q_park; q_any <= |(q_done & q_ten);
+                q_w8 <= w8n; q_any <= |(q_done & q_ten);
                 if (q_rdy) begin q_en <= q_ms; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; end
                 if (q_free) begin
                     q_v <= nx_v; qv2 <= {T{nx_v}}; q_rp <= srdy; q_ld <= nx_ld; q_en <= nx_en; q_done <= ~nx_en; q_ten <= nx_en; q_ms <= '0; q_id <= '0; q_sp <= 1'b0;

@@ -108,6 +108,8 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
     assign nx_rec = nx_b2 != MA'(0) && !nx_ps;      // it writes records
     assign nx_new = nx_v && !nx_tk && !nx_ps && !c_ps;      // (its list is read while a kernel runs, not while a pass does)
     assign l_busy = (ls != L_IDLE);
+    // a descriptor's word goes through registers first (timing: 130 registers take it)
+    reg d_we, d_end; reg [2:0] d_k; reg [31:0] d_d; always @(posedge clk) begin d_we <= !reset && l_we && ls != L_CN && !g_on; d_end <= !reset && l_end && ls != L_CN && !g_on; d_k <= lk; d_d <= l_d; end
     wire c_we = wdone && cmd == 3'd7;           // a control register is written
     reg [2:0] c_a;                              // its number: a register of its own, for the list writes reg_addr too (a command given while a list runs could be taken for another one)
     wire [31:0] c_d = sr;
@@ -170,21 +172,22 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
             else if (l_we && g_on) begin
                 g_k <= g_k + 3'd1; pt_i <= g_i; pt_d <= l_d; pt_f <= g_b[0] ? 2'd2 : g_k[1] ? 2'd1 : 2'd0;
                 pt_we <= ls == L_GT && (g_k == 3'd7 || (g_k == 3'd1 && !g_b[0]));
-            end else if (l_we) begin
-                lk <= lk + 3'd1;
-                case (lk)
-                    3'd0: begin nx_last <= l_d[0]; nx_c <= l_d[1]; nx_ps <= l_d[2]; nx_g <= l_d[11:8]; end
-                    3'd1: begin nx_thr <= l_d[9:0]; nx_ent <= l_d[28:16]; nx_md <= {l_d[29], l_d[30]}; nx_h <= l_d[31]; end
-                    3'd2: nx_b0 <= {l_d[MA-1:3], 3'b000};
-                    3'd3: nx_b1 <= {l_d[MA-1:3], 3'b000};
-                    3'd4: nx_b2 <= {l_d[MA-1:3], 3'b000};
-                    3'd5: nx_b3 <= {l_d[MA-1:3], 3'b000};
-                    3'd6: nx_p <= {l_d[MA-1:10], 2'b00};
-                    default: nx_id <= l_d[23:20];
+            end else if (l_we) lk <= lk + 3'd1;
+            if (d_we) begin
+                case (d_k)
+                    3'd0: begin nx_last <= d_d[0]; nx_c <= d_d[1]; nx_ps <= d_d[2]; nx_g <= d_d[11:8]; end
+                    3'd1: begin nx_thr <= d_d[9:0]; nx_ent <= d_d[28:16]; nx_md <= {d_d[29], d_d[30]}; nx_h <= d_d[31]; end
+                    3'd2: nx_b0 <= {d_d[MA-1:3], 3'b000};
+                    3'd3: nx_b1 <= {d_d[MA-1:3], 3'b000};
+                    3'd4: nx_b2 <= {d_d[MA-1:3], 3'b000};
+                    3'd5: nx_b3 <= {d_d[MA-1:3], 3'b000};
+                    3'd6: nx_p <= {d_d[MA-1:10], 2'b00};
+                    default: nx_id <= d_d[23:20];
                 endcase
             end
             if (l_end && g_on) begin f_bsy <= 1'b0; g_w <= 1'b0; g_b <= g_b + 2'd1; end
-            else if (l_end) begin f_bsy <= 1'b0; l_addr <= l_addr + 1'b1; if (ls == L_CN) l_c <= l_c - 2'd1; else begin nx_v <= 1'b1; if (nx_last) f_act <= 1'b0; end end
+            else if (l_end && ls == L_CN) begin f_bsy <= 1'b0; l_addr <= l_addr + 1'b1; l_c <= l_c - 2'd1; end
+            if (d_end) begin f_bsy <= 1'b0; l_addr <= l_addr + 1'b1; nx_v <= 1'b1; if (nx_last) f_act <= 1'b0; end
             if (nx_take) nx_tk <= 1'b1;
             case (ls)
                 L_RD: if (nx_v && nx_ps) begin
