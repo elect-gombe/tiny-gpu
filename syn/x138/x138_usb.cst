@@ -1,0 +1,5 @@
+// The first USB socket behind top_ddr's USB host (USB = 1): D+ H13, D- G13, as in nestang's constraints for this board (not compared with Sipeed's drawing). A host pulls both down with 15 kOhm; here by the chip's own, weaker ones
+IO_LOC "usb_dp" H13;
+IO_PORT "usb_dp" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC "usb_dn" G13;
+IO_PORT "usb_dn" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8 BANK_VCCIO=3.3;
