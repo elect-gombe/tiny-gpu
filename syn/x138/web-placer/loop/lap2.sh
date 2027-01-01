@@ -1,0 +1,8 @@
+# lap2.sh NAME DATA NETDIR DDR.cst EXTRA.cst [ROUTE] : one lap of the loop: waits for results/NAME.place, checks it, routes it in Gowin, then writes the speeds, the late paths and the measured wires to NAME.lap
+cd "$(dirname "$0")"; A=/c/fpga/gpu-place; PY=/c/fpga/bin/python.exe; export PYTHONIOENCODING=utf-8; n=$1
+for i in $(seq 1 480); do [ -f $A/results/$n.place ] && [ -f $4 ] && break; sleep 5; done; [ -f $A/results/$n.place ] && [ -f $4 ] || { echo "no placement or no rules"; exit 1; }; sleep 2
+cp $4 $A/data/$2/ddr.cst; bash fin3.sh $n $2 $3 > $n.fin 2>&1; pa=f8; case $2 in f4[2-9]*) pa=f42d;; esac; tr -d '\r' < ../eco/rt/$pa/pins.add | grep ^IO_ >> $n.cst; cat $5 >> $n.cst; head -5 $n.fin; $PY rvo.py $n.cst || { echo "NOT STARTED"; exit 1; }
+[ "$(grep -cE '^IO_[A-Z]+ "(sd|usb)_' $n.cst)" = 16 ] && [ "$(grep -c '^INS_LOC "ddr/' $n.cst)" = "$(grep -c '^INS_LOC' $4)" ] && for w in "rules broken 0" "names given twice: 0" "our cells in the area 0" "inputs without a driver: 0"; do grep -q "$w" $n.fin || { echo "NOT STARTED: $w"; exit 1; }; done || { echo "NOT STARTED"; exit 1; }
+for i in $(seq 1 360); do k=0; for g in gw/*/; do case $g in gw/try_*) continue;; esac; [ -f $g/run.log ] && [ ! -f $g/prj/impl/pnr/net.fs ] && k=$((k+1)); done; [ $k -lt 2 ] && break; sleep 10; done; [ $k -lt 2 ] || { echo 'NOT STARTED: two runs still going'; exit 1; }   # two Gowin runs at most
+date +%H:%M; time bash gw.sh $n $n.cst ../eco/rt/$3 $6; date +%H:%M; [ -f gw/$n/prj/impl/pnr/net.fs ] || exit 1
+{ $PY real.py $n; $PY after.py $n $4 rvo_ | cut -c1-700; $PY late.py $n; bash meas.sh $n $2 $A/results/$n.place; } > $n.lap 2>&1; cat $n.lap

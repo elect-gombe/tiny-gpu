@@ -1,0 +1,3 @@
+# rvofix.sh DATA PLACE : the four registers that reset the HDMI serialisers go beside their pins (rvo.py's rule), only those that are not there yet; PLACE (in results/) is rewritten, the one before kept as PLACE.before-rvo in this folder
+cd "$(dirname "$0")"; T=C:/fpga/gpu-place/results; N=/c/fpga/bin/node.exe; cp $T/$2.place $2.before-rvo
+P=/c/fpga/bin/python.exe; for q in "0 103" "3 103" "1 101" "2 58"; do set -- $1 $2 $q; cp $T/$2.place tmp_$2.place; $N gather.mjs $1 tmp_$2.place $T/$2.place $4 180 $($P mateof.py $1 tmp_$2.place rvo_$3_s0) 2>&1 | grep -E '\->|stays|rror' | cut -c1-120; rm tmp_$2.place; done

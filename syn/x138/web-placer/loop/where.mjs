@@ -1,0 +1,8 @@
+// where.mjs DATA PLACE.. : which cells carry the wire: by unit, by kind, by lane, and whether they are tied
+import fs from 'fs';const A='file:///C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(new URL(A+u));return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import(A+'core.js'),[dn,...P]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(new URL(A+'data/'+dn+'/names.txt'),'utf8').split('\n'),{ca,cb,kind,typ}=d.a,T=d.head.types,first=new Uint32Array(fs.readFileSync(A.slice(8)+'results/'+P[0]+'.place').buffer.slice(0));
+const rd=p=>{const b=fs.readFileSync(A.slice(8)+'results/'+p+'.place');return new Uint32Array(b.buffer.slice(b.byteOffset,b.byteOffset+b.length));},p0=rd(P[0]);
+for(const q of P){const pos=rd(q),g={},add=(k,l)=>{const o=g[k]??=[0,0];o[0]++;o[1]+=l;};let tot=0,mv=0;for(let i=0;i<d.N;i++)if(pos[i]!==p0[i])mv++;
+for(let j=0;j<ca.length;j++){const x=ca[j],y=cb[j],l=Math.abs((pos[x]>>11)-(pos[y]>>11))+Math.abs((pos[x]>>3&255)-(pos[y]>>3&255));tot+=l;const L=/(?:lane|ilane|l|urf|un)\[(\d+)\]/.exec(nm[y])?.[1];add('lane '+(L===undefined?'-':L<8?'0-7':L<16?'8-15':'16-23'),l);add('kind '+T[typ[y]],l);add('unit '+nm[y].split('/').slice(0,-1).join('/').replace(/\d+/g,'#').slice(-50),l);}
+console.log('==',q,'total',tot,'moved',mv);for(const s of['lane','kind','unit'])console.log(Object.entries(g).filter(([k])=>k.startsWith(s)).sort((a,b)=>b[1][1]-a[1][1]).slice(0,9).map(([k,o])=>`${k.slice(5)} ${o[0]}x${(o[1]/o[0]).toFixed(0)}`).join(' | '));}
