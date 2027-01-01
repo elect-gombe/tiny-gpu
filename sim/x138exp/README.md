@@ -140,3 +140,25 @@ Not measured: what the 64 registers give by themselves. The setup with LD2 + ST2
 Size, yosys, of the added parts alone (pair_size.v; not the circuit, no timing): LD2 about 2,600 LUTs and 512 flip-flops (yosys takes 4 LUTs for each 4:1 choice where 2 and a MUX2 do: then about 1,600); ST2 about 900 LUTs, 128 RAM16SDP4, 640 flip-flops (yosys also counts 2,151 LUT1, which are wires into its wide multiplexers). The wider register numbers (comparators, multiplexers) are not counted.
 
 Models for simulation: the second words go between the core and the cache by name, and ST2's second word is taken from the register file's array by name. Not looked at for timing.
+
+**One bank: the next op's first lanes chosen ahead, through ports (ahead_one_bank.py), at 80 MHz.** For the source with `dm_hv`, `dm_h` (71d75e4 on 138k-fast80). In the core, the op at P's head: the first lane's address goes into a register (`na`), a cycle later the lanes that want another word are known, then the first of them. In the cache: when its stage 1 is empty it takes `na` and waits (`esp`); `hv`, the register that says "Q has this op now", lets it go on and brings the second lane in right behind it (a store: the last lane). If a lane of Q's own op asks again first, what was taken ahead is dropped and taken again later. `q_free` goes into five more registers (as it goes into `hv`), not to an address and not to a RAM.
+Ops from the places (put aside before) are not looked at ahead. Nothing by name between core and cache: written for the synthesis, but not synthesized yet. SB_SIM checks that what was taken ahead is the op that came, and found no fault.
+
+Cycles of the stages together; the memory's clock as beside a GPU of 80 MHz (`ck.py 80`):
+
+| picture | one bank | first lane only | and the second | two banks, bound | four banks |
+|---|---|---|---|---|---|
+| 245 | 1,381,371 | 1,355,288 (-1.9 %) | 1,351,253 (-2.2 %) | 1,281,904 (-7.2 %) | 1,198,538 (-13.2 %) |
+| 160 | 1,534,403 | 1,511,350 (-1.5 %) | 1,498,819 (-2.3 %) | | |
+| 90 | 1,358,129 | 1,328,682 (-2.2 %) | 1,322,381 (-2.6 %) | 1,247,143 (-8.2 %) | 1,169,590 (-13.9 %) |
+| window | 485,659 | 485,087 (-0.1 %) | 483,334 (-0.5 %) | 467,821 (-3.7 %) | 465,007 (-4.3 %) |
+| terrain | 264,280 | 262,116 (-0.8 %) | 260,502 (-1.4 %) | 260,887 (-1.3 %) | 252,187 (-4.6 %) |
+| knot | 247,046 | | 242,209 (-2.0 %) | | |
+| desk | 1,603,709 | | 1,599,346 (-0.3 %) | | |
+| random mix of memory ops | 1,478,443 | | 1,468,279 (-0.7 %) | | |
+
+All pictures the same, no errors. At 70 MHz: 245 two banks 1,264,610, four 1,180,675; 90: 1,226,876 and 1,140,934. In ms, 245: one bank 80 MHz 17.3, with the look-ahead 16.9; two banks 80 MHz 16.0; four banks 70 MHz 16.9.
+
+Two banks (two_banks_bound.py): the four-bank cache, held to one word from the even and one from the odd banks a cycle. Not a circuit of two banks: it keeps the four-bank cache's stage more and its choice of one group of four lanes a cycle, which two banks would not need to have.
+
+Size of the added parts (ahead_size.v, yosys): the first lane about 490 LUTs, the second about 350, some 90 flip-flops, without the cache's control.
