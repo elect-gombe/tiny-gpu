@@ -19,3 +19,13 @@ Small programs that change a copy of the circuit's sources for an experiment, an
 - 16 warps: about 1 % after the banks. More misses at once: 1 to 3 %. DDR3 at half its width: below 1 %
 - MOD565, HADD565: about 50 LUTs a lane in a synthesis of px8 alone. 60,000 random operations right, with the DSP's own simulation model too
 - A light value below the table's margin reads a texel beside the table, before and after the new instructions: one wrong pixel in a frame
+
+## The triangles' setup: what does not help, and what does a little (2027-01-01, simulated only)
+
+MMD frames 245 / 160 / 90, new drawing program, non-blocking cache with 4 turned banks: 1,177,454 / 1,325,678 / 1,129,343 cycles. The setup (`mmd_setup`) is 400,861 / 401,123 / 423,785 of them. All pictures below: 0 or 1 pixel of 307,200 unlike.
+
+- **Fewer instructions: no gain.** By hand 420 -> 406: +0.2 / 0.0 / +1.1 % of the frame. By the compiler 420 -> 410 (light's setup 175 -> 167): +0.5 / +0.2 / +1.1 %. The setup waits for memory, not for instructions.
+- `shc_rules.py DIR`: the compiler's rules (k138.py, bits.py in DIR): the sign of a 16-bit minimum / maximum that cannot be negative is not spread again; what only the AND of two upper halves would read is not read; bits that go into an F register only for a comparison with a positive number are compared as integers; `(short)x < n` is compared 16 bits further up. `shc_rules_test.py TOOLS 147` (SEED=..): 62 small programs, 1,023 inputs each, 3 seeds, 0 wrong, 652 -> 573 instructions in all. The compiler's own tests: cpp and programs pass; spv has the same number of failures (4) with and without the rules.
+- **Only the visible pairs, packed 16 to a warp** (`setup_two_passes.py`, `setup_two_passes_scene.py`; the list is made beforehand, as an instruction that numbers them would): heavy parts 814 -> 470 warps, but the setup takes 448,259 instead of 400,861 cycles (245): frame +4.1 / +3.6 / +4.9 %. Each visible pair with a texture reads and writes about 42 words, and that is what it costs. So no such instruction.
+- **Memory ops that overlap** (`nb_lap.py` then `nb_lapc.py`, after nb_core.py): the op behind takes what the cache has for lanes that are done with the first. Two stores of one warp too, three ops on their way: -2.4 / -2.3 / -2.5 %. The op behind must not keep one that was put aside from coming back: its lines stay locked, the miss queue is full and the frame gets 33-41 % longer (seen in the first two forms, with and without fetching of its own).
+- 8 misses and 4 places for ops put aside: -2.9 %; with the overlap -4.5 %; with 4 victim lines too -5.8 % (245 only).
