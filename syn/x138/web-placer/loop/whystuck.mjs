@@ -1,0 +1,6 @@
+// whystuck.mjs DATA PLACE NAME : a cell, what sits in its tile, its wires, whether the swapper may move it
+import fs from 'fs'; const A='file:///C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(new URL(A+u));return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import(A+'core.js'),[dn,pl,name]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(new URL(A+'data/'+dn+'/names.txt'),'utf8').split('\n'),b=fs.readFileSync(pl),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length)),i=nm.indexOf(name),xy=p=>`R${p>>11}C${p>>3&255}.${p&7}`;
+console.log(i,xy(pos[i]),'part',d.a.part[i],'movable',[...d.movable].includes(i),Object.keys(d.a).join(' '));for(let k=0;k<d.N;k++)if(pos[k]>>3===pos[i]>>3)console.log('  tile',xy(pos[k]),nm[k],'part',d.a.part[k],'movable',[...d.movable].includes(k));
+d.sta.run(pos,12.5);for(let j=0;j<d.a.ca.length;j++)if(d.a.ca[j]===i||d.a.cb[j]===i)console.log('  wire',nm[d.a.ca[j]],xy(pos[d.a.ca[j]]),'->',nm[d.a.cb[j]],xy(pos[d.a.cb[j]]),d.sta.delay(j,pos).toFixed(2),'slack',d.sta.slack[j].toFixed(2));
