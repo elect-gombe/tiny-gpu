@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1190" height="790" viewBox="0 0 1190 790" font-family="Helvetica, Arial, sans-serif" fill="#111827">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#374151"/></marker></defs>
+<rect width="1190" height="790" fill="#ffffff"/>
+<rect x="155" y="42" width="870" height="725" rx="8" fill="none" stroke="#6b7280" stroke-dasharray="6 4"/>
+<rect x="15" y="72" width="115" height="40" rx="5" fill="#f3f4f6" stroke="#374151"/>
+<rect x="15" y="185" width="115" height="40" rx="5" fill="#f3f4f6" stroke="#374151"/>
+<rect x="15" y="267" width="115" height="40" rx="5" fill="#f3f4f6" stroke="#374151"/>
+<rect x="15" y="335" width="115" height="40" rx="5" fill="#f3f4f6" stroke="#374151"/>
+<rect x="195" y="70" width="200" height="70" rx="5" fill="#dbeafe" stroke="#374151"/>
+<rect x="195" y="180" width="200" height="50" rx="5" fill="#ede9fe" stroke="#374151"/>
+<rect x="195" y="265" width="200" height="44" rx="5" fill="#ede9fe" stroke="#374151"/>
+<rect x="195" y="333" width="200" height="44" rx="5" fill="#ede9fe" stroke="#374151"/>
+<rect x="195" y="405" width="200" height="50" rx="5" fill="#fef3c7" stroke="#374151"/>
+<rect x="195" y="490" width="200" height="60" rx="5" fill="#fef3c7" stroke="#374151"/>
+<rect x="460" y="175" width="180" height="60" rx="5" fill="#ede9fe" stroke="#374151"/>
+<rect x="720" y="70" width="275" height="170" rx="5" fill="#dcfce7" stroke="#374151"/>
+<rect x="720" y="310" width="275" height="86" rx="5" fill="#fef3c7" stroke="#374151"/>
+<rect x="455" y="420" width="166" height="50" rx="5" fill="#ede9fe" stroke="#374151"/>
+<rect x="455" y="505" width="166" height="44" rx="5" fill="#ede9fe" stroke="#374151"/>
+<rect x="195" y="620" width="800" height="44" rx="5" fill="#fef3c7" stroke="#374151"/>
+<rect x="445" y="706" width="300" height="44" rx="5" fill="#fef3c7" stroke="#374151"/>
+<rect x="1060" y="706" width="115" height="44" rx="5" fill="#f3f4f6" stroke="#374151"/>
+<rect x="1060" y="423" width="115" height="44" rx="5" fill="#f3f4f6" stroke="#374151"/>
+<polyline points="130,92 195,92" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="130,205 195,205" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="130,287 195,287" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="130,355 195,355" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="295,140 295,180" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)"/>
+<polyline points="195,126 174,126 174,520 195,520" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="395,205 460,205" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)"/>
+<polyline points="395,205 418,205 418,287 395,287" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)"/>
+<polyline points="395,205 418,205 418,355 395,355" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)"/>
+<polyline points="395,205 418,205 418,420 395,420" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)"/>
+<polyline points="295,377 295,405" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="395,442 429,442 429,620" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="295,550 295,620" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="640,205 720,205" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)"/>
+<polyline points="631,235 631,620" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="858,240 858,310" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="830,396 830,620" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="995,155 1010,155 1010,642 995,642" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="538,620 538,549" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)"/>
+<polyline points="538,505 538,470" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)"/>
+<polyline points="621,445 1060,445" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)"/>
+<polyline points="595,664 595,706" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<polyline points="745,728 1060,728" fill="none" stroke="#374151" stroke-width="1.3" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="16" y="26" font-size="17" text-anchor="start" font-weight="bold">Tang Console 138K: top_ddr (GPU 75 MHz, CPU 750 MHz, DDR3-800)</text>
+<text x="165" y="60" font-size="12" text-anchor="start" font-weight="bold">GW5AST-138 (FPGA)</text>
+<text x="72.5" y="96.0" font-size="13" text-anchor="middle" font-weight="bold">USB serial</text>
+<text x="72.5" y="209.0" font-size="13" text-anchor="middle" font-weight="bold">SPI flash</text>
+<text x="72.5" y="291.0" font-size="13" text-anchor="middle" font-weight="bold">USB socket</text>
+<text x="72.5" y="359.0" font-size="13" text-anchor="middle" font-weight="bold">SD card</text>
+<text x="295.0" y="93.0" font-size="13" text-anchor="middle" font-weight="bold">AE350 (hard RISC-V)</text>
+<text x="295.0" y="109.0" font-size="11" text-anchor="middle">Andes A25, rv32</text>
+<text x="295.0" y="125.0" font-size="11" text-anchor="middle">runs Linux</text>
+<text x="295.0" y="201.0" font-size="13" text-anchor="middle" font-weight="bold">ae350_cpu, ae350_apb</text>
+<text x="295.0" y="217.0" font-size="11" text-anchor="middle">registers, boot ROM, interrupts</text>
+<text x="295.0" y="283.0" font-size="13" text-anchor="middle" font-weight="bold">usb_lite</text>
+<text x="295.0" y="299.0" font-size="11" text-anchor="middle">host, 12 / 1.5 Mbit/s, 2 KB</text>
+<text x="295.0" y="351.0" font-size="13" text-anchor="middle" font-weight="bold">sd_host (1 or 4 lines)</text>
+<text x="295.0" y="367.0" font-size="11" text-anchor="middle">sd_port (SPI)</text>
+<text x="295.0" y="426.0" font-size="13" text-anchor="middle" font-weight="bold">tg_dma</text>
+<text x="295.0" y="442.0" font-size="11" text-anchor="middle">copy, fill, merge, card data</text>
+<text x="295.0" y="508.0" font-size="13" text-anchor="middle" font-weight="bold">ae350_ddr</text>
+<text x="295.0" y="524.0" font-size="11" text-anchor="middle">8 lines, read ahead,</text>
+<text x="295.0" y="540.0" font-size="11" text-anchor="middle">second-level cache 128 KB</text>
+<text x="550.0" y="193.0" font-size="13" text-anchor="middle" font-weight="bold">spi_host_x</text>
+<text x="550.0" y="209.0" font-size="11" text-anchor="middle">GPU registers, launch list,</text>
+<text x="550.0" y="225.0" font-size="11" text-anchor="middle">window of 8 words</text>
+<text x="857.5" y="135.0" font-size="13" text-anchor="middle" font-weight="bold">gpu</text>
+<text x="857.5" y="151.0" font-size="11" text-anchor="middle">1 core: 8 warps x 16 threads</text>
+<text x="857.5" y="167.0" font-size="11" text-anchor="middle">raster unit: 64 x 64 tiles,</text>
+<text x="857.5" y="183.0" font-size="11" text-anchor="middle">textures, depth, blending</text>
+<text x="857.5" y="333.0" font-size="13" text-anchor="middle" font-weight="bold">dmem_mb</text>
+<text x="857.5" y="349.0" font-size="11" text-anchor="middle">data cache 32 KB</text>
+<text x="857.5" y="365.0" font-size="11" text-anchor="middle">shared memory 32 KB, vertex memory 16 KB</text>
+<text x="857.5" y="381.0" font-size="11" text-anchor="middle">list / record DMA</text>
+<text x="538.0" y="441.0" font-size="13" text-anchor="middle" font-weight="bold">video_dvi</text>
+<text x="538.0" y="457.0" font-size="11" text-anchor="middle">aa_scan: smooth edges</text>
+<text x="538.0" y="523.0" font-size="13" text-anchor="middle" font-weight="bold">fb_scan</text>
+<text x="538.0" y="539.0" font-size="11" text-anchor="middle">line buffer, RGB565</text>
+<text x="595.0" y="638.0" font-size="13" text-anchor="middle" font-weight="bold">ddr_ports: 16 ports, 128 bits a cycle each way</text>
+<text x="595.0" y="654.0" font-size="11" text-anchor="middle">GPU clock &lt;-&gt; 100 MHz</text>
+<text x="595.0" y="724.0" font-size="13" text-anchor="middle" font-weight="bold">DDR3 controller (Gowin IP)</text>
+<text x="595.0" y="740.0" font-size="11" text-anchor="middle">256 bits at 100 MHz</text>
+<text x="1117.5" y="724.0" font-size="13" text-anchor="middle" font-weight="bold">DDR3 1 GB</text>
+<text x="1117.5" y="740.0" font-size="11" text-anchor="middle">32 bits, 400 MHz</text>
+<text x="1117.5" y="441.0" font-size="13" text-anchor="middle" font-weight="bold">HDMI</text>
+<text x="1117.5" y="457.0" font-size="11" text-anchor="middle">640x480 60 Hz</text>
+<text x="349.0" y="158.0" font-size="10" text-anchor="middle">APB (0xF8000000)</text>
+<text x="182" y="480" font-size="10" text-anchor="start">AHB 64 bits (0x00000000, 1 GB)</text>
+<text x="434" y="606" font-size="10" text-anchor="start">15</text>
+<text x="300" y="606" font-size="10" text-anchor="start">port 14</text>
+<text x="680.0" y="200.99" font-size="10" text-anchor="middle">start, registers</text>
+<text x="655" y="606" font-size="10" text-anchor="start">6, 8</text>
+<text x="929.5" y="275.0" font-size="10" text-anchor="middle">16 lanes: address, 32 bits</text>
+<text x="836" y="606" font-size="10" text-anchor="start">7, 9, 10</text>
+<text x="1004" y="500" font-size="10" text-anchor="end">textures 1, records 3,</text>
+<text x="1004" y="513" font-size="10" text-anchor="end">picture 4, 11, y table 5,</text>
+<text x="1004" y="526" font-size="10" text-anchor="end">instructions 8</text>
+<text x="542" y="606" font-size="10" text-anchor="start">0</text>
+<text x="710.5" y="441.0" font-size="10" text-anchor="middle">DVI, 25.25 MHz pixels</text>
+</svg>

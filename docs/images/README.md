@@ -10,8 +10,10 @@ python3 docs/images/make.py
 
 | 画像 | 内容 | 作り方と必要なもの |
 |---|---|---|
-| `chip.svg` | 回路全体の接続 | `diagrams`。Python だけ |
-| `core.svg` | GPU コアとラスタライザの接続 | `diagrams`。Python だけ |
+| `chip138.svg` | 回路全体の接続 (138K) | `diagrams`。Python だけ |
+| `core138.svg` | GPU コア、ラスタライザ、データメモリの接続 (138K) | `diagrams`。Python だけ |
+| `chip.svg` | 回路全体の接続 (20K) | `diagrams`。Python だけ |
+| `core.svg` | GPU コアとラスタライザの接続 (20K) | `diagrams`。Python だけ |
 | `cubes.png` | 立方体デモの 95 コマ目 (640x480)。Python のモデルで描いたもの。同じコマは実機の画面と全画素で一致 | `cubes`。numpy、Pillow、cc |
 | `demo_knot.png`, `demo_terrain.png`, `demo_waves.png`, `demo_julia.png`, `demo_mandel.png`, `demo_ridge.png`, `demo_spot.png`, `demo_uvknot.png` | [デモ](../demos.md)の 1 コマ。PC のモデルで描いたもの | `demos`。numpy、Pillow、cc |
 | `raster_tex.png`, `raster_fog.png` | 16 ビット版の手書きシェーダを回路のシミュレーションで描いたもの (128x96 を 4 倍)。モデルと全画素が一致しないと失敗 | `raster`。Pillow、Verilator、yowasp-yosys (`.venv`) |

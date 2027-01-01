@@ -1,5 +1,7 @@
 # 構成と接続 (Tang Nano 20K, I32 版)
 
+Tang Console 138K の構成は [architecture-138k.md](architecture-138k.md) にあります。
+
 対象は、基板が単体で動くときの回路です。パラメータは `I32=1 RF2X=2 TILE=1 MCU=2 RVP=1 FB_W=640 FB_H=480` と、`syn/gowin/run.sh` の既定値 (4 ワープ、FP 4 レーン) です。
 命令とプログラムの書き方は [gpu-guide.md](gpu-guide.md)、[cpu-guide.md](cpu-guide.md) にあります。
 

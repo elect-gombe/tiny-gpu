@@ -1,11 +1,19 @@
 # tiny-gpu
 
-> **このフォーク (elect-gombe/tiny-gpu) について**: Tang Nano 20K で動くように作り替えています。以下の英語の本文は、元の tiny-gpu (8 ビット版) の説明です。今の回路は次の文書を参照してください。
+> **このフォーク (elect-gombe/tiny-gpu) について**: Tang Nano 20K と Tang Console 138K で動くように作り替えています。以下の英語の本文は、元の tiny-gpu (8 ビット版) の説明です。今の回路は次の文書を参照してください。
+>
+> **Tang Console 138K** (16 スレッド x 8 ワープ、DDR3、チップの RISC-V で Linux)
+>
+> ![138K の回路全体](docs/images/chip138.svg)
+>
+> **Tang Nano 20K** (4 スレッド x 4 ワープ)
 >
 > ![回路全体](docs/images/chip.svg)
 >
 > - [docs/demos.md](docs/demos.md): 実機で動くデモ (結び目、地形飛行、波の球、ジュリア集合)
-> - [docs/architecture.md](docs/architecture.md): GPU と CPU の構成、ユニットの接続、クロック、資源
+> - [docs/architecture-138k.md](docs/architecture-138k.md): 138K の構成、ユニットの接続、クロック、番地、資源
+> - [docs/branches.md](docs/branches.md): どのブランチに何があるか
+> - [docs/architecture.md](docs/architecture.md): 20K の GPU と CPU の構成、ユニットの接続、クロック、資源
 > - [docs/gpu-guide.md](docs/gpu-guide.md): GPU の命令とプログラミング
 > - [docs/cpu-guide.md](docs/cpu-guide.md): チップ上の RISC-V のプログラミング
 > - [docs/standalone-20k.md](docs/standalone-20k.md): 基板の単体動作

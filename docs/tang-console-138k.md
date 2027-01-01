@@ -1,4 +1,7 @@
-# Tang Console 138K: state and open problems (2026-12-29)
+# Tang Console 138K: history up to 2026-12-29 (the version of 32 threads)
+
+**This page is a record. The circuit of today has 16 threads x 8 warps, runs on the board at 75 MHz and its CPU runs Linux: [architecture-138k.md](architecture-138k.md).**
+What follows is as it was written then; "not on the board" and the open problems below are of that time.
 
 GW5AST-138, chip version C. One core of 32 threads x 8 warps, 64 registers, 64-bit instructions, 32-bit integers. The GPU runs at 50 MHz, its register files at 100, the DDR3
 controller at 100 and the memory at 400. Goals: 50 MHz, at most 60 % of the logic (82,944), 60 frames a second (833,333 cycles a frame) with toon light and shadows.
