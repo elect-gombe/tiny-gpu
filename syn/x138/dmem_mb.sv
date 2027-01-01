@@ -150,7 +150,21 @@ module dmem_mb #(
     end
     // who gets which bank, worked out for every beat, and the beat chosen last (timing: one after the other it was the slowest way in here)
     reg [NB-1:0] vg_ [BT-1:0], v0_ [BT-1:0], v1_ [BT-1:0]; reg [LB-1:0] c0_ [BT-1:0][NB-1:0], c1_ [BT-1:0][NB-1:0];
-    for (g = 0; g < BT; g = g + 1) begin : vch always @(*) begin
+    for (g = 0; g < BT; g = g + 1) begin : vch if (NB == 8 && VP == 1) begin : k
+        // (put together by hand, every net a LUT of four: left alone the lowest first became a chain of eleven)
+        for (genvar b = 0; b < 8; b = b + 1) begin : bk
+            wire [7:0] m /* synthesis syn_keep = 1 */; for (genvar c = 0; c < 8; c = c + 1) begin : l assign m[c] = v_on[g * 8 + c] && v_bk[g * 8 + c] == 3'(b); end      // who wants this bank
+            wire n0 /* synthesis syn_keep = 1 */, n1 /* synthesis syn_keep = 1 */, x1 /* synthesis syn_keep = 1 */, x0 /* synthesis syn_keep = 1 */;
+            assign n0 = !(|m[3:0]), n1 = !(|m[7:4]), x1 = m[2] || m[3] || !(m[4] || m[5]), x0 = m[3] || (!m[4] && (m[5] || !m[6]));
+            always @(*) begin v0_[g][b] = !(n0 && n1) && !y_blk[b]; v1_[g][b] = 1'b0; c1_[g][b] = '0; c0_[g][b] = {n0, !m[0] && !m[1] && x1, !m[0] && (m[1] || (!m[2] && x0))}; end      // (nobody: 7, which nothing looks at)
+        end
+        for (genvar c = 0; c < 8; c = c + 1) begin : w      // a lane gets its bank if no lower one wants the same
+            wire [7:0] e /* synthesis syn_keep = 1 */, s /* synthesis syn_keep = 1 */; for (genvar d = 0; d < 8; d = d + 1) begin : l
+                assign e[d] = d < c && v_bk[g * 8 + c][1:0] == v_bk[g * 8 + d][1:0], s[d] = e[d] && v_bk[g * 8 + c][2] == v_bk[g * 8 + d][2] && v_on[g * 8 + d]; end
+            wire s0 /* synthesis syn_keep = 1 */, s1 /* synthesis syn_keep = 1 */; assign s0 = |s[3:0], s1 = |s[7:4];
+            always @(*) vg_[g][c] = v_on[g * 8 + c] && !s0 && !s1 && !y_blk[v_bk[g * 8 + c]];
+        end
+    end else begin : n always @(*) begin
         vg_[g] = '0;
         for (int b = 0; b < NB; b = b + 1) begin
             v0_[g][b] = 1'b0; c0_[g][b] = '0; v1_[g][b] = 1'b0; c1_[g][b] = '0;
@@ -159,7 +173,7 @@ module dmem_mb #(
                 else if (VP > 1 && !v1_[g][b]) begin v1_[g][b] = 1'b1; c1_[g][b] = LB'(c); vg_[g][c] = 1'b1; end
             end
         end
-    end end
+    end end end
     always @(*) begin
         v_g = vg_[vt]; v_v0 = v0_[vt]; v_v1 = v1_[vt]; for (int b = 0; b < NB; b = b + 1) begin v_c0[b] = c0_[vt][b]; v_c1[b] = c1_[vt][b]; end
         for (int c = 0; c < CH; c = c + 1) gv[c] = vg_[c / NB][c % NB] && vt == TB'(c / NB);
