@@ -89,7 +89,7 @@ module dcache_dp #(
         if (ld2 && v1 && w1 && (d1 != sdx[sr] || (e1 && h1 != shx[sr]) || !(|(so[sr] & wv)))) $display("SB_ERROR t=%0t dcache: what is stored changed", $time);
     end
 `endif
-    wire [FG-1:0] fad; wire [2*FG-1:0] id0 = {FG{h[1:0]}}, id1; wire [FB-1:0] fd0 = FB'(h[5:2]); reg [FB-1:0] fd1;
+    wire [FG-1:0] fad; wire [2*FG-1:0] id0 = {FG{h[1:0]}}; wire [2*FG-1:0] id1; wire [FB-1:0] fd0 = FB'(h[5:2]); reg [FB-1:0] fd1;
     for (genvar f = 0; f < FG; f = f + 1) begin : fourd
         assign fad[f] = |askd[4*f +: 4];
         assign id1[2*f +: 2] = {askd[4*f+3] || askd[4*f+2], askd[4*f+3] || (!askd[4*f+2] && askd[4*f+1])};
