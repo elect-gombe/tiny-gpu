@@ -12,7 +12,7 @@ import cpp as shc                                               # noqa: E402
 import test_cpp as T                                        # noqa: E402
 
 N = 16; WORDS = 32; R = lambda x: x & 0xFFFFFFFF
-HEAD = '#include "tgpu.h"\n#pragma GCC diagnostic ignored "-Wall"\nKERNEL(t)() { int n_ = index(); mem<0, int> p(n_ * 64), q(n_ * 64 + ((n_ & 3) << 2)), o(0x10000 + n_ * 64); mem<1, int> s(n_ * 64); '
+HEAD = '#include "tgpu.h"\n#pragma GCC diagnostic ignored "-Wall"\nKERNEL(t)() { int n_ = index(); mem<0, int> p(sdram(0) + n_ * 64), q(sdram(0) + n_ * 64 + ((n_ & 3) << 2)), o(sdram(0x8000) + n_ * 64); mem<1, int> s(n_ * 64); '
 
 
 def program(rnd):
@@ -66,7 +66,7 @@ def one(seed):
                 want[0x8000 + WORDS * t + k] = v
         m = T.sim32.Machine(p.text, mem, fp18=True, k138=dict(local=None, shared=0, slots=[])); m.r1 = None; space = T.sim32.Warp.space
         try:
-            T.sim32.Warp.space = lambda self, s, w, k: (self.m.mem, w); m.run(N, {}, warp=4)
+            T.sim32.Warp.space = lambda self, s, w, k: (self.m.mem, w & 0x1FFFF); m.run(N, {}, warp=4)
         finally:
             T.sim32.Warp.space = space
         two = [a + p.text.count(x) for a, x in zip(two, ("LD2", "ST2"))]; d = np.nonzero(mem != want)[0]

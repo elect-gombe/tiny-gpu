@@ -571,7 +571,8 @@ PAIRS = int(os.environ.get("TG_PAIRS", 0))                  # 1: LD2, 2: ST2, 3:
 
 
 def eights(code, launch):
-    """registers -> the largest power of two up to 4 that divides them (addresses in 16-bit words: 4 are 8 bytes). A launch's addresses are multiples of 4: the driver keeps to that; in a C++ shader they are the numbers of frame(k) that are used as addresses and in sums and for nothing else"""
+    """-> (base, number) -> may a pair go there: the base is a multiple of 8 bytes, and the address is one of the SDRAM on every way to it (bit 22): in the chip's own memories there is no second word.
+    First: registers -> the largest power of two up to 4 that divides them (addresses in 16-bit words: 4 are 8 bytes). A launch's addresses are multiples of 4: the driver keeps to that; in a C++ shader they are the numbers of frame(k) that are used as addresses and in sums and for nothing else"""
     defs = {}; slots = launch.slots if launch else []; raw = getattr(getattr(launch, "sel", None), "raw", False); part = lambda n: 4 if n % 4 == 0 else 2 if n % 2 == 0 else 1
     for _, l in code:
         for m in l:
@@ -597,8 +598,19 @@ def eights(code, launch):
     while True:
         new = {v: min(one(m) for m in l) for v, l in defs.items()}
         if new == val:
-            return val
+            break
         val = {v: min(val[v], n) for v, n in new.items()}
+    far = {v: True for v in defs}; big = lambda n: n >> 22 == 1; out = lambda x: far.get(x, False) if isinstance(x, V) else x[0] == "i" and big(x[1])
+    def sdram(m):
+        s = m.s
+        if m.op == "LDK":
+            return m.d not in other if raw and s[0][1] >= 16 else not raw and 0 <= s[0][1] - 16 < len(slots) and slots[s[0][1] - 16][0] in ("half", "const")
+        return any(map(out, s)) if m.op in ("ADD", "OR") else out(s[0]) if m.op in ("SUB", "MOV") else far[m.d] and out(s[1]) if m.op == "CMOV" else False
+    while True:
+        new = {v: far[v] and all(map(sdram, l)) for v, l in defs.items()}
+        if new == far:
+            return lambda b, n: val.get(b, 1) == 4 and (far.get(b, False) or big(n))
+        far = new
 
 
 def stops(a, b, h):
@@ -615,7 +627,7 @@ def pairs(code, launch):
     """the other half of the same 8 bytes comes next to the first, where nothing is in the way -> {value: the one that should get the register beside it}. Alloc.text makes LD2 and ST2 of what did get them"""
     if not PAIRS or not launch:
         return {}
-    val = eights(code, launch); mate = {}; mem = lambda m, h: m.op.split(".")[0] == h and len(m.q) == 2 and m.q[1] == "g" and val.get(m.s[0], 1) == 4
+    val = eights(code, launch); mate = {}; mem = lambda m, h: m.op.split(".")[0] == h and len(m.q) == 2 and m.q[1] == "g" and val(m.s[0], m.q[0])
     for h, bit in (("LD", 1), ("ST", 2)):
         for _, l in code:
             k = 0
@@ -859,7 +871,7 @@ class Alloc:
             self.skip()
         if any(("quad", 0) in m.s for _, l in self.code for m in l):      # (four threads' memories are found by a mask)
             self.frame = 1 << (self.frame - 1).bit_length()
-        meet = self.meet(); eight = eights(self.code, self.launch) if PAIRS and self.launch else {}; idx = {b: k for k, (b, _) in enumerate(self.code)}; lab = lambda b: f"L{idx[b]}"; reg = lambda v: f"{v.k}{self.col[self.find(v)]}"; out = []; used = set(); n = {}; joins = set()
+        meet = self.meet(); eight = eights(self.code, self.launch) if PAIRS and self.launch else None; idx = {b: k for k, (b, _) in enumerate(self.code)}; lab = lambda b: f"L{idx[b]}"; reg = lambda v: f"{v.k}{self.col[self.find(v)]}"; out = []; used = set(); n = {}; joins = set()
         def o(x):
             if isinstance(x, V):
                 return reg(x)
@@ -906,7 +918,7 @@ class Alloc:
                     if fused:
                         fused = False; continue
                     w = l[i + 1] if i + 1 < len(l) else None; h = m.op.split(".")[0]
-                    if PAIRS & {"LD": 1, "ST": 2}.get(h, 0) and w is not None and w.op == m.op and sp == "g" and w.q[1:] == m.q[1:] == ("g",) and off ^ w.q[0] == 2 and o(w.s[0]) == s[0] and eight.get(m.s[0], 1) == 4:
+                    if PAIRS & {"LD": 1, "ST": 2}.get(h, 0) and w is not None and w.op == m.op and sp == "g" and w.q[1:] == m.q[1:] == ("g",) and off ^ w.q[0] == 2 and o(w.s[0]) == s[0] and eight(m.s[0], m.q[0]):
                         x, y = (reg(m.d), reg(w.d)) if h == "LD" else (s[-1], o(w.s[-1]))
                         if int(x[1:]) ^ 1 == int(y[1:]) and x != s[0]:
                             fused = True; m = M(h + "2" + m.op[2:], m.d, m.s, m.q)

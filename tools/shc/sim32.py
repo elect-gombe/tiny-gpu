@@ -113,6 +113,11 @@ def uvfix(x, n):
     x = np.asarray(x, np.float64); x = np.where(np.isfinite(x), x, 0); r = np.rint(x * (16 * n)); return (np.fmod(r, 16384).astype(np.int64) - 8 & 16383) << 4
 
 
+def chip(q):
+    """byte addresses of the 138K core: in the shared memory (half words from 0x20000 on) or the vertex memory (0x8000 .. 0xFFFF)?"""
+    return ((q >> U(23)) & U(1) == 0) & ((q >> U(17) & U(3) == 2) | (q >> U(16) & U(7) == 1))
+
+
 class Machine:
     """mem: global memory (words, by byte address); const: the constant memory's words; tri: words; sr(name) -> a number or an array for each thread of all warps"""
     def __init__(self, text, mem, const=(), tri=(), shared=0, frame=0, fp18=False, texel=None, limit=2_000_000, nreg=(64, 64), k138=None):
@@ -235,7 +240,7 @@ class Warp:
             return
         if h == "ST2":
             x = (a[0][0], a[0][1], a[0][2] ^ 2)             # (the base is a multiple of 8 bytes)
-            assert a[1][1] % 2 == 0 and not (self.addr(a[0])[on] - U(a[0][2] * 2 & 0xFFFFFFFF) & 7).any(), "ST2: an odd register or a base that is no multiple of 8 bytes"; self.memory("ST", "ST", a, on); return self.memory("ST", "ST", [x, (a[1][0], a[1][1] + 1), *a[2:]], on)
+            assert a[1][1] % 2 == 0 and not (self.addr(a[0])[on] - U(a[0][2] * 2 & 0xFFFFFFFF) & 7).any(), "ST2: an odd register or a base that is no multiple of 8 bytes"; assert not chip(self.addr(a[0])[on]).any(), "ST2: not in the SDRAM"; self.memory("ST", "ST", a, on); return self.memory("ST", "ST", [x, (a[1][0], a[1][1] + 1), *a[2:]], on)
         if h in ("ST", "ATOM", "CAS"):
             return self.memory(op, h, a, on)
         d = a[0]
@@ -250,7 +255,7 @@ class Warp:
         elif h == "SR":
             n = a[1][1]; v = self.helper.astype(U) if n == "helper" else self.sr[n]; r = v.astype(FL) if op == "SR.F" else v.astype(np.int64).astype(U)
         elif h == "LD2":                                    # the word at the address and the other one of the same 8 bytes
-            q = self.addr(a[1], a[2][1]); assert d[1] % 2 == 0 and not (q[on] - U(a[1][2] * 2 & 0xFFFFFFFF) & 7).any(), "LD2: an odd register or a base that is no multiple of 8 bytes"; op = op.replace("2", ""); v = [np.zeros(self.n, U) for _ in "ab"]
+            q = self.addr(a[1], a[2][1]); assert d[1] % 2 == 0 and not (q[on] - U(a[1][2] * 2 & 0xFFFFFFFF) & 7).any(), "LD2: an odd register or a base that is no multiple of 8 bytes"; assert not chip(q[on]).any(), "LD2: not in the SDRAM"; op = op.replace("2", ""); v = [np.zeros(self.n, U) for _ in "ab"]
             for k in np.nonzero(on)[0]:
                 for j in (0, 1):
                     b, w = self.space("g", (q[k] >> 2) ^ j, k); v[j][k] = b[w]
