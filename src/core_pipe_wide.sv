@@ -1189,7 +1189,8 @@ module core_pipe_wide #(
             wire h_ld = pf_ld[ph]; wire [WB-1:0] h_w = pf_w[ph];
             reg pblk; always @(*) begin pblk = 1'b0; for (int s = 0; s < NS; s = s + 1) if (sl_v[s] && sl_w[s] == h_w && !(h_ld && sl_ld[s])) pblk = 1'b1; end
             wire p_go = pn != 2'd0 && !pblk, p_gq = p_go && !(q_w == h_w && !(h_ld && q_ld));       // P's first can go; also if Q's goes aside
-            assign q_rdy = q_w8 && !(|(q_id & dm_busy)) && !(q_sp && srdy);                          // its lines are there: it asks again
+            reg q_clr; always @(posedge clk) q_clr <= !(|(q_id & dm_busy));      // (dm_busy: of the next cycle; q_id stays from the cycle before q_w8 on: timing)
+            assign q_rdy = q_w8 && q_clr && !(q_sp && srdy);                                         // its lines are there: it asks again
             // (pkq: whether another could go on, from the cycle before: once true it stays so until Q is free; at worst Q goes aside a cycle later. It was on the way to all of Q's enables; timing)
             reg pkq; wire w8n = q_v && (|q_ms) && (&(q_done | q_ms)) && !q_rdy && !q_park, pkn = srdy || (sfree && p_gq); always @(posedge clk) pkq <= !rst_q && w8n && pkn;
 `ifdef SB_SIM
@@ -1199,7 +1200,7 @@ module core_pipe_wide #(
             wire [SB_-1:0] spi = sfree ? sfi : sri;
             assign nx_v = srdy || p_go, nx_ld = srdy ? sl_ld[sri] : h_ld, nx_en = srdy ? sl_en[sri] : pf_en[ph];
             // (the lines each place waits for: all rows change in one cycle, so a register for each, no array: Gowin)
-            for (genvar s = 0; s < NS; s = s + 1) begin : sid reg [NB-1:0] v; assign sl_b[s] = |(v & dm_busy); always @(posedge clk) v <= ((q_park && spi == SB_'(s)) ? q_id : v) & dm_busy; end
+            for (genvar s = 0; s < NS; s = s + 1) begin : sid reg [NB-1:0] v; assign sl_b[s] = |v; always @(posedge clk) v <= ((q_park && spi == SB_'(s)) ? q_id : v) & dm_busy; end
             wire tkp = q_free && !srdy && p_go;
             // addresses and data
             reg [NE-1:0] eu; reg [EB-1:0] fe, fen; always @(*) begin fen = '0; for (int i = NE - 1; i >= 0; i = i - 1) if (!eu[i] && fe != EB'(i)) fen = EB'(i); end
@@ -3058,6 +3059,12 @@ endmodule
 
 // a & b, a & ~b, b & ~a, each if asked for, or c: two LUTs and the multiplexer behind them (GW5A)
 // a == b from LUTs for two bits each (from == the synthesis makes a carry chain: more cells, and all of them in one row)
+module eq_g #(parameter N = 28) (input wire [N-1:0] a, input wire [N-1:0] b, input wire g0, input wire g1, output wire y);      // a == b && g0 && g1: up to 28 bits in three levels of LUTs, whatever is done with y
+    localparam H = (N + 1) / 2, K = (H + 5) / 4; wire [2*H-1:0] x = (2*H)'(a), z = (2*H)'(b); wire [4*K-1:0] ok /* synthesis syn_keep=1 */; wire [K-1:0] k4 /* synthesis syn_keep=1 */;
+    for (genvar i = 0; i < 4*K; i = i + 1) begin : p if (i < H) begin : c assign ok[i] = x[2*i] == z[2*i] && x[2*i+1] == z[2*i+1]; end else if (i == 4*K - 2) begin : q assign ok[i] = g0; end else if (i == 4*K - 1) begin : r assign ok[i] = g1; end else begin : o assign ok[i] = 1'b1; end end
+    for (genvar i = 0; i < K; i = i + 1) begin : q assign k4[i] = &ok[4*i +: 4]; end
+    assign y = &k4;
+endmodule
 module eq_l #(parameter N = 5) (input wire [N-1:0] a, input wire [N-1:0] b, output wire y);
     localparam H = (N + 1) / 2; wire [2*H-1:0] x = (2*H)'(a), z = (2*H)'(b); wire [H-1:0] ne /* synthesis syn_keep=1 */;
     for (genvar i = 0; i < H; i = i + 1) begin : p assign ne[i] = x[2*i] != z[2*i] || x[2*i+1] != z[2*i+1]; end

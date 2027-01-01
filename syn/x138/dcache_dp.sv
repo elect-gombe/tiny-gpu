@@ -36,7 +36,7 @@ module dcache_dp #(
     input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0], input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output reg [CH-1:0] wr,
     output reg m_req, output reg m_we, output wire [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<RW)-1:0] m_wdata, output wire [(2<<RW)-1:0] m_wskip,
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
-    // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0. rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
+    // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0 (mbusy: as it is in the next cycle, but for a miss that comes new). rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
     output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
     input wire [AW+21:0] nx, output wire [31:0] q2, output wire [CH-1:0] sl, input wire [31:0] w2i, input wire p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
 );
@@ -61,15 +61,20 @@ module dcache_dp #(
     reg [15:0] d1, h1; always @(*) begin d1 = '0; h1 = '0; for (int c = 0; c < CH; c = c + 1) begin d1 = d1 | (wd[c] & {16{so[sr][c]}}); h1 = h1 | (wd_hi[c] & {16{so[sr][c]}}); end end
     wire [CH-1:0] mm [1:0][1:0]; reg [CH-1:0] m2 [1:0];      // mm: the lanes each place serves
     wire [CH-1:0] m1 [1:0];                     // the lanes stage 1 serves
-    reg kv, kw; reg [CH-1:0] kx;               // (see below)
+    reg kv, kw; reg [3:0] kxl [(CH+3)/4-1:0]; reg [(CH+3)/4-1:0] kxg, kxh; wire [CH-1:0] kx;      // (see below. kx: the lanes of the choice, kept as: which four, and which of each four)
+    wire [CH-1:0] kl_ [1:0];                   // the lanes that load what a place loads
     // (what stage 2 has and what is answered in this cycle asks no more)
-    wire [CH-1:0] ask = (rv | wv) & ~(m2[0] | m2[1] | rr | wr | rm), need = ask & ~({CH{kv}} & kx) & ~({CH{sv[0] && !(esh && !sr)}} & (mm[0][0] | mm[0][1])) & ~({CH{sv[1] && !(esh && sr)}} & (mm[1][0] | mm[1][1])) & ~({CH{dir2}} & elx);
+    wire [CH-1:0] ask = (rv | wv) & ~(m2[0] | m2[1] | rr | wr | rm);
+    wire [1:0] gs; assign gs[0] = sv[0] && !(esh && !sr), gs[1] = sv[1] && !(esh && sr);
+    wire [CH-1:0] asl /* synthesis syn_keep=1 */; assign asl = ask & ~({CH{kv}} & kx) & ~({CH{gs[0] && sw[0]}} & so[0]) & ~({CH{gs[1] && sw[1]}} & so[1]) & ~({CH{dir2}} & elx);      // (without the compares, which come late: timing)
+    wire [CH-1:0] need = asl & ~kl_[0] & ~kl_[1];
     // The choice is a register (kv; kx: the lanes in it), their addresses are fetched from it: the places' compares went on through the choosers of all address bits (timing).
     // While it is under way only its own lanes ask no more: another that wants the same word may be chosen too, then nobody asks when it comes to stage 1, and it passes
     // (fol: this lane loads what the lane before it loads; a cycle old, at worst a lane is chosen later: only the first of such a row is chosen, the others are answered with it)
     reg [CH-1:0] fol; wire [CH-1:0] fe; assign fe[0] = 1'b0; for (genvar c = 1; c < CH; c = c + 1) begin : fo wire e; eq_l #(.N(AW)) q (.a(ra[c]), .b(ra[c-1]), .y(e)); assign fe[c] = e && rv[c] && rv[c-1]; end
     always @(posedge clk) fol <= rst_q ? '0 : fe;
-    wire [CH-1:0] cnd = need & ~fol; wire any0 = |cnd, w0 = !(|(need & rv));
+    wire [CH-1:0] asf /* synthesis syn_keep=1 */; assign asf = asl & ~fol;
+    wire [CH-1:0] cnd = asf & ~kl_[0] & ~kl_[1]; wire any0 = |cnd, w0 = !(|rv);      // (an op's lanes all load or all store)
     // (by fours: which four, and which of each four; lane after lane it was a chain of ten LUTs. Nobody uses c0, c1 when no lane asks)
     localparam FG = (CH + 3) / 4, FB = (FG > 1) ? $clog2(FG) : 1;
     reg [CB-1:0] c0, c1; reg [FB-1:0] f0, f1; wire [FG-1:0] fa; wire [2*FG-1:0] i0, i1; wire [FG*4-1:0] askp; assign askp = cnd;      // (not named n4: Gowin's synthesis gives its own nets such names, and stopped)
@@ -87,6 +92,7 @@ module dcache_dp #(
     reg [FB-1:0] kf0, kf1; reg [2*FG-1:0] ki0, ki1;
     // With nothing under way (no choice, both places free) nobody needs to be compared: the choice is made of ask itself and goes into a place at once, a cycle earlier (a chooser of its own: timing)
     // (and only when stage 2 is empty and nobody is being answered, seen from registers: then ask is what the lanes say, and the choice need not wait for it: timing)
+    for (genvar c = 0; c < CH; c = c + 1) begin : kxo assign kx[c] = (kxg[c / 4] && kxl[c / 4][c % 4]) || (NR > 1 && kxh[c / 4] && ki1[2*(c / 4) +: 2] == 2'(c % 4)); end
     reg ran; always @(posedge clk) ran <= run2;
     // (and only for an op's first lane, hv, h: to look for it here was a long way to the registers of the address; dirk: it wants this memory)
     wire [CH-1:0] as_ = rv | wv; wire dirk; wire dir = hv && !kv && sv == 2'b00 && !v2 && !ran, wd_ = !(|rv); wire [FG*4-1:0] askd; assign askd = (rv | wv) & ~fol; assign dirk = dir && as_[h[CB-1:0]];
@@ -127,7 +133,8 @@ module dcache_dp #(
     for (genvar c = 0; c < CH; c = c + 1) begin : mt
         // (each once, from LUTs: from == and != the synthesis made three carry chains a lane)
         for (genvar s = 0; s < 2; s = s + 1) begin : pl
-            wire e0, e1; eq_l #(.N(AW)) q0 (.a(ra[c]), .b(sa[s][0]), .y(e0)), q1 (.a(ra[c]), .b(sa[s][1]), .y(e1));
+            wire e0, e1, e0g, e1g; eq_g #(.N(AW)) q0 (.a(ra[c]), .b(sa[s][0]), .g0(gs[s] && !sw[s]), .g1(rv[c]), .y(e0g)); assign e0 = e0g;      // (gs is 1 whenever anybody asks for mm)
+            if (NR > 1) begin : r2 eq_g #(.N(AW)) q1 (.a(ra[c]), .b(sa[s][1]), .g0(gs[s] && !sw[s]), .g1(rv[c]), .y(e1g)); end else begin : r1 assign e1g = 1'b0; end assign e1 = e1g, kl_[s][c] = e0g || e1g;
             assign mm[s][0][c] = sw[s] ? so[s][c] : ask[c] && rv[c] && e0;
             assign mm[s][1][c] = NR > 1 && !sw[s] && ask[c] && rv[c] && e1 && !e0;
         end
@@ -245,7 +252,6 @@ module dcache_dp #(
         reg [MB-1:0] ha, hc, hr, lw, lr; reg [MB-1:0] lq [NB-1:0]; wire [MB-1:0] hf = lq[lr];
         reg cmr; reg [IX-1:0] cmiq; reg [TW:0] cmtq; reg [NB-1:0] cmo; assign cm = cmr, cmq = cmiq, cmt = cmtq;      // (from registers: stage 2 waits for it)
         assign s2h = cmr || (w2 && wcl);        // (wcl: port a of the masks is taken)
-        assign mbusy = qv & ~({NB{cmr}} & cmo);
         wire [NB-1:0] eq; for (genvar m = 0; m < NB; m = m + 1) begin : cmp eq_l #(.N(IX)) c (.a(qi[m]), .b(a2[0][LW+1 +: IX]), .y(eq[m])); end
         assign im = |(qv & eq); wire km = |(kp & eq), any2 = |m2[0], nof0 = w2 && !old_d[0];      // (a store takes a place that is not changed at once, also a kept one: it is through then)
         wire ful = qv[ha] || kp[ha] || (pin && !pfl);
@@ -283,6 +289,7 @@ module dcache_dp #(
         wire wok = vf[vw] && !wbz && !m_req; assign mq = rok || wok, mqw = !rok;
         reg [MA-LW-1:0] ma; assign nma = {ma, LW'(0)};
         wire fe = nfw && flast; wire [MB-1:0] fi = flast ? hf : hr;
+        for (genvar m = 0; m < NB; m = m + 1) begin : mbn assign mbusy[m] = qv[m] && !(cmr && cmo[m]) && !((rsk || fe) && fi == MB'(m)); end      // (of the next cycle: the core has a register for it)
         always @(posedge clk) begin
             rad <= {qn[hr][TW-1:0], qi[hr]}; if (!m_req) ma <= rok ? rad : vad[vw];
             cmiq <= qi[fi]; cmtq <= qn[fi]; for (int m = 0; m < NB; m = m + 1) cmo[m] <= fi == MB'(m);
@@ -346,7 +353,10 @@ module dcache_dp #(
             if (!kv || !sv[sn]) begin
                 // (a store that went in at once: the last lane's is the next)
                 kv <= dirk ? wd_ && (|fad) && (fd0 != fd1 || h[1:0] != id1[2*fd1 +: 2]) : any0; kw <= w0; kf0 <= dirk ? fd1 : f0; kf1 <= f1; ki0 <= dirk ? id1 : i0; ki1 <= i1;
-                for (int c = 0; c < CH; c = c + 1) kx[c] <= dirk ? fd1 == FB'(c / 4) && id1[2*(c / 4) +: 2] == 2'(c % 4) : (f0 == FB'(c / 4) && i0[2*(c / 4) +: 2] == 2'(c % 4)) || (NR > 1 && !w0 && f1 == FB'(c / 4) && i1[2*(c / 4) +: 2] == 2'(c % 4));
+                for (int f = 0; f < FG; f = f + 1) begin
+                    kxg[f] <= dirk ? fd1 == FB'(f) : f0 == FB'(f); kxh[f] <= NR > 1 && !dirk && !w0 && f1 == FB'(f);
+                    for (int c = 0; c < 4; c = c + 1) kxl[f][c] <= dirk ? id1[2*f +: 2] == 2'(c) : i0[2*f +: 2] == 2'(c);
+                end
             end
             for (int s = 0; s < 2; s = s + 1) if (sn == s[0] && !sv[s]) begin
                 sv[s] <= kv || dirk || dir2 || sfl; if (kv || dirk || dir2 || sfl) sn <= !sn; sw[s] <= sfl ? naw : dir2 ? w1 : xw; for (int c = 0; c < CH; c = c + 1) so[s][c] <= xf0 == FB'(c / 4) && oh0[c / 4][c % 4]; se[s] <= wd0[xf0][32];
@@ -563,7 +573,6 @@ module dcache_bk #(
     function automatic [VB-1:0] nxv(input [VB-1:0] x); nxv = (x == VB'(NV - 1)) ? '0 : x + 1'b1; endfunction
     (* ram_style = "distributed" *) reg [TW-1:0] qo [0:NB-1]; (* ram_style = "distributed" *) reg [TW:0] qn [0:NB-1];
     reg [MB-1:0] ha, hc, hr, lw, lr; reg [MB-1:0] lq [NB-1:0]; wire [MB-1:0] hf = lq[lr];
-    assign mbusy = qv & ~({NB{cmr}} & cmo);
     wire ful = qv[ha] || kp[ha] || (pin && !pfl), al2 = run3 && (|miso) && !ful, swp = st == S_SWEEP, alc = al2 || als; assign als = swc && !act && !qv[ha] && !kp[ha];
     reg [NB-1:0] rmi; reg rms; assign rm = rmr, rm_id = rmi, rm_sp = rms; wire tn = |miso;      // (tn: one for the queue)
     always @(posedge clk) begin
@@ -586,6 +595,7 @@ module dcache_bk #(
     reg [MA-LW-1:0] rad; reg hrs; wire [NV-1:0] vh; generate for (g = 0; g < NV; g = g + 1) begin : hz wire e; eq_l #(.N(MA-LW)) z (.a(vad[g]), .b(rad), .y(e)); assign vh[g] = vv[g] && e; end endgenerate wire rhz = |vh;
     wire flast = &fk, rok = qc[hr] && ql[hr] && hrs && !rhz && !m_req, rsk = qc[hr] && !ql[hr] && !flast, wok = vf[vw] && !wbz && !m_req;
     reg [MA-LW-1:0] ma; assign m_addr = {ma, LW'(0)}; wire fl = nfw && flast; wire [MB-1:0] fi = flast ? hf : hr; assign cmn = rsk || fl;
+    generate for (g = 0; g < NB; g = g + 1) begin : mbn assign mbusy[g] = qv[g] && !(cmr && cmo[g]) && !(cmn && fi == MB'(g)); end endgenerate
     always @(posedge clk) begin
         rad <= {qn[hr][TW-1:0], qi[hr]}; if (!m_req) ma <= rok ? rad : vad[vw];
         cmiq <= qi[fi]; cmtq <= qn[fi]; for (int m = 0; m < NB; m = m + 1) cmo[m] <= fi == MB'(m);
@@ -690,7 +700,7 @@ module dcache_sel #(
     input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0], input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output wire [CH-1:0] wr,
     output wire m_req, output wire m_we, output wire [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<RW)-1:0] m_wdata, output wire [(2<<RW)-1:0] m_wskip,
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
-    // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0. rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
+    // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0 (mbusy: as it is in the next cycle, but for a miss that comes new). rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
     output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
     input wire [AW+21:0] nx, output wire [31:0] q2, output wire [CH-1:0] sl, input wire [31:0] w2i, input wire p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
 );
