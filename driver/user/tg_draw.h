@@ -12,12 +12,21 @@
 typedef uint32_t u32;
 
 struct tg_bo { u32 handle, size; void *map; };
+#define TG_MORE_FIELDS	1u	/* FSAT, and floats to and from a field of a pixel. Never for a circuit without them: it takes FSAT for a branch and hangs */
+#define TG_MORE_PIXELS	2u	/* SETF, LERP8, PK565, UP565 */
+#define TG_MORE_COPY	4u	/* TINYGPU_CMD_COPY: COPY and FILL */
+#define TG_MORE_MERGE	8u	/* .. MERGE and SWAP */
+#define TG_MORE_HALF	16u	/* .. HALF and UPPER */
 struct tg_winsys {
 	int (*create)(struct tg_winsys *, u32 size, u32 flags, struct tg_bo *);		/* mapped too */
 	void (*destroy)(struct tg_winsys *, struct tg_bo *);
 	int (*submit)(struct tg_winsys *, const u32 *cmds, u32 words, const struct drm_tinygpu_reloc *, u32 nrel, const u32 *handles, u32 nbo);
 	int (*finish)(struct tg_winsys *);						/* waits for all that was submitted */
+	int (*import)(struct tg_winsys *, int fd, struct tg_bo *);			/* a buffer of somebody else (a dma-buf), not mapped: map stays NULL. The same one twice has the same handle: destroy() it once. May be NULL */
 	u32 max_w, max_h;								/* the biggest picture */
+	int (*finish_to)(struct tg_winsys *, unsigned long long n);			/* waits for the first n of all submitted jobs; NULL: this winsys does not count */
+	unsigned long long sent;							/* counted by submit() */
+	u32 more;									/* TG_MORE_*: what not every circuit has */
 };
 struct tg_winsys *tg_winsys_drm(int fd);
 
@@ -54,8 +63,12 @@ void tg_size(struct tg_ctx *, int w, int h);						/* after tg_target(): another 
 void tg_clear(struct tg_ctx *, float r, float g, float b);				/* the whole frame, first of all */
 void tg_clear_bits(struct tg_ctx *, u32 pixel);					/* .. to these 16 bits (one half of a picture of 32 bits a pixel) */
 int tg_draw(struct tg_ctx *, const struct tg_state *, int mode, u32 first, u32 count, const uint16_t *index);	/* the index is copied; the buffers must stay as they are until tg_flush() */
+/* Draw only the tiles (64 x 32) that this frame's triangles touch, not all of the picture: 0 no (the circuit draws one size only), 1 those from the upper left corner on (a pixel shader reads its place),
+ * 2 any. Not after a clear: that changes every pixel. */
+void tg_part(struct tg_ctx *, int how);
+int tg_prepare(struct tg_ctx *);							/* the first half of tg_flush(), if the box is wanted before the picture is read: the vertices; then tg_stats.box is there */
 int tg_flush(struct tg_ctx *);								/* 0 or -errno; waits only for the vertices */
 
-struct tg_stats { u32 draws, vertices, launches, triangles, clipped, culled, pairs, passes, kept, lost_depth; };	/* kept: passes that went on with the picture; lost_depth: .. where a depth test had needed the last one's depths */
+struct tg_stats { u32 draws, vertices, launches, triangles, clipped, culled, pairs, passes, kept, lost_depth, tiles; int box[4]; };	/* box: x0, y0, x1, y1 of what may have changed, from the upper left corner; tiles: drawn by all passes; kept: passes that went on with the picture; lost_depth: .. where a depth test had needed the last one's depths */
 const struct tg_stats *tg_stats(const struct tg_ctx *);
 #endif

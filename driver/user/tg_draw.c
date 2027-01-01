@@ -6,7 +6,7 @@
 #include <string.h>
 #include "tg_draw.h"
 
-enum { W = 640, H = 480, MAXN = 28, MAXV = 28, GUARD = 64, LAUNCH = 992, DRAW = 4096, DEST = 152, UBO = 256 };
+enum { W = 640, H = 480, MAXN = 28, MAXV = 76, GUARD = 64, LAUNCH = 992, DRAW = 4096, DEST = 152, UBO = 256, FAR = DRAW + 64 };
 #define NOLINES 0x80007FFFu
 #define ROUND(x, n) (((x) + (n) - 1) / (n) * (n))
 static u32 bits(float f) { u32 u; memcpy(&u, &f, 4); return u; }
@@ -33,13 +33,15 @@ static struct num c_get(const struct cmem *c, u32 byte)
 struct draw {
 	struct tg_state s; u32 first, n, *idx, nidx; struct tg_bo *tmp; u32 consts_at, out_at;		/* idx: three vertices a triangle, from first on */
 };
-struct pair { u32 draw; int pass, x[4], y[4], nv; u32 n[2][MAXN]; struct num adr[4]; int adr_n[4], na; int neg[2]; float zmin; };
+struct pair { u32 draw; int pass, x[4], y[4], nv; u32 n[2][MAXN]; struct num adr[4]; int adr_n[4], na; int neg[2]; u32 far[2]; float zmin; };
 struct pass { const struct tg_shader *fs; struct num slot[16]; u32 n; int depth, restore; };
 
 struct tg_ctx {
 	struct tg_winsys *ws; const struct tg_bo *frame; int cleared; u32 clear;
-	int w, h, fw, fh; struct draw *d; u32 nd, md; struct pair *p; u32 np, mp; struct pass *ps; u32 nps, mps;
+	int w, h, fw, fh, part, ready; u32 off; struct draw *d;	/* off: where in the frame what is drawn begins */
+	 u32 nd, md; struct pair *p; u32 np, mp; struct pass *ps; u32 nps, mps;
 	struct tg_bo tmp[2]; struct tg_stats st;
+	u32 *far, nfar, mfar;									/* flat inputs that have no room among a triangle's numbers: they go behind the records */
 	u32 *cmds, nc, mc; struct drm_tinygpu_reloc *rel, *rel2; u32 nr, mr, nr2, mr2; const struct tg_bo **bos; u32 nb, mb;		/* rel2: those in buffers (they come behind the others) */
 };
 #define GROW(p, n, m) ((n) < (m) ? 0 : !(p = realloc(p, sizeof *(p) * ((m) = 2 * (m) + 64))))
@@ -49,12 +51,12 @@ struct tg_ctx *tg_create(struct tg_winsys *ws) { struct tg_ctx *c = calloc(1, si
 
 static void drop(struct tg_ctx *c, struct tg_bo *b) { if (b->handle) c->ws->destroy(c->ws, b); memset(b, 0, sizeof *b); }
 
-static void forget(struct tg_ctx *c) { for (u32 k = 0; k < c->nd; k++) free(c->d[k].idx); c->nd = c->np = c->nps = 0; c->cleared = 0; }
+static void forget(struct tg_ctx *c) { for (u32 k = 0; k < c->nd; k++) free(c->d[k].idx); c->nd = c->np = c->nps = c->nfar = 0; c->cleared = c->ready = 0; c->part = 0; }
 
 void tg_destroy(struct tg_ctx *c)
 {
 	forget(c); c->ws->finish(c->ws); drop(c, c->tmp); drop(c, c->tmp + 1);
-	free(c->d); free(c->p); free(c->ps); free(c->cmds); free(c->rel); free(c->rel2); free(c->bos); free(c);
+	free(c->d); free(c->p); free(c->ps); free(c->cmds); free(c->rel); free(c->rel2); free(c->bos); free(c->far); free(c);
 }
 
 struct tg_shader *tg_shader_load(struct tg_ctx *c, const void *file, size_t bytes)
@@ -366,7 +368,7 @@ static void consts(struct tg_ctx *c, const struct draw *d, const struct tg_shade
 {
 	static const float F[4][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, -1 } };	/* f + g * alpha */
 
-	m->na = 0; memset(m->w, 0, sizeof m->w); memcpy(m->w, d->s.fs_push, 128); c_addr(m, DEST, c->frame, 0); c_addr(m, 148, &fs->code, fs->data_at);
+	m->na = 0; memset(m->w, 0, sizeof m->w); memcpy(m->w, d->s.fs_push, 128); c_addr(m, DEST, c->frame, c->off); c_addr(m, 148, &fs->code, fs->data_at);
 	for (int j = 0; j < 4; j++)
 		if (d->s.fs_ubo[j])
 			c_addr(m, UBO + 4 * j, d->s.fs_ubo[j], d->s.fs_ubo_at[j]);
@@ -384,9 +386,9 @@ static void consts(struct tg_ctx *c, const struct draw *d, const struct tg_shade
 }
 
 /* the numbers of the triangle (a, b, c) for the pixel program: planes from a's corner, steps for 1/16 pixel */
-static int numbers(const struct tg_shader *fs, const struct vtx *const v[3], const int *x, const int *y, const float *z, const struct cmem *m, struct pair *p, int t)
+static int numbers(struct tg_ctx *c, const struct tg_shader *fs, const struct vtx *const v[3], const int *x, const int *y, const float *z, const struct cmem *m, struct pair *p, int t)
 {
-	float n[MAXN + 3] = { 0 }, X1 = x[1] - x[0], X2 = x[2] - x[0], Y1 = y[1] - y[0], Y2 = y[2] - y[0], area = X1 * Y2 - X2 * Y1, k = 1 / area, rw[3]; struct env e = { m, { 0 }, 0, 0, 0, 0, 0, 0 };
+	float n[MAXN + 3] = { 0 }, X1 = x[1] - x[0], X2 = x[2] - x[0], Y1 = y[1] - y[0], Y2 = y[2] - y[0], area = X1 * Y2 - X2 * Y1, k = 1 / area, rw[3], far[MAXV]; u32 nf = 0; struct env e = { m, { 0 }, 0, 0, 0, 0, 0, 0 };
 #define PLANE(at, a0, a1, a2) do { float q0 = (a0), d1 = (a1) - q0, d2 = (a2) - q0; n[at] = q0; n[(at) + 1] = (d1 * Y2 - d2 * Y1) * k; n[(at) + 2] = (d2 * X1 - d1 * X2) * k; } while (0)
 
 	for (int j = 0; j < 3; j++)
@@ -397,7 +399,9 @@ static int numbers(const struct tg_shader *fs, const struct vtx *const v[3], con
 
 		if (q[2] == 3)
 			continue;
-		if (q[2] == 2)
+		if (q[2] == 4)
+			far[at] = v[0]->a[a], nf++;
+		else if (q[2] == 2)
 			n[at] = v[0]->a[a];
 		else if (q[2] == 1)
 			PLANE(at, v[0]->a[a], v[1]->a[a], v[2]->a[a]);
@@ -413,6 +417,15 @@ static int numbers(const struct tg_shader *fs, const struct vtx *const v[3], con
 		a = flt(s.v);
 		for (int i = 0; i < 3; i++)
 			n[q[0] + i] = n[q[0] + i] * f + (q[3] ? a * n[3 + i] : i ? 0 : a);
+	}
+	if (nf) {									/* (mostly the same as the last triangle's) */
+		if (c->nfar < nf || memcmp(c->far + c->nfar - nf, far, 4 * nf)) {
+			while (c->nfar + nf > c->mfar)
+				if (!(c->far = realloc(c->far, 4 * (c->mfar = 2 * c->mfar + 1024))))
+					return -ENOMEM;
+			memcpy(c->far + c->nfar, far, 4 * nf); c->nfar += nf;
+		}
+		p->far[t] = c->nfar - nf;
 	}
 	memcpy(p->n[t], n, sizeof p->n[t]);
 	e.tri = p->n[t];
@@ -563,12 +576,64 @@ static int add(struct tg_ctx *c, u32 dn, const struct vtx *const *v, int nv)
 		const struct vtx *w[3] = { v[0], v[t + 1], v[t + 2] }; int x[3] = { p.x[0], p.x[t + 1], p.x[t + 2] }, y[3] = { p.y[0], p.y[t + 1], p.y[t + 2] }; float zz[3] = { z[0], z[t + 1], z[t + 2] };
 
 		p.neg[t] = A[t] < 0;
-		if ((r = numbers(fs, w, x, y, zz, &m, &p, t)))
+		if ((r = numbers(c, fs, w, x, y, zz, &m, &p, t)))
 			return r;
 	}
 	if (GROW(c->p, c->np, c->mp))
 		return -ENOMEM;
 	c->p[c->np++] = p; q->n++; c->st.triangles += nt; return 0;
+}
+
+/* where a draw call may draw at all: viewport, scissor, frame */
+static void room(const struct tg_ctx *c, const struct tg_state *s, float *box)
+{
+	const float *vp = s->viewport; const int *q = s->scissor;
+
+	box[0] = fmaxf(vp[0], 0); box[1] = fminf(vp[0] + vp[2], c->w); box[2] = fmaxf(c->h - vp[1] - fmaxf(vp[3], 0), 0); box[3] = fminf(c->h - vp[1] - fminf(vp[3], 0), c->h);
+	if (s->scissor_on) {
+		box[0] = fmaxf(box[0], q[0]); box[1] = fminf(box[1], q[0] + q[2]); box[2] = fmaxf(box[2], c->h - q[1] - q[3]); box[3] = fminf(box[3], c->h - q[1]);
+	}
+}
+
+/* the box around all triangles, and the draw calls moved so that its tiles are the whole frame */
+static int part(struct tg_ctx *c)
+{
+	float all[4] = { 1e9f, -1e9f, 1e9f, -1e9f }; int b[4], ox, oy, w, h;
+
+	for (u32 k = 0; k < c->nd; k++) {
+		const struct draw *d = c->d + k; const struct tg_shader *vs = d->s.vs; const float *vp = d->s.viewport; int pw[4] = { -1, -1, -1, -1 }, behind = 0; const char *out = (const char *)c->tmp[0].map + d->out_at; float box[4], v[4] = { 1e9f, -1e9f, 1e9f, -1e9f };
+
+		room(c, &d->s, box);
+		for (u32 j = 0; j < vs->out.n; j += 3)
+			if (vs->out.w[j] == 0x100)
+				pw[vs->out.w[j + 1]] = vs->out.w[j + 2];
+		if (pw[0] < 0 || pw[1] < 0 || pw[3] < 0)
+			return -EINVAL;
+		for (u32 t = 0; t < d->nidx && !behind; t++) {
+			const float *q = (const float *)(out + vs->record * d->idx[t]); float r = 1 / q[pw[3]], x = vp[0] + (q[pw[0]] * r + 1) * vp[2] / 2, y = c->h - vp[1] - (q[pw[1]] * r + 1) * vp[3] / 2;
+
+			if (!(q[pw[3]] > 1e-6f) || !(fabsf(x) < 1e6f) || !(fabsf(y) < 1e6f))	/* (cut at the eye: it may reach anywhere) */
+				behind = 1;
+			v[0] = fminf(v[0], x); v[1] = fmaxf(v[1], x); v[2] = fminf(v[2], y); v[3] = fmaxf(v[3], y);
+		}
+		if (!behind) {
+			box[0] = fmaxf(box[0], v[0] - .125f); box[1] = fminf(box[1], v[1] + .125f); box[2] = fmaxf(box[2], v[2] - .125f); box[3] = fminf(box[3], v[3] + .125f);
+		}
+		if (box[0] < box[1] && box[2] < box[3]) {
+			all[0] = fminf(all[0], box[0]); all[1] = fmaxf(all[1], box[1]); all[2] = fminf(all[2], box[2]); all[3] = fmaxf(all[3], box[3]);
+		}
+	}
+	if (all[0] >= all[1] || all[2] >= all[3]) {						/* nothing is seen */
+		memset(c->st.box, 0, sizeof b); return 0;
+	}
+	b[0] = all[0]; b[1] = all[2]; b[2] = all[1]; b[2] += b[2] < all[1]; b[3] = all[3]; b[3] += b[3] < all[3]; memcpy(c->st.box, b, sizeof b);
+	ox = c->part > 1 ? b[0] & ~63 : 0; oy = c->part > 1 ? b[1] & ~31 : 0; w = ROUND(b[2], 64); h = ROUND(b[3], 32); w = (w < c->w ? w : c->w) - ox; h = (h < c->h ? h : c->h) - oy;
+	for (u32 k = 0; k < c->nd; k++) {							/* (y counts from below) */
+		struct tg_state *s = &c->d[k].s; int up = h + oy - c->h;
+
+		s->viewport[0] -= ox; s->viewport[1] += up; s->scissor[0] -= ox; s->scissor[1] += up;
+	}
+	c->off = 2048 * oy + 2 * ox; c->w = w; c->h = h; c->fw = ROUND(w, 64); c->fh = ROUND(h, 32); return 0;
 }
 
 static int triangles(struct tg_ctx *c)
@@ -578,12 +643,9 @@ static int triangles(struct tg_ctx *c)
 	for (u32 k = 0; k < c->nd && !r; k++) {
 		const struct draw *d = c->d + k; const struct tg_shader *vs = d->s.vs, *fs = d->s.fs; const float *vp = d->s.viewport; int pw[4] = { -1, -1, -1, -1 }, aw[MAXV], na = 0; const char *out = (const char *)c->tmp[0].map + d->out_at;
 		/* what may be drawn: viewport, scissor, frame. Where that ends with the frame there is room behind it: fewer triangles to cut */
-		float box[6] = { fmaxf(vp[0], 0), fminf(vp[0] + vp[2], c->w), fmaxf(c->h - vp[1] - fmaxf(vp[3], 0), 0), fminf(c->h - vp[1] - fminf(vp[3], 0), c->h), 0, 1 };
+		float box[6] = { 0, 0, 0, 0, 0, 1 };
 
-		if (d->s.scissor_on) {
-			const int *s = d->s.scissor;
-			box[0] = fmaxf(box[0], s[0]); box[1] = fminf(box[1], s[0] + s[2]); box[2] = fmaxf(box[2], c->h - s[1] - s[3]); box[3] = fminf(box[3], c->h - s[1]);
-		}
+		room(c, &d->s, box);
 		if (box[0] >= box[1] || box[2] >= box[3])
 			continue;
 		if (box[0] <= 0) box[0] = -GUARD;
@@ -673,7 +735,7 @@ static int triangles(struct tg_ctx *c)
 					/* (flat inputs are the first corner's: only where both have the same) */
 					for (u32 g = 0, h = 0; g < fs->in.n; g += 4)
 						if (fs->in.w[g + 2] != 3) {
-							if (fs->in.w[g + 2] == 2)
+							if (fs->in.w[g + 2] == 2 || fs->in.w[g + 2] == 4)
 								ok &= quad[0].a[h] == v[in][0].a[h] && quad[0].a[h] == q[0].a[h];
 							h++;
 						}
@@ -698,7 +760,7 @@ static int triangles(struct tg_ctx *c)
 						quad[3] = v[in][j + 2];
 					for (u32 g = 0, h = 0; g < fs->in.n; g += 4)
 						if (fs->in.w[g + 2] != 3) {			/* (flat: the triangle's first corner, which may be cut off) */
-							if (fs->in.w[g + 2] == 2)
+							if (fs->in.w[g + 2] == 2 || fs->in.w[g + 2] == 4)
 								quad[0].a[h] = v[0][0].a[h];
 							h++;
 						}
@@ -734,6 +796,29 @@ static void record(const struct tg_shader *fs, const struct pair *p, u32 *r, u32
 		y[1] = NOLINES;
 }
 
+/* the tiles that a pass draws in: x, y, width, height. Only if the whole need not be written (tg_part), and the first pass writes a cleared picture */
+static void tiles(const struct tg_ctx *c, int k, int *b)
+{
+	int lx = 1 << 30, ly = 1 << 30, hx = 0, hy = 0;
+
+	b[0] = b[1] = 0; b[2] = c->fw; b[3] = c->fh;
+	if (!c->part || (c->cleared && !k) || !c->ps[k].n)
+		return;
+	for (u32 i = 0; i < c->np; i++)
+		for (int j = 0; j < c->p[i].nv && c->p[i].pass == k; j++) {
+			const struct pair *p = c->p + i;
+
+			lx = p->x[j] < lx ? p->x[j] : lx; hx = p->x[j] > hx ? p->x[j] : hx; ly = p->y[j] < ly ? p->y[j] : ly; hy = p->y[j] > hy ? p->y[j] : hy;
+		}
+	if (c->part > 1) {									/* (planes begin at a corner of their triangle: only corners and the frame move) */
+		b[0] = lx > 0 ? lx >> 4 & ~63 : 0; b[1] = ly > 0 ? ly >> 4 & ~31 : 0;
+	}
+	hx = ROUND((hx + 15) >> 4, 64); hy = ROUND((hy + 15) >> 4, 32); hx = hx < c->fw ? hx : c->fw; hy = hy < c->fh ? hy : c->fh;
+	if (hx <= b[0] || hy <= b[1])								/* (outside: one tile, which stays as it is) */
+		b[0] = b[1] = 0, hx = 64, hy = 32;
+	b[2] = hx - b[0]; b[3] = hy - b[1];
+}
+
 static int passes(struct tg_ctx *c)
 {
 	u32 at = 0; int r = 0; struct tg_bo *t = c->tmp + 1; struct tg_shader *any = c->d ? c->d[0].s.fs : 0;
@@ -751,6 +836,7 @@ static int passes(struct tg_ctx *c)
 	for (u32 k = 0; k < c->nps; k++) {
 		u32 n = c->ps[k].n + (c->ps[k].restore || !c->ps[k].n), b = c->ps[k].fs->numbers > 12; at = ROUND(at + n * (128 << b) + ROUND(n * (4 << b), 256), 256);
 	}
+	u32 fa = at; at += 4 * c->nfar;
 	if (t->size < at) {
 		c->ws->finish(c->ws); drop(c, t); r = c->ws->create(c->ws, at * 3 / 2, 0, t);
 		if (r)
@@ -759,14 +845,17 @@ static int passes(struct tg_ctx *c)
 		return r;
 	}
 	at = 0;
+	if (c->nfar)
+		memcpy((char *)t->map + fa, c->far, 4 * c->nfar);
 	for (u32 k = 0; k < c->nps && !r; k++) {
-		struct pass *q = c->ps + k; const struct tg_shader *fs = q->fs; int big = fs->numbers > 12, add1 = q->restore || !q->n; u32 n = q->n + add1, ra = at, ya = at + n * (128 << big), *y = (u32 *)((char *)t->map + ya);
+		struct pass *q = c->ps + k; const struct tg_shader *fs = q->fs; int big = fs->numbers > 12, add1 = q->restore || !q->n, b[4]; u32 n = q->n + add1, ra = at, ya = at + n * (128 << big), *y = (u32 *)((char *)t->map + ya);
 
+		tiles(c, k, b); const u32 off = 2048 * b[1] + 2 * b[0];
 		at = ROUND(ya + ROUND(n * (4 << big), 256), 256);		/* (records begin at a multiple of 256, and there may be an odd number of 128 bytes) */
 		for (u32 j = 0; j < (at - ya) / 4; j++)
 			y[j] = NOLINES;
 		for (u32 j = 0, from = 0; j < n && !r; j++) {
-			u32 w[64] = { 0 }; struct pair z; const struct pair *p = 0;
+			u32 w[64] = { 0 }; struct pair z, moved; const struct pair *p = 0;
 
 			for (u32 i = add1 && j == n - 1 ? 0 : from; i < c->np && q->n && !p; i++)	/* the pass's next polygon (or its first once more, for the one that comes after all) */
 				if (c->p[i].pass == (int)k) {
@@ -774,7 +863,7 @@ static int passes(struct tg_ctx *c)
 				}
 
 			if (add1 && j == n - 1) {					/* the whole frame, behind everything: the colour that is there. Last, so only where nothing was drawn */
-				const int X[4] = { 0, 16 * c->w, 16 * c->w, 0 }, Y[4] = { 0, 0, 16 * c->h, 16 * c->h };
+				const int W = 16 * (c->w - b[0] < b[2] ? c->w - b[0] : b[2]), H = 16 * (c->h - b[1] < b[3] ? c->h - b[1] : b[3]), X[4] = { 0, W, W, 0 }, Y[4] = { 0, 0, H, H };
 
 				if (!q->restore)
 					continue;
@@ -796,30 +885,59 @@ static int passes(struct tg_ctx *c)
 					z.n[s][0] = bits(d);
 				}
 				p = &z;
+			} else if (off) {
+				moved = *p; p = &moved;
+				for (int i = 0; i < p->nv; i++)
+					moved.x[i] -= 16 * b[0], moved.y[i] -= 16 * b[1];
 			}
 			record(fs, p, w, y + (j << big)); memcpy((char *)t->map + ra + j * (128 << big), w, 128 << big);
+#define NUMBER(g, s) (ra + j * (128 << big) + 4 * ((g) > 11 ? 20 + 16 * (s) + (g) : !(s) ? (g) : (g) == 11 ? 29 : 17 + (g)))
+			for (u32 i = 0; i < fs->in.n && p != &z && !r; i += 4)
+				if (fs->in.w[i + 2] == 3 && fs->in.w[i + 1] == FAR)
+					for (int s = 0; s < p->nv - 2 && !r; s++)
+						r = put_at(c, t, NUMBER((int)fs->in.w[i + 3], s), (struct num){ fa + 4 * p->far[s], t, TINYGPU_RELOC_HALF });
 			for (int i = 0; i < p->na && !r; i++)				/* addresses among the numbers */
 				for (int s = 0; s < p->nv - 2 && !r; s++) {
-					int g = p->adr_n[i]; r = put_at(c, t, ra + j * (128 << big) + 4 * (g > 11 ? 20 + 16 * s + g : !s ? g : g == 11 ? 29 : 17 + g), p->adr[i]);
+					int g = p->adr_n[i]; struct num a = p->adr[i];
+
+					a.v += a.bo == c->frame ? off : 0; r = put_at(c, t, NUMBER(g, s), a);
 				}
 		}
-		u32 clear = c->clear; struct num h[TINYGPU_P_CONST] = { N(TINYGPU_CMD_PASS | TINYGPU_P_WORDS << 16), N((big ? TINYGPU_PASS_RECORDS_64 : 0) | (fs->pixel_y ? TINYGPU_PASS_PIXEL_Y : 0)), AT(&fs->code, 0), AT(c->frame, 0), AT(t, ra), AT(t, ya), N(n), N(clear), N(0), N(0x66), N((u32)c->fw | (u32)c->fh << 16) };
+		u32 clear = c->clear; struct num h[TINYGPU_P_CONST] = { N(TINYGPU_CMD_PASS | TINYGPU_P_WORDS << 16), N((big ? TINYGPU_PASS_RECORDS_64 : 0) | (fs->pixel_y ? TINYGPU_PASS_PIXEL_Y : 0)), AT(&fs->code, 0), AT(c->frame, c->off + off), AT(t, ra), AT(t, ya), N(n), N(clear), N(0), N(0x66), N((u32)b[2] | (u32)b[3] << 16) };
 		for (int j = 0; j < TINYGPU_P_CONST && !r; j++)
 			r = put(c, h[j]);
-		for (int j = 0; j < 16 && !r; j++)
-			r = put(c, q->slot[j]);
-		c->st.passes++; c->st.kept += q->restore; c->st.pairs += n;
+		for (int j = 0; j < 16 && !r; j++) {
+			struct num a = q->slot[j];
+
+			a.v += a.bo == c->frame ? off : 0; r = put(c, a);
+		}
+		c->st.passes++; c->st.kept += q->restore; c->st.pairs += n; c->st.tiles += b[2] / 64 * (b[3] / 32);
 	}
 	return r ? r : send(c);
 }
 
-int tg_flush(struct tg_ctx *c)
+void tg_part(struct tg_ctx *c, int how) { c->part = how; }
+
+int tg_prepare(struct tg_ctx *c)
 {
 	int r = 0;
 
-	memset(&c->st, 0, sizeof c->st); c->st.draws = c->nd;
-	if (c->nd) {
-		r = vertices(c); r = r ? r : triangles(c); r = r ? r : passes(c);
+	memset(&c->st, 0, sizeof c->st); c->st.draws = c->nd; c->st.box[2] = c->w; c->st.box[3] = c->h; c->off = 0;
+	if (c->nd)
+		r = vertices(c);
+	if (c->nd && !r && c->part && !c->cleared)
+		r = part(c);
+	c->ready = 1; return r;
+}
+
+int tg_flush(struct tg_ctx *c)
+{
+	int r = 0, w = c->w, h = c->h;
+
+	if (!c->ready)
+		r = tg_prepare(c);
+	if (c->nd && !r) {
+		r = triangles(c); r = r ? r : passes(c);
 	}
-	c->nc = c->nr = c->nr2 = c->nb = 0; forget(c); return r;
+	c->nc = c->nr = c->nr2 = c->nb = 0; c->off = 0; tg_size(c, w, h); forget(c); return r;
 }
