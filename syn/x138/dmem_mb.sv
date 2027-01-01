@@ -43,7 +43,7 @@ module dmem_mb #(
     output wire [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
     input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0],
     input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output wire [CH-1:0] wr,
-    input wire dm_hv, input wire [5:0] dm_h,      // the first lane of an op, in the first cycle it asks
+    input wire dm_hv, input wire [5:0] dm_h, input wire [AW+21:0] dm_nx,      // the first lane of an op, in the first cycle it asks
     output wire [CH-1:0] dm_rm, output wire [((DNB > 0) ? DNB : 1)-1:0] dm_rm_id, output wire dm_rm_sp, output wire [((DNB > 0) ? DNB : 1)-1:0] dm_busy,      // dcache_dp's rm, rm_id, rm_sp, mbusy
     output reg [2:0] sm_out,        // the oldest slot in use, as the kernel counts (mod 2^(SLW + 1)), / 2^(SLW - 2)
     // the cache's port (32 bits, CRW = 2: 128)
@@ -246,7 +246,7 @@ module dmem_mb #(
     // ---- the cache for the rest
     wire [15:0] c_rd [CH-1:0], c_rh [CH-1:0]; wire c_busy, c_lbusy;
     wire [CH-1:0] c_rv = rv & ~is_s & ~is_v, c_wv = wv & ~rv & ~is_s & ~is_v;
-    dcache_sel #(.BK(BK), .NB(DNB), .NV(DNV), .MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.hv(dm_hv), .h(dm_h), .rm(dm_rm), .rm_id(dm_rm_id), .rm_sp(dm_rm_sp), .mbusy(dm_busy), .clk(clk), .reset(rst_q), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
+    dcache_sel #(.BK(BK), .NB(DNB), .NV(DNV), .MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.hv(dm_hv), .h(dm_h), .nx(dm_nx), .rm(dm_rm), .rm_id(dm_rm_id), .rm_sp(dm_rm_sp), .mbusy(dm_busy), .clk(clk), .reset(rst_q), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
         .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(c_rv), .ra(ra), .rr(c_rr), .rd(c_rd), .rd_hi(c_rh),
         .wv(c_wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(c_wr), .m_nb(m_nb),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));
