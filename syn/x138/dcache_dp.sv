@@ -27,6 +27,7 @@ module dcache_dp #(
     parameter NB = 0,           // misses under way at a time (1, 2, 4, 8; NR = 1, WNR = 1, RW = 2). Hits go on meanwhile, a lane that misses is told to come again (rm). 0: everything waits for the line
     parameter P2L = 0,          // 1 (one bank; NR = 1, RW = 2): q2: the other word of the 8 bytes at each answer's address, a cycle after the answer
     parameter AHD = 2,          // what nx has: 2: all, 1: no second lane, 0: nothing
+    parameter P4 = 0,           // with P2L, P2S (one bank; RW = 2): q2: the three words behind the answer's in its row; p2[1]: the stores of this op are of four words, w2i: the three behind lane sl's first; p2[3:2]: 1: not word 3, 2: not word 2, 3: not words 0 and 3
     parameter P2S = 0,          // the same: p2: the stores of this op are of two words, w2i: the second one of lane sl; it goes to the other word of the 8 bytes
     parameter NV = 2            // NB: changed lines that wait to be written back (1, 2, 4)
 ) (
@@ -38,7 +39,7 @@ module dcache_dp #(
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
     // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0 (mbusy: as it is in the next cycle, but for a miss that comes new). rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
     output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
-    input wire [AW+21:0] nx, output wire [31:0] q2, output wire [CH-1:0] sl, input wire [31:0] w2i, input wire p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
+    input wire [AW+21:0] nx, output wire [((P4 != 0) ? 96 : 32)-1:0] q2, output wire [CH-1:0] sl, input wire [((P4 != 0) ? 96 : 32)-1:0] w2i, input wire [((P4 != 0) ? 4 : 1)-1:0] p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
 );
     // (each block has a register of its own for the reset, a cycle later: one for all of them was a net over the whole chip; timing)
     reg rst_q /* synthesis syn_preserve = 1 */; always @(posedge clk) rst_q <= reset;
@@ -190,16 +191,28 @@ module dcache_dp #(
     wire [1:0] we = fw ? 2'b11 : sdo ? {e2 || a2[0][0], e2 || !a2[0][0]} : 2'b00;
     wire [31:0] std = {e2 ? h2 : d2, d2};
     // P2S: the first word goes where the address says, the second into the block RAM beside it, the same row. st2w[0]: what the even ones get, [1]: the odd ones
-    wire dbl; wire [31:0] st2w [1:0]; assign sl = so[sr];
-    if (P2S != 0) begin : ps
+    // P4: an ST4's words stand in order (its address is a multiple of 16 bytes): word g - 1 of w2i goes to block RAM g; qds: four words are stored, qen: which of them
+    wire qds; wire [3:0] qen;
+    wire dbl; wire [31:0] st2w [3:0]; assign sl = so[sr];
+    if (P2S != 0 && P4 != 0) begin : ps4
+        reg p, q; reg [3:0] en; reg [31:0] d [3:0]; assign dbl = p, qds = q, qen = en;
+        always @(posedge clk) if (ld2) begin
+            p <= p2[0] && w1; q <= p2[1] && w1; en <= {4{p2[1] && w1}} & {!p2[2], p2[3:2] != 2'd2, 1'b1, p2[3:2] != 2'd3};
+            d[0] <= w2i[31:0]; d[1] <= w2i[31:0]; d[2] <= p2[1] ? w2i[63:32] : w2i[31:0]; d[3] <= p2[1] ? w2i[95:64] : w2i[31:0];
+        end
+        assign st2w[0] = (p && a2[0][1]) ? d[0] : std; assign st2w[1] = (p && !a2[0][1]) ? d[1] : std; assign st2w[2] = (p && (q || a2[0][1])) ? d[2] : std; assign st2w[3] = (p && !a2[0][1]) ? d[3] : std;
+`ifdef SB_SIM
+        always @(posedge clk) if (q && v2 && a2[0][2:0] != 3'd0) $display("SB_ERROR t=%0t dcache: ST4 at %h", $time, a2[0]);
+`endif
+    end else if (P2S != 0) begin : ps
         reg p; reg [31:0] d; always @(posedge clk) if (ld2) begin p <= p2 && w1; d <= w2i; end assign dbl = p;
-        assign st2w[0] = (p && a2[0][1]) ? d : std; assign st2w[1] = (p && !a2[0][1]) ? d : std;
-    end else begin : nps assign dbl = 1'b0; assign st2w[0] = std; assign st2w[1] = std; end
+        assign st2w[0] = (p && a2[0][1]) ? d : std; assign st2w[1] = (p && !a2[0][1]) ? d : std; assign st2w[2] = st2w[0]; assign st2w[3] = st2w[1]; assign qds = 1'b0, qen = 4'd0;
+    end else begin : nps assign dbl = 1'b0, qds = 1'b0, qen = 4'd0; assign st2w[0] = std; assign st2w[1] = std; assign st2w[2] = std; assign st2w[3] = std; end
     localparam B = 1 << RW;
     wire [31:0] q [P-1:0][B-1:0];
     genvar g;
     generate for (g = 0; g < B; g = g + 1) begin : cp
-        wire [IX+LW-1:0] aa = pa, ab = (NB != 0) ? pb : a2[1][IX+LW:1]; wire [31:0] wdb = (NB != 0) ? m_rdata[32*g +: 32] : 32'd0; wire [31:0] wdt = fw ? m_rdata[32*g +: 32] : st2w[g % 2]; wire me = fw || RW == 0 || (IX+LW)'(aa % B) == (IX+LW)'(g) || (dbl && (IX+LW)'(aa % B) == (IX+LW)'(g ^ 1));
+        wire [IX+LW-1:0] aa = pa, ab = (NB != 0) ? pb : a2[1][IX+LW:1]; wire [31:0] wdb = (NB != 0) ? m_rdata[32*g +: 32] : 32'd0; wire [31:0] wdt = fw ? m_rdata[32*g +: 32] : st2w[g % 4]; wire me = fw || RW == 0 || qen[g % 4] || (!qds && ((IX+LW)'(aa % B) == (IX+LW)'(g) || (dbl && (IX+LW)'(aa % B) == (IX+LW)'(g ^ 1))));
         smb_ram #(.AB(IX + LW - RW)) lo (.clk(clk), .wa(we[0] && me), .a(aa[IX+LW-1:RW]), .da(wdt[15:0]), .qa(q[0][g][15:0]), .wb(nfw), .b(ab[IX+LW-1:RW]), .db(wdb[15:0]), .qb(q[1][g][15:0]));
         smb_ram #(.AB(IX + LW - RW)) hi (.clk(clk), .wa(we[1] && me), .a(aa[IX+LW-1:RW]), .da(wdt[31:16]), .qa(q[0][g][31:16]), .wb(nfw), .b(ab[IX+LW-1:RW]), .db(wdb[31:16]), .qb(q[1][g][31:16]));
     end
@@ -236,7 +249,7 @@ module dcache_dp #(
     // (where and what: the same whether the lane's store goes on or not, only mwe asks that, which waits for the tags' compare: timing. sdo and wcl are never there together)
     wire [RI-1:0] mwa = wcl ? wca : (st == S_CLR) ? {li, k[LW-1:RW]} : a2[0][IX+LW:RW+1];
     wire mh = mqe && mqa == a2[0][IX+LW:RW+1];      // (compared after n2 has become a2: timing)
-    wire [2*B-1:0] mwd = !(wcl || st == S_CLR) ? (mh ? mqd : mbv ? mby : maq) | ((2*B)'({e2 || a2[0][0], e2 || !a2[0][0]}) << {mo, 1'b0}) | (dbl ? (2*B)'(4'hf) << {mo[RK-1:1], 2'b00} : '0) : '0;
+    wire [2*B-1:0] mwd = !(wcl || st == S_CLR) ? (mh ? mqd : mbv ? mby : maq) | ((P4 != 0 && qds) ? (2*B)'({{2{qen[3]}}, {2{qen[2]}}, {2{qen[1]}}, {2{qen[0]}}}) : ((2*B)'({e2 || a2[0][0], e2 || !a2[0][0]}) << {mo, 1'b0}) | (dbl ? (2*B)'(4'hf) << {mo[RK-1:1], 2'b00} : '0)) : '0;
 `ifdef SB_SIM
     always @(posedge clk) if (!rst_q && sdo && (wcl || st == S_CLR)) $display("SB_ERROR t=%0t dcache: a store while the masks are cleared", $time);
 `endif
@@ -353,9 +366,11 @@ module dcache_dp #(
         assign rd[g] = s3[g] ? qh[g < CH / 2 ? 1 : 3] : qh[g < CH / 2 ? 0 : 2]; assign rd_hi[g] = s3[g] ? qp[1][31:16] : qp[0][31:16];
     end
     // the word beside it: the block RAMs of a row are read together, so it is there; through a register before it goes to the lanes (timing)
-    if (P2L != 0) begin : two reg [31:0] r; always @(posedge clk) r <= qo; assign q2 = r; end else begin : ntwo assign q2 = '0; end
+    if (P2L != 0 && P4 != 0) begin : two4 reg [95:0] r; always @(posedge clk) r <= {q[0][3], q[0][2], qo}; assign q2 = r; end      // (an LD4's address is a multiple of 16 bytes: words 2 and 3 need no choice)
+    else if (P2L != 0) begin : two reg [31:0] r; always @(posedge clk) r <= qo; assign q2 = r; end else begin : ntwo assign q2 = '0; end
 `ifdef SB_SIM
     initial if ((P2L != 0 || P2S != 0) && (NR != 1 || RW == 0)) begin $display("ERROR dcache_dp: P2L needs NR = 1, RW > 0"); $finish; end
+    initial if (P4 != 0 && (P2L == 0 || P2S == 0 || RW != 2)) begin $display("ERROR dcache_dp: P4 needs P2L, P2S, RW = 2"); $finish; end
 `endif
     assign m_addr = (NB != 0) ? nma : {lt, li, LW'(0)}; assign m_nb = 6'(1 << (LW - 3)); for (g = 0; g < B; g = g + 1) begin : mw assign m_wdata[32*g +: 32] = (NB != 0) ? nwd[32*g +: 32] : q[0][g]; end
     reg [TW-1:0] nt;                            // the line to read after a write-back
@@ -706,6 +721,7 @@ module dcache_sel #(
     parameter NB = 0,           // misses under way at a time (1, 2, 4, 8; NR = 1, WNR = 1, RW = 2). Hits go on meanwhile, a lane that misses is told to come again (rm). 0: everything waits for the line
     parameter P2L = 0,          // 1 (one bank; NR = 1, RW = 2): q2: the other word of the 8 bytes at each answer's address, a cycle after the answer
     parameter AHD = 2,          // what nx has: 2: all, 1: no second lane, 0: nothing
+    parameter P4 = 0,           // with P2L, P2S (one bank; RW = 2): q2: the three words behind the answer's in its row; p2[1]: the stores of this op are of four words, w2i: the three behind lane sl's first; p2[3:2]: 1: not word 3, 2: not word 2, 3: not words 0 and 3
     parameter P2S = 0,          // the same: p2: the stores of this op are of two words, w2i: the second one of lane sl; it goes to the other word of the 8 bytes
     parameter NV = 2            // NB: changed lines that wait to be written back (1, 2, 4)
 ) (
@@ -717,7 +733,7 @@ module dcache_sel #(
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
     // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0 (mbusy: as it is in the next cycle, but for a miss that comes new). rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
     output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
-    input wire [AW+21:0] nx, output wire [31:0] q2, output wire [CH-1:0] sl, input wire [31:0] w2i, input wire p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
+    input wire [AW+21:0] nx, output wire [((P4 != 0) ? 96 : 32)-1:0] q2, output wire [CH-1:0] sl, input wire [((P4 != 0) ? 96 : 32)-1:0] w2i, input wire [((P4 != 0) ? 4 : 1)-1:0] p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
 );
     wire [2:0] st;              // (for the benches)
     generate if (BK == 4) begin : b4
@@ -727,7 +743,7 @@ module dcache_sel #(
         assign st = c.st;
 `endif
     end else begin : b1
-        dcache_dp #(.AHD(AHD), .P2L(P2L), .P2S(P2S), .MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.q2(q2), .sl(sl), .w2i(w2i), .p2(p2), .hv(hv), .h(h), .nx(nx), .clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
+        dcache_dp #(.AHD(AHD), .P2L(P2L), .P2S(P2S), .P4(P4), .MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.q2(q2), .sl(sl), .w2i(w2i), .p2(p2), .hv(hv), .h(h), .nx(nx), .clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
 `ifdef VERILATOR
         assign st = c.st;
 `endif
