@@ -186,6 +186,7 @@ module dmem_mb #(
     wire [1:0] o_p; wire [LS-1:0] i_f [1:0];
     localparam GB = SLW - LS - 1;               // 2 NS slots are a group: of one launch
     reg [(1<<GB)-1:0] gm;                       // of a pairs launch
+    reg gm_v, gm_h, gm_d; reg [12:0] gm_p; always @(posedge clk) begin gm_v <= i_go; gm_h <= i_h; gm_d <= i_m; gm_p <= rq_p; end      // (written a cycle after the request, long before its rows come)
     for (genvar s = 0; s < 2; s = s + 1) begin : pba
         wire im = gm[fs[s][SLW-1:LS+1]];
         wire om = wh[s][SLW+1];                 // the record's slots lie as a pair's
@@ -390,9 +391,9 @@ module dmem_mb #(
             if (i_go) begin
                 r_req[in_s] <= 1'b1; r_addr[in_s] <= i_ad; r_nb[in_s] <= 6'd4; rq_p <= rq_p + (i_h ? 13'd8 : 13'd4); i_ad <= i_ad + MA'(32); i_n <= i_n - (i_h ? 13'd8 : 13'd4);
                 if (i_n <= (i_h ? 13'd8 : 13'd4)) i_run <= 1'b0;
-                gm[rq_p[SLW-1:LS+1]] <= i_m; if (i_h) gm[GB'((rq_p + 13'd4) >> (LS + 1))] <= i_m;
                 hf[hf_w[1:0]] <= i_h; hf_w <= hf_w + 3'd1;
             end
+            if (gm_v) begin gm[gm_p[SLW-1:LS+1]] <= gm_d; if (gm_h) gm[GB'((gm_p + 13'd4) >> (LS + 1))] <= gm_d; end
             io_eq <= in_p == rq_p;
             if (i_go4) begin rq_p <= rq_p + 13'd4; i_n <= i_n - 13'd4; if (i_n <= 13'd4) i_run <= 1'b0; end
             if (l_go) begin k_p <= nx_p; k_m <= i_m; k_md <= i_md; nx_tk <= 1'b0; o_lag <= 1'b1; end

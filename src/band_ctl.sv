@@ -418,6 +418,7 @@ module band_ctl #(
     reg [RQB:0] nf; reg [RQB+1:0] nc;              // asked for and not here yet; waiting
     reg n_2nd;
     reg [31:0] n_v3 [0:RQ-1]; reg [RQ-1:0] n_neg2, n_no2;
+    reg nq_v; reg [RQB-1:0] nq_cw; reg [31:0] nq_d;
     reg [RQB-1:0] n_aw, n_cw, n_ct;                        // entry: next request's, next words', next to be taken
     reg [31:0] n_base [0:RQ-1][0:2]; reg [RQ-1:0] n_neg; reg [15:0] n_zmin [0:RQ-1]; reg [CB-1:0] n_by0 [0:RQ-1], n_by1 [0:RQ-1];
     reg [1:0] n_ty [0:RQ-1]; wire [1:0] k_ty = SREC ? n_ty[n_cw] : 2'd0;
@@ -525,27 +526,29 @@ module band_ctl #(
             if (c2_req && c_ack[1]) begin if (SREC) n_ty[n_aw] <= r_ty; n_by0[n_aw] <= ye[CB-1:0]; n_by1[n_aw] <= ye[2*CB-1:CB]; n_aw <= n_aw + 1'b1; end
             if (f_w && !fe[5] && !fe[4] && (f_s ? fe[3:0] == (S8 ? 4'd11 : 4'd3) || fe[3:0] >= 4'd14 : LIT ? fe[3:0] >= 4'd13 : fe[3:0] >= 4'd9 && fe[3:0] <= 4'd11)) n_base[n_cw][f_s && (S8 ? !fe[2] : !fe[3]) ? 2'd0 : fe[1:0] - 2'd1] <= m_rdata;
 `endif
+            nq_v <= 1'b0; nq_cw <= n_cw;          // (n_v3, n_no2 a cycle after the word: the request's first triangle is taken before)
+            if (nq_v) begin n_v3[nq_cw] <= nq_d; n_no2[nq_cw] <= nq_d == n_base[nq_cw][0]; end
             if (f_fl) begin
                 n_neg[n_cw] <= m_rdata[31]; n_neg2[n_cw] <= m_rdata[30]; n_zmin[n_cw] <= {!m_rdata[15], m_rdata[14:0]};     // (depth - 32768, signed)
             end
 `ifdef TG_BIG
-            if (PAIRS && f_w && fk == (LIT ? 6'd16 : 6'd13)) begin n_v3[n_cw] <= m_rdata; n_no2[n_cw] <= m_rdata == n_base[n_cw][0]; end
+            if (PAIRS && f_w && fk == (LIT ? 6'd16 : 6'd13)) begin nq_v <= 1'b1; nq_d <= m_rdata; end
             if (f_x && !LIT && fk[3:0] == 4'd2) begin n_base[n_cw][0] <= x_rec[63:32]; n_base[n_cw][1] <= x_rec[95:64]; n_base[n_cw][2] <= x_rec[127:96]; end
             if (f_x && f_s && !fk[0]) n_base[n_cw][0] <= x_rec[127:96];
             if (f_x && fe == 4'd3) begin
 `else
-            if (PAIRS && f_w && fe == (f_s ? 6'd13 : LIT ? 6'd16 : 6'd13)) begin n_v3[n_cw] <= m_rdata; n_no2[n_cw] <= m_rdata == n_base[n_cw][0]; end
+            if (PAIRS && f_w && fe == (f_s ? 6'd13 : LIT ? 6'd16 : 6'd13)) begin nq_v <= 1'b1; nq_d <= m_rdata; end
             if (f_x && !LIT && fk[2:0] == 3'd2) begin n_base[n_cw][0] <= x_rec[63:32]; n_base[n_cw][1] <= x_rec[95:64]; n_base[n_cw][2] <= x_rec[127:96]; end
             if (f_x && fk[2:0] == 3'd3) begin
 `endif
                 n_neg[n_cw] <= x_rec[31]; n_neg2[n_cw] <= x_rec[30]; n_zmin[n_cw] <= {!x_rec[15], x_rec[14:0]};
                 if (LIT) begin if (!f_s) n_base[n_cw][0] <= x_rec[63:32]; n_base[n_cw][1] <= x_rec[95:64]; n_base[n_cw][2] <= x_rec[127:96]; end
-                if (!LIT || f_s) begin n_v3[n_cw] <= x_rec[63:32]; n_no2[n_cw] <= x_rec[63:32] == n_base[n_cw][0]; end
+                if (!LIT || f_s) begin nq_v <= 1'b1; nq_d <= x_rec[63:32]; end
             end
 `ifdef TG_BIG
-            if (f_x && LIT && fk[3:0] == 4'd4) begin n_v3[n_cw] <= x_rec[31:0]; n_no2[n_cw] <= x_rec[31:0] == n_base[n_cw][0]; end
+            if (f_x && LIT && fk[3:0] == 4'd4) begin nq_v <= 1'b1; nq_d <= x_rec[31:0]; end
 `else
-            if (f_x && LIT && fk[2:0] == 3'd4) begin n_v3[n_cw] <= x_rec[31:0]; n_no2[n_cw] <= x_rec[31:0] == n_base[n_cw][0]; end
+            if (f_x && LIT && fk[2:0] == 3'd4) begin nq_v <= 1'b1; nq_d <= x_rec[31:0]; end
 `endif
             if (XM ? f_xe : PAIRS ? f_end2 : f_end1) n_cw <= n_cw + 1'b1;
             if (rec_take && (!PAIRS || n_2nd)) n_ct <= n_ct + 1'b1;

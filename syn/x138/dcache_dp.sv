@@ -184,7 +184,8 @@ module dcache_dp #(
         always @(posedge clk) begin
             if (twe) tag[ti] <= twd;
             if (ld2) tq <= tag[n2[g][LW+1 +: IX]];
-            if (twe && xe) begin bv <= 1'b1; by <= twd; end else if (ld2) bv <= 1'b0;
+            if (twe && xe) bv <= 1'b1; else if (ld2) bv <= 1'b0;
+            if (twe && (ld2 || !bv || ti == a2[g][LW+1 +: IX])) by <= twd;      // (not by xe, which comes late: without bv nobody looks at it)
         end
         assign hit[g] = te[TW] && te[TW-1:0] == a2[g][MA -: TW] && !(te[TW+2] && !w2);
         assign old_d[g] = te[TW+1] && te[TW]; assign old_p[g] = te[TW+2]; assign old_t[g] = te[TW-1:0];
