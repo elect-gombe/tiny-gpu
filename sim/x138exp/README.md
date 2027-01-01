@@ -399,3 +399,45 @@ Pictures: 11 scenes the same (figure, window, desktop, knot, waves, terrain, ran
 **An integer and an FP instruction side by side** (`dual_count.py`, `dual_print.py`). A warp of the other kind was ready in 29 % of the cycles in vertices and setup, 52 to 68 % in drawing, 44 % in the window. But in drawing FP instructions are only 24 to 25 % of the cycles and the rest 55 to 59 %, so at most about a quarter of the drawing goes, and in the window (3 % FP, 95 % others) nothing. Vertices and setup wait for the LSU.
 
 **RGBA 8888 in the tiles** (`blend_wide.sv`, estimated). Colour memories 8 -> 16 block RAMs. Blending a bank, LUT + ALU by yosys without DSP: 521 now, 793 for RGB 888, 1054 for RGBA with today's 5-bit weight, 1605 with an 8-bit one; four banks. A 640x480 picture written out: 614 -> 1229 KB.
+
+## Where a frame's time goes with LD4 / ST4 and `QMG` (2027-01-02, simulated, memory as at 80 MHz)
+
+`frame_table.py RUN..` reads the recorder's file. Shares of the frame in cycles, frame 245 (1,086,816 cycles) and a moved window (521,328):
+
+| | vertices, skinning (3 programs) | triangle setup | drawing | nothing runs |
+|---|---|---|---|---|
+| share of the frame, 245 | 24.6 % | 32.4 % | 38.2 % | 4.0 % |
+| an instruction goes | 26 to 79 % | 69.7 % | 59.0 % | |
+| none goes, most warps wait for memory | 17 to 71 % | 27.2 % | 0 | |
+| ... for a texture / for FP | 0 / 1 | 0 / 1 | 9.6 / 8.2 % | |
+| no warp is there | 0 | 0 | 17.3 % | |
+| the load / store unit is taken | 83 to 96 % | 92.2 % | | |
+| the data cache answers | 33 to 49 % | 40.8 % | | |
+| window | | | 92 % (83.5 % of it an instruction goes, 10 % memory) | 8 % |
+
+What happens when one thing gets better (frames 245 / 90 / window):
+
+| | 245 | 90 | window |
+|---|---|---|---|
+| memory clock twice as fast | -4.1 % | -4.9 % | -2.5 % |
+| four times, short delay | -6.0 % | -6.6 % | -4.2 % |
+| 16 warps | -1.6 % | -1.4 % | -4.8 % |
+| a pixel unit for every lane (`PXG` = 1) | -0.2 % | -0.1 % | 0 |
+| walker twice as wide (`WQ` = 8) | -0.1 % | -0.1 % | -1.2 % |
+| pixel queue 4 longer | -0.3 % | -0.1 % | -0.5 % |
+| lanes chosen ahead, all (`AHD` = 2) | -0.3 % | -0.5 % | |
+| **8 misses at once (`NB` = 8)** | -2.1 % | -2.2 % | -0.7 % |
+| 4 places for ops put aside (`NS` = 4) alone | +0.1 % | +0.1 % | -0.1 % |
+| **both** | -2.7 % | -3.0 % | -0.9 % |
+| **a vote and its branch in one instruction** (`vote-branch/`) | -1.3 % | -0.9 % | not used |
+| **all three** | -3.8 % | -3.9 % | -0.9 % |
+
+Frame 160: 8 misses -1.6 %, both -2.0 %, the branch -1.7 %, all three -3.6 %. Pictures the same in all of the bold rows (figure 3 frames, window; 8 misses in a knot, waves, a terrain too), `quad_random.py` 4 seeds with 8 misses, 288,120 results each, 0 wrong. Not everything gains: the knot's and the terrain's vertices take longer with 8 misses (whole scene +1.3 % / +0.8 %, with 4 places +2.5 % / +1.8 %), the same knot in launches of 24 gains 0.3 %.
+
+Gowin, `P4` = 1, `QMG` = 3: `NB` 4 -> 8: LUT 71,646 -> 71,818, FF +85; with `NS` = 4: 71,856, FF +143; deepest path 14 levels in all three, the clear of eight enables (`nbuf_valid`) 11 -> 12.
+
+**The load / store unit in the setup** (`lsu_wait_one_bank.py`): 12 cycles of answers a load and 10 a store, but 9 and 6 before the first answer and 3 and 7 between answers. Constants into registers (LDK, MOV.F) are 7.8 % of the instructions of a figure and 18 % of a window's.
+
+**VOTE and BRALL in one** (`brv.diff`, parameter `BRV`, for 138k-fast80 with `QMG`): the figure's pixel program asks five times whether all lanes agree, a compare and a branch each time: 21 % of the instructions while drawing. `BRV rs, L` (BR with nzp = 0 and ins[24], rs at [22:18]): goes to L if bit 15 of rs is set in every lane that runs. `fuse.py` changes a scene's program, 62 -> 57 instructions. A circuit without it never takes that branch: a picture comes out, but wrong or slow; software has to ask first: bit 27 of 0xF800061C says that the circuit has it.
+
+Gowin, with `NB` = 8, `NS` = 4: `BRV` 0 -> 1: LUT 71,856 -> 71,860, FF and the rest the same, no group of registers deeper; with 0 the netlist is the one from before (120,284 parts). The status bit 27 came after these runs and was not synthesized. Random triangles, a desktop, knot and a mixed picture with `BRV` = 1 and `NB` = 8: the same pictures. The branch itself was only tried in the figure's program, no random test.
