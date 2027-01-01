@@ -339,7 +339,7 @@ module dcache_dp #(
         assign rm = '0, rm_id = '0, rm_sp = 1'b0, mbusy = '0;
     end endgenerate
     // ---- 3: the answer
-    reg [1:0] o3; reg [CH-1:0] s3; localparam RL = (RW > 0) ? RW : 1; reg [RL-1:0] r3 [1:0];     // (r3: the bank of the port's word)
+    reg [1:0] o3, o3b /* synthesis syn_preserve = 1 */; reg [CH-1:0] s3; localparam RL = (RW > 0) ? RW : 1; reg [RL-1:0] r3 [1:0];     // (r3: the bank of the port's word)
     always @(posedge clk) begin r3[0] <= RL'(a2[0][RL:1]); r3[1] <= RL'(a2[1][RL:1]); end
     // (port 0's again for every four bits of the word, and for q2 by itself: one net to all of them ran the length of the block RAMs' column; timing)
     wire [31:0] qp [1:0], qo; for (g = 0; g < 8; g = g + 1) begin : r3c
@@ -347,9 +347,10 @@ module dcache_dp #(
         wire [31:0] qa = q[0][(RW == 0) ? '0 : a], qb = q[0][(RW == 0) ? '0 : b]; assign qp[0][4*g +: 4] = qa[4*g +: 4], qo[4*g +: 4] = qb[4*g +: 4];
     end
     assign qp[1] = q[1][(RW == 0) ? '0 : r3[1]];
-    wire [15:0] qh [1:0]; for (g = 0; g < 2; g = g + 1) begin : hf wire [15:0] h /* synthesis syn_keep=1 */; assign h = o3[g] ? qp[g][31:16] : qp[g][15:0]; assign qh[g] = h; end    // (the half word asked for, once a port)
+    // (the half word asked for, twice a port: the lower lanes' and the upper lanes'; timing)
+    wire [15:0] qh [3:0]; for (g = 0; g < 2; g = g + 1) begin : hf wire [15:0] h /* synthesis syn_keep=1 */, h2 /* synthesis syn_keep=1 */; assign h = o3[g] ? qp[g][31:16] : qp[g][15:0]; assign h2 = o3b[g] ? qp[g][31:16] : qp[g][15:0]; assign qh[g] = h, qh[2 + g] = h2; end
     for (g = 0; g < CH; g = g + 1) begin : an
-        assign rd[g] = s3[g] ? qh[1] : qh[0]; assign rd_hi[g] = s3[g] ? qp[1][31:16] : qp[0][31:16];
+        assign rd[g] = s3[g] ? qh[g < CH / 2 ? 1 : 3] : qh[g < CH / 2 ? 0 : 2]; assign rd_hi[g] = s3[g] ? qp[1][31:16] : qp[0][31:16];
     end
     // the word beside it: the block RAMs of a row are read together, so it is there; through a register before it goes to the lanes (timing)
     if (P2L != 0) begin : two reg [31:0] r; always @(posedge clk) r <= qo; assign q2 = r; end else begin : ntwo assign q2 = '0; end
@@ -386,7 +387,7 @@ module dcache_dp #(
                     a2[p] <= n2[p];
                 end
             end
-            o3 <= {a2[1][0], a2[0][0]}; s3 <= m2[1];
+            o3 <= {a2[1][0], a2[0][0]}; o3b <= {a2[1][0], a2[0][0]}; s3 <= m2[1];
             if (run2 && !w2 && !im) rr <= (hit[0] ? m2[0] : '0) | (hit[1] ? m2[1] : '0);
             if (sdo) begin wr <= m2[0]; dty <= 1'b1; nd <= 1'b1; end
             idl <= act ? 6'd0 : (&idl) ? idl : idl + 6'd1;

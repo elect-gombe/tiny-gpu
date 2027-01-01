@@ -191,11 +191,12 @@ module dmem_mb #(
 `ifdef SB_SIM
     always @(posedge clk) if (VQ && !rst_q) for (int b = 0; b < NB; b = b + 1) if (y_use[b] && ((vq_v0[b] && vq_w[vq_c0[b]][RV]) || (vq_v1[b] && vq_w[vq_c1[b]][RV]))) $display("ERROR dmem_mb: the y table is written while it goes out");
 `endif
-    reg [CH-1:0] q_s, q_v; reg [NB-1:0] q_p; reg [LB-1:0] q_b [NB-1:0]; reg [CH-1:0] q_r;
+    reg [CH-1:0] q_s, q_v, q_sh /* synthesis syn_preserve = 1 */;      // (q_sh: q_s for the upper halves)
+    reg [NB-1:0] q_p; reg [LB-1:0] q_b [NB-1:0]; reg [CH-1:0] q_r;
     wire [CH-1:0] c_rr, c_wr;
     always @(posedge clk) begin
         ansd <= rst_q ? '0 : (gs | sq_g | gv | vq_g);
-        q_r <= rv; q_s <= sq_g; q_v <= VQ ? vq_g : gv;
+        q_r <= rv; q_s <= sq_g; q_sh <= sq_g; q_v <= VQ ? vq_g : gv;
         for (int c = 0; c < NB; c = c + 1) begin
             q_b[c] <= VQ ? vq_b[c] : vbank[c]; q_p[c] <= VP > 1 && (VQ ? !(vq_v0[vq_b[c]] && vq_c0[vq_b[c]] == LB'(c)) : !(v_v0[vbank[c]] && v_c0[vbank[c]] == LB'(c)));
         end
@@ -303,7 +304,7 @@ module dmem_mb #(
         if (CH >= 24 && NS == NB) begin : one
             assign rd[g] = (q_s[g] || q_v[g]) ? sv_q[g % NS] : c_rd[g]; assign rd_hi[g] = (q_s[g] || q_v[g]) ? s_qh[g % NS] : c_rh[g];
         end else begin : two
-            assign rd[g] = q_s[g] ? s_q[g % NS] : q_v[g] ? v_q[g % NB] : c_rd[g]; assign rd_hi[g] = q_s[g] ? s_qh[g % NS] : c_rh[g];
+            assign rd[g] = q_s[g] ? s_q[g % NS] : q_v[g] ? v_q[g % NB] : c_rd[g]; assign rd_hi[g] = q_sh[g] ? s_qh[g % NS] : c_rh[g];
         end
     end endgenerate
 

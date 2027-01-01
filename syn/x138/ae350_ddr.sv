@@ -63,7 +63,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     assign hrdata = d_b[0] ? cq[127:64] : cq[63:0];
     // ---- a place for a new line; a line to clean (both looked for in the cycle before, and looked at again)
     reg [LN-1:0] mru; reg [LN-1:0] rot;                       // the line of the last access; where the search starts
-    reg vok; reg [LN-1:0] vi, vn /* synthesis syn_preserve = 1 */; reg cok, cfull; reg [LN-1:0] ci;
+    reg vok; reg [LN-1:0] vi, vn /* synthesis syn_preserve = 1 */, vk /* synthesis syn_preserve = 1 */; reg cok, cfull; reg [LN-1:0] ci;
     reg [$clog2(IDLE):0] quiet; wire idle = quiet[$clog2(IDLE)];
     wire [N-1:0] empty = ~v, usable = v & ~dt & ~fp & ~pf & ~wbl & ~bitn(mru), after = ~((N'(1) << rot) - 1'b1);
     wire [N-1:0] place = |empty ? low(empty) : |(usable & after) ? low(usable & after) : low(usable);
@@ -134,7 +134,8 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
         always @(posedge clk) tl[i] <= (nw || (v[i] && !reset)) && (hready ? (nw ? (put ? dh6 : ph6) : th6) : (nw ? (put || pd6) : td6));
         always @(posedge clk) begin rh[i] <= !nw && v[i] && !reset && (hready ? kn && tn : ko && to); hw[i] <= (nw || (v[i] && !reset)) && (hready ? (nw ? (put ? dn : an) : tn) : (nw ? (put || ao) : to)) && !(wbl[i] && !wfin) && !(gpr && ci == LN'(i)); end
         always @(posedge clk) begin
-            if (nw) begin tag[i] <= put ? d_l : paq; mk[i] <= '0; end
+            if (nw) tag[i] <= put ? d_l : paq;
+            if ((put || g_ahead) && vk == LN'(i)) mk[i] <= '0;       // (nw, from a copy of vi: one gate for the tag and the marks had 69 loads; timing)
             else for (int b = 0; b < 32; b = b + 1) if ((fi && fk == 1'(b / 16)) || (wi && d_b == 2'(b / 8) && strb[b % 8])) mk[i][b] <= 1'b1;
         end
     end
@@ -152,7 +153,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
         if (sr && pf[hl]) pf[hl] <= 1'b0;
         lu <= sr && pf[hl] && !reset; ll <= d_n; ls <= ps[hl]; if (lu) begin nx[ls] <= ll; mrs <= ls; end
         // a new line for it
-        vok <= |(place) && !put && !g_ahead; pok <= |(place & ~wh & ~(rr ? bitn(rl) : '0)) && !put && !g_ahead && !reset; vi <= num(place); vn <= num(place); rot <= vi + 1'b1;
+        vok <= |(place) && !put && !g_ahead; pok <= |(place & ~wh & ~(rr ? bitn(rl) : '0)) && !put && !g_ahead && !reset; vi <= num(place); vn <= num(place); vk <= num(place); rot <= vi + 1'b1;
         cok <= |outw; ci <= num(outw); cfull <= |out1;
         pup <= !put && (g_ahead || (pchk && phere)) && !reset; pks <= ks; if (pup) pn[pks] <= pa1;
         if (put) begin
