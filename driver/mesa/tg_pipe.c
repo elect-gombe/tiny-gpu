@@ -384,7 +384,7 @@ bool tg_pipe_whole_clear(struct softpipe_context *sp, unsigned buffers, unsigned
 void tg_pipe_stencil_is(struct softpipe_context *sp, unsigned stencil) { struct softpipe_resource *r = stencil_of(sp); if (r) r->tg_stencil = stencil & 255; }
 
 struct nir_shader *tg_pipe_keep(const struct nir_shader *nir) { start(); return mode > 0 ? nir_shader_clone(NULL, nir) : NULL; }
-struct nir_shader *tg_pipe_keep_tokens(const void *tokens, struct pipe_screen *screen) { start(); return mode > 0 ? tgsi_to_nir(tokens, screen, false) : NULL; }
+struct nir_shader *tg_pipe_keep_tokens(const void *tokens, struct pipe_screen *screen) { return NULL; }       /* (when it is drawn with, in try(): a context makes 132 of them, and uses few) */
 void tg_pipe_drop_shader(struct softpipe_context *sp, struct nir_shader *nir, struct tg_variant *v)
 {
    if (v) tg_pipe_sync(sp);
@@ -732,6 +732,8 @@ static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pip
 {
 #define CPU(...) return not_for_gpu(t, __VA_ARGS__)
    const struct pipe_framebuffer_state *fb = &sp->framebuffer; const struct pipe_surface *cb = &fb->cbufs[0]; const struct pipe_rasterizer_state *ra = sp->rasterizer; const struct pipe_depth_stencil_alpha_state *zs = sp->depth_stencil; const struct pipe_viewport_state *vp = &sp->viewports[0];
+   if (!sp->vs->nir && sp->vs->shader.tokens) sp->vs->nir = tgsi_to_nir(sp->vs->shader.tokens, sp->pipe.screen, false);
+   if (sp->fs && !sp->fs->nir && sp->fs->shader.tokens) sp->fs->nir = tgsi_to_nir(sp->fs->shader.tokens, sp->pipe.screen, false);
    const nir_shader *vn = sp->vs->nir, *fn = sp->fs ? sp->fs->nir : NULL; struct tg_state s; struct tg_key vk, fk; int prim = info->mode == MESA_PRIM_TRIANGLES ? TG_TRIANGLES : info->mode == MESA_PRIM_TRIANGLE_STRIP ? TG_TRIANGLE_STRIP : info->mode == MESA_PRIM_TRIANGLE_FAN ? TG_TRIANGLE_FAN : -1;
 
    if (prim < 0) CPU("primitive %d", info->mode);
