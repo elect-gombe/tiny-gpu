@@ -797,6 +797,8 @@ static int tg_get_modes(struct drm_connector *c)
 
 	if (!m)
 		return 0;
+	/* millimetres for 96 dots an inch, whatever the screen is. With 0 WebKitGTK divides by it: every page but the first is enlarged without end */
+	c->display_info.width_mm = DIV_ROUND_CLOSEST(TG_WIDTH * 254, 960); c->display_info.height_mm = DIV_ROUND_CLOSEST(TG_HEIGHT * 254, 960);
 	drm_mode_probed_add(c, m);
 	return 1;
 }
