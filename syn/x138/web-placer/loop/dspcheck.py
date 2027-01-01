@@ -18,11 +18,13 @@ FIT=.85
 col=lambda y,k: 3*(k+2)+2 if y==55 and k>=29 else 3*k+2
 site=lambda y,k: np.stack([B[xs[col(y,k)+i]:xs[col(y,k)+i]+60,ys[y-1]:ys[y]] for i in(-1,0,1)])
 MA=[(p,site(*p)) for p,(n,kd) in pos.items() if kd=='MULTADDALU12X12']; com=np.mean([b for _,b in MA],0)>.97 if MA else None; lost=[p for p,b in MA if (b&com).sum()<FIT*com.sum()]; assert not MA or com.sum()>=10
+# the bit is the clock of a multiplier's input register: a netlist whose MULT12X12 have none (AREG_CLK BYPASS everywhere, f92) cannot show it, and then the places are proved by the shared bits alone
+have=sum(1 for m in re.finditer(r'^\s+MULT12X12 .*?(?=^\s+(?!defparam)\w+ \\?\S+ *\(\s*$|\Z)',t,re.M|re.S) if re.search(r'AREG_CLK="CLK',m[0]))
 for (y,k),(n,kd) in pos.items():
     x=col(y,k); on=bool(B[xs[x]+11,ys[y-1]+20])
     if kd=='MULTADDALU12X12': seen+=1; bad+=[(y,k,n)] if on else []
     if kd=='MULT12X12': ref+=on
-print('DSP check: %s | MULTADDALU12X12 looked at %d, with the extra bit %d %s | right behind a 27X36: %d %s | bit seen on %d MULT12X12 (must be > 0) | sites whose shared bits do not fit: %s of %d bits'%('GOOD' if not lost and not bad and not beh and ref and (seen>0 or not need) else 'BAD',seen,len(bad),bad[:3],len(beh),beh[:3],ref,lost,com.sum()))
+print('DSP check: %s | MULTADDALU12X12 looked at %d, with the extra bit %d %s | right behind a 27X36: %d %s | bit seen on %d MULT12X12 of %d with that register | sites whose shared bits do not fit: %s of %d bits'%('GOOD' if not lost and not bad and not beh and (ref or not have) and (seen>0 or not need) else 'BAD',seen,len(bad),bad[:3],len(beh),beh[:3],ref,have,lost,com.sum()))
 
 if os.environ.get('SHOW'):
     f=sorted(((b&com).sum()/com.sum(),p) for p,b in MA); print('right places, lowest',[(round(float(v),2),p) for v,p in f[:4]])
