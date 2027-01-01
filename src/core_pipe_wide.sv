@@ -697,9 +697,29 @@ module core_pipe_wide #(
 `endif
         begin : g assign rqw[q] = iss_a1[RB +: WB]; end
     end
+    // (what the picked warp's instruction reads, {F, number}: pairs of warps, then all: two LUTs one after the other; as such in synthesis: timing)
+    wire [RB:0] rqs1, rqs2;
+    for (genvar b = 0; b <= RB; b = b + 1) begin : rqs
+        wire [WARPS-1:0] m1, m2;
+        for (genvar w = 0; w < WARPS; w = w + 1) begin : on
+            wire [RB-1:0] f1 = fs(ibuf[w]), f2 = ft(ibuf[w]); wire [RB:0] g1 = {ib_sf[w], f1}, g2 = {ib_tf[w], f2}; assign m1[w] = g1[b]; assign m2[w] = g2[b];
+        end
+`ifndef VERILATOR
+        if (WARPS == 8 && DUAL == 0) begin : k
+            wire [3:0] p1, p2;
+            for (genvar i = 0; i < 4; i = i + 1) begin : pr
+                LUT4 #(.INIT(16'hF888)) a1 (.F(p1[i]), .I0(iss_oh[2*i]), .I1(m1[2*i]), .I2(iss_oh[2*i+1]), .I3(m1[2*i+1]));
+                LUT4 #(.INIT(16'hF888)) a2 (.F(p2[i]), .I0(iss_oh[2*i]), .I1(m2[2*i]), .I2(iss_oh[2*i+1]), .I3(m2[2*i+1]));
+            end
+            LUT4 #(.INIT(16'hFFFE)) o1 (.F(rqs1[b]), .I0(p1[0]), .I1(p1[1]), .I2(p1[2]), .I3(p1[3]));
+            LUT4 #(.INIT(16'hFFFE)) o2 (.F(rqs2[b]), .I0(p2[0]), .I1(p2[1]), .I2(p2[2]), .I3(p2[3]));
+        end else
+`endif
+        begin : g assign rqs1[b] = |(iss_oh & m1); assign rqs2[b] = |(iss_oh & m2); end
+    end
     for (genvar q = 0; q < (T + 1) / 2; q = q + 1) begin : rqc
         reg [WB+RB:0] r1 /* synthesis syn_preserve = 1 */, r2 /* synthesis syn_preserve = 1 */;
-        always @(posedge clk) begin r1 <= {iss_f1, rqw[q / 2], iss_a1[RB-1:0]}; r2 <= {iss_f2, rqw[q / 2], iss_a2[RB-1:0]}; end
+        always @(posedge clk) begin r1 <= {rqs1[RB], rqw[q / 2], rqs1[RB-1:0]}; r2 <= {rqs2[RB], rqw[q / 2], rqs2[RB-1:0]}; end
         assign rqu1[q] = r1; assign rqu2[q] = r2;
     end
     always @(posedge clk) begin rq_a1 <= iss_a1; rq_a2 <= iss_a2; rq_b1 <= iss_b1; rq_b2 <= iss_b2; end
