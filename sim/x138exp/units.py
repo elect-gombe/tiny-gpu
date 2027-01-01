@@ -1,0 +1,6 @@
+import sys
+f,T=sys.argv[1],int(sys.argv[2]); t=open(f,newline='').read(); S='sys.core[0].sys.'; R=S+'gpu_instance.cores[0].rast.raster_instance.'; D=S+'dmem.'
+L=[('blended pixels written (cycles)','(|%sb_msk) && %sb_bl'%(R,R)),('pixels written (cycles)','|%sb_msk'%R),('triangle setup','%stri_busy'%R),('texture cache answers','|%sc_dv'%R),('shared memory, kernels','%ssq_v'%D),('vertex memory, kernels','|%svq_g'%D),('data cache answers','|(%sc_rr | %sc_wr)'%(D,D)),('rasterizer walks','%sscanning'%R),('FP unit gets an instruction',S+'gpu_instance.cores[0].wide.core_instance.issue_fire && '+S+'gpu_instance.cores[0].wide.core_instance.iss_fp'),('tile copied out',R+'bandc.ctl.fl_busy')]
+s='\n    integer us [0:%d]; integer ua = 0; initial for (int i = 0; i < %d; i++) us[i] = 0;\n    always @(posedge clk) if (!rst) begin if (sys.core[0].sys.l_busy || rbusy) ua = ua + 1;\n'%(len(L),len(L))
+s+=''.join('        if (%s) us[%d] = us[%d] + 1;\n'%(e,i,i) for i,(n,e) in enumerate(L))+'    end\n    final begin\n'+''.join('        $display("USE %6.2f %% %s", 100.0 * us[%d] / ua);\n'%(0,'',0) if 0 else '        $display("USE %%0.2f %s", 100.0 * us[%d] / ua);\n'%(n,i) for i,(n,e) in enumerate(L))+'    end\n'
+k=t.index('endmodule\nmodule memarr'); open(f,'w',newline='').write(t[:k]+s+t[k:])
