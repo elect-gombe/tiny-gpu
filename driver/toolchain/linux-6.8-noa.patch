@@ -1,0 +1,183 @@
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -430,6 +430,15 @@
+ 	prompt "CPU Tuning"
+ 	default TUNE_GENERIC
+ 
++config RISCV_NOA
++	bool "No atomic instructions: pieces of code that begin again" if EXPERT
++	depends on !SMP && 32BIT && !PREEMPTION
++	help
++	  For one CPU whose A extension does not work. Everything has to be
++	  assembled by the filter that writes atomic operations as plain loads and
++	  stores behind a mark; an interrupt between them puts the program back to
++	  the mark. Programs built in the same way need this too.
++
+ config TUNE_GENERIC
+ 	bool "generic"
+ 
+--- a/arch/riscv/Makefile
++++ b/arch/riscv/Makefile
+@@ -194,3 +194,7 @@
+ PHONY += rv32_nommu_virt_defconfig
+ rv32_nommu_virt_defconfig:
+ 	$(Q)$(MAKE) -f $(srctree)/Makefile nommu_virt_defconfig 32-bit.config
++
++ifeq ($(CONFIG_RISCV_NOA),y)
++KBUILD_CFLAGS += -ffixed-t6
++endif
+--- a/arch/riscv/include/asm/barrier.h
++++ b/arch/riscv/include/asm/barrier.h
+@@ -69,7 +69,11 @@
+  * instances the scheduler pairs this with an mb(), so nothing is necessary on
+  * the new hart.
+  */
++#ifdef CONFIG_RISCV_NOA	/* one CPU; this one empties its data cache at every fence, that is at every switch of tasks */
++#define smp_mb__after_spinlock()	barrier()
++#else
+ #define smp_mb__after_spinlock()	RISCV_FENCE(iorw,iorw)
++#endif
+ 
+ #include <asm-generic/barrier.h>
+ 
+--- a/arch/riscv/include/asm/futex.h
++++ b/arch/riscv/include/asm/futex.h
+@@ -13,6 +13,10 @@
+ #include <asm/asm.h>
+ #include <asm/asm-extable.h>
+ 
++#ifdef CONFIG_RISCV_NOA
++#include <asm-generic/futex.h>	/* one CPU: what may not be interrupted is not, and an exception table needs no more than one place */
++#else
++
+ /* We don't even really need the extable code, but for now keep it simple */
+ #ifndef CONFIG_MMU
+ #define __enable_user_access()		do { } while (0)
+@@ -101,4 +105,5 @@
+ 	return ret;
+ }
+ 
++#endif /* CONFIG_RISCV_NOA */
+ #endif /* _ASM_RISCV_FUTEX_H */
+--- a/arch/riscv/include/asm/noa.h
++++ b/arch/riscv/include/asm/noa.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _ASM_RISCV_NOA_H
++#define _ASM_RISCV_NOA_H
++struct pt_regs;
++#ifdef CONFIG_RISCV_NOA
++void noa_rewind(struct pt_regs *regs);
++#else
++static inline void noa_rewind(struct pt_regs *regs) { }
++#endif
++#endif
+--- a/arch/riscv/kernel/Makefile
++++ b/arch/riscv/kernel/Makefile
+@@ -112,3 +112,5 @@
+ 
+ obj-$(CONFIG_64BIT)		+= pi/
+ obj-$(CONFIG_ACPI)		+= acpi.o
++
++obj-$(CONFIG_RISCV_NOA)		+= noa.o
+--- a/arch/riscv/kernel/noa.c
++++ b/arch/riscv/kernel/noa.c
+@@ -0,0 +1,58 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * One CPU without working atomic instructions: an atomic operation is written as
++ *	lui zero,0xa70c5 ; lw ; .. ; sw
++ * and nothing is lost if whoever is interrupted before the sw begins again at the
++ * mark. Called where an interrupt or a program's page fault comes in, before
++ * anybody else can run or a signal is delivered.
++ */
++#include <linux/moduleparam.h>
++#include <linux/uaccess.h>
++#include <asm/noa.h>
++#include <asm/ptrace.h>
++#include <asm/sections.h>
++
++#define NOA_MARK	0xa70c5037u
++#define NOA_BYTES	64		/* no piece is longer up to its sw */
++
++static __always_inline bool noa_ends(u16 h)	/* an instruction that ends a piece: a store, or a jump that always goes */
++{
++	if ((h & 3) == 3)
++		return (h & 0x7f) == 0x23 || (h & 0x7f) == 0x6f || (h & 0x7f) == 0x67;
++	return ((h & 3) != 1 && h >> 13 == 6) || ((h & 3) == 1 && h >> 13 == 5) || ((h & 3) == 2 && h >> 13 == 4 && !(h & 0x7c));
++}
++
++static bool noa_on __read_mostly = true;	/* noa=0: for tests, what is lost without it */
++core_param(noa, noa_on, bool, 0644);
++
++void noa_rewind(struct pt_regs *regs)
++{
++	u16 c[NOA_BYTES / 2]; unsigned long pc = regs->epc; unsigned int n = NOA_BYTES, k, j;
++
++	if (!noa_on)
++		return;
++	if (user_mode(regs)) {
++		unsigned int here = min_t(unsigned int, pc & ~PAGE_MASK, NOA_BYTES);
++
++		if (pc < NOA_BYTES)
++			return;
++		if (here && copy_from_user_nofault((u8 *)c + NOA_BYTES - here, (void __user *)(pc - here), here))
++			return;
++		if (here < NOA_BYTES && copy_from_user_nofault(c, (void __user *)(pc - NOA_BYTES), NOA_BYTES - here))
++			n = here;
++	} else {
++		if (core_kernel_text(pc) && core_kernel_text(pc - NOA_BYTES))
++			memcpy(c, (void *)(pc - NOA_BYTES), NOA_BYTES);
++		else if (copy_from_kernel_nofault(c, (void *)(pc - NOA_BYTES), NOA_BYTES))	/* a module */
++			return;
++	}
++	for (k = NOA_BYTES / 2 - 2; (int)k >= (int)(NOA_BYTES - n) / 2; k--) {
++		if (c[k] != (NOA_MARK & 0xffff) || c[k + 1] != NOA_MARK >> 16)
++			continue;
++		for (j = k + 2; j < NOA_BYTES / 2 && !noa_ends(c[j]); j += (c[j] & 3) == 3 ? 2 : 1)
++			;
++		if (j == NOA_BYTES / 2)
++			regs->epc = pc - NOA_BYTES + 2 * k;
++		return;
++	}
++}
+--- a/arch/riscv/kernel/traps.c
++++ b/arch/riscv/kernel/traps.c
+@@ -24,6 +24,7 @@
+ #include <linux/nospec.h>
+ 
+ #include <asm/asm-prototypes.h>
++#include <asm/noa.h>
+ #include <asm/bug.h>
+ #include <asm/cfi.h>
+ #include <asm/csr.h>
+@@ -384,6 +385,9 @@
+ {
+ 	irqentry_state_t state = irqentry_enter(regs);
+ 
++	instrumentation_begin();
++	noa_rewind(regs);
++	instrumentation_end();
+ 	if (IS_ENABLED(CONFIG_IRQ_STACKS) && on_thread_stack())
+ 		call_on_irq_stack(regs, handle_riscv_irq);
+ 	else
+--- a/arch/riscv/mm/fault.c
++++ b/arch/riscv/mm/fault.c
+@@ -17,6 +17,7 @@
+ #include <linux/kfence.h>
+ #include <linux/entry-common.h>
+ 
++#include <asm/noa.h>
+ #include <asm/ptrace.h>
+ #include <asm/tlbflush.h>
+ 
+@@ -239,6 +240,9 @@
+ 	if (kprobe_page_fault(regs, cause))
+ 		return;
+ 
++	if (user_mode(regs))
++		noa_rewind(regs);
++
+ 	/*
+ 	 * Fault-in kernel-space virtual memory on-demand.
+ 	 * The 'reference' page table is init_mm.pgd.
