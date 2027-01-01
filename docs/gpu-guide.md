@@ -55,7 +55,7 @@ python3 syn/host/mcu/gpuasm.py syn/host/mcu/examples/square.s square_gpu square_
 | 命令 | 内容 |
 |---|---|
 | `ADD` `SUB` `AND` `OR` `XOR` `SHL` `SHR` | 加減算、論理、シフト (SHR は論理シフト) |
-| `MUL` `MULHU` | 積の下位、符号なしの積の上位 |
+| `MUL` `MULHU` | 積の下位、符号なしの積の上位（138K の回路（`LEAN = 1`）には `MULHU` がなく、結果は使えない。半分ずつの積で作る） |
 | `CMP.eq` `CMP.lt` `CMP.ltu` | 比較の結果を Rd に入れる |
 | `CMOV Rd, Rs, Rt` | Rs のビット 0 が 1 なら Rd = Rt |
 | `MOV Rd, Rt` / `MOV Rd, #imm` | コピー、定数 |
