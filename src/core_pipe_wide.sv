@@ -1218,9 +1218,7 @@ module core_pipe_wide #(
                 always @(posedge clk) begin taba[fe] <= s2_a[gl]; tabd[fe] <= {s2_rt_hi[gl], s2_rt[gl]}; end       // (all the time: row fe is free, and with s2_m it is the op's)
                 always @(posedge clk) if (qt2[gl]) begin q_addr[gl] <= o; {q_wd_hi[gl], q_wd[gl]} <= od; end
             end
-            always @(posedge clk) if (rst_q) begin
-                p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; rldq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; phq <= '0; pt <= 1'b0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
-            end else begin
+            always @(posedge clk) begin      // the words themselves and what only counts with a valid bit need no reset, and get none: it came from far away in front of their enables (timing)
                 mu_cnt <= mu_cnt + 2'(iss_mem) - 2'(q_ec);
                 // R
                 if (q_end || (q_park && q_ld && q_any)) begin r_v <= 1'b1; rvq <= '1; rldq <= {RG{q_ld}}; mu_w <= q_w; r_rd <= q_rd; r_two <= q_two; r_f <= q_f; r_ld <= q_ld; r_lq <= !q_park && !((P2L != 0) && q_pr && q_ld); r_ll <= !q_park; r_nq <= q_park ? ~(q_done & q_ten) : ~q_ten; end
@@ -1252,6 +1250,9 @@ module core_pipe_wide #(
                 if (s2_m) begin pt <= !pt; pf_w[pt] <= s2_w; pf_rd[pt] <= fd(s2_ins); pf_two[pt] <= s2_two; pf_f[pt] <= FR && s2_ins[4]; pf_ld[pt] <= s2_ld; pf_pr[pt] <= s2_pr; pf_en[pt] <= s2_en; pf_e[pt] <= fe; end
                 // the rows
                 if (q_end) eu[q_e] <= 1'b0; if (s2_m) begin eu[fe] <= 1'b1; fe <= fen; end
+                if (rst_q) begin      // (last: it counts)
+                    p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; rldq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; phq <= '0; pt <= 1'b0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
+                end
             end
             // ST2: the second word is in EXEC's operand a cycle after the op has left it, and goes into the op's row then (written all the time: a row that is filled or free has no use for it in that cycle).
             // It is fetched from the row when the cache takes the lane's first word: no register a lane
@@ -1838,19 +1839,7 @@ module core_pipe_wide #(
     // Sequential logic
     // ------------------------------------------------------------------
     always @(posedge clk) begin
-        if (rst_q) begin
-            last_issue <= WARPS - 1;
-            rsv_i <= '0; rsv_f <= '0;
-            fp_hist <= '0;
-            mul_hist <= '0;
-`ifdef TG_BIG
-            s1_valid <= 1'b0; s1_l1 <= 1'b0; s1_bk <= 1'b0; s1f_valid <= 1'b0; s2f_valid <= 1'b0; dprio <= 1'b0; xm <= 2'd0; last_f <= WARPS - 1;
-`else
-            s1_valid <= 1'b0; s1_l1 <= 1'b0;
-`endif
-            s2_valid <= 1'b0; s2_mv <= 1'b0; s2_fpv <= 1'b0;
-            s3_valid <= 1'b0;
-        end else begin
+        begin      // the words themselves and what only counts with a valid bit need no reset, and get none: it came from far away in front of their enables (timing)
             // ---- ISSUE -> READ
 `ifdef TG_BIG
             s1_valid <= issue_fire || (SWAP && s1_l1); s1_l1 <= SWAP && (|(iss_ao & ib_ldc)); s1_bk <= (|(iss_ao & (ib_ldc | ib_st2))) || s1_q4 || ((P4 != 0) && s1_c1);
@@ -1956,6 +1945,19 @@ module core_pipe_wide #(
                                 (s2_op == OP_CONST) ? s2_ins[15:0] : c_q[l / 4][31:16];   // CONST.F / LDC.F
                 s3_no[l] <= s2_i && (s2_ins[11:7] == I_CMOV) && !s2_rs[l][0];
             end
+        end
+        if (rst_q) begin      // (last: it counts)
+            last_issue <= WARPS - 1;
+            rsv_i <= '0; rsv_f <= '0;
+            fp_hist <= '0;
+            mul_hist <= '0;
+`ifdef TG_BIG
+            s1_valid <= 1'b0; s1_l1 <= 1'b0; s1_bk <= 1'b0; s1f_valid <= 1'b0; s2f_valid <= 1'b0; dprio <= 1'b0; xm <= 2'd0; last_f <= WARPS - 1;
+`else
+            s1_valid <= 1'b0; s1_l1 <= 1'b0;
+`endif
+            s2_valid <= 1'b0; s2_mv <= 1'b0; s2_fpv <= 1'b0;
+            s3_valid <= 1'b0;
         end
     end
 
