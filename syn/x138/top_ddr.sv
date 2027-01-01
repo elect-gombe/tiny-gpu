@@ -9,7 +9,7 @@ module top_ddr #(
     parameter FP_LANES = 8,
     parameter SLW = 10,
     parameter IX = 9,
-    parameter NB = 0, parameter NV = 2, parameter NS = 2,        // the data cache goes on during misses (band_host_system.sv)
+    parameter BK = 1, parameter NB = 0, parameter NV = 2, parameter NS = 2,        // the data cache goes on during misses (band_host_system.sv)
     parameter IW = 32,
     parameter RB = 5,
     parameter I32 = 0,
@@ -119,7 +119,7 @@ module top_ddr #(
     ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
     wire [7:0] wk;
     wire [2:0] so_; wire [8:0] sh; wire t_req, t_we; wire [27:0] t_addr; wire [5:0] t_nb; wire [127:0] t_wdata; wire [7:0] t_wskip;
-    band_host_system #(.NB(NB), .NV(NV), .NS(NS), .MA(MA), .BLK(BLK), .TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .CPU_BIG(CPU_BIG), .CPU_L2(CPU_L2), .USB(USB), .DMA(DMA), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WQ(WQ), .BLD(BLD), .RH(RH), .SREC(SREC), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(1), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
+    band_host_system #(.BK(BK), .NB(NB), .NV(NV), .NS(NS), .MA(MA), .BLK(BLK), .TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .CPU_BIG(CPU_BIG), .CPU_L2(CPU_L2), .USB(USB), .DMA(DMA), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WQ(WQ), .BLD(BLD), .RH(RH), .SREC(SREC), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(1), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
         .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(), .aa_on(aa_on), .btn_reset(rs[2]), .led_done(), .led_x(), .pc_we_o(), .pc_a_o(), .pc_d_o(), .pc_we(1'b0), .pc_a(8'd0), .pc_d(32'd0), .st_o(), .st_i(7'd0), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_wskip(wk), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd),

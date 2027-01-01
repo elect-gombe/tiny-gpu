@@ -28,6 +28,7 @@ module dmem_mb #(
     parameter VP = 2,           // lanes a bank of it serves a cycle (2 or 1)
     parameter VD = 0,           // 1: the y table (512 words, only written by the kernels) has RAMs of its own, and the unused rows are left out
     parameter NR = 2,           // the data cache's
+    parameter BK = 1,             // banks of the data cache with an address each: 1 or 4 (dcache_bk in dcache_dp.sv)
     parameter DNB = 0, parameter DNV = 2,        // the data cache's NB and NV (dcache_dp.sv)
     parameter SREC = 0          // 2, 3: shorter records (band_ctl.sv). The last store's bits 3:2 (word 12's bits 19:18) are the record's kind; NS records of a cycle go out with
                                 // as many words as the longest of them needs: 8 (words 8 .. 15), 24 or 32. And nx_h: a pair's input has 8 words, the second slot is not filled (PN = 1)
@@ -243,7 +244,7 @@ module dmem_mb #(
     // ---- the cache for the rest
     wire [15:0] c_rd [CH-1:0], c_rh [CH-1:0]; wire c_busy, c_lbusy;
     wire [CH-1:0] c_rv = rv & ~is_s & ~is_v, c_wv = wv & ~rv & ~is_s & ~is_v;
-    dcache_dp #(.NB(DNB), .NV(DNV), .MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.rm(dm_rm), .rm_id(dm_rm_id), .rm_sp(dm_rm_sp), .mbusy(dm_busy), .clk(clk), .reset(rst_q), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
+    dcache_sel #(.BK(BK), .NB(DNB), .NV(DNV), .MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.rm(dm_rm), .rm_id(dm_rm_id), .rm_sp(dm_rm_sp), .mbusy(dm_busy), .clk(clk), .reset(rst_q), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
         .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(c_rv), .ra(ra), .rr(c_rr), .rd(c_rd), .rd_hi(c_rh),
         .wv(c_wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(c_wr), .m_nb(m_nb),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));

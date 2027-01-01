@@ -401,3 +401,273 @@ module dcache_dp #(
     end
 `endif
 endmodule
+
+// The data cache with four banks: up to four words a cycle, an address each (dmem_mb.sv: BK = 4). Ports and behaviour as dcache_dp with NB: misses under way (NB), victim buffers (NV), lanes that are told
+// to come again (rm).
+// > A line's words lie in four banks: bank = (word ^ word >> LW) % 4 of the memory address, so the words of a beat (128 bits) are all in different banks, and turned from line to line (RT): equal words
+//   of neighbouring lines are in different banks. Each bank: its block RAMs, a copy of the tags, a chooser of lanes, an address.
+// > Stages, a register between all of them: pt: each lane's bank; k: the first lane of each bank; p: its address (every lane that wants a word of p goes along; stores: only the chosen one);
+//   2: the tags; then the answer, or 3.
+// > Stage 2 answers who hits, and the stores to one line that is not changed yet (it is marked, or taken unread: stage 3 writes its tag). The others go on to stage 3 (from registers: timing), which takes
+//   one cycle whatever comes: one miss goes into the queue, the lanes that want that line or one that is on its way already are told to wait. Everybody else asks again by himself.
+//   What stage 3 is about to change is not touched by stage 2 meanwhile (c3, cn).
+module dcache_bk #(
+    parameter MA = 21, parameter AW = 18, parameter CH = 16, parameter IX = 9, parameter RW = 2, parameter LW = 5, parameter NR = 1, parameter WNR = 1, parameter NB = 4, parameter NV = 2,
+    parameter PD = 0            // 1: the choosers take a lane's bank from a register (a cycle more for an op's first access, two levels less before them)
+) (
+    input wire clk, input wire reset, input wire inv, input wire flush, output wire busy, output wire lbusy,
+    input wire [MA-1:0] base, input wire [MA-1:0] base1, input wire [MA-1:0] base2, input wire [MA-1:0] base3,
+    input wire [CH-1:0] rv, input wire [AW-1:0] ra [CH-1:0], output reg [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
+    input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0], input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output reg [CH-1:0] wr,      // (wa: the same as ra)
+    output reg m_req, output reg m_we, output wire [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [127:0] m_wdata, output wire [7:0] m_wskip,
+    input wire m_rd_valid, input wire [127:0] m_rdata, input wire m_done,
+    output wire [CH-1:0] rm, output wire [NB-1:0] rm_id, output wire rm_sp, output wire [NB-1:0] mbusy      // rm_id: one bit or several: all of them have to be 0 in mbusy
+);
+    reg rst_q /* synthesis syn_preserve = 1 */; always @(posedge clk) rst_q <= reset;
+    localparam B = 4, TW = MA - LW - IX, B4 = LW - 2, RI = IX + B4, OB = (AW > 22) ? 22 : 0;
+    localparam S_RUN = 3'd0, S_SWEEP = 3'd3, S_CLR = 3'd4; localparam FG = (CH + 3) / 4, FB = (FG > 1) ? $clog2(FG) : 1;
+    localparam MB = (NB > 1) ? $clog2(NB) : 1, VB = (NV > 1) ? $clog2(NV) : 1;
+    reg [2:0] st; genvar g, b, c;
+    function automatic [MA-1:0] rb(input [17:0] a, input [MA-1:0] b0, b1, b2, b3); case (a[17:16]) 2'd0: rb = a[15] ? b1 : b0; 2'd1: rb = b1; 2'd2: rb = b2; default: rb = b3; endcase endfunction
+    wire cm, run2, ld2; reg v2, w2; reg [CH-1:0] m2, m3; reg kv, pv, v3, w3; reg [CH-1:0] rmr;
+    // ---- each lane's bank (the low bits of the memory address: the base's are in them)
+    wire [1:0] pn [CH-1:0]; reg [1:0] pq [CH-1:0]; wire [1:0] pt [CH-1:0]; reg [CH-1:0] rq;
+    generate for (c = 0; c < CH; c = c + 1) begin : bk
+        wire [AW-1:0] x = ra[c]; wire f = (AW > 18) && (x[AW-1] || x[OB]); wire [MA-1:0] bs = rb(x[17:0], base, base1, base2, base3); wire [6:0] lo = (f ? 7'd0 : bs[6:0]) + x[7:1];
+        assign pn[c] = lo[1:0] ^ lo[6:5]; always @(posedge clk) pq[c] <= pn[c]; assign pt[c] = PD ? pq[c] : pn[c];
+    end endgenerate
+    always @(posedge clk) rq <= rst_q ? '0 : (rv | wv) & ~(rr | wr | rmr);        // (the address is the one of the cycle before: pq is right)
+    wire [CH-1:0] ask = (rv | wv) & (PD ? rq : {CH{1'b1}}) & ~(m2 | m3 | rmr);      // (m3: the answered ones too)
+    // ---- the choice: each bank's first lane (by fours: which four, and which of each four). Not: who is chosen or in the place already, and who loads what the lane before it loads (a cycle old; it goes along)
+    reg [CH-1:0] fol; wire [CH-1:0] fe; assign fe[0] = 1'b0; generate for (c = 1; c < CH; c = c + 1) begin : fo wire e; eq_l #(.N(AW-1)) q (.a(ra[c][AW-1:1]), .b(ra[c-1][AW-1:1]), .y(e)); assign fe[c] = e && rv[c] && rv[c-1]; end endgenerate
+    always @(posedge clk) fol <= rst_q ? '0 : fe;
+    wire [CH-1:0] kx; reg [CH-1:0] px; wire [CH-1:0] cnd = ask & ~(fol | kx | px);
+    wire ldp = !pv || ld2, ldk = !kv || ldp;
+    wire [B-1:0] su; reg [FB-1:0] kf [B-1:0], pf [B-1:0]; reg [2*FG-1:0] ki [B-1:0], pi [B-1:0];
+    wire [AW-1:0] ka [B-1:0]; wire [33:0] pd [B-1:0]; reg [B-1:0] ku; reg [AW-1:0] pa [B-1:0];
+    generate for (b = 0; b < B; b = b + 1) begin : ch
+        wire [FG*4-1:0] q; for (c = 0; c < FG * 4; c = c + 1) begin : l if (c < CH) begin : y assign q[c] = cnd[c] && pt[c] == 2'(b); end else begin : n assign q[c] = 1'b0; end end
+        wire [FG-1:0] fa; wire [2*FG-1:0] i0; reg [FB-1:0] f0;
+        for (c = 0; c < FG; c = c + 1) begin : four assign fa[c] = |q[4*c +: 4]; assign i0[2*c +: 2] = {!q[4*c] && !q[4*c+1], !q[4*c] && (q[4*c+1] || !q[4*c+2])}; end
+        always @(*) begin f0 = '0; for (int f = FG - 1; f >= 0; f = f - 1) if (fa[f]) f0 = FB'(f); end
+        assign su[b] = |fa;
+        wire [AW-1:0] af [FG-1:0]; wire [33:0] df [FG-1:0];
+        for (c = 0; c < FG; c = c + 1) begin : c4
+            wire [1:0] i = ki[b][2*c +: 2], j = pi[b][2*c +: 2]; assign af[c] = ra[4*c + 32'(i)]; assign df[c] = {ww[4*c + 32'(j)], ra[4*c + 32'(j)][0], wd_hi[4*c + 32'(j)], wd[4*c + 32'(j)]};
+        end
+        assign ka[b] = af[kf[b]]; assign pd[b] = df[pf[b]];
+        always @(posedge clk) begin
+            if (ldk) begin ku[b] <= su[b]; kf[b] <= f0; ki[b] <= i0; end
+            if (ldp) begin pa[b] <= ka[b]; pf[b] <= kf[b]; pi[b] <= ki[b]; end
+        end
+    end endgenerate
+    generate for (c = 0; c < CH; c = c + 1) begin : kd wire [B-1:0] o; for (b = 0; b < B; b = b + 1) begin : q assign o[b] = ku[b] && kf[b] == FB'(c / 4) && ki[b][2*(c / 4) +: 2] == 2'(c % 4); end assign kx[c] = kv && (|o); end endgenerate
+    // ---- the place: the lanes that want its words (compared with what the lane asks for now: a lane that has been answered meanwhile and asks for something else is not meant any more)
+    wire [CH-1:0] mt; reg [B-1:0] pu; wire [B-1:0] me [CH-1:0], mb;
+    generate for (c = 0; c < CH; c = c + 1) begin : mat
+        wire [B-1:0] e; for (b = 0; b < B; b = b + 1) begin : q wire y; eq_l #(.N(AW-1)) z (.a(ra[c][AW-1:1]), .b(pa[b][AW-1:1]), .y(y)); assign e[b] = y && pu[b]; end assign me[c] = e & {B{ask[c] && (rv[c] || px[c])}};
+        assign mt[c] = ask[c] && (|e) && (rv[c] || px[c]);      // (the same address: the same bank)
+    end endgenerate
+    generate for (b = 0; b < B; b = b + 1) begin : mbk wire [CH-1:0] o; for (c = 0; c < CH; c = c + 1) begin : l assign o[c] = me[c][b]; end assign mb[b] = |o; end endgenerate
+    wire [MA:0] n2 [B-1:0]; reg [MA:1] a2 [B-1:0]; reg [33:0] d2 [B-1:0];
+    generate for (b = 0; b < B; b = b + 1) begin : na
+        wire [MA+1:0] x = (MA+2)'(pa[b]); wire f = (AW > 18) && (x[MA+1] || x[22]);
+        wire [MA-16:0] xh; if (MA > 21) begin : wd assign xh = {x[MA:23], x[22] && x[MA+1], x[21:16]}; end else begin : nw assign xh = x[MA:16]; end
+        assign n2[b] = {(f ? MA'(0) : rb(x[17:0], base, base1, base2, base3)) + {f ? xh : (MA-15)'(0), (f || x[17:16] != 2'd0) & x[15], x[14:1]}, x[0]};
+    end endgenerate
+    // ---- 2
+    reg [IX-1:0] li; reg [LW-1:0] k; reg dty, nd, pfl, pin, ag, cf; reg [IX-1:0] sp; reg [5:0] idl;      // (as in dcache_dp: the sweep)
+    wire act = (|((rv | wv) & ~(rr | wr | rmr))) || kv || pv || v2 || v3;
+    reg cmr, wcl; reg [IX-1:0] cmiq; reg [TW:0] cmtq; reg [NB-1:0] cmo; assign cm = cmr;
+    assign run2 = v2 && st == S_RUN && !cm && !(w2 && wcl); assign ld2 = !v2 || run2;       // (cm: a line that has come writes its tag; wcl: the marks are written)
+    reg [B-1:0] u2; wire [B-1:0] hit, od, op, im, c3, cn; wire cmn; wire [TW-1:0] ot [B-1:0]; wire [NB-1:0] eq [B-1:0]; wire [B-1:0] sl [B-1:0], se [B-1:0];      // sl: the same line; se: the same set as one in stage 3
+    reg [NB-1:0] qv, qw, qc, qd, ql, qs, kp; reg [IX-1:0] qi [NB-1:0];
+    wire [IX-1:0] ai [B-1:0]; wire [TW-1:0] at [B-1:0];
+    function automatic [B-1:0] fst(input [B-1:0] x); fst = {x[3] && !x[2] && !x[1] && !x[0], x[2] && !x[1] && !x[0], x[1] && !x[0], x[0]}; endfunction
+    // (bad: a bank before it stores to another line: one tag a cycle; cmn: a line that has come writes its tag in the next cycle)
+    wire [B-1:0] bad; wire [B-1:0] nc = {B{w2}} & u2 & ~od; generate for (b = 0; b < B; b = b + 1) begin : bd wire [B-1:0] o; for (g = 0; g < B; g = g + 1) begin : q assign o[g] = g < b && u2[g] && !sl[b][g]; end assign bad[b] = |o; end endgenerate
+    wire [B-1:0] lh = {B{!w2}} & u2 & ~im & ~cn & hit, sn2 = nc & ~bad & ~im & ~c3 & {B{!cmn}}, sh = ({B{w2}} & u2 & ~im & ~c3 & od & hit) | sn2, sdo = {B{run2}} & sh;
+    // ---- 3: x3: who did not hit, n3: whose tag is written. (cn: that tag is written for this set just now; c3: the same, or this is a store and stage 3 has a miss of its set: it asks again)
+    reg [B-1:0] x3, n3, od3, op3, ht3, sn; reg [MA:LW+1] a3 [B-1:0]; reg [TW-1:0] t3 [B-1:0]; reg [NB-1:0] e3 [B-1:0]; reg [B-1:0] sl3 [B-1:0]; reg alq; reg [NB-1:0] haq;
+    // (the lines under way: e3 is from the cycle before; sn, alq: one that went in just then, from the same set as this one or from another: then it waits for nothing of his own, and asks again)
+    wire [NB-1:0] qk = qv | kp; wire [B-1:0] ik3, ko3, ml; wire [B-1:0] jn = sn & {B{alq}}, wn = fst(n3), miso = x3 & ~ik3, mw = fst(miso);      // ik3: under way or kept; ko3: kept
+    generate for (b = 0; b < B; b = b + 1) begin : sm assign ml[b] = |(mw & sl3[b]); assign ik3[b] = (|(qk & e3[b])) || jn[b]; assign ko3[b] = (|(kp & e3[b])) && !(|(qv & e3[b])) && !jn[b]; end endgenerate
+    wire [B-1:0] tol = (x3 & ik3) | (miso & ml);
+    wire [IX-1:0] wi = (a3[0][LW+1 +: IX] & {IX{wn[0]}}) | (a3[1][LW+1 +: IX] & {IX{wn[1]}}) | (a3[2][LW+1 +: IX] & {IX{wn[2]}}) | (a3[3][LW+1 +: IX] & {IX{wn[3]}}), mi = (a3[0][LW+1 +: IX] & {IX{mw[0]}}) | (a3[1][LW+1 +: IX] & {IX{mw[1]}}) | (a3[2][LW+1 +: IX] & {IX{mw[2]}}) | (a3[3][LW+1 +: IX] & {IX{mw[3]}});
+    wire [TW-1:0] wt = (a3[0][MA -: TW] & {TW{wn[0]}}) | (a3[1][MA -: TW] & {TW{wn[1]}}) | (a3[2][MA -: TW] & {TW{wn[2]}}) | (a3[3][MA -: TW] & {TW{wn[3]}}), mn = (a3[0][MA -: TW] & {TW{mw[0]}}) | (a3[1][MA -: TW] & {TW{mw[1]}}) | (a3[2][MA -: TW] & {TW{mw[2]}}) | (a3[3][MA -: TW] & {TW{mw[3]}}),
+                  mo = (t3[0] & {TW{mw[0]}}) | (t3[1] & {TW{mw[1]}}) | (t3[2] & {TW{mw[2]}}) | (t3[3] & {TW{mw[3]}});
+    wire mod = |(mw & od3), mop = |(mw & op3), run3 = v3 && st == S_RUN, twr = run3 && (|n3);
+    // the tags: a copy for each bank and one for the sweep, all written together
+    wire twe = cm || twr || st == S_CLR; wire [IX-1:0] te_ = cm ? cmiq : li, ti = (st == S_RUN && !cm) ? wi : te_;
+    wire [TW+2:0] twd = cm ? {cmtq[TW], 2'b01, cmtq[TW-1:0]} : {(st == S_RUN) && (|(wn & (~ht3 | op3))), st == S_RUN, st == S_RUN, wt};      // {part, changed, valid, address}
+    reg bw; reg [IX-1:0] bi; reg [TW+2:0] by; always @(posedge clk) begin bw <= twe; bi <= ti; by <= twd; end      // what was written in the cycle before: the block RAMs do not show it yet
+    generate for (b = 0; b < B; b = b + 1) begin : tg
+        (* ram_style = "block", no_rw_check *) reg [TW+2:0] tag [0:(1<<IX)-1]; reg [TW+2:0] tq;
+        wire [IX-1:0] ni = n2[b][LW+1 +: IX]; assign ai[b] = a2[b][LW+1 +: IX]; assign at[b] = a2[b][MA -: TW]; wire [IX-1:0] ra_ = ld2 ? ni : ai[b];      // (while stage 2 waits: once more)
+        always @(posedge clk) begin if (twe) tag[ti] <= twd; tq <= tag[ra_]; end
+        wire xb; eq_l #(.N(IX)) c0 (.a(bi), .b(ai[b]), .y(xb)); wire bv = bw && xb; wire [TW+2:0] te = bv ? by : tq; wire hq, hb; eq_l #(.N(TW)) e0 (.a(tq[TW-1:0]), .b(at[b]), .y(hq)), e1 (.a(by[TW-1:0]), .b(at[b]), .y(hb));
+        assign hit[b] = (bv ? hb && by[TW] && !(by[TW+2] && !w2) : hq && tq[TW] && !(tq[TW+2] && !w2)); assign od[b] = te[TW+1] && te[TW]; assign op[b] = te[TW+2]; assign ot[b] = te[TW-1:0];
+        for (g = 0; g < NB; g = g + 1) begin : q eq_l #(.N(IX)) z (.a(qi[g]), .b(ai[b]), .y(eq[b][g])); end
+        assign im[b] = |(qv & eq[b]); assign cn[b] = |(se[b] & n3); assign c3[b] = |(se[b] & (n3 | (x3 & {B{w2}})));
+        for (g = 0; g < B; g = g + 1) begin : s3 eq_l #(.N(IX)) q (.a(ai[b]), .b(a3[g][LW+1 +: IX]), .y(se[b][g])); end
+        for (g = 0; g < B; g = g + 1) begin : sa if (g == b) begin : y assign sl[b][g] = 1'b1; end else if (g > b) begin : n eq_l #(.N(MA-LW)) q (.a(a2[b][MA:LW+1]), .b(a2[g][MA:LW+1]), .y(sl[b][g])); end else begin : o assign sl[b][g] = sl[g][b]; end end
+    end endgenerate
+    (* ram_style = "block", no_rw_check *) reg [TW+2:0] tags [0:(1<<IX)-1]; reg [TW+2:0] sq; wire [TW-1:0] old_t0 = sq[TW-1:0]; wire old_p0 = sq[TW+2];
+    wire als; wire swc = st == S_SWEEP && sq[TW+1] && sq[TW], swn = st == S_SWEEP && (!swc || als) && !act;
+    wire [IX-1:0] sxx = (st == S_RUN) ? (ag ? '0 : sp) : swn ? li + 1'b1 : li; always @(posedge clk) begin if (twe) tags[ti] <= twd; sq <= tags[sxx]; end
+    // ---- the words and the marks of what was stored (a bit a half word)
+    wire cpy, nfw; wire [RI-1:0] pb; wire [1:0] rf; reg [1:0] rc; reg [RI-1:0] wca; wire [31:0] qa [B-1:0], qb [B-1:0]; wire [1:0] mq_ [B-1:0];      // rf, rc: how the line that comes, goes is turned
+    always @(posedge clk) begin wcl <= !rst_q && cpy; wca <= pb; end
+    generate for (b = 0; b < B; b = b + 1) begin : mem
+        wire [RI-1:0] ar = a2[b][IX+LW:3]; wire [1:0] we = {d2[b][33] || d2[b][32], d2[b][33] || !d2[b][32]} & {2{sdo[b]}}; wire [31:0] f = m_rdata[32 * (2'(b) ^ rf) +: 32];
+        wire [RI-1:0] mr = wcl ? wca : (st == S_CLR) ? {li, k[LW-1:2]} : ar; wire clr = wcl || (st == S_CLR && cf);
+        for (g = 0; g < 2; g = g + 1) begin : h
+            smb_ram #(.AB(RI)) r (.clk(clk), .wa(we[g]), .a(ar), .da((g == 1 && d2[b][33]) ? d2[b][31:16] : d2[b][15:0]), .qa(qa[b][16*g +: 16]), .wb(nfw), .b(pb), .db(f[16*g +: 16]), .qb(qb[b][16*g +: 16]));
+            (* ram_style = "block", no_rw_check *) reg mk [0:(1<<RI)-1]; reg mq; always @(posedge clk) if (we[g] || clr) mk[mr] <= !clr; always @(posedge clk) mq <= mk[pb]; assign mq_[b][g] = mq;
+        end
+    end endgenerate
+    // ---- the misses under way: a ring, as in dcache_dp (there: what each bit means)
+    function automatic [MB-1:0] nx(input [MB-1:0] x); nx = (x == MB'(NB - 1)) ? '0 : x + 1'b1; endfunction
+    function automatic [VB-1:0] nxv(input [VB-1:0] x); nxv = (x == VB'(NV - 1)) ? '0 : x + 1'b1; endfunction
+    (* ram_style = "distributed" *) reg [TW-1:0] qo [0:NB-1]; (* ram_style = "distributed" *) reg [TW:0] qn [0:NB-1];
+    reg [MB-1:0] ha, hc, hr, lw, lr; reg [MB-1:0] lq [NB-1:0]; wire [MB-1:0] hf = lq[lr];
+    assign mbusy = qv & ~({NB{cmr}} & cmo);
+    wire ful = qv[ha] || kp[ha] || (pin && !pfl), al2 = run3 && (|miso) && !ful, swp = st == S_SWEEP, alc = al2 || als; assign als = swc && !act && !qv[ha] && !kp[ha];
+    reg [NB-1:0] rmi; reg rms; assign rm = rmr, rm_id = rmi, rm_sp = rms; wire tn = |miso;      // (tn: one for the queue)
+    always @(posedge clk) begin
+        for (int l = 0; l < CH; l = l + 1) rmr[l] <= !rst_q && run3 && m3[l] && tol[pq[l]];
+        rms <= (|(x3 & ko3)) || (tn && ful && !qv[ha]);
+        for (int m = 0; m < NB; m = m + 1) rmi[m] <= (qk[m] && ((x3[0] && e3[0][m]) || (x3[1] && e3[1][m]) || (x3[2] && e3[2][m]) || (x3[3] && e3[3][m]))) || (haq[m] && (|(x3 & jn))) || (tn && ha == MB'(m));
+    end
+    always @(posedge clk) if (!qv[ha] && !kp[ha]) begin
+        qd[ha] <= swp || mod; ql[ha] <= !swp && !w3; qs[ha] <= swp; qi[ha] <= swp ? li : mi;
+        qo[ha] <= swp ? old_t0 : mo; qn[ha] <= swp ? {old_p0, old_t0} : w3 ? {mop, mo} : {1'b0, mn};
+    end
+    reg [B4-1:0] fk, ck; reg [VB-1:0] va, vw; reg [NV-1:0] vv, vf; reg [MA-LW-1:0] vad [NV-1:0] /* synthesis syn_ramstyle="registers" */;
+    assign nfw = m_rd_valid && st != S_CLR; assign cpy = qw[hc] && qd[hc] && !vv[va] && !m_rd_valid; wire cps = qw[hc] && !qd[hc];
+    wire [IX-1:0] qf = qi[hf], qh = qi[hc]; assign pb = m_rd_valid ? {qf, fk} : {qh, ck}; assign rf = qf[1:0]; always @(posedge clk) rc <= qh[1:0];
+    (* ram_style = "distributed" *) reg [135:0] vd [0:(NV<<B4)-1]; reg cpq; reg [VB+B4-1:0] cpa; reg [135:0] wq; wire [135:0] vi;
+    generate for (b = 0; b < B; b = b + 1) begin : vq assign vi[32*b +: 32] = qb[2'(b) ^ rc]; assign vi[128 + 2*b +: 2] = ~mq_[2'(b) ^ rc]; end endgenerate
+    reg [B4-1:0] wk; reg wbz; reg [1:0] wdl; wire wlast = wbz && m_wr_next && (&wk); wire [VB+B4-1:0] vra = {vw, wk};
+    always @(posedge clk) begin cpq <= cpy && !rst_q; cpa <= {va, ck}; if (cpq) vd[cpa] <= vi; wq <= vd[vra]; end
+    assign m_wdata = wq[127:0]; assign m_wskip = wq[135:128] | {8{!wbz}}; assign m_nb = 6'(1 << (LW - 3));
+    reg [MA-LW-1:0] rad; reg hrs; wire [NV-1:0] vh; generate for (g = 0; g < NV; g = g + 1) begin : hz wire e; eq_l #(.N(MA-LW)) z (.a(vad[g]), .b(rad), .y(e)); assign vh[g] = vv[g] && e; end endgenerate wire rhz = |vh;
+    wire flast = &fk, rok = qc[hr] && ql[hr] && hrs && !rhz && !m_req, rsk = qc[hr] && !ql[hr] && !flast, wok = vf[vw] && !wbz && !m_req;
+    reg [MA-LW-1:0] ma; assign m_addr = {ma, LW'(0)}; wire fl = nfw && flast; wire [MB-1:0] fi = flast ? hf : hr; assign cmn = rsk || fl;
+    always @(posedge clk) begin
+        rad <= {qn[hr][TW-1:0], qi[hr]}; if (!m_req) ma <= rok ? rad : vad[vw];
+        cmiq <= qi[fi]; cmtq <= qn[fi]; for (int m = 0; m < NB; m = m + 1) cmo[m] <= fi == MB'(m);
+    end
+    reg [9:0] kt; wire [B-1:0] us = lh | sh; reg [B-1:0] uq; always @(posedge clk) uq <= {B{run2 && !rst_q}} & us;
+    always @(posedge clk) if (rst_q) begin
+        qv <= '0; qw <= '0; qc <= '0; kp <= '0; kt <= '0; ha <= '0; hc <= '0; hr <= '0; lw <= '0; lr <= '0; cmr <= 1'b0; hrs <= 1'b0;
+        fk <= '0; ck <= '0; va <= '0; vw <= '0; vv <= '0; vf <= '0; wk <= '0; wbz <= 1'b0; wdl <= '0;
+    end else begin
+        if ((&kt) || st == S_CLR) kp <= '0; else kp <= kp & ~((e3[0] & {NB{uq[0]}}) | (e3[1] & {NB{uq[1]}}) | (e3[2] & {NB{uq[2]}}) | (e3[3] & {NB{uq[3]}}));
+        if (cmr) begin for (int m = 0; m < NB; m = m + 1) if (cmo[m]) begin qv[m] <= 1'b0; kp[m] <= !qs[m]; end kt <= '0; end else if (|kp) kt <= kt + 1'b1;
+        if (alc) begin qv[ha] <= 1'b1; qw[ha] <= 1'b1; ha <= nx(ha); end
+        if (cpy) ck <= ck + 1'b1;
+        if (cps || (cpy && (&ck))) begin qw[hc] <= 1'b0; qc[hc] <= 1'b1; hc <= nx(hc); end
+        if (cpy && (&ck)) begin vv[va] <= 1'b1; vf[va] <= 1'b1; vad[va] <= {qo[hc], qi[hc]}; va <= nxv(va); end
+        hrs <= !(rok || rsk); if (rok || rsk) begin qc[hr] <= 1'b0; hr <= nx(hr); end
+        if (rok) begin lq[lw] <= hr; lw <= nx(lw); end
+        cmr <= rsk || fl; if (nfw) fk <= fk + 1'b1; if (fl) lr <= nx(lr);
+        if (wok && !rok) wbz <= 1'b1;
+        if (wbz && m_wr_next) wk <= wk + 1'b1;
+        wdl <= {wdl[0], wlast}; if (wdl[1]) begin wbz <= 1'b0; vv[vw] <= 1'b0; vf[vw] <= 1'b0; vw <= nxv(vw); end
+    end
+    wire nbq = |qv, nbz = (|qv) || (|vv) || cpq;
+    // ---- the answer
+    reg [1:0] s3 [CH-1:0]; reg [CH-1:0] o3; generate for (c = 0; c < CH; c = c + 1) begin : an wire [31:0] w = qa[s3[c]]; assign rd[c] = o3[c] ? w[31:16] : w[15:0]; assign rd_hi[c] = w[31:16]; end endgenerate
+    assign busy = nbz || st != S_RUN || flush || inv || pfl || pin; assign lbusy = inv || pin || st == S_CLR;
+    always @(posedge clk) begin
+        for (int l = 0; l < CH; l = l + 1) begin s3[l] <= pq[l]; o3[l] <= ra[l][0]; rr[l] <= !rst_q && run2 && m2[l] && lh[pq[l]]; wr[l] <= !rst_q && run2 && m2[l] && sh[pq[l]]; end
+        for (int i = 0; i < B; i = i + 1) begin x3[i] <= !rst_q && run2 && u2[i] && (im[i] || (!hit[i] && !(w2 && !od[i]))) && !c3[i]; n3[i] <= !rst_q && run2 && sn2[i]; od3[i] <= od[i]; op3[i] <= op[i]; ht3[i] <= hit[i]; a3[i] <= a2[i][MA:LW+1]; t3[i] <= ot[i]; e3[i] <= eq[i]; sl3[i] <= sl[i]; sn[i] <= |(se[i] & x3); end
+        v3 <= !rst_q && run2; w3 <= w2; m3 <= (run2 && !rst_q) ? m2 : '0; alq <= al2 && !rst_q; for (int m = 0; m < NB; m = m + 1) haq[m] <= ha == MB'(m);
+        for (int i = 0; i < B; i = i + 1) if (ld2) begin a2[i] <= n2[i][MA:1]; d2[i] <= pd[i]; end
+        if (rst_q) begin
+            st <= S_CLR; cf <= 1'b1; li <= '0; k <= '0; kv <= 1'b0; pv <= 1'b0; v2 <= 1'b0; w2 <= 1'b0; m2 <= '0; u2 <= '0; px <= '0; pu <= '0; m_req <= 1'b0; m_we <= 1'b0; dty <= 1'b0; nd <= 1'b0; ag <= 1'b0; sp <= '0; idl <= '0; pfl <= 1'b0; pin <= 1'b0;
+        end else begin
+            if (ldk) kv <= |cnd;
+            if (ldp) begin pv <= kv; px <= kx; pu <= kv ? ku : '0; end
+            if (ld2) begin v2 <= pv; m2 <= pv ? mt : '0; u2 <= pv ? mb : '0; w2 <= !(|rv); end       // (an op's lanes all load or all store)
+            if (twr) begin dty <= 1'b1; nd <= 1'b1; end
+            idl <= act ? 6'd0 : (&idl) ? idl : idl + 6'd1;
+            if (inv) pin <= 1'b1;
+            if (m_req && m_ack) m_req <= 1'b0;
+            if (rok || wok) begin m_req <= 1'b1; m_we <= !rok; end
+            case (st)
+                S_RUN: begin
+                    k <= '0;
+                    if (pfl && ag && !dty && !(pin && act)) begin pfl <= 1'b0; ag <= 1'b0; end
+                    else if (pfl && !act && !nbq && (pin || (&idl))) begin li <= ag ? '0 : sp; if (ag) nd <= 1'b0; ag <= 1'b0; st <= S_SWEEP; end
+                    else if (pin && !pfl && !nbz) begin pin <= 1'b0; li <= '0; st <= S_CLR; end
+                end
+                S_SWEEP: if (act) begin sp <= li; st <= S_RUN; end
+                    else if (!swc || als) begin li <= li + 1'b1; if (&li) begin st <= S_RUN; dty <= nd; if (!ag) pfl <= 1'b0; end end
+                default: begin
+                    if (cf) k <= k + LW'(B);
+                    if (!cf || (&k[LW-1:2])) begin li <= li + 1'b1; dty <= 1'b0; if (&li) begin st <= S_RUN; cf <= 1'b0; end end
+                end
+            endcase
+            if (flush) begin pfl <= 1'b1; ag <= 1'b1; end
+        end
+    end
+`ifdef SB_SIM
+    reg [NB-1:0] snt; always @(posedge clk) begin      // (snt: asked for, not here yet)
+        if (rst_q) snt <= '0; else begin if (rok) snt[hr] <= 1'b1; if (fl) snt[hf] <= 1'b0; end
+        if (!rst_q && nfw && !(snt[hf] && qv[hf])) $display("SB_ERROR t=%0t dcache: words for nobody", $time);
+        if (!rst_q && (&kt)) $display("SB_NOTE t=%0t dcache: a line kept for nobody", $time);
+        if (!rst_q && run2) for (int i = 0; i < B; i = i + 1) begin : chu reg o; o = 1'b0; for (int l = 0; l < CH; l = l + 1) o = o || (m2[l] && pq[l] == 2'(i)); if (o != u2[i]) $display("SB_ERROR t=%0t dcache: bank %0d in use", $time, i); end
+        if (!rst_q && alq && !(|(qv & haq))) $display("SB_ERROR t=%0t dcache: a miss gone at once", $time);
+        if (!rst_q && run3 && (|n3) && cm) $display("SB_ERROR t=%0t dcache: two tags at once", $time);
+        if (!rst_q && al2) for (int m = 0; m < NB; m = m + 1) if (qv[m] && qi[m] == mi) $display("SB_ERROR t=%0t dcache: a second miss for a set", $time);
+        if (!rst_q && alc && qv[ha]) $display("SB_ERROR t=%0t dcache: queue", $time);
+        if (!rst_q && run2) for (int l = 0; l < CH; l = l + 1) if (m2[l] && (ra[l] != wa[l] || !(rv[l] || wv[l]) || (w2 ? !wv[l] : !rv[l]) || pq[l] != pn[l])) $display("SB_ERROR t=%0t dcache: lane %0d asks for something else", $time, l);
+        if (!rst_q && (|rv) && (|wv)) $display("SB_ERROR t=%0t dcache: loads and stores at once", $time);
+        if (!rst_q && run2) for (int i = 0; i < B; i = i + 1) if (u2[i] && (a2[i][2:1] ^ a2[i][7:6]) != 2'(i)) $display("SB_ERROR t=%0t dcache: bank %0d", $time, i);
+    end
+    integer nmi = 0, nput = 0, nful = 0, nbw = 0, nkt = 0, ng = 0, nla = 0, nba = 0, ndr = 0, nem = 0, nl1 = 0, nl2 = 0, nl3 = 0; always @(posedge clk) if (!rst_q) begin nmi = nmi + 32'(al2); nput = nput + 32'(run3 && (|tol)); nful = nful + 32'(run3 && tn && ful); nbw = nbw + 32'(|qv); nkt = nkt + 32'(&kt);
+        if (run2) begin if (|m2) begin ng = ng + 1; nla = nla + $countones(m2); nba = nba + $countones(u2); end else nem = nem + 1; end if (run3) ndr = ndr + $countones(x3 & ~tol); end
+    always @(posedge clk) if (!rst_q && run2) begin if (!w2 && (|(u2 & cn))) nl1 = nl1 + 1; if (w2 && !w3) for (int i = 0; i < B; i = i + 1) if (u2[i] && (|(se[i] & x3))) nl2 = nl2 + 1; for (int i = 0; i < B; i = i + 1) if (x3[i] && jn[i]) nl3 = nl3 + 1; end      // (the locks between 2 and 3 at work)
+    final $display("NB locks: a load after a store's tag %0d, a store after a load's miss %0d, a miss right after one %0d", nl1, nl2, nl3);
+    final $display("NB cache: misses %0d, told to wait %0d, queue full %0d, cycles with some under way %0d, kept for nobody %0d; lookups %0d (empty %0d), lanes x100 %0d, banks x100 %0d, banks that ask again %0d", nmi, nput, nful, nbw, nkt, ng, nem, ng ? 100 * nla / ng : 0, ng ? 100 * nba / ng : 0, ndr);
+`endif
+endmodule
+
+// one address a cycle (dcache_dp) or four banks (dcache_bk)
+module dcache_sel #(
+    parameter BK = 1,           // banks with an address each: 1 or 4
+    parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
+    parameter AW = 18,
+    parameter CH = 16,
+    parameter IX = 9,
+    parameter RW = 0,           // log2 of the words that go to and from the DDR3 at once: 0 or 2 (as many banks side by side, the same block RAMs)
+    parameter LW = 5,           // log2 of a line's words
+    parameter NR = 2,           // addresses a cycle (2 or 1)
+    parameter WNR = 1,          // 1: a store that misses does not read the line
+    parameter NB = 0,           // misses under way at a time (1, 2, 4, 8; NR = 1, WNR = 1, RW = 2). Hits go on meanwhile, a lane that misses is told to come again (rm). 0: everything waits for the line
+    parameter NV = 2            // NB: changed lines that wait to be written back (1, 2, 4)
+) (
+    input wire clk, input wire reset, input wire inv, input wire flush, output wire busy, output wire lbusy,
+    input wire [MA-1:0] base, input wire [MA-1:0] base1, input wire [MA-1:0] base2, input wire [MA-1:0] base3,
+    input wire [CH-1:0] rv, input wire [AW-1:0] ra [CH-1:0], output wire [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
+    input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0], input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output wire [CH-1:0] wr,
+    output wire m_req, output wire m_we, output wire [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<RW)-1:0] m_wdata, output wire [(2<<RW)-1:0] m_wskip,
+    input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
+    // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0. rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
+    output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy
+);
+    wire [2:0] st;              // (for the benches)
+    generate if (BK == 4) begin : b4
+        dcache_bk #(.MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
+`ifdef VERILATOR
+        assign st = c.st;
+`endif
+    end else begin : b1
+        dcache_dp #(.MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
+`ifdef VERILATOR
+        assign st = c.st;
+`endif
+    end endgenerate
+endmodule
