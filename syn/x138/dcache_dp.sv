@@ -34,7 +34,8 @@ module dcache_dp #(
     output reg m_req, output reg m_we, output wire [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<RW)-1:0] m_wdata, output wire [(2<<RW)-1:0] m_wskip,
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
     // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0. rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
-    output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy
+    output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
+    input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
 );
     // (each block has a register of its own for the reset, a cycle later: one for all of them was a net over the whole chip; timing)
     reg rst_q /* synthesis syn_preserve = 1 */; always @(posedge clk) rst_q <= reset;
@@ -79,7 +80,8 @@ module dcache_dp #(
     // With nothing under way (no choice, both places free) nobody needs to be compared: the choice is made of ask itself and goes into a place at once, a cycle earlier (a chooser of its own: timing)
     // (and only when stage 2 is empty and nobody is being answered, seen from registers: then ask is what the lanes say, and the choice need not wait for it: timing)
     reg ran; always @(posedge clk) ran <= run2;
-    wire dir = !kv && sv == 2'b00 && !v2 && !ran, wd_ = !(|rv); wire [FG*4-1:0] askd; assign askd = (rv | wv) & ~fol; wire anyd = |askd;
+    // (and only for an op's first lane, hv, h: to look for it here was a long way to the registers of the address; dirk: it wants this memory)
+    wire [CH-1:0] as_ = rv | wv; wire dirk; wire dir = hv && !kv && sv == 2'b00 && !v2 && !ran, wd_ = !(|rv); wire [FG*4-1:0] askd; assign askd = (rv | wv) & ~fol; assign dirk = dir && as_[h[CB-1:0]];
 `ifdef SB_SIM
     reg [15:0] sdx [1:0], shx [1:0]; always @(posedge clk) for (int s = 0; s < 2; s = s + 1) if (sn == s[0] && !sv[s]) begin sdx[s] <= wd0[xf0][15:0]; shx[s] <= wd0[xf0][31:16]; end
     always @(posedge clk) if (!rst_q) begin
@@ -87,14 +89,13 @@ module dcache_dp #(
         if (ld2 && v1 && w1 && (d1 != sdx[sr] || (e1 && h1 != shx[sr]) || !(|(so[sr] & wv)))) $display("SB_ERROR t=%0t dcache: what is stored changed", $time);
     end
 `endif
-    wire [FG-1:0] fad; wire [2*FG-1:0] id0, id1; reg [FB-1:0] fd0, fd1;
+    wire [FG-1:0] fad; wire [2*FG-1:0] id0 = {FG{h[1:0]}}, id1; wire [FB-1:0] fd0 = FB'(h[5:2]); reg [FB-1:0] fd1;
     for (genvar f = 0; f < FG; f = f + 1) begin : fourd
         assign fad[f] = |askd[4*f +: 4];
-        assign id0[2*f +: 2] = {!askd[4*f] && !askd[4*f+1], !askd[4*f] && (askd[4*f+1] || !askd[4*f+2])}; assign id1[2*f +: 2] = {askd[4*f+3] || askd[4*f+2], askd[4*f+3] || (!askd[4*f+2] && askd[4*f+1])};
+        assign id1[2*f +: 2] = {askd[4*f+3] || askd[4*f+2], askd[4*f+3] || (!askd[4*f+2] && askd[4*f+1])};
     end
     always @(*) begin
-        fd0 = '0; fd1 = '0;
-        for (int f = FG - 1; f >= 0; f = f - 1) if (fad[f]) fd0 = FB'(f);
+        fd1 = '0;
         for (int f = 0; f < FG; f = f + 1) if (fad[f]) fd1 = FB'(f);
     end
     wire [FB-1:0] xf0 = kv ? kf0 : fd0, xf1 = kv ? kf1 : fd1; wire [2*FG-1:0] xi0 = kv ? ki0 : id0, xi1 = kv ? ki1 : id1; wire xw = kv ? kw : wd_;
@@ -104,7 +105,7 @@ module dcache_dp #(
         assign wd0[f] = {ww[4*f + 32'(xi0[2*f +: 2])], wd_hi[4*f + 32'(xi0[2*f +: 2])], wd[4*f + 32'(xi0[2*f +: 2])]}; assign oh0[f] = 4'd1 << xi0[2*f +: 2];
     end
 `ifdef SB_SIM
-    reg [CB-1:0] kc0, kc1; always @(posedge clk) if (!kv || !sv[sn]) begin kc0 <= dir ? CB'({fd1, id1[2*fd1 +: 2]}) : c0; kc1 <= c1; end
+    reg [CB-1:0] kc0, kc1; always @(posedge clk) if (!kv || !sv[sn]) begin kc0 <= dirk ? CB'({fd1, id1[2*fd1 +: 2]}) : c0; kc1 <= c1; end
     always @(posedge clk) if (!rst_q && kv) begin
         if (kw && !wv[kc0]) $display("SB_ERROR t=%0t dcache: a store went away", $time);
         if (ra0[kf0] != ra[kc0] || ra1[kf1] != ra[kc1] || wa0[kf0] != wa[kc0] || wd0[kf0] != {ww[kc0], wd_hi[kc0], wd[kc0]}) $display("SB_ERROR t=%0t dcache lanes", $time);
@@ -319,11 +320,11 @@ module dcache_dp #(
         end else begin
             if (!kv || !sv[sn]) begin
                 // (a store that went in at once: the last lane's is the next)
-                kv <= dir ? anyd && wd_ && (fd0 != fd1 || id0[2*fd0 +: 2] != id1[2*fd1 +: 2]) : any0; kw <= w0; kf0 <= dir ? fd1 : f0; kf1 <= f1; ki0 <= dir ? id1 : i0; ki1 <= i1;
-                for (int c = 0; c < CH; c = c + 1) kx[c] <= dir ? fd1 == FB'(c / 4) && id1[2*(c / 4) +: 2] == 2'(c % 4) : (f0 == FB'(c / 4) && i0[2*(c / 4) +: 2] == 2'(c % 4)) || (NR > 1 && !w0 && f1 == FB'(c / 4) && i1[2*(c / 4) +: 2] == 2'(c % 4));
+                kv <= dirk ? wd_ && (|fad) && (fd0 != fd1 || h[1:0] != id1[2*fd1 +: 2]) : any0; kw <= w0; kf0 <= dirk ? fd1 : f0; kf1 <= f1; ki0 <= dirk ? id1 : i0; ki1 <= i1;
+                for (int c = 0; c < CH; c = c + 1) kx[c] <= dirk ? fd1 == FB'(c / 4) && id1[2*(c / 4) +: 2] == 2'(c % 4) : (f0 == FB'(c / 4) && i0[2*(c / 4) +: 2] == 2'(c % 4)) || (NR > 1 && !w0 && f1 == FB'(c / 4) && i1[2*(c / 4) +: 2] == 2'(c % 4));
             end
             for (int s = 0; s < 2; s = s + 1) if (sn == s[0] && !sv[s]) begin
-                sv[s] <= kv || (dir && anyd); if (kv || (dir && anyd)) sn <= !sn; sw[s] <= xw; for (int c = 0; c < CH; c = c + 1) so[s][c] <= xf0 == FB'(c / 4) && oh0[c / 4][c % 4]; se[s] <= wd0[xf0][32];
+                sv[s] <= kv || dirk; if (kv || dirk) sn <= !sn; sw[s] <= xw; for (int c = 0; c < CH; c = c + 1) so[s][c] <= xf0 == FB'(c / 4) && oh0[c / 4][c % 4]; se[s] <= wd0[xf0][32];
                 sa[s][0] <= xw ? wa0[xf0] : ra0[xf0]; sa[s][1] <= NR > 1 ? ra1[xf1] : '0;
             end
             if (ld2 && v1) begin sv[sr] <= 1'b0; sr <= !sr; end
@@ -661,7 +662,8 @@ module dcache_sel #(
     output wire m_req, output wire m_we, output wire [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<RW)-1:0] m_wdata, output wire [(2<<RW)-1:0] m_wskip,
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
     // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0. rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
-    output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy
+    output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
+    input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
 );
     wire [2:0] st;              // (for the benches)
     generate if (BK == 4) begin : b4
@@ -670,7 +672,7 @@ module dcache_sel #(
         assign st = c.st;
 `endif
     end else begin : b1
-        dcache_dp #(.MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
+        dcache_dp #(.MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.hv(hv), .h(h), .clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
 `ifdef VERILATOR
         assign st = c.st;
 `endif

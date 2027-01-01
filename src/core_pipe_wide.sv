@@ -164,7 +164,7 @@ module core_pipe_wide #(
     output wire [THREADS_PER_BLOCK-1:0] data_mem_write_wide,                            // WRD: STR.F (at an odd address dmem_mb's shared memory stores the high half only, at the address before)
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [THREADS_PER_BLOCK-1:0], // ... its second word
     input wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_write_ready,
-    input wire [THREADS_PER_BLOCK-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy,      // NB
+    input wire [THREADS_PER_BLOCK-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy, output wire dm_hv, output wire [5:0] dm_h,      // NB
     input wire [2:0] sm_out,                               // SMH: the oldest slot in use of the shared memory, / 32
 
     // Fragment warps (RASTER = 1)
@@ -1049,7 +1049,9 @@ module core_pipe_wide #(
 `ifdef SB_SIM
         always @(posedge clk) if (!rst_q && mc_q != mu_cnt[1]) $display("SB_ERROR t=%0t mc_q", $time);
 `endif
+        // dm_h, dm_hv: the first lane of the op that asks, in the first cycle it asks (timing: the data cache needs not look for it)
         if (NB == 0) begin : q0
+        assign dm_hv = 1'b0, dm_h = '0;
         assign q_park = 1'b0, q_rdy = 1'b0, q_rep = 1'b0, nx_v = p_v, nx_ld = p_ld, nx_en = p_en, q_mis = '0, r_l = 1'b1, r_nm = '0;
         for (gl = 0; gl < T; gl = gl + 1) begin : nxa assign nx_a[gl] = p_addr[gl]; end
         always @(posedge clk) begin
@@ -1141,6 +1143,8 @@ module core_pipe_wide #(
                     if (!sl_v[s]) sfi = SB_'(s);
                 end
             end
+            reg hv; reg [5:0] hl, pf_h [1:0], s2_h; assign dm_hv = hv, dm_h = hl; always @(*) begin s2_h = '0; for (int i = T - 1; i >= 0; i = i - 1) if (s2_en[i]) s2_h = 6'(i); end
+            always @(posedge clk) begin hv <= !rst_q && q_free && !srdy && p_go; if (q_free) hl <= pf_h[ph]; if (s2_m) pf_h[pt] <= s2_h; end
             wire srdy = |sl_r, sfree = !(&sl_v);
             wire h_ld = pf_ld[ph]; wire [WB-1:0] h_w = pf_w[ph];
             reg pblk; always @(*) begin pblk = 1'b0; for (int s = 0; s < NS; s = s + 1) if (sl_v[s] && sl_w[s] == h_w && !(h_ld && sl_ld[s])) pblk = 1'b1; end
