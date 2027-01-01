@@ -1,0 +1,6 @@
+// lone.mjs DATA OUT.txt : parts that are joined to nothing the page knows (all their partners are left to Gowin): their place means nothing, so their rules are to be left out
+import fs from 'fs';const A='file:///C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(new URL(A+u));return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import(A+'core.js'),[dn,out]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(new URL(A+'data/'+dn+'/names.txt'),'utf8').split('\n'),{ca,cb,kind}=d.a,n=d.a.kind.length,s=new Uint8Array(n);for(let j=0;j<ca.length;j++){if(ca[j]>=0&&ca[j]<n)s[ca[j]]=1;if(cb[j]>=0&&cb[j]<n)s[cb[j]]=1;}
+const K=Object.fromEntries(['LUT','FF','MUX','ALU','BRAM','DSP','RAM'].filter(k=>c[k]!==undefined).map(k=>[c[k],k])),L=[],C={};for(let i=0;i<n;i++)if(!s[i]&&nm[i]){C[K[kind[i]]??kind[i]]=(C[K[kind[i]]??kind[i]]??0)+1;L.push([K[kind[i]]??kind[i],nm[i]]);}
+console.log(dn,'joined to nothing',JSON.stringify(C));for(const[k,x]of L.slice(0,40))console.log('  ',k,x.slice(-70));if(out)fs.writeFileSync(out,L.filter(l=>l[0]==='LUT').map(l=>l[1]).join('\n')+'\n');
