@@ -35,7 +35,7 @@ enum { STREAM = 1 << 20, PARTS = 63, KEEP = 4 };          /* a picture bigger th
 #define FH ((int)ws->max_h)
 struct tg_variant { struct tg_variant *next; struct tg_key key; struct tg_shader *s; char why[100]; uint8_t on[256]; nir_shader *plain; };       /* on: tg_handed_on(), of a vertex shader */
 struct tg_box { unsigned level; int x0, y0, x1, y1; };
-struct tg_tex { struct tg_tex *next; unsigned stamp, layer; enum pipe_format format; uint8_t swz[4], first, last; bool all, alias; int nbox; struct tg_box box[8]; unsigned long round; struct tg_texture t; };       /* all, box: written since the copy was made; round: when it was used last (0: never); alias: the buffer is somebody else's */
+struct tg_tex { struct tg_tex *next; unsigned stamp, layer; enum pipe_format format; uint8_t swz[4], first, last; bool all, alias; int nbox; struct tg_box box[8]; unsigned long round, filled; struct tg_texture t; };       /* all, box: written since the copy was made; round: when it was used last (0: never); filled: the last job of the DMA that writes into it; alias: the buffer is somebody else's */
 /* With a DMA that merges (TG_MORE_MERGE; TINYGPU_COPY=0: as without it) a picture of 8 bits a channel lies in a buffer of the driver from the start: softpipe_resource.data is its map. So the DMA puts what the GPU has
  * drawn there, the GPU reads it from there as a texture if the bytes have the order it wants, and the CPU sees it where it always was, after it has waited (tg_pipe_cpu). */
 struct tg_mem { struct tg_tex *x, *old; unsigned long old_at, wrote, read; unsigned id; bool apart; };       /* x: the buffer, behind it (next) aliases: views of it; old: the one before, that the GPU may still read until picture old_at is done; wrote, read: the jobs of the DMA, as sent;
@@ -511,11 +511,12 @@ static bool fill(struct softpipe_context *sp, struct pipe_sampler_view *v, struc
    struct softpipe_resource *r = softpipe_resource(v->texture); int w = u_minify(r->base.width0, b.level), h = u_minify(r->base.height0, b.level), bw = util_format_get_blockwidth(v->format), bh = util_format_get_blockheight(v->format); struct pipe_transfer *q;
    b.x0 -= b.x0 % bw; b.y0 -= b.y0 % bh; b.x1 = MIN2(align(b.x1, bw), w); b.y1 = MIN2(align(b.y1, bh), h); if (b.x1 <= b.x0 || b.y1 <= b.y0) return true;
    struct tg_mem *mem = r->tg_mem; int o = mem ? order(v) : -1;
-   if ((o == 0 || o == 1) && ((b.x1 - b.x0) * (b.y1 - b.y0) >= 8192 || mem->wrote > fin)) {      /* (for a small box a job costs more than the CPU's loop) */
+   if ((o == 0 || o == 1) && ((b.x1 - b.x0) * (b.y1 - b.y0) >= 8192 || mem->wrote > fin || x->filled > fin)) {      /* (for a small box a job costs more than the CPU's loop) */
       softpipe_flush_resource(&sp->pipe, v->texture, b.level, 0, 0, true, true, false); struct dma c; c.nc = c.nr = c.nb = 0;
       dma_add(&c, TINYGPU_COPY_COPY | (o ? TINYGPU_COPY_SWAP : 0), 4 * (b.x1 - b.x0), b.y1 - b.y0, &x->t.bo, x->t.at[b.level - x->first] + 4 * (w * b.y0 + b.x0), 4 * w, &mem->x->t.bo, r->level_offset[b.level] + b.y0 * r->stride[b.level] + 4 * b.x0, r->stride[b.level], NULL, 0, 0);
-      if (dma_go(&c)) { mem->read = ++sent; return true; }
+      if (dma_go(&c)) { mem->read = x->filled = ++sent; return true; }
    }
+   if (x->filled > fin) idle();                            /* (a box beside this one may be on its way: in the cache lines that both have a part of, the CPU would bring back what was there before) */
    uint8_t *d = (uint8_t *)x->t.bo.map + x->t.at[b.level - x->first] + 4 * ((size_t)w * b.y0 + b.x0); const uint8_t *z = x->swz;
    const void *m = sp->pipe.texture_map(&sp->pipe, v->texture, b.level, PIPE_MAP_READ, &(struct pipe_box){ .x = b.x0, .y = b.y0, .z = v->u.tex.first_layer, .width = b.x1 - b.x0, .height = b.y1 - b.y0, .depth = 1 }, &q); if (!m) return false;
    ntexel += (unsigned long)(b.x1 - b.x0) * (b.y1 - b.y0); bool did = direct_4ub(v->format, z, d, 4 * w, m, q->stride, b.x1 - b.x0, b.y1 - b.y0);
