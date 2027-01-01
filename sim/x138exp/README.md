@@ -353,6 +353,16 @@ Size, from Gowin's synthesis with the settings of f82 (PXG=4, one bank), and LUT
 
 Block RAMs as before, no new pipeline stage. The first form stopped the choice of the next warp by a comparison (a level in the longest paths) and picked a load's words by a chooser before the registers; now the stop comes from a register and the words move down. Most of what is left: +736 LUT to gather three more words of 16 lanes for the cache, +1,026 to hold and move a load's words. A level or two deeper still: the marks of stored words (3 -> 5), the read register's number (8 -> 9), the unit's pair flag (8 -> 9).
 
+`p4.diff` is the same behind a parameter of `top_ddr.sv`, `P4` (one bank only; for the source of the branch 138k-fast80 at acc2dc3; `git apply`). Bit 25 of 0xF800061C says that the circuit has it. Synthesized on the source of aeae877, not placed, not on the board; on acc2dc3 itself only the patch was tried, nothing was run:
+
+| | LUT | FF | SSRAM | BSRAM |
+|---|---|---|---|---|
+| before | 68,069 | 45,405 | 1,363 | 258 |
+| `P4` = 0 | 68,069 | 45,405 | 1,363 | 258 |
+| `P4` = 1 | 69,982 | 46,584 | 1,621 | 258 |
+
+With `P4` = 0 the netlist is the one from before: `same_netlist.py A.vg B.vg band_host_system` finds 113,773 parts on both sides and none that is joined otherwise (encrypted parts and what is outside of that module are not compared). Simulated with `P4` = 1: `quad_random.py` 4 seeds, 288,120 results, 0 wrong; MMD in as many cycles and with the same pictures as `quad_core.py`.
+
 `quad_random.py`, random LD4 / ST4 among LD2, ST2, LD, ST, LDR, STR, in branches and during misses: one bank 8 seeds, 577,440 results, two banks 4 seeds, 288,120 results, 0 wrong. A circuit that does not know bits 25 and 4 gets 6,656 of 72,840 wrong. The tests of LD2 / ST2: 0 wrong.
 
 With two banks (`two_banks_port.py`, then the same `quad_core.py`), against one bank with LD2 / ST2:
