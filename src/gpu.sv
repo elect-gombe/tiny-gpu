@@ -67,7 +67,7 @@ module gpu #(
     parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
     parameter HASCMP = 1,                    // 0: no FCMP
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
-    parameter P2L = 0, parameter P2S = 0, parameter P4 = 0, parameter AHD = 2,    // core_pipe_wide: LD2, ST2
+    parameter P2L = 0, parameter P2S = 0, parameter QMG = 0, parameter P4 = 0, parameter AHD = 2,    // core_pipe_wide: LD2, ST2
     parameter PXG = 1, parameter CVG = 1,    // core_pipe_wide: lanes that share a pixel unit, a converter
     parameter FALL = 0,                      // core_pipe_wide: F registers of 32 bits
     parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
@@ -402,7 +402,7 @@ module gpu #(
             wire r_pf_we; wire [RB-1:0] r_pf_a; wire [31:0] r_pf_d [THREADS_PER_BLOCK-1:0];
             if (RA && XM) begin : rast
                 assign gfx_req = 1'b0; assign gfx_we = 1'b0; assign gfx_addr = MA'(0); assign gfx_nb = 6'd1; assign gfx_wdata = 32'd0; assign vm_q = 16'd0; assign vm_q2 = 16'd0;
-                raster_x #(.MA(MA), .WQ(WQ), .BLD(BLD), .RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
+                raster_x #(.QMG(QMG), .MA(MA), .WQ(WQ), .BLD(BLD), .RNB(RB), .CORES(CORES), .CORE(CORE), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
                          .EW(BAND ? (ATTR ? 28 : 24) : 26), .ATTR(ATTR), .TEXUP(TEXUP), .HALF(HALF), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .SREC(SREC), .FPIN(FPRF && (FMA != 0) && !ATTR)) raster_instance (
