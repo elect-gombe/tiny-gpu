@@ -515,3 +515,16 @@ Every pixel of the 8 pictures a column is right (random seeds 4 and 9 too), and 
 | two banks, LD2 / ST2 | 1,066,656 | 1,049,520 | 1,195,536 | 501,600 |
 
 Two banks bring 5.0 to 6.3 % where there is no ST4, but only 1.6 to 2.0 % more than one bank with ST4 (window 3.1 %), for about +3,600 LUT (yosys, the older source). Two banks together with ST4 are not measured here: the two-bank cache has no stores of four words on this source. With LD4 / ST4 on the older source they brought about 3 % on top (see above).
+
+**What an earlier start of the next memory operation could bring** (`later_start.py`, `op_start.py`; the same circuit, one bank). Not built; the start was made later on purpose, and the slope read backwards:
+
+| the next operation starts later by | 245 | 90 | window |
+|---|---:|---:|---:|
+| 0 | 1,067,952 | 1,047,216 | 517,440 |
+| 1 cycle | 1,078,176 (+1.0 %) | 1,058,448 (+1.1 %) | 518,448 (+0.2 %) |
+| 2 | 1,101,072 (+3.1 %) | 1,076,304 (+2.8 %) | 520,464 (+0.6 %) |
+| 3 | 1,111,440 (+4.1 %) | 1,098,048 (+4.9 %) | 523,056 (+1.1 %) |
+
+(The pictures are the same but for the known pixel of equal depth, in 245 with 2 cycles.) An operation right behind another and without a miss waits 2.7 cycles for its first answer, in the setup and the vertices 15,113 of the 27,018 times that an operation begins and gets an answer before its misses are back. So about 2.6 to 2.9 % if every start cost nothing, about 1.5 % for those that could overlap. An estimate along a line, not a simulated circuit.
+
+A load of the setup, 31.1 cycles: answers 12.2; before the first answer 8.3, which is more than one start, as 3,823 of 6,986 loads miss, go aside and begin a second time; between answers 2.6; nothing in the unit 3.4; waiting with only misses left 3.5; the register file 0.6; the rest 0.5.
