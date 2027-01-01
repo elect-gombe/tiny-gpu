@@ -353,7 +353,7 @@ static int dma_probe(struct platform_device *p)
 		if (rd(t, c, D_STAT) & ST_BUSY)
 			wr(t, c, D_STAT, 1);		/* (from before a restart) */
 	}
-	word_wr(t, ASKS(0) | ASKS(1));
+	word_wr(t, ASKS(0) | ASKS(1) | 16);	/* (16: the card's side, on the same line: the boot program may have left it. If tinygpu_mmc.c stays away nobody would take it, and the line is switched off after 100,000 calls) */
 #ifdef DMA_FAKE
 	irq = 1; e = 0;			/* (fh_end() calls dma_irq()) */
 #else
