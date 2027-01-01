@@ -220,8 +220,9 @@ module dmem_mb #(
     localparam GB = SLW - LS - 1;               // 2 NS slots are a group: of one launch
     reg [(1<<GB)-1:0] gm;                       // of a pairs launch
     reg gm_v, gm_h, gm_d; reg [12:0] gm_p; always @(posedge clk) begin gm_v <= i_go; gm_h <= i_h; gm_d <= i_m; gm_p <= rq_p; end      // (written a cycle after the request, long before its rows come)
+    reg [1:0] im_q /* synthesis syn_preserve = 1 */;      // gm of the slot fs, known a cycle ahead (pbm; timing)
     for (genvar s = 0; s < 2; s = s + 1) begin : pba
-        wire im = gm[fs[s][SLW-1:LS+1]];
+        wire im = im_q[s];
         wire om = wh[s][SLW+1];                 // the record's slots lie as a pair's
         assign o_a[s] = {srow(om, o_s[s]), o_r[s]}; assign i_a[s] = {srow(im, fs[s]), 1'b0, fk[s]};
         assign o_b[s] = sbank(om, o_s[s]); assign i_b[s] = sbank(im, fs[s]);
@@ -325,6 +326,14 @@ module dmem_mb #(
     reg i_h, io_h;                              // its pairs have 8 words; all that is on its way is of such ones
     reg [3:0] hf; reg [2:0] hf_w, hf_r, frw;    // the bursts on their way (4 at most): of this kind; rows come in of the first one
     wire fh = SREC != 0 && hf[hf_r[1:0]];
+    // im_q: fs goes on with every second row at most, so what comes behind it is looked up while it stays (gm is written long before the slot's rows come)
+    for (genvar s = 0; s < 2; s = s + 1) begin : pbm
+        reg im_a; wire [SLW-1:0] fa = fs[s] + (fh ? SLW'(2) : (PN > 1 && fs[s][1:0] == 2'd3) ? SLW'(5) : SLW'(1));
+        always @(posedge clk) begin im_a <= gm[fa[SLW-1:LS+1]]; im_q[s] <= (ff_go[s] && fk[s]) ? im_a : gm[fs[s][SLW-1:LS+1]]; end
+`ifdef SB_SIM
+        always @(posedge clk) if (!rst_q && ff_any[s] && im_q[s] != gm[fs[s][SLW-1:LS+1]]) $display("SB_ERROR t=%0t dmem: im_q", $time);
+`endif
+    end
     wire in_s = (PN > 1) && rq_p[2];                        // the port of the next burst
     reg [12:0] ahead;                           // rq_p - {op, 1'b0}, kept beside them (as i_dq: timing)
     wire op_n = 12'(wq_p[12:1]) != op && snt[op[4:0]];
@@ -378,9 +387,14 @@ module dmem_mb #(
 `endif
         wire wq_y = (s == 0) && do_yq;
         always @(posedge clk) if (wq_y || (do_wq && os == s[0])) wq[wh_w[s][3:0]] <= wq_y ? {4'b0011, SLW'(0)} : {o_k, o_m, 1'b0, oi};
-        assign wh[s] = wq[wh_r[s][3:0]]; assign w_y[s] = wh[s][SLW];
+        reg [SLW+3:0] wh_q; assign wh[s] = wh_q; assign w_y[s] = wh[s][SLW];      // (= wq[wh_r], from registers: timing)
         // (wnz: wh_w != wh_r, from a register: timing)
         reg wnz; assign o_p[s] = wnz && !w_y[s]; wire wpop = wnx[s] && wk[s] == (w_y[s] || wh[s][SLW+3] ? 3'd1 : wh[s][SLW+2] ? 3'd5 : {wh[s][SLW+1], 2'd3});
+        wire wq_in = wq_y || (do_wq && os == s[0]); wire [3:0] wh_r1 = wh_r[s][3:0] + 4'd1;
+        always @(posedge clk) if (wq_in && (wpop ? wh_w[s][3:0] == wh_r1 : wh_w[s] == wh_r[s])) wh_q <= wq_y ? {4'b0011, SLW'(0)} : {o_k, o_m, 1'b0, oi}; else if (wpop) wh_q <= wq[wh_r1];
+`ifdef SB_SIM
+        always @(posedge clk) if (!rst_q && wh_w[s] != wh_r[s] && wh_q != wq[wh_r[s][3:0]]) $display("SB_ERROR t=%0t dmem: wh_q", $time);
+`endif
         always @(posedge clk) wnz <= !rst_q && (wq_y || (do_wq && os == s[0]) || (wh_w[s] != wh_r[s] && !(wpop && wh_w[s] == 5'(wh_r[s] + 5'd1))));
 `ifdef SB_SIM
         always @(posedge clk) if (!rst_q && wnz != (wh_w[s] != wh_r[s])) $display("SB_ERROR t=%0t dmem: wnz", $time);
