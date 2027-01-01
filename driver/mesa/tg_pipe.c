@@ -11,6 +11,9 @@
 #include <unistd.h>
 #include "nir.h"
 #include "nir/tgsi_to_nir.h"
+#include "nir_serialize.h"
+#include "util/blob.h"
+#include "util/disk_cache.h"
 #include "util/format/u_format.h"
 #include "util/u_inlines.h"
 #include "util/u_math.h"
@@ -33,7 +36,7 @@
 enum { STREAM = 1 << 20, PARTS = 63, KEEP = 4 };          /* a picture bigger than what the GPU draws at once is drawn in parts: 4096 x 4096 are 16 of 1024 x 1024 or 63 of 640 x 480 */
 #define FW ((int)ws->max_w)
 #define FH ((int)ws->max_h)
-struct tg_variant { struct tg_variant *next; struct tg_key key; struct tg_shader *s; char why[100]; uint8_t on[256]; nir_shader *plain; };       /* on: tg_handed_on(), of a vertex shader */
+struct tg_variant { struct tg_variant *next; struct tg_key key; struct tg_shader *s; char why[100]; uint8_t on[256]; nir_shader *plain; bool named; blake3_hash name; };       /* on: tg_handed_on(), of a vertex shader; name: of the shader, all its variants have the same */
 struct tg_box { unsigned level; int x0, y0, x1, y1; };
 struct tg_tex { struct tg_tex *next; unsigned stamp, layer; enum pipe_format format; uint8_t swz[4], first, last; bool all, alias; int nbox; struct tg_box box[8]; unsigned long round, filled; struct tg_texture t; };       /* all, box: written since the copy was made; round: when it was used last (0: never); filled: the last job of the DMA that writes into it; alias: the buffer is somebody else's */
 /* With a DMA that merges (TG_MORE_MERGE; TINYGPU_COPY=0: as without it) a picture of 8 bits a channel lies in a buffer of the driver from the start: softpipe_resource.data is its map. So the DMA puts what the GPU has
@@ -411,14 +414,36 @@ static bool not_for_gpu(struct tg_pipe *t, const char *f, ...)
    return false;
 }
 
-static struct tg_variant *variant(struct tg_pipe *t, struct tg_variant **l, const nir_shader *nir, const struct tg_key *k)
+/* Compiled programs stay on disk, beside what Mesa keeps of the GLSL (softpipe_screen.disk_cache: its key has the build's number): a long one takes the 138K's CPU 10 s. Those that do not compile are kept as well, for these take longest */
+struct kept { uint32_t bytes; int ni; char why[100]; uint8_t on[256]; uint32_t file[]; };
+static bool kept_key(struct disk_cache *dc, struct tg_variant *v, const nir_shader *nir, cache_key key)
+{
+   extern char **environ; static const char *const other[] = { "DEBUG=", "COPY=", "PAD=", "WHOLE=", "DUMP=", "MORE=", "OLD_SIZE=" }; struct blob b; bool ok;      /* (those do not change the program; of MORE, tg_more is what does) */
+   for (const struct tg_variant *o = v->next; o && !v->named; o = o->next) if (o->named) memcpy(v->name, o->name, sizeof v->name), v->named = true;
+   if (!v->named) { blob_init(&b); nir_serialize(&b, nir, true); v->named = !b.out_of_memory; if (v->named) _mesa_blake3_compute(b.data, b.size, v->name); blob_finish(&b); if (!v->named) return false; }
+   blob_init(&b); blob_write_string(&b, "tinygpu"); blob_write_bytes(&b, v->name, sizeof v->name); blob_write_bytes(&b, &v->key, sizeof v->key); blob_write_uint32(&b, tg_more);
+   for (char **e = environ; e && *e; e++) if (!strncmp(*e, "TINYGPU_", 8)) { unsigned j = 0; while (j < ARRAY_SIZE(other) && strncmp(*e + 8, other[j], strlen(other[j]))) j++; if (j == ARRAY_SIZE(other)) blob_write_string(&b, *e); }
+   ok = !b.out_of_memory; if (ok) disk_cache_compute_key(dc, b.data, b.size, key);
+   blob_finish(&b); return ok;
+}
+
+static struct tg_variant *variant(struct softpipe_context *sp, struct tg_pipe *t, struct tg_variant **l, const nir_shader *nir, const struct tg_key *k)
 {
    for (struct tg_variant *v = *l; v; v = v->next) if (!memcmp(&v->key, k, sizeof *k)) return v;
-   struct tg_variant *v = CALLOC_STRUCT(tg_variant); size_t n; int ni; uint32_t *f; v->key = *k; v->next = *l; *l = v; f = tg_compile(nir, k, &n, v->why, sizeof v->why, &ni);
-   if (f) { v->s = tg_shader_load(t->c[0], f, n); if (!v->s) strcpy(v->why, "a shader that the driver does not load"); free(f); }
-   if (nir->info.stage == MESA_SHADER_VERTEX) tg_handed_on(nir, v->on);
-   if (debug > 1) fprintf(stderr, "tinygpu: %s shader%s: %d instructions %s\n", nir->info.stage == MESA_SHADER_VERTEX ? "vertex" : "pixel", k->blend ? " (blend)" : "", f ? ni : 0, v->why);
-   return v;
+   struct tg_variant *v = CALLOC_STRUCT(tg_variant); struct disk_cache *dc = softpipe_screen(sp->pipe.screen)->disk_cache; const bool vs = nir->info.stage == MESA_SHADER_VERTEX; cache_key key; size_t n = 0; int ni = 0; struct kept *q = NULL; v->key = *k; v->next = *l; *l = v;
+   if (dc && !kept_key(dc, v, nir, key)) dc = NULL;
+   if (dc && (q = disk_cache_get(dc, key, &n)) && (n < sizeof *q || n - sizeof *q != q->bytes || memchr(q->why, 0, sizeof q->why) == NULL)) free(q), q = NULL;
+   const bool had = q; if (q && q->bytes && !(v->s = tg_shader_load(t->c[0], q->file, q->bytes))) free(q), q = NULL;
+   if (!q) {
+      uint32_t *f = tg_compile(nir, k, &n, v->why, sizeof v->why, &ni); if (!f) n = 0;
+      if (!(q = calloc(1, sizeof *q + n))) { free(f); strcpy(v->why, "no memory"); return v; }
+      q->bytes = n; q->ni = f ? ni : 0; memcpy(q->why, v->why, sizeof q->why); if (f) memcpy(q->file, f, n); free(f); if (vs) tg_handed_on(nir, q->on);
+      if (dc) { disk_cache_remove(dc, key); disk_cache_put(dc, key, q, sizeof *q + n, NULL); }      /* (a damaged file would stay for ever) */
+      if (n) v->s = tg_shader_load(t->c[0], q->file, n);
+   }
+   memcpy(v->on, q->on, sizeof v->on); memcpy(v->why, q->why, sizeof v->why); if (q->bytes && !v->s) strcpy(v->why, "a shader that the driver does not load");
+   if (debug > 1) fprintf(stderr, "tinygpu: %s shader%s: %d instructions %s%s\n", vs ? "vertex" : "pixel", k->blend ? " (blend)" : "", q->ni, v->why, had ? " (from the disk)" : "");
+   free(q); return v;
 }
 
 static void *space(struct tg_pipe *t, u32 n, const struct tg_bo **b, u32 *at)          /* in the buffers of the draw calls that wait */
@@ -847,13 +872,13 @@ static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pip
    }
 #undef CPU
 #define CPU(...) do { free(ix); return not_for_gpu(t, __VA_ARGS__); } while (0)
-   struct tg_variant *vv = variant(t, &sp->vs->tg, vn, &vk), *fv[2], *fb_[2];
+   struct tg_variant *vv = variant(sp, t, &sp->vs->tg, vn, &vk), *fv[2], *fb_[2];
    if (count <= 1024 || each) for (int l = 0; l < 64; l++) if (fn->info.inputs_read >> l & 1) for (int j = 0; j < 4; j++) {      /* (a triangle has room for few numbers; one that does not change takes 1, not 3) */
       int on = vv->on[4 * l + j]; if (on == 255 || (on && ((each >> (on - 1) / 4 & 1) || (count <= 1024 && level(&s, &vk, (on - 1) / 4, (on - 1) % 4, prim, src, isize, low, count))))) fk.flat[l / 8] |= 1u << (4 * (l % 8) + j);
    }
    for (int j = 0; j < planes; j++) {
       struct tg_key k = fk; k.half = planes == 2; if (k.half) memcpy(k.ch, ch + 2 * j, 2); if (!k.half || (k.ch[0] != 3 && k.ch[1] != 3)) k.alpha = k.asrc = k.adst = 0;
-      struct tg_key p = k; p.alpha = p.asrc = p.adst = 0; k.blend = 1; k.keep = z && s.blend; fv[j] = variant(t, &sp->fs->tg, fn, &p); fb_[j] = variant(t, &sp->fs->tg, fn, &k);
+      struct tg_key p = k; p.alpha = p.asrc = p.adst = 0; k.blend = 1; k.keep = z && s.blend; fv[j] = variant(sp, t, &sp->fs->tg, fn, &p); fb_[j] = variant(sp, t, &sp->fs->tg, fn, &k);
       if (!vv->s || !fv[j]->s || !fb_[j]->s) CPU("%s shader: %.80s", !vv->s ? "vertex" : "pixel", !vv->s ? vv->why : !fv[j]->s ? fv[j]->why : fb_[j]->why);
    }
    s.vs = vv->s;
