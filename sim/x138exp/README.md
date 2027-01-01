@@ -546,3 +546,21 @@ A load of the setup, 31.1 cycles: answers 12.2; before the first answer 8.3, whi
 Pictures: the same, but for the known pixel of equal depth in 245 in some of the runs. Eight or sixteen wishes kept instead of one (`wishes.py`): no better, more lines for nobody. A third to a half of the lines fetched ahead is never used.
 
 Why lines are read again: the vertices read 4,958 lines, 2,754 of them for a second time, much of it the light's map of depths: its rows are 2,048 bytes apart and 512 long, so it has only 64 of the cache's 256 places. In the setup 1,464 of 4,493 are read again. A line that is read costs about 4 cycles of the frame (38,448 cycles for 9,884), so without any second reading about 1.5 %, and with the arrays moved apart (`place_arrays.py`, counted from the accesses, not simulated: 1,207 fewer misses of 22,334) about 0.4 %. Other orders of the quads or the vertices were not tried; they cannot bring more than that 1.5 %.
+
+**24 lanes with everything of the 16-lane circuit of 2027-01-02** (`lanes-24/`; ST4, BRV, 8 misses under way, quads put together, 4 lanes a pixel unit, one bank, 8 warps). Simulated; not synthesized in this form, no clock is known for it. Milliseconds a picture, against 16 lanes at 80 MHz:
+
+| | 245 | 90 | 160 | window | terrain | waves |
+|---|---:|---:|---:|---:|---:|---:|
+| 16 lanes, 80 MHz | 13.35 | 13.09 | 14.78 | 6.47 | 3.41 | 3.20 |
+| 16 lanes, 70 MHz | 15.05 | 14.68 | 16.67 | 7.35 | 3.82 | 3.59 |
+| 24 lanes, kernels in blocks of 16, 80 MHz | 12.59 (-5.7 %) | 12.56 (-4.1 %) | 13.86 (-6.2 %) | 5.21 (-19.5 %) | 3.21 (-6.1 %) | 3.15 (-1.8 %) |
+| the same, 70 MHz | 14.13 (+5.8 %) | 14.07 (+7.5 %) | 15.52 (+5.0 %) | 5.90 (-8.8 %) | 3.58 (+4.8 %) | 3.52 (+9.9 %) |
+| 24 lanes, kernels in blocks of 24, 80 MHz | 11.72 (-12.2 %) | 11.73 (-10.4 %) | 13.02 (-11.9 %) | no kernel | not tried | not tried |
+| the same, 70 MHz | 13.25 (-0.7 %) | 13.18 (+0.7 %) | 14.60 (-1.2 %) | no kernel | not tried | not tried |
+
+As fast as 16 lanes at 80 MHz (a line through the two clocks): blocks of 16 at 74 to 76 MHz in MMD, blocks of 24 at 69 to 70.5, the window at 63.
+
+- Pictures the same in every run. Putting quads together needed one repair for six quads: the ROP's queue took two bits of the quad's number (`egi[2:1]` in raster_x.sv, twice; the check `G != 4` too). For four quads the same.
+- Blocks of 24 (`BLK = 24`, `blk24.py`): the block's first thread is R29 * 24, a MUL in place of the SHL, no instruction more; the list is the same. All four kernels of the frame have to be changed together.
+- Load/store unit taken, 245, vertices / setup: 16 lanes 86 / 94 %, 24 lanes with blocks of 16 86 / 94 % (the kernels take as long as before), blocks of 24 92 / 97 % (kernels' time -14 / -11 %). In the window 83 -> 87 %. In the drawing of 245 the wait for texels grows from 13 to 21 % of the cycles.
+- Fewer banks of the shared and the vertex memory (RH = 9 against 29): the same number of cycles in all six scenes.
