@@ -17,7 +17,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     input  wire        sync, output wire clean,
     output reg         m_req, output reg m_we, output wire [AW-1:0] m_addr,
     input  wire        m_ack, m_wr_next, m_wdone, output reg [127:0] m_wdata,
-    input  wire        m_rd_valid, input wire [127:0] m_rdata,
+    input  wire        m_rd_valid, input wire m_rv2, input wire [127:0] m_rdata,      // (m_rv2: m_rd_valid again, from a register of its own: for the CPU's ready alone, timing)
     input  wire        sn_v, sn_w, sn_own, input wire [AW-4:0] sn_a            // a command: a write, this port's own, the line
 );
     localparam N = 1 << LN, TW = AW - 3;                       // a line's address: TW bits
@@ -46,8 +46,11 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     reg xs, xb, xn; reg [31:0] xbq /* synthesis syn_preserve = 1 */; reg [LN-1:0] xl; wire [127:0] xq; wire lok, lhit, p1sq, p1same, wfin, wcopy;      // (lok: it was looked for, lhit: and is there; p1same: its place may change in this cycle; wcopy, wfin: a line that went out goes in there too, is done)
     wire fv = m_rd_valid || xs; reg xs2 /* synthesis syn_preserve = 1 */;      // (xs2: xs again, for the answer to the CPU alone: timing)
     wire [N-1:0] wh = (d_v && d_w && !sync && !fv) ? hw : '0;      // the line that takes the CPU's word: not one that goes out (one way in for the CPU's words and the memory's)
-    wire serve = d_v && !sync && (d_w ? |hw && !(m_rd_valid || xs2) : rdq), sw = |wh, sr = serve && !d_w;
+    wire serve = d_v && !sync && (d_w ? |hw && !(m_rv2 || xs2) : rdq), sw = |wh, sr = serve && !d_w;
     assign hready = !d_v || serve;
+`ifdef SB_SIM
+    always @(posedge clk) if (!reset && m_rv2 !== m_rd_valid) begin $display("FAIL cpu cache: m_rv2"); $finish; end
+`endif
     // ---- the bytes: two banks of 64 bits (even and odd double words), read by the CPU and by the way out
     reg [LN-1:0] ff [0:3]; reg [1:0] fw, fr; reg [2:0] fc; reg fb;      // whose fetches are under way, in order; the beat that comes
     wire [LN-1:0] fl = m_rd_valid ? ff[fr] : xl; wire fk = m_rd_valid ? fb : xb;

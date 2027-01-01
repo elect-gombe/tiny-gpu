@@ -20,9 +20,9 @@ module tb;
     wire [XN-1:0] xq, xw, xa, xn, xv, xd; wire [XN*MA-1:0] xad; wire [XN*6-1:0] xnb; wire [XN*128-1:0] xwd, xrd; wire [15:0] fb_d; wire [9:0] fx, fy; wire row_start, frame_start;
     band_host_system #(`SYSP, .MA(MA), .MCU(2), .CPU_BIG(1)) sys (.clk(clk), .btn_reset(rst), .uart_rx(1'b1), .core_clk(1'b0), .spi_sclk(1'b0), .spi_mosi(1'b0), .spi_cs_n(1'b1),
         .pclk(pclk), .preset(rst), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb_d),
-        .x_req(xq), .x_we(xw), .x_addr(xad), .x_nb(xnb), .x_wdata(xwd), .x_ack(xa), .x_wr_next(xn), .x_rd_valid(xv), .x_done(xd), .x_rdata(xrd), .b_ack(1'b0), .b_wr_next(1'b0), .b_wdone(1'b0), .b_rd_valid(1'b0), .b_rdata(128'd0));
+        .x_req(xq), .x_we(xw), .x_addr(xad), .x_nb(xnb), .x_wdata(xwd), .x_ack(xa), .x_wr_next(xn), .x_rd_valid(xv), .x_done(xd), .x_rdata(xrd), .b_ack(1'b0), .b_wr_next(1'b0), .b_wdone(1'b0), .b_rd_valid(1'b0), .b_rv2(1'b0), .b_rdata(128'd0));
     ddr_dut #(.MA(MA), .XN(XN), .RD(14'b00001111101111), .WR(14'b00110011010000), .WIDE(14'b11011010001110)) ddr (.clk(clk), .rst(rst), .req(xq), .we(xw), .addr(xad), .nb(xnb), .wdata(xwd), .ack(xa), .wr_next(xn), .rd_valid(xv), .done(xd), .rdata(xrd),
-        .b_req(1'b0), .b_we(1'b0), .b_addr(28'd0), .b_wdata(128'd0), .b_ack(), .b_wr_next(), .b_wdone(), .b_rd_valid(), .b_rdata());
+        .b_req(1'b0), .b_we(1'b0), .b_addr(28'd0), .b_wdata(128'd0), .b_ack(), .b_wr_next(), .b_wdone(), .b_rd_valid(), .b_rv2(), .b_rdata());
     video_dvi #(.FB_W(640), .FB_H(480), .SCALE(1)) vid (.clk(pclk), .reset(rst), .fb_raddr(), .fb_rdata(fb_d), .tmds0(), .tmds1(), .tmds2(), .frame_start(frame_start), .fb_x(fx), .fb_y(fy), .row_start(row_start));
     memarr #(MA) mem ();
     reg [9:0] px, py; reg on = 0; integer good = 0, bad = 0, k; reg [31:0] w; reg [MA-1:0] fb = 0;

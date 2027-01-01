@@ -16,7 +16,7 @@ module tb;
     reg psel = 0, penable = 0, pwrite = 0; reg [31:0] paddr = 0, pwdata = 0;
     wire we, re; wire [9:0] a; wire [31:0] d; reg [31:0] q; reg ready = 0; wire fsck, fmosi, fcs; wire [2:0] sdo; wire [3:0] uso; reg [1:0] usi = 0;
     ae350_cpu #(.RSTW(6), .BIG(1), .L2(0), .USB(1)) dut (.clk(clk), .clk2(ck2), .core_clk(1'b0), .reset(reset), .io_we(we), .io_re(re), .io_a(a), .io_d(d), .io_q(q), .io_ready(ready), .m_ack(1'b0), .m_wr_next(1'b0), .m_rd_valid(1'b0), .m_rdata(0), .m_done(1'b0),
-        .b_ack(1'b0), .b_wr_next(1'b0), .b_wdone(1'b0), .b_rd_valid(1'b0), .b_rdata(0), .sn_v(1'b0), .sn_w(1'b0), .sn_own(1'b0), .sn_a(0), .rxd(1'b1), .fl_sck(fsck), .fl_mosi(fmosi), .fl_cs(fcs), .fl_miso(1'b0), .sd_o(sdo), .sd_i(3'b111),
+        .b_ack(1'b0), .b_wr_next(1'b0), .b_wdone(1'b0), .b_rd_valid(1'b0), .b_rv2(1'b0), .b_rdata(0), .sn_v(1'b0), .sn_w(1'b0), .sn_own(1'b0), .sn_a(0), .rxd(1'b1), .fl_sck(fsck), .fl_mosi(fmosi), .fl_cs(fcs), .fl_miso(1'b0), .sd_o(sdo), .sd_i(3'b111),
         .clk48(c48), .us_o(uso), .us_i(usi), .pe(1'b0), .ev(2'b00));
     reg [31:0] io [0:255], um [0:511]; reg [2:0] pin = 0; reg [5:0] sdc = 0; integer iow = 0, ior = 0, xw = 0, xr = 0, bad = 0, n, k, w, c [0:4]; reg [31:0] r, v, ur;
     always @(posedge clk) begin ready <= $urandom_range(2) == 0; q <= 32'hDEADBEEF; if (we && ready) begin io[a[9:2]] <= d; iow <= iow + 1; end if (re && ready) begin q <= io[a[9:2]]; ior <= ior + 1; end end

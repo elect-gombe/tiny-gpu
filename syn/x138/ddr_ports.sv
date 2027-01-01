@@ -17,7 +17,7 @@ module ddr_ports #(
 ) (
     input wire clk, input wire rst,
     input wire [XN-1:0] req, input wire [XN-1:0] we, input wire [XN*AW-1:0] addr, input wire [XN*6-1:0] nb, input wire [XN*128-1:0] wdata, input wire [XN*8-1:0] wskip,      // wskip: half words of wdata that are not written (the wide ports)
-    output wire [XN-1:0] ack, output wire [XN-1:0] wr_next, output reg [XN-1:0] rd_valid, output reg [XN-1:0] done, output reg [XN-1:0] wdone, output wire [XN*128-1:0] rdata,
+    output wire [XN-1:0] ack, output wire [XN-1:0] wr_next, output reg [XN-1:0] rd_valid, output wire rd_v2, output reg [XN-1:0] done, output reg [XN-1:0] wdone, output wire [XN*128-1:0] rdata,
     output reg sn_v, sn_w, sn_own, output reg [AW-4:0] sn_a,          // the commands in their order, a cycle late: a write, port SNP's, address / 8
     input wire ck, input wire crst,                     // crst: until the controller is calibrated
     input wire cmd_ready, output wire cmd_en, output wire [2:0] cmd, output wire [28:0] c_addr,
@@ -92,6 +92,11 @@ module ddr_ports #(
     (* ram_style = "distributed" *) reg [127:0] nd [0:15]; (* ram_style = "distributed" *) reg [PB:0] nt [0:7]; reg [3:0] nw, nr; reg [4:0] nn; reg [2:0] nk;      // the narrow ports' beats, whose they are
     wire [127:0] no = nd[nr]; wire [PB:0] nh = nt[nr[3:1]]; wire ns = nn != 5'd0; assign nend = ns && nk == 3'd7; reg [2:0] ntw;
     for (genvar i = 0; i < XN; i = i + 1) begin : ro assign rdata[128*i +: 128] = !RD[i] ? 128'd0 : WIDE[i] ? q : {96'd0, nq}; end
+    // rd_v2: rd_valid[SNP] again, from a register of its own, for the one way that is late there (the CPU's ready); the other has 300 loads
+    reg rv2 /* synthesis syn_preserve = 1 */; assign rd_v2 = rv2; always @(posedge clk) rv2 <= !rst && ((rany && twide && th[PB-1:0] == PB'(SNP)) || (ns && nh[PB-1:0] == PB'(SNP)));
+`ifdef SB_SIM
+    always @(posedge clk) if (!rst && rv2 !== rd_valid[SNP]) begin $display("FAIL ddr_ports: rd_v2"); $finish; end
+`endif
     always @(posedge clk) begin
         rwg1 <= rwg; rwg2 <= rwg1;
         if (rgo) begin tq[tw] <= step[1] ? {elast[1], ep[1]} : {elast[0], ep[0]}; tw <= tw + 1'b1; end

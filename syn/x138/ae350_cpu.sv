@@ -8,7 +8,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
     output wire        io_we, io_re, output wire [9:0] io_a, output wire [31:0] io_d, input wire [31:0] io_q, input wire io_ready,
     output wire        m_req, m_we, output wire [20:0] m_addr, input wire m_ack, m_wr_next, output wire [31:0] m_wdata,
     input  wire        m_rd_valid, input wire [31:0] m_rdata, input wire m_done,
-    output wire        b_req, b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, b_wr_next, b_wdone, b_rd_valid, input wire [127:0] b_rdata, input wire sn_v, sn_w, sn_own, input wire [24:0] sn_a,      // (BIG)
+    output wire        b_req, b_we, output wire [27:0] b_addr, output wire [127:0] b_wdata, input wire b_ack, b_wr_next, b_wdone, b_rd_valid, b_rv2, input wire [127:0] b_rdata, input wire sn_v, sn_w, sn_own, input wire [24:0] sn_a,      // (BIG)
     input  wire        rxd, output wire txd,                               // the chip's UART2 (0xF0300000)
     output wire        fl_sck, fl_mosi, fl_cs, input wire fl_miso,         // the board's flash; fl_cs: 1 while it is chosen
     output wire [2:0]  sd_o, input wire [2:0] sd_i,                        // the SD card's slot: {DAT3 = CS (0: chosen), CMD = MOSI, CLK}, {DAT2, DAT1, DAT0 = MISO}
@@ -100,7 +100,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
         always @(posedge clk) if (rom_htrans[1]) rq <= rom[rom_haddr[ROM_AW+1:2]];
         assign rom_hrdata = rq, rom_hready = 1'b1, m_req = 1'b0, m_we = 1'b0, m_addr = 21'd0, m_wdata = 32'd0;
         ae350_ddr #(.L2(L2)) mem (.sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .clk(clk), .reset(mrst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sy), .clean(clean),
-            .m_req(b_req), .m_we(b_we), .m_addr(b_addr), .m_ack(b_ack), .m_wr_next(b_wr_next), .m_wdone(b_wdone), .m_wdata(b_wdata), .m_rd_valid(b_rd_valid), .m_rdata(b_rdata));
+            .m_req(b_req), .m_we(b_we), .m_addr(b_addr), .m_ack(b_ack), .m_wr_next(b_wr_next), .m_wdone(b_wdone), .m_wdata(b_wdata), .m_rd_valid(b_rd_valid), .m_rv2(b_rv2), .m_rdata(b_rdata));
     end else begin : first8
     assign b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;
     ae350_mem #(.ROM_AW(ROM_AW), .ROM_FILE(CPU_ROM)) mem (.clk(clk), .reset(mrst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready),

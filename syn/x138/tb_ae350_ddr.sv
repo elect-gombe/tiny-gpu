@@ -52,7 +52,7 @@ module tb;
     int dl; ctl_model u (.ck(ck), .crst(cr[2]), .cmd_ready(a), .cmd_en(b), .cmd(m), .addr(ad), .wr_rdy(c), .wr_en(d), .wr_data(wd), .rd_v(e), .rd_data(q));
     reg [31:0] haddr = 0; reg [1:0] htrans = 0; reg hwrite = 0; reg [2:0] hsize = 0; reg [63:0] hwdata = 0; wire [63:0] hrdata; wire hready; reg sync = 0; wire clean;
     ae350_ddr #(.AW(AW), .L2(`L2), .STR(`STR), .AHEAD(`AHD), .AHT(`AHT)) dut (.sn_v(sv), .sn_w(sw), .sn_own(so), .sn_a(sa), .clk(clk), .reset(rst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sync), .clean(clean),
-        .m_req(cq_), .m_we(cw_), .m_addr(ca_), .m_ack(ack[6]), .m_wr_next(wn[6]), .m_wdone(wdn[6]), .m_wdata(cd_), .m_rd_valid(rv[6]), .m_rdata(rdata[6*128 +: 128]));
+        .m_req(cq_), .m_we(cw_), .m_addr(ca_), .m_ack(ack[6]), .m_wr_next(wn[6]), .m_wdone(wdn[6]), .m_wdata(cd_), .m_rd_valid(rv[6]), .m_rv2(rv[6]), .m_rdata(rdata[6*128 +: 128]));
     int unsigned bad = 0, nt = 0, nsync = 0, ngpu = 0, seed, n; bit speed, gpu;
     // ---- the GPU's ports, in the 8 MB from word GB on: 1, 9 wide reads, 5 a narrow one (nobody writes there: the first values), 4 narrow and 10 wide writes, read back at the end
     localparam int unsigned GB = 32'h0F000000;

@@ -123,7 +123,7 @@ module top_ddr #(
         .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(), .aa_on(aa_on), .btn_reset(rs[2]), .led_done(), .led_x(), .pc_we_o(), .pc_a_o(), .pc_d_o(), .pc_we(1'b0), .pc_a(8'd0), .pc_d(32'd0), .st_o(), .st_i(7'd0), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_wskip(wk), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd),
-        .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(pax[CP]), .b_wr_next(pwn[CP]), .b_wdone(pwd[CP]), .b_rd_valid(prv[CP]), .b_rdata(prd[128*CP +: 128]), .sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a),
+        .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(pax[CP]), .b_wr_next(pwn[CP]), .b_wdone(pwd[CP]), .b_rd_valid(prv[CP]), .b_rv2(prv2), .b_rdata(prd[128*CP +: 128]), .sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a),
         .fl_sck(fl_sck_o), .fl_mosi(fl_mosi_o), .fl_cs(fl_on), .fl_miso(fl_miso), .clk48(clk48), .us_o(us_o), .us_i({usb_dn, usb_dp}), .sd_o(so_), .sd_i({sd_dat2, sd_dat1, sd_dat0}),
         .t_req(t_req), .t_we(t_we), .t_addr(t_addr), .t_nb(t_nb), .t_wdata(t_wdata), .t_wskip(t_wskip), .t_ack(pax[XP-1]), .t_wr_next(pwn[XP-1]), .t_wdone(pwd[XP-1]), .t_rd_valid(prv[XP-1]), .t_rdata(prd[128*(XP-1) +: 128]),      // (used with DMA only)
         .ck(ck), .crst(cs[2]), .sh_o(sh), .sh_i({sd_cmd, sd_dat3, sd_dat2, sd_dat1, sd_dat0}));
@@ -137,13 +137,13 @@ module top_ddr #(
     // the ports: the GPU's (addresses of MA bits: from 0 on) and, CPU_BIG, the CPU's with all of the 1 GB (28 bits)
     localparam CP = XN + (CPU_BIG ? 1 : 0) - 1, XP = CP + 1 + (CPU_BIG && DMA ? 1 : 0), AW = CPU_BIG ? 28 : MA;
     wire sn_v, sn_w, sn_own; wire [AW-4:0] sna; wire [24:0] sn_a = 25'(sna);
-    wire b_req, b_we; wire [27:0] b_addr; wire [127:0] b_wdata; wire [XP-1:0] pax, pwn, prv, pdn, pwd; wire [XP*128-1:0] prd; wire [XP*AW-1:0] pad;
+    wire b_req, b_we; wire [27:0] b_addr; wire [127:0] b_wdata; wire [XP-1:0] pax, pwn, prv, pdn, pwd; wire prv2; wire [XP*128-1:0] prd; wire [XP*AW-1:0] pad;
     for (genvar i = 0; i < XN; i = i + 1) begin : wa assign pad[AW*i +: AW] = AW'(ad[MA*i +: MA]); end
     if (CPU_BIG) begin : bp assign pad[AW*XN +: AW] = b_addr; end
     if (CPU_BIG && DMA) begin : tp assign pad[AW*(XP-1) +: AW] = t_addr; end
     assign ax = pax[XN-1:0], wn = pwn[XN-1:0], rv = prv[XN-1:0], dn = pdn[XN-1:0], rd = prd[XN*128-1:0];
     ddr_ports #(.XN(XP), .SNP(CP), .AW(AW), .WIDE(XP'({2'b11, 14'b11011000001110 | (CRW == 2 ? 14'h0080 : 14'h0000)})), .RD(XP'(16'b1100001111101111)), .WR(XP'(16'b1100110011010000))) ports (.sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sna), .clk(clk_g), .rst(rs[2]),
-        .req(XP'({t_req, b_req, rq})), .we(XP'({t_we, b_we, we})), .addr(pad), .nb((6*XP)'({t_nb, 6'd1, nb})), .wdata((128*XP)'({t_wdata, b_wdata, wd})), .wskip((8*XP)'({t_wskip, 56'd0, wk, 56'd0})), .wr_mask(cw), .ack(pax), .wr_next(pwn), .rd_valid(prv), .done(pdn), .wdone(pwd), .rdata(prd),
+        .req(XP'({t_req, b_req, rq})), .we(XP'({t_we, b_we, we})), .addr(pad), .nb((6*XP)'({t_nb, 6'd1, nb})), .wdata((128*XP)'({t_wdata, b_wdata, wd})), .wskip((8*XP)'({t_wskip, 56'd0, wk, 56'd0})), .wr_mask(cw), .ack(pax), .wr_next(pwn), .rd_valid(prv), .rd_v2(prv2), .done(pdn), .wdone(pwd), .rdata(prd),
         .ck(ck), .crst(cs[2]), .cmd_ready(cr), .cmd_en(ce), .cmd(cm), .c_addr(ca), .wr_rdy(wr), .wr_en(wv), .wr_data(cd), .rd_v(qv), .rd_data(q));
     ddr3_x ddr (.clk(clk), .pll_stop(stop), .memory_clk(mclk), .pll_lock(lock), .rst_n(rst_n), .clk_out(ck), .ddr_rst(ddr_rst), .init_calib_complete(calib),
         .cmd_ready(cr), .cmd(cm), .cmd_en(ce), .addr(ca), .wr_data_rdy(wr), .wr_data(cd), .wr_data_en(wv), .wr_data_end(wv), .wr_data_mask(cw), .rd_data(q), .rd_data_valid(qv), .rd_data_end(),
