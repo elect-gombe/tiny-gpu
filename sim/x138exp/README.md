@@ -41,3 +41,34 @@ MMD frames 245 / 160 / 90, new drawing program, non-blocking cache with 4 turned
 | the same, drawing only | 6.0 | 7.5 | 6.2 | 27.3 |
 
 The kernels wait for memory: 2 to 3 % fewer instructions in the setup gave nothing, so the last line is nearer to the truth for MMD. `DUAL` of core_pipe_wide.sv (an FP instruction beside another one) is not for today's form: it is written for RF2X = 1 and switches the pixel instructions off.
+
+## The list's walk: notes before the first tile (list_notes.py)
+
+`list_probe.py` counts, while a picture is drawn, the cycles in which no warp runs, and what the list's side waits for. In an MMD picture (14,336 pairs)
+two waits stood out:
+
+- The first tile's walk reads the whole table, one pair a cycle with a pause after every 32: 26,300 cycles in which the whole GPU stands still, about 2 % of a picture.
+- Every later tile looks through the notes (one for 32 pairs, four in a row) at a row in three cycles: 337 cycles for a tile with nothing in it.
+
+`list_notes.py band_ctl.sv NT SP` changes both:
+
+- NT: before the first tile the table is read through the records' port (four words a beat, nobody uses it then) and only the notes are made, four pairs a cycle.
+  Then the first tile skips like all others. Not for lists of fewer than 128 pairs or 16,384 and more, nor for groups of passes: those go as before.
+- SP: the rows of notes are looked up one a cycle; the answers come two cycles later with their row's number. Groups of passes have it too.
+
+Cycles of a whole picture (simulated; u61 with four cache banks and MOD565 / HADD565):
+
+| picture | before | NT | NT + SP | |
+|---|---|---|---|---|
+| 245 | 1,177,454 | 1,154,744 | 1,143,119 | -2.9 % |
+| 160 | 1,325,678 | | 1,287,570 | -2.9 % |
+| 90 | 1,129,343 | 1,110,220 | 1,102,910 | -2.3 % |
+| window | 461,434 | | 461,434 | 0 |
+
+MMD by way of Linux's driver, the picture's own draw (245): 601,238 -> 572,321. SP alone: 245 -0.8 %, 90 0.0 %.
+
+Checked: the same number of hits and the same pictures (one known pixel of equal depth in 245) for the four above, two demos, the desktop (groups of passes) and
+Linux's MMD; lists cut to 127, 128, 129, 161, 4,095 and 14,333 pairs. A first version had the notes a cycle late: 92 hits were missing and 171 to 306 pixels differed.
+
+Size: about 440 LUTs and adder cells and 200 flip-flops for NT, 60 and 20 for SP (yosys, the added parts alone, so only an estimate); no block RAM, no DSP.
+Not synthesized with Gowin, not routed, not on the board.
