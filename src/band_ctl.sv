@@ -666,7 +666,9 @@ module band_ctl #(
 `endif
     reg [NBB-1:0] cs_lo, cs_hi;                  // so far
     reg cs_we; reg [8:0] cs_wa; reg [CSW-1:0] cs_wd;
-    reg sk_v;                                    // cs_q belongs to wtri
+    reg sk_v;                                    // the notes' answers (sk_in) belong to row sk_t2
+    // rows of notes, one a cycle: sk_go: the row to look up is sk_r, not wtri's; sk_ok: wtri's chunk reaches the tile. sk_f: the answer is for wtri's own row
+    reg sk_go, sk_ok, sk_1, sk_f, sk_no; reg [3:0] sk_m; reg [7:0] sk_r, sk_t1; reg [6:0] sk_t2; reg [9:0] sk_wc; wire [7:0] sk_a = sk_go ? sk_r : {1'b0, wtri[13:7]};
     reg sk_p;                                    // ... in the next cycle
     // a group: a pass's notes come at its first walk; they begin at row pt_c of the four memories, behind the earlier passes' (bit 7: no room, it goes without)
     reg [15:0] pt_nd; reg [7:0] w_cb;
@@ -681,14 +683,16 @@ module band_ctl #(
     wire [3:0] sk_in, sk_h;                      // reaches the band; and is not before wtri
     for (genvar i = 0; i < 4; i = i + 1) begin : csm
         (* ram_style = "block", no_rw_check *) reg [CSW-1:0] cs [0:127]; reg [CSW-1:0] q;
-        always @(posedge clk) begin if (cs_we && cs_wa[1:0] == 2'(i)) cs[cs_wa[8:2]] <= cs_wd; q <= cs[wtri[13:7] + w_cb[6:0]]; end
+        always @(posedge clk) begin if (cs_we && cs_wa[1:0] == 2'(i)) cs[cs_wa[8:2]] <= cs_wd; q <= cs[sk_a[6:0] + w_cb[6:0]]; end
         reg in_q; always @(posedge clk) in_q <= TILE ? t_in(16'(q), w_ty, w_tx) : (q[NBB-1:0] <= wband) && (q[2*NBB-1:NBB] >= wband);      // (timing: a cycle for the RAM, one to choose)
         assign cs_r[i] = q; assign sk_in[i] = in_q;
-        assign sk_h[i] = sk_in[i] && 2'(i) >= wtri[6:5];
+        assign sk_h[i] = sk_in[i] && sk_m[i];
+        always @(posedge clk) sk_m[i] <= (!sk_f || 2'(i) >= wtri[6:5]) && (sk_t1 < sk_wc[9:2] || (sk_t1 == sk_wc[9:2] && 2'(i) < sk_wc[1:0]));      // (the list has that chunk; not before wtri's)
     end
     wire sk_out = !sk_in[wtri[6:5]];
     // the next chunk of the row that reaches it (none: the next row)
-    wire [15:0] sk_t = (|sk_h) ? {wtri[15:7], sk_h[0] ? 2'd0 : sk_h[1] ? 2'd1 : sk_h[2] ? 2'd2 : 2'd3, 5'd0} : {wtri[15:7] + 9'd1, 7'd0};
+    wire [15:0] sk_t = {2'd0, sk_t2, sk_h[0] ? 2'd0 : sk_h[1] ? 2'd1 : sk_h[2] ? 2'd2 : 2'd3, 5'd0};
+    always @(posedge clk) begin sk_wc <= 10'((15'(wn[13:0]) + 15'd31) >> 5); sk_t1 <= sk_a; sk_f <= !sk_go; sk_t2 <= sk_t1[6:0]; sk_no <= sk_t1 >= sk_wc[9:2]; sk_r <= sk_a + 8'd1; end      // (sk_no: no row behind this one)
 `else
     wire sk_out = TILE ? !t_in(16'(cs_q), w_ty, w_tx) : (cs_q[NBB-1:0] > wband) || (cs_q[2*NBB-1:NBB] < wband);
 `endif
@@ -731,7 +735,7 @@ module band_ctl #(
         yq_id <= rid;
         if (reset || (rs == R_IDLE && !go_render)) begin
             y_req <= 1'b0; ybusy <= 1'b0; yend <= 1'b0; wrun <= 1'b0;
-            w_p <= 4'd0; w_st <= 1'b1; pt_nd <= 16'd0; wtri <= 16'd0; wband <= NBB'(CORE); wy0 <= CB'(CORE * BH); w_tx <= TX0; w_ty <= 4'd0;
+            w_p <= 4'd0; w_st <= 1'b1; sk_go <= 1'b0; sk_1 <= 1'b0; sk_v <= 1'b0; sk_ok <= 1'b0; pt_nd <= 16'd0; wtri <= 16'd0; wband <= NBB'(CORE); wy0 <= CB'(CORE * BH); w_tx <= TX0; w_ty <= 4'd0;
         end else begin
             if (go_render ? !nt_go : nt_end) wrun <= 1'b1;
             if (go_render) nt_u <= nt_go;
@@ -748,15 +752,16 @@ module band_ctl #(
             end
             if (go_render) begin cs_lo <= '1; cs_hi <= '0; tn <= 16'h0F0F; end
 `ifdef TG_BIG
-            sk_p <= w_go && sk_chk && wtri != wn && !sk_p && !sk_v; sk_v <= w_go && sk_chk && wtri != wn && (sk_p || (sk_v && sk_out && (|sk_h)));     // (within a row the notes are still there)
+            sk_go <= w_go && sk_chk && wtri != wn && !sk_ok; sk_1 <= w_go && sk_chk && wtri != wn && !sk_ok; sk_v <= sk_1;
+            if (!w_go) sk_ok <= 1'b0;
 `else
             sk_v <= wrun && !ybusy && !sk_v && sk_chk && wtri != next_id;
 `endif
             w_st <= 1'b0;
             if (w_go) begin
-                if (wtri != wn && sk_chk && !(sk_v && !sk_out)) begin
+                if (wtri != wn && sk_chk && !sk_ok) begin
 `ifdef TG_BIG
-                    if (sk_v) wtri <= (sk_t >= wn) ? wn : sk_t;
+                    if (sk_v && ((|sk_h) || sk_no)) begin wtri <= (|sk_h) ? sk_t : wn; sk_ok <= |sk_h; sk_1 <= 1'b0; sk_v <= 1'b0; sk_go <= 1'b0; end
 `else
                     if (sk_v) wtri <= (wtri[15:5] == next_id[15:5]) ? next_id : {wtri[15:5] + 11'd1, 5'd0};
 `endif
