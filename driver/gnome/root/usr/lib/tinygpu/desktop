@@ -2,5 +2,5 @@
 # as the user "desk", inside a login session: a session bus, Mutter (or TG_SHELL) on it, and the programs in TG_RUN
 if [ "$1" != inside ]; then exec dbus-run-session -- "$0" inside; fi
 ( k=0; while [ ! -S $XDG_RUNTIME_DIR/wayland-0 ] && [ $k -lt 600 ]; do sleep .2; k=$((k + 1)); done; export WAYLAND_DISPLAY=wayland-0; sleep 2; echo "desktop is there after $(cut -d' ' -f1 /proc/uptime) s"
-  for p in $(echo "$TG_RUN" | tr ';' ' '); do $(echo $p | tr ',' ' ') 2>&1 | sed "s/^/$(basename ${p%%,*}): /" & done; [ -x /h/after ] && /h/after; wait ) &
+  for p in $(echo "$TG_RUN" | tr ';' ' '); do $(echo $p | tr ',' ' ') 2>&1 | while IFS= read -r l; do echo "$(basename ${p%%,*}): $l"; done & done; [ -x /h/after ] && /h/after; wait ) &
 cd; $(echo "${TG_SHELL:-mutter,--wayland,--display-server}" | tr ',' ' '); echo "desktop ended: $?"

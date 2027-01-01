@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Web
+Name[ja]=ブラウザ
+Comment=WebKitGTK's MiniBrowser
+Exec=/usr/lib/tinygpu/browser %U
+Icon=web-browser-symbolic
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;

@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <core><gap>0</gap></core>
+  <theme><cornerRadius>0</cornerRadius><dropShadows>no</dropShadows><font place=""><name>DejaVu Sans</name><size>10</size></font></theme>
+  <resize><popupShow>Never</popupShow></resize>
+  <keyboard>
+    <default/>
+    <keybind key="W-Return"><action name="Execute" command="foot"/></keybind>
+    <keybind key="W-b"><action name="Execute" command="/usr/lib/tinygpu/browser"/></keybind>
+  </keyboard>
+  <mouse><default/></mouse>
+</labwc_config>

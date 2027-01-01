@@ -1,0 +1,65 @@
+diff -urN a/include/render/tinygpu.h b/include/render/tinygpu.h
+--- a/include/render/tinygpu.h
++++ b/include/render/tinygpu.h
+@@ -0,0 +1,12 @@
++#ifndef RENDER_TINYGPU_H
++#define RENDER_TINYGPU_H
++
++#include <wlr/render/wlr_renderer.h>
++
++/**
++ * Create a renderer that draws with tiny-gpu directly, without OpenGL. NULL if
++ * the DRM FD is another device.
++ */
++struct wlr_renderer *wlr_tinygpu_renderer_create_with_drm_fd(int drm_fd);
++
++#endif
+diff -urN a/render/meson.build b/render/meson.build
+--- a/render/meson.build
++++ b/render/meson.build
+@@ -16,6 +16,9 @@
+ 	'swapchain.c',
+ 	'wlr_renderer.c',
+ 	'wlr_texture.c',
++	'tinygpu/renderer.c',
++	'tinygpu/user/tg_2d.c',
++	'tinygpu/user/ws_drm.c',
+ )
+ 
+ has_dma_buf_import_sync_file = cc.has_header('linux/dma-buf.h') and cc.has_define(
+diff -urN a/render/wlr_renderer.c b/render/wlr_renderer.c
+--- a/render/wlr_renderer.c
++++ b/render/wlr_renderer.c
+@@ -25,6 +25,7 @@
+ #include <wlr/render/vulkan.h>
+ #endif // WLR_HAS_VULKAN_RENDERER
+ 
++#include "render/tinygpu.h"
+ #include "render/wlr_renderer.h"
+ #include "util/env.h"
+ 
+@@ -219,6 +220,7 @@
+ static struct wlr_renderer *renderer_autocreate(struct wlr_backend *backend, int drm_fd) {
+ 	const char *renderer_options[] = {
+ 		"auto",
++		"tinygpu",
+ 		"gles2",
+ 		"vulkan",
+ 		"pixman",
+@@ -231,6 +233,16 @@
+ 
+ 	bool own_drm_fd = false;
+ 
++	if (is_auto || strcmp(renderer_name, "tinygpu") == 0) {
++		if (open_preferred_drm_fd(backend, &drm_fd, &own_drm_fd) && drm_fd >= 0) {
++			renderer = wlr_tinygpu_renderer_create_with_drm_fd(drm_fd);
++		}
++		if (renderer) {
++			goto out;
++		}
++		log_creation_failure(is_auto, "Failed to create a tiny-gpu renderer");
++	}
++
+ 	if ((is_auto && WLR_HAS_GLES2_RENDERER) || strcmp(renderer_name, "gles2") == 0) {
+ 		if (!open_preferred_drm_fd(backend, &drm_fd, &own_drm_fd)) {
+ 			log_creation_failure(is_auto, "Cannot create GLES2 renderer: no DRM FD available");

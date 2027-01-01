@@ -1,0 +1,7 @@
+The screen of tiny-gpu has 16 bits a pixel and nothing else: begin with that format
+
+--- a/types/output/output.c
++++ b/types/output/output.c
+@@ -354 +354 @@
+-		.render_format = DRM_FORMAT_XRGB8888,
++		.render_format = DRM_FORMAT_RGB565,

@@ -1,0 +1,27 @@
+diff -urN a/render/gles2/pass.c b/render/gles2/pass.c
+--- a/render/gles2/pass.c
++++ b/render/gles2/pass.c
+@@ -196,6 +196,14 @@
+ 	wlr_render_texture_options_get_dst_box(options, &dst_box);
+ 	float alpha = wlr_render_texture_options_get_alpha(options);
+ 
++	/* texel on pixel: the nearest texel is the same colour as the mix of four, and much less work */
++	enum wlr_scale_filter_mode filter_mode = options->filter_mode;
++	if (options->transform == WL_OUTPUT_TRANSFORM_NORMAL &&
++			src_fbox.width == dst_box.width && src_fbox.height == dst_box.height &&
++			src_fbox.x == (int)src_fbox.x && src_fbox.y == (int)src_fbox.y) {
++		filter_mode = WLR_SCALE_FILTER_NEAREST;
++	}
++
+ 	src_fbox.x /= options->texture->width;
+ 	src_fbox.y /= options->texture->height;
+ 	src_fbox.width /= options->texture->width;
+@@ -231,7 +239,7 @@
+ 	glActiveTexture(GL_TEXTURE0);
+ 	glBindTexture(texture->target, texture->tex);
+ 
+-	switch (options->filter_mode) {
++	switch (filter_mode) {
+ 	case WLR_SCALE_FILTER_BILINEAR:
+ 		glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+ 		glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);

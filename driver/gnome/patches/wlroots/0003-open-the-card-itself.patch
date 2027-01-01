@@ -1,0 +1,13 @@
+kms_swrast maps the buffers of the screen by DRM_IOCTL_MODE_MAP_DUMB, which a render node refuses: open the card itself
+
+--- a/render/egl.c
++++ b/render/egl.c
+@@ -534,7 +534,7 @@
+ }
+ 
+ static int open_render_node(int drm_fd) {
+-	char *render_name = drmGetRenderDeviceNameFromFd(drm_fd);
++	char *render_name = NULL;
+ 	if (render_name == NULL) {
+ 		// This can happen on split render/display platforms, fallback to
+ 		// primary node

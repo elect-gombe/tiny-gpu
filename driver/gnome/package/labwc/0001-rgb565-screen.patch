@@ -1,0 +1,14 @@
+A screen that has nothing but 16 bits a pixel (tiny-gpu)
+
+--- a/src/output.c
++++ b/src/output.c
+@@ -69,6 +69,9 @@
+ 	/* 24 bpp RGB */
+ 	DRM_FORMAT_RGB888,
+ 	DRM_FORMAT_BGR888,
++
++	/* 16 bpp */
++	DRM_FORMAT_RGB565,
+ };
+ 
+ uint32_t output_formats_10bit[] = {

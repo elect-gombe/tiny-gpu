@@ -1,0 +1,23 @@
+diff -urN a/backend/libinput/backend.c b/backend/libinput/backend.c
+--- a/backend/libinput/backend.c
++++ b/backend/libinput/backend.c
+@@ -54,9 +54,16 @@
+ 		wlr_backend_destroy(&backend->backend);
+ 		return 0;
+ 	}
+-	struct libinput_event *event;
+-	while ((event = libinput_get_event(backend->libinput_context))) {
+-		handle_libinput_event(backend, event);
++	struct libinput_event *event = libinput_get_event(backend->libinput_context), *next;
++	for (; event; event = next) {
++		next = libinput_get_event(backend->libinput_context);
++		/* a place that the pointer has left again already */
++		bool old = next && libinput_event_get_type(event) == LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE
++			&& libinput_event_get_type(next) == LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE
++			&& libinput_event_get_device(event) == libinput_event_get_device(next);
++		if (!old) {
++			handle_libinput_event(backend, event);
++		}
+ 		libinput_event_destroy(event);
+ 	}
+ 	return 0;

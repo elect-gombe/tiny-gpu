@@ -1,0 +1,58 @@
+The scroll bar of the scrolling thread was drawn with OpenGL: several passes
+and a wait for the GPU for each scrolled picture. It is a strip of 21 pixels:
+the CPU paints it and hands it over as a texture. Same pixels.
+
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollerCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollerCoordinated.cpp
+@@ -41,10 +41,8 @@
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkColorSpace.h>
+ #include <skia/core/SkImage.h>
+-#include <skia/gpu/ganesh/GrBackendSurface.h>
+-#include <skia/gpu/ganesh/SkSurfaceGanesh.h>
+-#include <skia/gpu/ganesh/gl/GrGLBackendSurface.h>
+-#include <skia/gpu/ganesh/gl/GrGLDirectContext.h>
++#include <skia/core/SkPixmap.h>
++#include <skia/core/SkSurface.h>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+ #include <wtf/TZoneMallocInlines.h>
+ 
+@@ -133,19 +131,14 @@
+     if (!glContext)
+         return;
+ 
+-    auto* grContext = display.skiaGrContext();
+-    RELEASE_ASSERT(grContext);
+     GLContext::ScopedGLContextCurrent scopedCurrent(*glContext);
+ 
+     Ref texture = BitmapTexturePool::singleton().acquireTexture(state.frameRect.size(), { BitmapTexture::Flags::SupportsAlpha });
+ 
+-    GrGLTextureInfo externalTexture;
+-    externalTexture.fTarget = GL_TEXTURE_2D;
+-    externalTexture.fID = texture->id();
+-    externalTexture.fFormat = GL_RGBA8;
+-    auto backendTexture = GrBackendTextures::MakeGL(state.frameRect.size().width(), state.frameRect.size().height(), skgpu::Mipmapped::kNo, externalTexture);
++    // A small picture of a few rectangles: the CPU paints it faster than a list of OpenGL draws can be made for it.
+     SkSurfaceProps properties = FontRenderOptions::singleton().createSurfaceProps();
+-    auto surface = SkSurfaces::WrapBackendTexture(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, 0, kRGBA_8888_SkColorType, SkColorSpace::MakeSRGB(), &properties);
++    auto info = SkImageInfo::Make(state.frameRect.width(), state.frameRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
++    auto surface = SkSurfaces::Raster(info, &properties);
+     if (!surface)
+         return;
+ 
+@@ -155,10 +148,13 @@
+ 
+     canvas->clear(SK_ColorTRANSPARENT);
+ 
+-    GraphicsContextSkia context(*canvas, RenderingMode::Accelerated, RenderingPurpose::DOM);
++    GraphicsContextSkia context(*canvas, RenderingMode::Unaccelerated, RenderingPurpose::DOM);
+     scrollerImp->paint(context, state.frameRect, state);
+ 
+-    grContext->flushAndSubmit(surface.get(), GLFence::isSupported(display.glDisplay()) ? GrSyncCpu::kNo : GrSyncCpu::kYes);
++    SkPixmap pixels;
++    if (!surface->peekPixels(&pixels))
++        return;
++    texture->updateContents(pixels.addr(), state.frameRect, IntPoint::zero(), pixels.rowBytes(), PixelFormat::RGBA8);
+     auto buffer = CoordinatedPlatformLayerBufferRGB::create(WTF::move(texture), { TextureMapperFlags::ShouldBlend }, GLFence::create(display.glDisplay()));
+     if (!buffer)
+         return;

@@ -1,0 +1,173 @@
+Without an OpenGL renderer of GTK's own, let a web page's shared buffer go to
+the compositor as a subsurface (no copy through cairo), also in RGB565.
+
+--- a/gdk/gdkdisplay.c
++++ b/gdk/gdkdisplay.c
+@@ -1692,7 +1692,9 @@
+ #endif
+ 
+ #ifdef HAVE_EGL
+-      gdk_dmabuf_egl_init (self);
++      /* With the cairo renderer, do not start a GL renderer for downloads only */
++      if (g_strcmp0 (g_getenv ("GSK_RENDERER"), "cairo") != 0)
++        gdk_dmabuf_egl_init (self);
+       if (self->egl_dmabuf_formats)
+         gdk_dmabuf_formats_builder_add_formats (builder, self->egl_dmabuf_formats);
+ #endif
+--- a/gdk/gdkdmabuf.c
++++ b/gdk/gdkdmabuf.c
+@@ -69,6 +69,9 @@
+             }
+         }
+ 
++      gdk_dmabuf_formats_builder_add_format (builder, DRM_FORMAT_RGB565, DRM_FORMAT_MOD_LINEAR);
++      gdk_dmabuf_formats_builder_add_format (builder, DRM_FORMAT_RGB565, DRM_FORMAT_MOD_INVALID);
++
+       formats = gdk_dmabuf_formats_builder_free_to_formats (builder);
+     }
+ 
+@@ -144,7 +147,8 @@
+ 
+   dmabuf = gdk_dmabuf_texture_get_dmabuf (GDK_DMABUF_TEXTURE (texture));
+ 
+-  if (dmabuf->modifier != DRM_FORMAT_MOD_LINEAR)
++  if (dmabuf->modifier != DRM_FORMAT_MOD_LINEAR &&
++      !(dmabuf->fourcc == DRM_FORMAT_RGB565 && dmabuf->modifier == DRM_FORMAT_MOD_INVALID))
+     return FALSE;
+ 
+   for (i = 0; i < dmabuf->n_planes; i++)
+@@ -175,7 +179,32 @@
+       needs_unmap[i] = TRUE;
+     }
+ 
+-  if (gdk_memory_layout_init_from_dmabuf (&dmabuf_layout,
++  if (dmabuf->fourcc == DRM_FORMAT_RGB565)
++    {
++      gsize width = gdk_texture_get_width (texture), height = gdk_texture_get_height (texture), x, y;
++
++      g_assert (layout->format == GDK_MEMORY_B8G8R8X8);
++
++      if (dmabuf->planes[0].stride < 2 * width ||
++          (guint64) dmabuf->planes[0].offset + (guint64) dmabuf->planes[0].stride * (height - 1) + 2 * width > sizes[0])
++        goto out;
++
++      for (y = 0; y < height; y++)
++        {
++          const guint16 *src = (const guint16 *) (src_data[0] + dmabuf->planes[0].offset + y * dmabuf->planes[0].stride);
++          guint32 *dest = (guint32 *) (data + gdk_memory_layout_offset (layout, 0, 0, y));
++
++          for (x = 0; x < width; x++)
++            {
++              guint32 p = src[x], r = p >> 11, g = p >> 5 & 63, b = p & 31;
++
++              dest[x] = GUINT32_TO_LE (0xff000000u | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2));
++            }
++        }
++
++      retval = TRUE;
++    }
++  else if (gdk_memory_layout_init_from_dmabuf (&dmabuf_layout,
+                                           dmabuf,
+                                           gdk_memory_format_alpha (gdk_texture_get_format (texture)) == GDK_MEMORY_ALPHA_PREMULTIPLIED,
+                                           gdk_texture_get_width (texture),
+--- a/gdk/gdkmemoryformat.c
++++ b/gdk/gdkmemoryformat.c
+@@ -6834,6 +6834,16 @@
+ {
+   gsize i;
+ 
++  /* No memory format has 16 bits a pixel. This is what
++   * gdk_dmabuf_download_mmap() makes of it.
++   */
++  if (fourcc == DRM_FORMAT_RGB565)
++    {
++      *out_format = GDK_MEMORY_B8G8R8X8;
++      *out_is_yuv = FALSE;
++      return TRUE;
++    }
++
+   for (i = 0; i < G_N_ELEMENTS (memory_formats); i++)
+     {
+       if (memory_formats[i].dmabuf.rgb_fourcc == fourcc)
+--- a/gsk/gskcairorenderer.c
++++ b/gsk/gskcairorenderer.c
+@@ -50,6 +50,9 @@
+ 
+ G_DEFINE_TYPE (GskCairoRenderer, gsk_cairo_renderer, GSK_TYPE_RENDERER)
+ 
++/* the surface being drawn: its offloaded subsurfaces are left out */
++GdkSurface *gsk_cairo_renderer_surface = NULL;
++
+ static gboolean
+ gsk_cairo_renderer_realize (GskRenderer  *renderer,
+                             GdkDisplay   *display,
+@@ -153,6 +156,13 @@
+   GskCairoRenderer *self = GSK_CAIRO_RENDERER (renderer);
+   cairo_t *cr;
+ 
++  if (cairo_region_is_empty (region))
++    {
++      /* only subsurfaces changed */
++      gdk_draw_context_empty_frame (GDK_DRAW_CONTEXT (self->cairo_context));
++      return;
++    }
++
+   gdk_draw_context_begin_frame_full (GDK_DRAW_CONTEXT (self->cairo_context),
+                                      NULL,
+                                      root,
+@@ -177,7 +187,9 @@
+       cairo_restore (cr);
+     }
+ 
++  gsk_cairo_renderer_surface = gsk_renderer_get_surface (renderer);
+   gsk_render_node_draw_with_color_state (root, cr, gdk_draw_context_get_color_state (GDK_DRAW_CONTEXT (self->cairo_context)));
++  gsk_cairo_renderer_surface = NULL;
+ 
+   cairo_destroy (cr);
+ 
+@@ -189,6 +201,8 @@
+ {
+   GskRendererClass *renderer_class = GSK_RENDERER_CLASS (klass);
+ 
++  renderer_class->supports_offload = TRUE;
++
+   renderer_class->realize = gsk_cairo_renderer_realize;
+   renderer_class->unrealize = gsk_cairo_renderer_unrealize;
+   renderer_class->render = gsk_cairo_renderer_render;
+--- a/gsk/gsksubsurfacenode.c
++++ b/gsk/gsksubsurfacenode.c
+@@ -58,6 +58,8 @@
+   parent_class->finalize (node);
+ }
+ 
++extern GdkSurface *gsk_cairo_renderer_surface;
++
+ static void
+ gsk_subsurface_node_draw (GskRenderNode *node,
+                           cairo_t       *cr,
+@@ -65,6 +67,25 @@
+ {
+   GskSubsurfaceNode *self = (GskSubsurfaceNode *) node;
+ 
++  if (gsk_cairo_renderer_surface != NULL &&
++      self->subsurface != NULL &&
++      self->subsurface->parent == gsk_cairo_renderer_surface &&
++      gdk_subsurface_get_texture (self->subsurface) != NULL)
++    {
++      /* The compositor shows it. Below us, it needs a hole to be seen */
++      if (!gdk_subsurface_is_above_parent (self->subsurface))
++        {
++          cairo_save (cr);
++          cairo_set_operator (cr, CAIRO_OPERATOR_CLEAR);
++          cairo_rectangle (cr,
++                           node->bounds.origin.x, node->bounds.origin.y,
++                           node->bounds.size.width, node->bounds.size.height);
++          cairo_fill (cr);
++          cairo_restore (cr);
++        }
++      return;
++    }
++
+   gsk_render_node_draw_full (self->child, cr, data);
+ }
+ 

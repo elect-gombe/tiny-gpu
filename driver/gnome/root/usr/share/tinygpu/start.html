@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en"><meta charset="utf-8"><title>tiny-gpu</title>
+<style>
+body { font: 15px "DejaVu Sans", sans-serif; margin: 16px; background: #f4f5f8; color: #1d2330 }
+h1 { font-size: 22px; margin: 0 0 8px } .row { display: flex; gap: 12px } .box { flex: 1; padding: 10px; border-radius: 10px; background: #fff; box-shadow: 0 2px 6px #0003 }
+#bar { width: 60px; height: 60px; border-radius: 12px; background: linear-gradient(45deg, #e0356b, #ffb000); animation: t 4s linear infinite } @keyframes t { to { transform: rotate(360deg) } }
+</style>
+<h1>A web page on tiny-gpu</h1>
+<div class="row"><div class="box"><div id="bar"></div></div><div class="box"><canvas id="c" width="120" height="60"></canvas></div><div class="box"><button id="b">0 clicks</button><p id="js">JavaScript: not run</p></div></div>
+<p>Text, rounded corners, shadows, a colour gradient and a turning box (CSS), a canvas, a button.</p>
+<p><input placeholder="type here"> <a href="#end">a link</a></p>
+<p id="s"></p><p id="end">The end of the page.</p>
+<script>
+let n = 0; b.onclick = () => b.textContent = ++n + " clicks"; js.textContent = "JavaScript: 6 x 7 = " + 6 * 7;
+const g = c.getContext("2d"); for (let i = 0; i < 6; i++) { g.fillStyle = `hsl(${i * 60} 80% 50%)`; g.beginPath(); g.arc(12 + i * 19, 30, 9, 0, 7); g.fill() }
+s.innerHTML = Array.from({ length: 30 }, (_, i) => `line ${i + 1}: something to scroll`).join("<br>");
+</script></html>

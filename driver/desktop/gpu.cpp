@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* gpu RAM: the GPU of the guest, outside it. RAM: the file that QEMU has as the machine's memory (from 0x80000000 on). The driver (test/linux/fake_gpu.h, share=1) leaves its register writes in the page
- * at 0xa1000000; they go to driver/model, whose memory is the guest's own (256 MB from 0x90000000 on). GPU_DUMP=DIR: when the file DIR/want is there (a number in it), that many starts are kept, each with the memory before and after and the writes, for the circuit's simulation: circuit.py. */
+ * at 0xa1000000; they go to driver/model, whose memory is the guest's own (256 MB from 0x90000000 on). GPU_DUMP=DIR: when the file DIR/want is there (a number in it), that many starts are kept, each with the memory before and after and the writes, for the circuit's simulation: circuit.py.
+ * GPU_WAIT=US: each start waits that long first, so that the guest runs ahead of it as on the board. */
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,7 +28,7 @@ int main(int argc, char **argv)
 	int fd = open(argv[1], O_RDWR); if (argc < 2 || fd < 0) { perror("gpu"); return 1; }
 	char *ram = (char *)mmap(0, 0x24000000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); if (ram == MAP_FAILED) { perror("gpu"); return 1; }
 	volatile page *p = (volatile page *)(ram + 0x21000000); uint32_t *mem = (uint32_t *)(ram + 0x10000000), got = 0, starts = 0; bool on = false; double busy = 0, said = now(); unsigned long passes = 0, lists = 0;
-	struct tgm *g = tgm_new(mem, 256 << 20, argc > 2 ? atoi(argv[2]) : 8); int idle = 0; const char *dir = getenv("GPU_DUMP"); int left = 0, no = 0, qemu = 0; std::string log; char b[64];
+	struct tgm *g = tgm_new(mem, 256 << 20, argc > 2 ? atoi(argv[2]) : 8); int idle = 0; const char *dir = getenv("GPU_DUMP"); int left = 0, no = 0, qemu = 0; const int wait_us = getenv("GPU_WAIT") ? atoi(getenv("GPU_WAIT")) : 0; std::string log; char b[64];
 	for (;;) {
 		if (p->magic != 0x74677075) { on = false; usleep(2000); continue; }
 		if (!on || p->put < got) { got = p->done == 0 ? 0 : p->put; starts = p->done; on = true; printf("the driver is there\n"); fflush(stdout); }
@@ -45,6 +46,7 @@ int main(int argc, char **argv)
 					std::string n = std::string(dir) + "/" + std::to_string(no); mkdir(n.c_str(), 0755); keep(n + "/before", (char *)mem); FILE *f = fopen((n + "/cmds.txt").c_str(), "w"); fprintf(f, "c 0\n%sc 1\n", log.c_str()); fclose(f); kept = true; }
 				if (start) log.clear();
 			}
+			if (start && wait_us) usleep(wait_us);
 			tgm_wr(g, w, v);
 			if (kept) { keep(std::string(dir) + "/" + std::to_string(no++) + "/after", (char *)mem); if (qemu > 1) kill(qemu, SIGCONT); if (!--left) printf("%d starts kept\n", no), fflush(stdout); }
 			if (start) {

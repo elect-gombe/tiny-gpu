@@ -7,6 +7,8 @@ Conflicts=getty@tty1.service
 User=desk
 PAMName=desktop
 Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_SEAT=seat0 XDG_VTNR=1
+# (wlroots asks for the last word before it uses a driver that calls itself software: Mesa's part of ours does)
+Environment=LANG=C.UTF-8 XCURSOR_THEME=Adwaita WLR_RENDERER_ALLOW_SOFTWARE=1
 TTYPath=/dev/tty1
 ExecStartPre=+/usr/lib/tinygpu/gpu-up
 EnvironmentFile=-/run/desktop.env

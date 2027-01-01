@@ -1,8 +1,8 @@
 #!/bin/sh
-# as root, before the desktop: the folder shared with the PC, the GPU's driver, and the choices from the kernel's command line (tg=cpu: Mesa draws on the CPU; tg.debug=N; tg.run=PROGRAM,ARGUMENT;PROGRAM; tg.shell=PROGRAM,ARGUMENT)
+# as root, before the desktop: the folder shared with the PC, the GPU's driver, and the choices from the kernel's command line (tg=cpu: Mesa draws on the CPU; tg.debug=N; tg.fixed=1: the circuit draws 640 x 480 only; tg.run=PROGRAM,ARGUMENT;PROGRAM; tg.shell=PROGRAM,ARGUMENT)
 opt() { sed -n "s/.*\b$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
 mkdir -p /h /home/desk; mount -t 9p -o trans=virtio,version=9p2000.L h /h; chown desk:desk /home/desk; mount -t debugfs d /sys/kernel/debug 2> /dev/null
-lsmod | grep -q ^tinygpu || insmod /root/tinygpu.ko share=1 || exit 1
+lsmod | grep -q ^tinygpu || insmod /root/tinygpu.ko share=1 fixed_size=$(opt tg.fixed | grep -x 1 || echo 0) || exit 1
 udevadm settle; chmod 666 /dev/dri/renderD*
 { echo "TINYGPU_DEBUG=$(opt tg.debug)"; [ "$(opt tg)" = cpu ] || echo TINYGPU=drm; echo "TG_RUN=$(opt tg.run)"; echo "TG_SHELL=$(opt tg.shell)"; [ -f /h/env ] && cat /h/env; } > /run/desktop.env
 : > /h/desktop.log; chmod 666 /h/desktop.log; [ -x /h/before ] && /h/before; exit 0

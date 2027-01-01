@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<openbox_menu>
+  <menu id="root-menu" label="tiny-gpu">
+    <item label="Terminal"><action name="Execute" command="foot"/></item>
+    <item label="Browser"><action name="Execute" command="/usr/lib/tinygpu/browser"/></item>
+    <item label="Browser (frame by the GPU)"><action name="Execute" command="env GSK_RENDERER=gl /usr/lib/tinygpu/browser"/></item>
+    <item label="Triangle"><action name="Execute" command="weston-simple-egl"/></item>
+    <separator/>
+    <item label="Reload the settings"><action name="Reconfigure"/></item>
+  </menu>
+</openbox_menu>

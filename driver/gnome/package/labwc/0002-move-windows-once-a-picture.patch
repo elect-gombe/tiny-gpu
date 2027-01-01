@@ -1,0 +1,96 @@
+diff -urN a/include/input/cursor.h b/include/input/cursor.h
+--- a/include/input/cursor.h
++++ b/include/input/cursor.h
+@@ -129,6 +129,9 @@
+  * should be notified. Parameters sx, sy holds the surface coordinates
+  * in that case.
+  */
++/* A window that is moved or resized follows the pointer: called before each picture, and when the button is released */
++void cursor_finish_motion(void);
++
+ bool cursor_process_motion(uint32_t time, double *sx, double *sy);
+ 
+ /**
+diff -urN a/src/input/cursor.c b/src/input/cursor.c
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -631,15 +631,44 @@
+ 	return resize_edges;
+ }
+ 
++static bool motion_waits;
++static uint32_t motion_time;
++
++void
++cursor_finish_motion(void)
++{
++	if (!motion_waits) {
++		return;
++	}
++	motion_waits = false;
++	if (!server.grabbed_view) {
++		return;
++	}
++	if (server.input_mode == LAB_INPUT_STATE_MOVE) {
++		process_cursor_move(motion_time);
++	} else if (server.input_mode == LAB_INPUT_STATE_RESIZE) {
++		process_cursor_resize(motion_time);
++	}
++}
++
+ bool
+ cursor_process_motion(uint32_t time, double *sx, double *sy)
+ {
+ 	/* If the mode is non-passthrough, delegate to those functions. */
+-	if (server.input_mode == LAB_INPUT_STATE_MOVE) {
+-		process_cursor_move(time);
+-		return false;
+-	} else if (server.input_mode == LAB_INPUT_STATE_RESIZE) {
+-		process_cursor_resize(time);
++	if (server.input_mode == LAB_INPUT_STATE_MOVE
++			|| server.input_mode == LAB_INPUT_STATE_RESIZE) {
++		/*
++		 * Once for each picture, not for each step of the pointer:
++		 * see cursor_finish_motion()
++		 */
++		struct output *output = output_nearest_to_cursor();
++		motion_waits = true;
++		motion_time = time;
++		if (output_is_usable(output)) {
++			wlr_output_schedule_frame(output->wlr_output);
++		} else {
++			cursor_finish_motion();
++		}
+ 		return false;
+ 	}
+ 
+@@ -1317,6 +1346,9 @@
+ 
+ 	lab_set_remove(&seat->bound_buttons, button);
+ 
++	/* the last place of the pointer counts */
++	cursor_finish_motion();
++
+ 	if (server.input_mode == LAB_INPUT_STATE_MOVE
+ 			|| server.input_mode == LAB_INPUT_STATE_RESIZE) {
+ 		if (resize_outlines_enabled(server.grabbed_view)) {
+diff -urN a/src/output.c b/src/output.c
+--- a/src/output.c
++++ b/src/output.c
+@@ -30,6 +30,7 @@
+ #include "common/string-helpers.h"
+ #include "config/rcxml.h"
+ #include "labwc.h"
++#include "input/cursor.h"
+ #include "layers.h"
+ #include "node.h"
+ #include "output-state.h"
+@@ -272,6 +273,8 @@
+ 	}
+ #endif
+ 
++	cursor_finish_motion();
++
+ 	struct wlr_scene_output *scene_output = output->scene_output;
+ 	struct wlr_output_state *pending = &output->pending;
+ 

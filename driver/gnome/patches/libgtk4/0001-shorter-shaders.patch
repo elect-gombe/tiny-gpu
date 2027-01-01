@@ -1,0 +1,490 @@
+gsk: shorter shaders for a small GPU
+
+tiny-gpu has room for 1024 instructions a shader. Find out first which corner, slice or pair of colors it is,
+and then do the calculation once. The results are the same.
+
+diff -ru a/gsk/gpu/shaders/common.glsl b/gsk/gpu/shaders/common.glsl
+--- a/gsk/gpu/shaders/common.glsl	2026-12-30 22:48:24.487795564 +0900
++++ b/gsk/gpu/shaders/common.glsl	2026-12-30 22:48:24.490488500 +0900
+@@ -76,32 +76,17 @@
+ 
+   switch (slice_index)
+     {
++    /* (the slices are snapped already) */
+     case SLICE_TOP_LEFT:
+-      rect = rect_snap (rect, GSK_RECT_SNAP_GROW);
+       rect = Rect (rect_bounds (rect).xwzy);
+       break;
+-    case SLICE_TOP:
+-      rect = rect_snap (rect, GSK_RECT_SNAP_SHRINK_GROW);
+-      break;
+-    case SLICE_TOP_RIGHT:
+-      rect = rect_snap (rect, GSK_RECT_SNAP_GROW);
+-      break;
+-    case SLICE_RIGHT:
+-      rect = rect_snap (rect, GSK_RECT_SNAP_GROW_SHRINK);
+-      break;
+     case SLICE_BOTTOM_RIGHT:
+-      rect = rect_snap (rect, GSK_RECT_SNAP_GROW);
+       rect = Rect (rect_bounds (rect).zyxw);
+       break;
+-    case SLICE_BOTTOM:
+-      rect = rect_snap (rect, GSK_RECT_SNAP_SHRINK_GROW);
+-      break;
+     case SLICE_BOTTOM_LEFT:
+-      rect = rect_snap (rect, GSK_RECT_SNAP_GROW);
+       rect = Rect (rect_bounds (rect).zwxy);
+       break;
+-    case SLICE_LEFT:
+-      rect = rect_snap (rect, GSK_RECT_SNAP_GROW_SHRINK);
++    default:
+       break;
+     }
+ 
+diff -ru a/gsk/gpu/shaders/gskgpuborder.glsl b/gsk/gpu/shaders/gskgpuborder.glsl
+--- a/gsk/gpu/shaders/gskgpuborder.glsl	2026-12-30 22:48:24.493051775 +0900
++++ b/gsk/gpu/shaders/gskgpuborder.glsl	2026-12-30 22:48:24.495692634 +0900
+@@ -29,70 +29,70 @@
+   {
+     case 2u * SLICE_TOP_LEFT + 1u:
+       if (in_border_widths[TOP] > 0.0)
+-        return output_color_from_alt (in_top_border_color);
++        return in_top_border_color;
+       else
+-        return output_color_from_alt (in_left_border_color);
++        return in_left_border_color;
+ 
+     case 2u * SLICE_TOP:
+     case 2u * SLICE_TOP + 1u:
+-      return output_color_from_alt (in_top_border_color);
++      return in_top_border_color;
+ 
+     case 2u * SLICE_TOP_RIGHT:
+       if (in_border_widths[TOP] > 0.0)
+-        return output_color_from_alt (in_top_border_color);
++        return in_top_border_color;
+       else
+-        return output_color_from_alt (in_right_border_color);
++        return in_right_border_color;
+ 
+     case 2u * SLICE_TOP_RIGHT + 1u:
+       if (in_border_widths[RIGHT] > 0.0)
+-        return output_color_from_alt (in_right_border_color);
++        return in_right_border_color;
+       else
+-        return output_color_from_alt (in_top_border_color);
++        return in_top_border_color;
+ 
+     case 2u * SLICE_RIGHT:
+     case 2u * SLICE_RIGHT + 1u:
+-      return output_color_from_alt (in_right_border_color);
++      return in_right_border_color;
+ 
+     case 2u * SLICE_BOTTOM_RIGHT:
+       if (in_border_widths[RIGHT] > 0.0)
+-        return output_color_from_alt (in_right_border_color);
++        return in_right_border_color;
+       else
+-        return output_color_from_alt (in_bottom_border_color);
++        return in_bottom_border_color;
+ 
+     case 2u * SLICE_BOTTOM_RIGHT + 1u:
+       if (in_border_widths[BOTTOM] > 0.0)
+-        return output_color_from_alt (in_bottom_border_color);
++        return in_bottom_border_color;
+       else
+-        return output_color_from_alt (in_right_border_color);
++        return in_right_border_color;
+ 
+     case 2u * SLICE_BOTTOM:
+     case 2u * SLICE_BOTTOM + 1u:
+-      return output_color_from_alt (in_bottom_border_color);
++      return in_bottom_border_color;
+ 
+     case 2u * SLICE_BOTTOM_LEFT:
+       if (in_border_widths[BOTTOM] > 0.0)
+-        return output_color_from_alt (in_bottom_border_color);
++        return in_bottom_border_color;
+       else
+-        return output_color_from_alt (in_left_border_color);
++        return in_left_border_color;
+ 
+     case 2u * SLICE_BOTTOM_LEFT + 1u:
+       if (in_border_widths[LEFT] > 0.0)
+-        return output_color_from_alt (in_left_border_color);
++        return in_left_border_color;
+       else
+-        return output_color_from_alt (in_bottom_border_color);
++        return in_bottom_border_color;
+ 
+     case 2u * SLICE_LEFT:
+     case 2u * SLICE_LEFT + 1u:
+-      return output_color_from_alt (in_left_border_color);
++      return in_left_border_color;
+ 
+     case 2u * SLICE_TOP_LEFT:
+       if (in_border_widths[LEFT] > 0.0)
+-        return output_color_from_alt (in_left_border_color);
++        return in_left_border_color;
+       else
+-        return output_color_from_alt (in_top_border_color);
++        return in_top_border_color;
+ 
+     default:
+-      return output_color_from_alt (in_top_border_color);
++      return in_top_border_color;
+   }
+ }
+ 
+@@ -107,7 +107,7 @@
+   pos = border_get_position (outside, inside);
+ 
+   _pos = pos;
+-  _color = compute_color ();
++  _color = output_color_from_alt (compute_color ());
+   _outside = outside;
+   _inside = inside;
+ }
+diff -ru a/gsk/gpu/shaders/gskgpuboxshadow.glsl b/gsk/gpu/shaders/gskgpuboxshadow.glsl
+--- a/gsk/gpu/shaders/gskgpuboxshadow.glsl	2026-12-30 22:48:24.498306446 +0900
++++ b/gsk/gpu/shaders/gskgpuboxshadow.glsl	2026-12-30 22:48:24.500260210 +0900
+@@ -143,10 +143,33 @@
+ {
+   float result = blur_rect (Rect (rounded_rect_bounds (r)), _pos);
+ 
+-  result -= blur_corner (p - rounded_rect_bounds (r).xy, rounded_rect_corner (r, TOP_LEFT));
+-  result -= blur_corner (vec2 (rounded_rect_bounds (r).z - p.x, p.y - rounded_rect_bounds (r).y), rounded_rect_corner (r, TOP_RIGHT));
+-  result -= blur_corner (rounded_rect_bounds (r).zw - p, rounded_rect_corner (r, BOTTOM_RIGHT));
+-  result -= blur_corner (vec2 (p.x - rounded_rect_bounds (r).x, rounded_rect_bounds (r).w - p.y), rounded_rect_corner (r, BOTTOM_LEFT));
++  /* A loop, so that the code of blur_corner() is there only once */
++  vec4 d = (p.xyxy - rounded_rect_bounds (r)) * vec4 (1.0, 1.0, -1.0, -1.0);
++  for (int i = 0; i < 4; i++)
++    {
++      vec2 q, c;
++      if (i == 0)
++        {
++          q = d.xy;
++          c = rounded_rect_corner (r, TOP_LEFT);
++        }
++      else if (i == 1)
++        {
++          q = d.zy;
++          c = rounded_rect_corner (r, TOP_RIGHT);
++        }
++      else if (i == 2)
++        {
++          q = d.zw;
++          c = rounded_rect_corner (r, BOTTOM_RIGHT);
++        }
++      else
++        {
++          q = d.xw;
++          c = rounded_rect_corner (r, BOTTOM_LEFT);
++        }
++      result -= blur_corner (q, c);
++    }
+ 
+   return result;
+ }
+diff -ru a/gsk/gpu/shaders/gskgpulineargradient.glsl b/gsk/gpu/shaders/gskgpulineargradient.glsl
+--- a/gsk/gpu/shaders/gskgpulineargradient.glsl	2026-12-30 22:48:24.502264799 +0900
++++ b/gsk/gpu/shaders/gskgpulineargradient.glsl	2026-12-30 22:48:24.504537180 +0900
+@@ -118,69 +118,40 @@
+ vec4
+ get_gradient_color (float offset)
+ {
+-  vec4 color;
+-  float f;
++  vec4 from, to;
++  float start, end, hint;
+ 
+-  if (offset <= _offsets0[3])
++  /* First which two colors, then the calculation, once */
++  if (offset <= _offsets0[0])
++    return maybe_premultiply (_color0);
++  else if (offset > _offsets1[2])
++    return maybe_premultiply (_color6);
++  else if (offset <= _offsets0[1])
+     {
+-      if (offset <= _offsets0[1])
+-        {
+-          if (offset <= _offsets0[0])
+-            color = _color0;
+-          else
+-            {
+-              f = (offset - _offsets0[0]) / (_offsets0[1] - _offsets0[0]);
+-              f = compute_c (f, _hints0[1]);
+-              color = mix (_color0, _color1, f);
+-            }
+-        }
+-      else
+-        {
+-          if (offset <= _offsets0[2])
+-            {
+-              f = (offset - _offsets0[1]) / (_offsets0[2] - _offsets0[1]);
+-              f = compute_c (f, _hints0[2]);
+-              color = mix (_color1, _color2, f);
+-            }
+-          else
+-            {
+-              f = (offset - _offsets0[2]) / (_offsets0[3] - _offsets0[2]);
+-              f = compute_c (f, _hints0[3]);
+-              color = mix (_color2, _color3, f);
+-            }
+-        }
++      from = _color0; to = _color1; start = _offsets0[0]; end = _offsets0[1]; hint = _hints0[1];
++    }
++  else if (offset <= _offsets0[2])
++    {
++      from = _color1; to = _color2; start = _offsets0[1]; end = _offsets0[2]; hint = _hints0[2];
++    }
++  else if (offset <= _offsets0[3])
++    {
++      from = _color2; to = _color3; start = _offsets0[2]; end = _offsets0[3]; hint = _hints0[3];
++    }
++  else if (offset <= _offsets1[0])
++    {
++      from = _color3; to = _color4; start = _offsets0[3]; end = _offsets1[0]; hint = _hints1[0];
++    }
++  else if (offset <= _offsets1[1])
++    {
++      from = _color4; to = _color5; start = _offsets1[0]; end = _offsets1[1]; hint = _hints1[1];
+     }
+   else
+     {
+-      if (offset <= _offsets1[1])
+-        {
+-          if (offset <= _offsets1[0])
+-            {
+-              f = (offset - _offsets0[3]) / (_offsets1[0] - _offsets0[3]);
+-              f = compute_c (f, _hints1[0]);
+-              color = mix (_color3, _color4, f);
+-            }
+-          else
+-            {
+-              f = (offset - _offsets1[0]) / (_offsets1[1] - _offsets1[0]);
+-              f = compute_c (f, _hints1[1]);
+-              color = mix (_color4, _color5, f);
+-            }
+-        }
+-      else
+-        {
+-          if (offset <= _offsets1[2])
+-            {
+-              f = (offset - _offsets1[1]) / (_offsets1[2] - _offsets1[1]);
+-              f = compute_c (f, _hints1[2]);
+-              color = mix (_color5, _color6, f);
+-            }
+-          else
+-            color = _color6;
+-        }
++      from = _color5; to = _color6; start = _offsets1[1]; end = _offsets1[2]; hint = _hints1[2];
+     }
+ 
+-  return maybe_premultiply (color);
++  return maybe_premultiply (mix (from, to, compute_c ((offset - start) / (end - start), hint)));
+ }
+ 
+ vec4
+@@ -224,11 +195,10 @@
+     {
+       float dx = 0.25 * dFdx (_offset);
+       float dy = 0.25 * dFdy (_offset);
+-      color = output_color_alpha (get_gradient_color_at (_offset - dx - dy) +
+-                                  get_gradient_color_at (_offset - dx + dy) +
+-                                  get_gradient_color_at (_offset + dx - dy) +
+-                                  get_gradient_color_at (_offset + dx + dy),
+-                                  alpha * 0.25);
++      color = vec4 (0.0);
++      for (int i = 0; i < 4; i++)
++        color += get_gradient_color_at (_offset + (i < 2 ? -dx : dx) + ((i & 1) == 0 ? -dy : dy));
++      color = output_color_alpha (color, alpha * 0.25);
+     }
+   else
+     {
+diff -ru a/gsk/gpu/shaders/roundedrect.glsl b/gsk/gpu/shaders/roundedrect.glsl
+--- a/gsk/gpu/shaders/roundedrect.glsl	2026-12-30 22:48:24.506770866 +0900
++++ b/gsk/gpu/shaders/roundedrect.glsl	2026-12-30 22:48:24.507618713 +0900
+@@ -63,7 +63,7 @@
+ rounded_rect_distance (RoundedRect r, vec2 p)
+ {
+   float bounds_distance = rect_distance (Rect (rounded_rect_bounds (r)), p);
+-                      
++
+   Ellipse tl = Ellipse (rounded_rect_bounds (r).xy + vec2( 1.,  1.)*rounded_rect_corner (r, TOP_LEFT),
+                         rounded_rect_corner (r, TOP_LEFT));
+   Ellipse tr = Ellipse (rounded_rect_bounds (r).zy + vec2(-1.,  1.)*rounded_rect_corner (r, TOP_RIGHT),
+@@ -73,27 +73,31 @@
+   Ellipse bl = Ellipse (rounded_rect_bounds (r).xw + vec2( 1., -1.)*rounded_rect_corner (r, BOTTOM_LEFT),
+                         rounded_rect_corner (r, BOTTOM_LEFT));
+ 
+- vec4 distances = vec4(ellipse_distance (tl, p),
+-                       ellipse_distance (tr, p),
+-                       ellipse_distance (br, p),
+-                       ellipse_distance (bl, p));
+-
+-  bvec4 is_out = bvec4(p.x < tl.center.x && p.y < tl.center.y,
+-                       p.x > tr.center.x && p.y < tr.center.y,
+-                       p.x > br.center.x && p.y > br.center.y,
+-                       p.x < bl.center.x && p.y > bl.center.y);
+-  distances = mix (vec4(bounds_distance), distances, is_out);
++  /* A point is in one corner at most: look for that first, so that
++   * the ellipse is only computed once.
++   */
++  Ellipse e;
++  if (p.x < tl.center.x && p.y < tl.center.y)
++    e = tl;
++  else if (p.x > tr.center.x && p.y < tr.center.y)
++    e = tr;
++  else if (p.x > br.center.x && p.y > br.center.y)
++    e = br;
++  else if (p.x < bl.center.x && p.y > bl.center.y)
++    e = bl;
++  else
++    return bounds_distance;
+ 
+-  vec2 max2 = max (distances.xy, distances.zw);
+-  return max (max2.x, max2.y);
++  return max (bounds_distance, ellipse_distance (e, p));
+ }
+ 
+ RoundedRect
+ rounded_rect_shrink (RoundedRect r, vec4 amount)
+ {
+   vec4 new_bounds = rounded_rect_bounds (r) + vec4(1.0,1.0,-1.0,-1.0) * amount.wxyz;
+-  vec4 new_widths = max (rounded_rect_corner_widths (r) - sign (rounded_rect_corner_widths (r)) * amount.wyyw, 0.0);
+-  vec4 new_heights = max (rounded_rect_corner_heights (r) - sign (rounded_rect_corner_heights (r)) * amount.xxzz, 0.0);
++  /* (sizes are never negative: this is their sign) */
++  vec4 new_widths = max (rounded_rect_corner_widths (r) - vec4 (greaterThan (rounded_rect_corner_widths (r), vec4 (0.0))) * amount.wyyw, 0.0);
++  vec4 new_heights = max (rounded_rect_corner_heights (r) - vec4 (greaterThan (rounded_rect_corner_heights (r), vec4 (0.0))) * amount.xxzz, 0.0);
+   new_widths = min (new_widths, new_bounds.z - new_bounds.x);
+   new_heights = min (new_heights, new_bounds.w - new_bounds.y);
+               
+@@ -136,7 +140,15 @@
+                                           uint        slice,
+                                           bool        snap)
+ {
+-  Rect r;
++  /* The outline is cut in its middle */
++  vec4 b = rounded_rect_bounds (outside);
++  vec2 middle = 0.5 * (b.xy + b.zw);
++
++  if (snap)
++    {
++      b = vec4 (floor (b.xy), ceil (b.zw));
++      middle = ceil (middle);
++    }
+ 
+   switch (slice)
+     {
+@@ -148,30 +160,16 @@
+       return Rect (vec4 (0.0));
+ 
+     case SLICE_TOP_LEFT:
+-      r = Rect (vec4 (rounded_rect_bounds (outside).xy, 0.5 * (rounded_rect_bounds (outside).xy + rounded_rect_bounds (outside).zw)));
+-      if (snap)
+-        r = rect_snap (r, gsk_rect_snap_new (GSK_SNAP_FLOOR, GSK_SNAP_CEIL, GSK_SNAP_CEIL, GSK_SNAP_FLOOR));
+-      return r;
++      return Rect (vec4 (b.xy, middle));
+ 
+     case SLICE_TOP_RIGHT:
+-      r = Rect (vec4 (0.5 * (rounded_rect_bounds (outside).x + rounded_rect_bounds (outside).z), rounded_rect_bounds (outside).y,
+-                      rounded_rect_bounds (outside).z, 0.5 * (rounded_rect_bounds (outside).y + rounded_rect_bounds (outside).w)));
+-      if (snap)
+-        r = rect_snap (r, gsk_rect_snap_new (GSK_SNAP_FLOOR, GSK_SNAP_CEIL, GSK_SNAP_CEIL, GSK_SNAP_CEIL));
+-      return r;
++      return Rect (vec4 (middle.x, b.y, b.z, middle.y));
+ 
+     case SLICE_BOTTOM_RIGHT:
+-      r = Rect (vec4 (0.5 * (rounded_rect_bounds (outside).xy + rounded_rect_bounds (outside).zw), rounded_rect_bounds (outside).zw));
+-      if (snap)
+-        r = rect_snap (r, gsk_rect_snap_new (GSK_SNAP_CEIL, GSK_SNAP_CEIL, GSK_SNAP_CEIL, GSK_SNAP_CEIL));
+-      return r;
++      return Rect (vec4 (middle, b.zw));
+ 
+     case SLICE_BOTTOM_LEFT:
+-      r = Rect (vec4 (rounded_rect_bounds (outside).x, 0.5 * (rounded_rect_bounds (outside).y + rounded_rect_bounds (outside).w),
+-                      0.5 * (rounded_rect_bounds (outside).x + rounded_rect_bounds (outside).z), rounded_rect_bounds (outside).w));
+-      if (snap)
+-        r = rect_snap (r, gsk_rect_snap_new (GSK_SNAP_CEIL, GSK_SNAP_CEIL, GSK_SNAP_CEIL, GSK_SNAP_FLOOR));
+-      return r;
++      return Rect (vec4 (b.x, middle.y, middle.x, b.w));
+     }
+ }
+ 
+@@ -192,32 +190,11 @@
+   x[0] = rounded_rect_bounds (outside).x;
+   x[3] = rounded_rect_bounds (outside).z;
+   
+-  switch (slice)
+-    {
+-    case SLICE_TOP_LEFT:
+-    case SLICE_TOP:
+-    case SLICE_TOP_RIGHT:
+-      x[1] = max (rounded_rect_bounds (outside).x + rounded_rect_corner_width (outside, TOP_LEFT),
+-                  rounded_rect_bounds (inside).x + rounded_rect_corner_width (inside, TOP_LEFT));
+-      x[2] = min (rounded_rect_bounds (outside).z - rounded_rect_corner_width (outside, TOP_RIGHT),
+-                  rounded_rect_bounds (inside).z - rounded_rect_corner_width (inside, TOP_RIGHT));
+-      break;
+-
+-    case SLICE_LEFT:
+-    case SLICE_RIGHT:
+-    default:
+-      x[1] = max (rounded_rect_bounds (outside).x, rounded_rect_bounds (inside).x);
+-      x[2] = max (rounded_rect_bounds (outside).z, rounded_rect_bounds (inside).z);
+-
+-    case SLICE_BOTTOM_LEFT:
+-    case SLICE_BOTTOM:
+-    case SLICE_BOTTOM_RIGHT:
+-      x[1] = max (rounded_rect_bounds (outside).x + rounded_rect_corner_width (outside, BOTTOM_LEFT),
+-                  rounded_rect_bounds (inside).x + rounded_rect_corner_width (inside, BOTTOM_LEFT));
+-      x[2] = min (rounded_rect_bounds (outside).z - rounded_rect_corner_width (outside, BOTTOM_RIGHT),
+-                  rounded_rect_bounds (inside).z - rounded_rect_corner_width (inside, BOTTOM_RIGHT));
+-      break;
+-    }
++  bool top = slice == SLICE_TOP_LEFT || slice == SLICE_TOP || slice == SLICE_TOP_RIGHT;
++  vec4 w = vec4 (top ? rounded_rect_corner_widths (outside).xy : rounded_rect_corner_widths (outside).wz,
++                 top ? rounded_rect_corner_widths (inside).xy : rounded_rect_corner_widths (inside).wz);
++  x[1] = max (rounded_rect_bounds (outside).x + w.x, rounded_rect_bounds (inside).x + w.z);
++  x[2] = min (rounded_rect_bounds (outside).z - w.y, rounded_rect_bounds (inside).z - w.w);
+ 
+   if (snap)
+     {
+@@ -231,32 +208,11 @@
+   y[0] = rounded_rect_bounds (outside).y;
+   y[3] = rounded_rect_bounds (outside).w;
+   
+-  switch (slice)
+-    {
+-    case SLICE_TOP_LEFT:
+-    case SLICE_LEFT:
+-    case SLICE_BOTTOM_LEFT:
+-      y[1] = max (rounded_rect_bounds (outside).y + rounded_rect_corner_height (outside, TOP_LEFT),
+-                  rounded_rect_bounds (inside).y + rounded_rect_corner_height (inside, TOP_LEFT));
+-      y[2] = min (rounded_rect_bounds (outside).w - rounded_rect_corner_height (outside, BOTTOM_LEFT),
+-                  rounded_rect_bounds (inside).w - rounded_rect_corner_height (inside, BOTTOM_LEFT));
+-      break;
+-
+-    case SLICE_TOP:
+-    case SLICE_BOTTOM:
+-    default:
+-      y[1] = max (rounded_rect_bounds (outside).y, rounded_rect_bounds (inside).y);
+-      y[2] = max (rounded_rect_bounds (outside).w, rounded_rect_bounds (inside).w);
+-
+-    case SLICE_TOP_RIGHT:
+-    case SLICE_RIGHT:
+-    case SLICE_BOTTOM_RIGHT:
+-      y[1] = max (rounded_rect_bounds (outside).y + rounded_rect_corner_height (outside, TOP_RIGHT),
+-                  rounded_rect_bounds (inside).y + rounded_rect_corner_height (inside, TOP_RIGHT));
+-      y[2] = min (rounded_rect_bounds (outside).w - rounded_rect_corner_height (outside, BOTTOM_RIGHT),
+-                  rounded_rect_bounds (inside).w - rounded_rect_corner_height (inside, BOTTOM_RIGHT));
+-      break;
+-    }
++  bool left = slice == SLICE_TOP_LEFT || slice == SLICE_LEFT || slice == SLICE_BOTTOM_LEFT;
++  vec4 h = vec4 (left ? rounded_rect_corner_heights (outside).xw : rounded_rect_corner_heights (outside).yz,
++                 left ? rounded_rect_corner_heights (inside).xw : rounded_rect_corner_heights (inside).yz);
++  y[1] = max (rounded_rect_bounds (outside).y + h.x, rounded_rect_bounds (inside).y + h.z);
++  y[2] = min (rounded_rect_bounds (outside).w - h.y, rounded_rect_bounds (inside).w - h.w);
+ 
+   if (snap)
+     {

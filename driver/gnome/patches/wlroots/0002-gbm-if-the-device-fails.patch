@@ -1,0 +1,13 @@
+Mesa draws for this screen by way of GBM (kms_swrast) only
+
+--- a/render/egl.c
++++ b/render/egl.c
+@@ -575,7 +575,7 @@
+ 				wlr_log(WLR_DEBUG, "Using EGL_PLATFORM_DEVICE_EXT");
+ 				return egl;
+ 			}
+-			goto error;
++			wlr_log(WLR_INFO, "The EGL device can not be used, trying GBM");
+ 		}
+ 		/* Falls back on GBM in case the device was not found */
+ 	} else {

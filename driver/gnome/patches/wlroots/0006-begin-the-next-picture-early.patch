@@ -1,0 +1,228 @@
+diff -urN a/backend/drm/drm.c b/backend/drm/drm.c
+--- a/backend/drm/drm.c
++++ b/backend/drm/drm.c
+@@ -3,6 +3,7 @@
+ #include <drm_mode.h>
+ #include <fcntl.h>
+ #include <inttypes.h>
++#include <poll.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -560,6 +561,19 @@
+ 	conn->pending_page_flip = page_flip;
+ }
+ 
++static int64_t now_ns(void) {
++	struct timespec t;
++	clock_gettime(CLOCK_MONOTONIC, &t);
++	return t.tv_sec * 1000000000LL + t.tv_nsec;
++}
++
++static void ahead_drop(struct wlr_drm_connector *conn) {
++	if (conn->ahead.waits) {
++		conn->ahead.waits = false;
++		wlr_output_state_finish(&conn->ahead.state);
++	}
++}
++
+ static void drm_connector_apply_commit(const struct wlr_drm_connector_state *state,
+ 		struct wlr_drm_page_flip *page_flip) {
+ 	struct wlr_drm_connector *conn = state->connector;
+@@ -591,6 +605,11 @@
+ 
+ 	drm_connector_set_pending_page_flip(conn, page_flip);
+ 
++	// (a picture still waits only if this changes the mode)
++	ahead_drop(conn);
++	conn->ahead.seq = conn->output.commit_seq + 1;
++	conn->ahead.committed_ns = now_ns();
++
+ 	if (state->base->committed & WLR_OUTPUT_STATE_MODE) {
+ 		conn->refresh = calculate_refresh_rate(&state->mode);
+ 	}
+@@ -923,6 +942,25 @@
+ 	return true;
+ }
+ 
++static void ahead_reset(struct wlr_drm_connector *conn) {
++	ahead_drop(conn);
++	if (conn->ahead.idle != NULL) {
++		wl_event_source_remove(conn->ahead.idle);
++		conn->ahead.idle = NULL;
++	}
++	conn->ahead.on = false;
++	conn->ahead.late = conn->ahead.calm = 0;
++}
++
++static void ahead_handle_idle(void *data) {
++	struct wlr_drm_connector *conn = data;
++	conn->ahead.idle = NULL;
++	if (conn->pending_page_flip != NULL && !conn->ahead.waits &&
++			conn->backend->session->active) {
++		wlr_output_send_frame(&conn->output);
++	}
++}
++
+ static bool drm_connector_commit_state(struct wlr_drm_connector *conn,
+ 		const struct wlr_output_state *state, bool test_only) {
+ 	struct wlr_drm_backend *drm = conn->backend;
+@@ -931,6 +969,20 @@
+ 		return false;
+ 	}
+ 
++	if (!test_only && conn->ahead.on && conn->pending_page_flip != NULL &&
++			!conn->ahead.waits && !state->allow_reconfiguration &&
++			!state->tearing_page_flip && (state->committed &
++			~(WLR_OUTPUT_STATE_BUFFER | WLR_OUTPUT_STATE_DAMAGE)) == 0) {
++		wlr_output_state_init(&conn->ahead.state);
++		if (!wlr_output_state_copy(&conn->ahead.state, state)) {
++			wlr_output_state_finish(&conn->ahead.state);
++			return false;
++		}
++		conn->ahead.waits = true;
++		conn->ahead.state_seq = conn->output.commit_seq + 1;
++		return true;
++	}
++
+ 	if (test_only && (state->committed & COMMIT_OUTPUT_STATE) == 0) {
+ 		// This commit doesn't change the KMS state
+ 		return true;
+@@ -1004,6 +1056,12 @@
+ 	}
+ 
+ 	ok = drm_commit(drm, &pending_dev, flags, test_only);
++	if (ok && !test_only) {
++		if (conn->ahead.on && pending_dev.nonblock && conn->ahead.idle == NULL) {
++			conn->ahead.idle = wl_event_loop_add_idle(conn->output.event_loop,
++				ahead_handle_idle, conn);
++		}
++	}
+ 
+ out:
+ 	drm_connector_state_finish(&pending);
+@@ -1244,6 +1302,7 @@
+ static void drm_connector_destroy_output(struct wlr_output *output) {
+ 	struct wlr_drm_connector *conn = get_drm_connector_from_output(output);
+ 
++	ahead_reset(conn);
+ 	wlr_output_finish(output);
+ 
+ 	dealloc_crtc(conn);
+@@ -2006,6 +2065,70 @@
+ 	return 1000000000000LL / mhz;
+ }
+ 
++static bool buffer_is_ready(struct wlr_buffer *buffer) {
++	struct wlr_dmabuf_attributes a;
++	if (!wlr_buffer_get_dmabuf(buffer, &a)) {
++		return true;
++	}
++	struct pollfd p = { .fd = a.fd[0], .events = POLLIN };
++	return poll(&p, 1, 0) != 0;
++}
++
++/*
++ * Called when a picture came to the screen: commits the one that waits.
++ * Returns false if the next picture had better not be begun before that one is
++ * shown.
++ */
++static bool ahead_page_flip(struct wlr_drm_connector *conn, int64_t shown_ns) {
++	static int never = -1;
++	if (never < 0) {
++		never = env_parse_bool("WLR_DRM_NO_AHEAD");
++	}
++	if (never || conn->refresh <= 0) {
++		return true;
++	}
++
++	if (!conn->ahead.on) {
++		// Too late for the refresh that followed its commit
++		bool late = shown_ns - conn->ahead.committed_ns > mhz_to_nsec(conn->refresh);
++		conn->ahead.late = late ? conn->ahead.late + 1 : 0;
++		if (conn->ahead.late >= 2) {
++			conn->ahead.on = true;
++			conn->ahead.calm = 0;
++		}
++		return true;
++	}
++
++	// Nothing waits, or it is drawn long before its time: no need for this
++	bool calm = !conn->ahead.waits ||
++		(conn->ahead.state.committed & WLR_OUTPUT_STATE_BUFFER) == 0 ||
++		buffer_is_ready(conn->ahead.state.buffer);
++	conn->ahead.calm = calm ? conn->ahead.calm + 1 : 0;
++	if (conn->ahead.calm >= 4) {
++		conn->ahead.on = false;
++		conn->ahead.late = 0;
++	}
++
++	if (!conn->ahead.waits) {
++		return true;
++	}
++	struct wlr_output_state state = conn->ahead.state;
++	uint32_t seq = conn->ahead.state_seq;
++	conn->ahead.waits = false;
++	bool ok = drm_connector_commit_state(conn, &state, false);
++	wlr_output_state_finish(&state);
++	if (conn->ahead.idle != NULL) {
++		wl_event_source_remove(conn->ahead.idle);
++		conn->ahead.idle = NULL;
++	}
++	if (!ok) {
++		wlr_drm_conn_log(conn, WLR_ERROR, "Failed to commit the picture that waited");
++		return true;
++	}
++	conn->ahead.seq = seq;
++	return conn->ahead.on;
++}
++
+ static void handle_page_flip(int fd, unsigned seq,
+ 		unsigned tv_sec, unsigned tv_usec, unsigned crtc_id, void *data) {
+ 	struct wlr_drm_page_flip *page_flip = data;
+@@ -2069,7 +2192,7 @@
+ 	struct wlr_output_event_present present_event = {
+ 		/* The DRM backend guarantees that the presentation event will be for
+ 		 * the last submitted frame. */
+-		.commit_seq = conn->output.commit_seq,
++		.commit_seq = conn->ahead.seq,
+ 		.presented = drm->session->active,
+ 		.when = {
+ 			.tv_sec = tv_sec,
+@@ -2079,9 +2202,10 @@
+ 		.refresh = mhz_to_nsec(conn->refresh),
+ 		.flags = present_flags,
+ 	};
++	bool begin = ahead_page_flip(conn, tv_sec * 1000000000LL + tv_usec * 1000LL);
+ 	wlr_output_send_present(&conn->output, &present_event);
+ 
+-	if (drm->session->active) {
++	if (drm->session->active && begin) {
+ 		wlr_output_send_frame(&conn->output);
+ 	}
+ }
+diff -urN a/include/backend/drm/drm.h b/include/backend/drm/drm.h
+--- a/include/backend/drm/drm.h
++++ b/include/backend/drm/drm.h
+@@ -218,6 +218,21 @@
+ 	// Last committed page-flip
+ 	struct wlr_drm_page_flip *pending_page_flip;
+ 
++	/*
++	 * Pictures that do not get to the screen within one refresh although
++	 * both the CPU's part and the GPU's part alone would: the next picture
++	 * is then begun before the last one is shown. It waits here for the
++	 * page-flip, as the kernel takes only one at a time.
++	 */
++	struct {
++		bool on, waits;
++		struct wlr_output_state state; // if waits
++		uint32_t seq, state_seq; // of the pending page-flip, of state
++		int64_t committed_ns;
++		int late, calm; // pictures one behind the other
++		struct wl_event_source *idle;
++	} ahead;
++
+ 	// Atomic modesetting only
+ 	uint32_t colorspace;
+ 	uint32_t hdr_output_metadata;
