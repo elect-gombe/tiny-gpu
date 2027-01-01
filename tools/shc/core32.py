@@ -567,6 +567,7 @@ class Select:
 
 
 # ---- registers
+BRV = os.environ.get("TG_BRV") == "1"                       # BRV rs, L: VOTE rs and BRALL L in one instruction. For circuits with the parameter BRV only (bit 27 of the status word); to the others it is a branch that is never taken
 PAIRS = int(os.environ.get("TG_PAIRS", 0))                  # 1: LD2, 2: ST2, 3: both: two words of the same 8 bytes with one instruction. For circuits with P2L, P2S only; the launch's addresses have to be multiples of 8 bytes
 
 
@@ -894,7 +895,7 @@ class Alloc:
                         body.append(f"BR {lab(m.to[0])}"); used.add(m.to[0])
                     continue
                 if m.op == "BRALL":                         # (the whole warp goes one way: nobody waits for anybody)
-                    body += [f"VOTE {s[0]}", f"BRALL {lab(m.to[0])}"]; used.add(m.to[0])
+                    body += [f"BRV {s[0]}, {lab(m.to[0])}"] if BRV else [f"VOTE {s[0]}", f"BRALL {lab(m.to[0])}"]; used.add(m.to[0])
                     if m.to[1] != nxt:
                         body.append(f"BR {lab(m.to[1])}"); used.add(m.to[1])
                     continue

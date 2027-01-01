@@ -2,6 +2,7 @@
 """Compiled programs on the whole simulated 138K circuit with its caches (the 138K's tb.v, TEST = 5, DUMP = 1), every word of the SDRAM against sim32.py; TG_PAIRS = 0 and 3, and how many cycles each takes.
 python3 tools/shc/test_system.py SIMULATOR FOLDER [seeds, default 2]     SIMULATOR: the verilated tb.v; FOLDER: a new one for the jobs (JOBS: how many at a time). Needs gcc.
 The jobs: the demos' vertex and setup programs one after the other (shaders/demos), the two vertex programs of the dance (shaders/toon.cpp, with their vertices in the SDRAM), and lists of random programs of test_pairs.py.
+KINDS=vote: random programs with all_negative, TG_BRV = 0 and 1, for a circuit with the parameter BRV.
 A pair in the shared or the vertex memory (PAIR NOTE of the circuit) counts as an error. One at 8 n + 4 does not: the compiler makes it on purpose, when the even register belongs to the second word."""
 import os
 import random
@@ -35,6 +36,25 @@ int main(int c, char **v)           /* mem.hex want.bin: how many of the first w
 TOON = (("ring<int> out(framei(15) + i * 8)", "mem<0, int> out(framei(15) + i * 8)"), ("r.as<int>().done(12, 0x20000)", "__tg_done(1, r.a + 25, 2)"))
 
 
+def votes(rnd):
+    """a random program with all_negative: ifs with and without else, loops that end by a vote; in about half of the warps a number is negative in all threads"""
+    o = []; nv = [6]; num = lambda: f"v{rnd.randrange(6)}"; ask = lambda: f"all_negative(({num()} >> 16) | ((n_ >> 4) * {rnd.randrange(1, 8)} + {rnd.randrange(8)} & 4 ? -32768 : 0))"
+    def work(n):
+        return " ".join(f"{num()} {rnd.choice(['+=', '-=', '^='])} {rnd.choice([num(), str(rnd.randrange(1, 30000))])};" for _ in range(rnd.randrange(1, n + 1)))
+    for _ in range(rnd.randrange(3, 9)):
+        k = rnd.random(); a = ask(); no = rnd.choice(["", "!"])
+        if k < .4:
+            o.append(f"if ({no}{a}) {{ {work(4)} }}")
+        elif k < .7:
+            o.append(f"if ({no}{a}) {{ {work(3)} }} else {{ {work(3)} }}")
+        elif k < .9:
+            nv[0] += 1; i = f"i{nv[0]}"; o.append(f"{{ int {i} = {rnd.randrange(2, 7)}; do {{ {work(3)} if ({no}{ask()}) break; {work(2)} }} while (--{i} != 0); }}")
+        else:
+            o.append(f"if ({num()} & 64) {{ {work(3)} }}")          # (threads apart, and together again)
+        o.append(work(2))
+    return ('#include "tgpu.h"\nKERNEL(t)() { int n_ = index(); mem<0, int> p(framei(0) + n_ * 64), o(framei(1) + n_ * 64); ' + " ".join(f"int v{i} = p[{i}];" for i in range(6)) + " " + " ".join(o) + " " + " ".join(f"o[{i}] = v{i};" for i in range(6)) + " }")
+
+
 def job(kind, seed):
     """-> (the memory, [(source or file, name, threads, c[16] .., records in the shared memory from word .. on or None)])"""
     import numpy as np
@@ -59,6 +79,8 @@ def job(kind, seed):
         s[:, 7 if kind == "dance" else 3] = w; at = 0x400000 | 0x1A0000 * 2; c = [*f(.5, ca, -sa, sa, 5120., 9000., 3840., -9000., 30000., -90000., .6, .7, -.4, 700., .05), at] if kind == "dance" else [*f(512., 9., -21., 1024., 21., 9., 30., 13., 700., -700., -990.), 0, 0, 0, 0, at]
         return mem, [(os.path.join(ROOT, "shaders", "toon.cpp"), "toon_vs_dance" if kind == "dance" else "toon_light_vs_dance", n, c, 0x0A0000 - 8)]
     out = []; head = test_pairs.HEAD.replace("sdram(0) +", "framei(0) +").replace("sdram(0x8000) +", "framei(1) +"); k = 0
+    while kind == "vote" and len(out) < 16:
+        out.append((votes(random.Random(1000 * seed + k)), "t", 120, [0x400000 | 2 * (0x010000 * len(out)), 0x400000 | 2 * (0x010000 * len(out) + 0x8000)], None)); k += 1
     while len(out) < 16:
         src, _ = test_pairs.program(random.Random(1000 * seed + k)); out.append((head + src[len(test_pairs.HEAD):], "t", 120, [0x400000 | 2 * (0x010000 * len(out)), 0x400000 | 2 * (0x010000 * len(out) + 0x8000)], None)); k += 1
     return mem, out
@@ -84,7 +106,7 @@ def make(a):
                 if "registers" in str(e) and kind == "random":
                     continue
                 raise
-            at = PROG + 0x1000 * len(done); w = [y for x in sbann.annotate(list(p.words), True) for y in (x & 0xFFFFFFFF, x >> 32)]; assert len(w) <= 0x800 and at + len(w) < LIST; done[key] = at, p, w; out.append(f"{name} {len(w) // 2} LD2 {p.text.count('LD2')} ST2 {p.text.count('ST2')}")
+            at = PROG + 0x1000 * len(done); w = [y for x in sbann.annotate(list(p.words), True) for y in (x & 0xFFFFFFFF, x >> 32)]; assert len(w) <= 0x800 and at + len(w) < LIST; done[key] = at, p, w; out.append(f"{name} {len(w) // 2} LD2 {p.text.count('LD2')} ST2 {p.text.count('ST2')}" + (f" BRV {p.text.count('BRV')} VOTE {p.text.count('VOTE')}" if kind == "vote" else ""))
         L.append((done[key], n, c, rec))
     for at, p, w in done.values():
         mem[at: at + len(w)] = np.array(w, U)
@@ -120,15 +142,17 @@ def main():
             d, o = make((sys.argv[2], a, int(sys.argv[3]), int(sys.argv[4]))); print(d, *o, sep="; ")
         return 0
     sim, top = map(os.path.abspath, sys.argv[1:3]); seeds = int(sys.argv[3]) if len(sys.argv) > 3 else 2; os.makedirs(top); open(top + "/cmp.c", "w").write(CMP); subprocess.run(["gcc", "-O2", "-o", top + "/cmp", top + "/cmp.c"], check=True)
-    J = [(k, s, p) for s in range(seeds) for k in os.environ.get("KINDS", "knot terrain waves model dragon dance light random").split() for p in (0, 3)]; bad = 0
+    J = [(k, s, p) for s in range(seeds) for k in os.environ.get("KINDS", "knot terrain waves model dragon dance light random").split() for p in ((0, 4) if k == "vote" else (0, 3))]; bad = 0
     def one(j):
-        k, s, p = j; m = subprocess.run([sys.executable, __file__, "make", top, str(s), str(p), k], env={**os.environ, "TG_PAIRS": str(p)}, capture_output=True, text=True)
+        k, s, p = j; m = subprocess.run([sys.executable, __file__, "make", top, str(s), str(p), k], env={**os.environ, "TG_PAIRS": str(p & 3), "TG_BRV": str(p >> 2)}, capture_output=True, text=True)
         return (0, "not made: " + m.stderr[-600:], [], "") if m.returncode else (*run(sim, top + "/cmp", f"{top}/{k}{s}_{p}"), m.stdout.strip().split("; ", 1)[1])
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 8))) as e:
         R = dict(zip(J, e.map(one, J)))
     for (k, s, p), (t, o, e, what) in R.items():
+        if k == "vote" and p and not o.startswith("not made"):          # (the same numbers with BRV as without it)
+            a, b = (open(f"{top}/{k}{s}_{x}/want.bin", "rb").read()[:4 * PROG] for x in (0, p)); e = e + ["TG_BRV changes the results"] * (a != b)
         ok = o.split(",")[0].split()[-1:] == ["0"] and o.split()[0] == str(WORDS) and not e and t; bad += not ok
-        print(f"{'ok ' if ok else 'BAD'} {k} {s} TG_PAIRS={p}: {t} cycles{'' if not p or not R[k, s, 0][0] else f' ({100 * t / R[k, s, 0][0] - 100:+.1f} %)'}; words, differ: {o} {' '.join(e[:5])}; {what[:300]}")
+        print(f"{'ok ' if ok else 'BAD'} {k} {s} TG_PAIRS={p & 3}{' TG_BRV=1' if p >> 2 else ''}: {t} cycles{'' if not p or not R[k, s, 0][0] else f' ({100 * t / R[k, s, 0][0] - 100:+.1f} %)'}; words, differ: {o} {' '.join(e[:5])}; {what[:300]}")
     print(f"{'FAIL' if bad else 'PASS'}: {len(R)} jobs, {bad} bad"); return bool(bad)
 
 

@@ -1246,6 +1246,8 @@ def encode(line, at=None, pc=None):
         return 2 << 28 | _reg(a[0])[0] << 18 | 31 << 13
     if op == "BRALL":                                       # BRp
         return 0x12000000 | (at[a[0]] >> 8) << 12 | at[a[0]] & 255
+    if op == "BRV":                                         # BR without a condition, with bit 24: if bit 15 of rs is set in every thread that runs
+        return 0x11000000 | _reg(a[0])[0] << 18 | (at[a[1]] >> 8) << 12 | at[a[1]] & 255
     if op == "JOIN":
         return 6 << 28 | 1 << 12 | OP[op] << 7
     if op == "BR":
@@ -1286,6 +1288,8 @@ def decode(w, name=None):
         k = 'F' if w & 0x1FFF == 0x1140 else 'R'; return f"{({0x100: 'TEX', 0x1100: 'TEX.L', 0x1140: 'TEX.LF', 0xC00: 'SHADE', 0xA00: 'MIN16', 0xB00: 'MAX16'})[w & 0x1FFF]} R{w >> 23 & 31}, {k}{w >> 18 & 31}, {k}{w >> 13 & 31}"
     if w >> 28 & 15 == 2 and w & 0xF83FFFF == 31 << 13:
         return f"VOTE R{w >> 18 & 31}"
+    if w >> 24 & 255 == 0x11:
+        return f"BRV R{w >> 18 & 31}, {name[(w >> 12 & 3) << 8 | w & 255]}"
     if w >> 28 & 15 == 1:
         return f"{'BRALL' if w >> 25 & 7 == 1 else 'BR'} {name[(w >> 12 & 3) << 8 | w & 255]}"
     if w == 0xF0000000:

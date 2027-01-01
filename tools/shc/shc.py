@@ -40,7 +40,7 @@ def ordered(r):
     """a program of spv.py (Shader) in the order that order.py finds"""
     import cpp
     import order
-    no = sorted({x.split()[0] for x in r.text.split("\n") if x.strip() and x.split()[0].split(".")[0] in ("ATOM", "VOTE", "BRALL")})
+    no = sorted({x.split()[0] for x in r.text.split("\n") if x.strip() and x.split()[0].split(".")[0] in ("ATOM", "VOTE", "BRALL", "BRV")})
     if no:
         raise Err(f"--order cannot move {', '.join(no)}")
     return order.assembly(r.text, cpp.NREG, pixel=r.info["stage"] == "Fragment")

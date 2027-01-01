@@ -1,8 +1,6 @@
-diff --git a/src/core_pipe_wide.sv b/src/core_pipe_wide.sv
-index 7711f1c..511904c 100644
 --- a/src/core_pipe_wide.sv
 +++ b/src/core_pipe_wide.sv
-@@ -125,6 +125,7 @@ module core_pipe_wide #(
+@@ -125,6 +125,7 @@
      parameter P2L = 0,             // NB, one bank of data cache: 1: LD2 rd, [rs + #k] (LD with ins[17]): two words, rd (even) and rd + 1, from an address of 8 bytes in the data cache. They are written one after the other
      parameter AHD = 2,             // NB, one bank: the op at the head of P is looked at ahead: 2: its first lane and the next one that wants another word, 1: the first lane, 0: no
      parameter P4 = 0,              // with P2L, P2S: LD4 rd, [rs + #k] (LD with ins[17:16]) and ST4 [rs + #k], rt (ST with ins[27:26]): four words; rd, rt multiples of 4, the address one of 16 bytes. An ST4's ins[25], ins[4]: 1: word 3 stays as it is, 2: word 2, 3: words 0 and 3
@@ -10,7 +8,7 @@ index 7711f1c..511904c 100644
      parameter P2S = 0,             // the same: 1: ST2 [rs + #k], rt (ST with ins[27]): two words, rt (even) and rt + 1. rt + 1 is read a cycle after rt: no instruction issues in between
      parameter PXG = 1,             // lanes that share a pixel unit (px8): 1, 2, 4. One then takes PXG cycles, its result comes PXG - 1 later, and no FP instruction issues in the PXG - 1 cycles after it
      parameter CVG = 1,             // lanes that share a converter to integers (FMAI, FMULI, FCVT): 1, 2. The same
-@@ -316,7 +317,8 @@ module core_pipe_wide #(
+@@ -316,7 +317,8 @@
      function automatic r_rs(input [IW-1:0] ins);
          case (ins[31:28])
              OP_NOP: r_rs = is_tex(ins) || is_emit(ins) || is_logic(ins) || is_ldc_f(ins);
@@ -20,7 +18,7 @@ index 7711f1c..511904c 100644
              OP_DIV: r_rs = !(is_i32(ins) && (ins[11:7] == I_MOV || ins[11:7] == I_LDK || ins[11:7] == I_JOIN));
              default: r_rs = 1'b1;
          endcase
-@@ -1748,7 +1750,7 @@ module core_pipe_wide #(
+@@ -1748,7 +1750,7 @@
      wire s2_eq = (s2_rs[0] == s2_rt[0]);
      logic s2_an;
      always @(*) begin s2_an = 1'b1; for (int l = 0; l < T; l = l + 1) s2_an = s2_an && (s2_rs[l][15] || !s2_ten[l]); end      // (a lane without a thread has no vote: the last block of a launch whose count is no multiple of T)
@@ -29,11 +27,9 @@ index 7711f1c..511904c 100644
      // ---- threads that go different ways. A warp has the threads that run (am), where they stop (cj: valid, J) and whether others wait to run
      // up to there (cw). A level of the stack: what all this was before (fa), and the place and threads that wait (fb).
      reg [T-1:0] am [WARPS-1:0];
-diff --git a/src/gpu.sv b/src/gpu.sv
-index dbf4e55..0cd8fda 100644
 --- a/src/gpu.sv
 +++ b/src/gpu.sv
-@@ -67,7 +67,7 @@ module gpu #(
+@@ -67,7 +67,7 @@
      parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
      parameter HASCMP = 1,                    // 0: no FCMP
      parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
@@ -42,7 +38,7 @@ index dbf4e55..0cd8fda 100644
      parameter PXG = 1, parameter CVG = 1,    // core_pipe_wide: lanes that share a pixel unit, a converter
      parameter FALL = 0,                      // core_pipe_wide: F registers of 32 bits
      parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
-@@ -540,7 +540,7 @@ module gpu #(
+@@ -540,7 +540,7 @@
  
              if (PIPELINE && WIDE) begin : wide
                  core_pipe_wide #(
@@ -51,8 +47,6 @@ index dbf4e55..0cd8fda 100644
                      .ICACHE(ICACHE),
                      .FP_LANES(FP_LANES),
                      .FP32(FP32),
-diff --git a/syn/x138/ae350_cpu.sv b/syn/x138/ae350_cpu.sv
-index bb668bd..7aa982b 100644
 --- a/syn/x138/ae350_cpu.sv
 +++ b/syn/x138/ae350_cpu.sv
 @@ -2,7 +2,7 @@
@@ -64,20 +58,18 @@ index bb668bd..7aa982b 100644
           // 2^RSTW cycles of reset (23: 0.17 s)
      input  wire        clk, core_clk, reset, clk2,                         // clk2: twice clk, an edge of it at each of clk's
      output wire        io_we, io_re, output wire [9:0] io_a, output wire [31:0] io_d, input wire [31:0] io_q, input wire io_ready,
-@@ -56,7 +56,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
+@@ -56,7 +56,7 @@
      wire xw = xo && pwq && !xb, xr = xo && !pwq && !xb && !xh; assign xdn = xo && (pwq ? !xb : xh);
      assign fl_cs = pin[2], fl_sck = fb ? fc[1] : pin[0], fl_mosi = fb ? sh[31] : pin[1], pready = ur || xdn || ar || tdn, prdata = us ? uq : tdn ? tq : xh ? xq : aq;
      always @(posedge clk) begin
--        xh <= xr; xq <= sd ? sq : pq[2] ? {5'd0, 1'(QMG != 0), 1'(P4 != 0), 1'b0, 1'(FALL != 0), 1'(P2S != 0), 1'(P2L != 0), 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
-+        xh <= xr; xq <= sd ? sq : pq[2] ? {4'd0, 1'(BRV != 0), 1'(QMG != 0), 1'(P4 != 0), 1'b0, 1'(FALL != 0), 1'(P2S != 0), 1'(P2L != 0), 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
+-        xh <= xr; xq <= sd ? sq : pq[2] ? {5'd0, 1'(QMG != 0), 1'(P4 != 0), 1'b1, 1'(FALL != 0), 1'(P2S != 0), 1'(P2L != 0), 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
++        xh <= xr; xq <= sd ? sq : pq[2] ? {4'd0, 1'(BRV != 0), 1'(QMG != 0), 1'(P4 != 0), 1'b1, 1'(FALL != 0), 1'(P2S != 0), 1'(P2L != 0), 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
          if (psel && penable && pwrite && !ua && !ta && paddr[10:2] == 9'h185) pin <= pwdata[2:0];
          if (xw && !sd && !pq[2]) begin sh <= dq; fc <= 8'h80; end else if (fb) begin fc <= fc + 1'b1; if (fc[1:0] == 2'd3) sh <= {sh[30:0], mi}; end      // (mi: the pin a cycle before SCK falls)
          pend <= (pend & ~({2{xw && !sd && pq[2] && !dq[31]}} & dq[1:0])) | {ev[1] ^ e0[1], (ev[0] && !e0[0]) || pe};
-diff --git a/syn/x138/band_host_system.sv b/syn/x138/band_host_system.sv
-index 22335d8..9a5f3be 100644
 --- a/syn/x138/band_host_system.sv
 +++ b/syn/x138/band_host_system.sv
-@@ -22,6 +22,7 @@ module band_host_system #(
+@@ -22,6 +22,7 @@
      parameter AHD = 2,             // the data cache looks at the next op (core_pipe_wide.sv)
      parameter P4 = 0,              // with P2L, P2S (one bank, CRW = 2): LD4, ST4: four words (docs/pair-memory-ops.md)
      parameter QMG = 0,             // (TILE, T = 16) two quads of one triangle that leave each other room go to the lanes as one (raster_x.sv). CTRL bit 6 of a pass stops it
@@ -85,7 +77,7 @@ index 22335d8..9a5f3be 100644
      parameter P2S = 0,             // the same: ST2
      parameter PXG = 1, parameter CVG = 1,      // lanes that share a pixel unit (1, 2, 4), a converter to integers (1, 2)
      parameter FALL = 0,            // F registers keep all 32 bits
-@@ -167,7 +168,7 @@ module band_host_system #(
+@@ -167,7 +168,7 @@
          reg pw; wire pq = !busy && !hm_busy && !reg_pend && !cpu_we && x_b == 4'd0; wire pe = pw && pq; always @(posedge clk) pw <= !rst_h && !l_busy && (busy || (pw && !pq));
          reg utx; wire txd2;                         // the line by the program's bits, and by the chip's own UART2
          if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
@@ -94,7 +86,7 @@ index 22335d8..9a5f3be 100644
                  .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done),
                  .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(b_ack), .b_wr_next(b_wr_next), .b_wdone(b_wdone), .b_rd_valid(b_rd_valid), .b_rv2(b_rv2), .b_rdata(b_rdata),
                  .rxd(uart_rx), .txd(txd2), .fl_sck(fl_sck), .fl_mosi(fl_mosi), .fl_cs(fl_cs), .fl_miso(fl_miso), .sd_o(sd_o), .sd_i(sd_i), .ev({field, st_b[5]}));
-@@ -307,7 +308,7 @@ module band_host_system #(
+@@ -307,7 +308,7 @@
          .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),
          .frame_start(frame_start), .fb_rdata(fb_d));
  
@@ -103,11 +95,9 @@ index 22335d8..9a5f3be 100644
          .NUM_CORES(1), .XM(1), .CORES(CORES), .CORE(CORE), .CWARPS(CWARPS), .BLK(BLK), .THREADS_PER_BLOCK(T), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
          .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(PAIRED != 0 ? SLW + 3 : 0), .SMF(PAIRED), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
          .ICACHE_LINES(1024), .ICK(1), .PXG(PXG), .CVG(CVG), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),
-diff --git a/syn/x138/top_ddr.sv b/syn/x138/top_ddr.sv
-index 0b34543..964406b 100644
 --- a/syn/x138/top_ddr.sv
 +++ b/syn/x138/top_ddr.sv
-@@ -9,7 +9,7 @@ module top_ddr #(
+@@ -9,7 +9,7 @@
      parameter FP_LANES = 8,
      parameter SLW = 10,
      parameter IX = 9,
@@ -116,7 +106,7 @@ index 0b34543..964406b 100644
      parameter IW = 32,
      parameter RB = 5,
      parameter I32 = 0,
-@@ -119,7 +119,7 @@ module top_ddr #(
+@@ -119,7 +119,7 @@
      ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
      wire [7:0] wk;
      wire [2:0] so_; wire [8:0] sh; wire t_req, t_we; wire [27:0] t_addr; wire [5:0] t_nb; wire [127:0] t_wdata; wire [7:0] t_wskip;

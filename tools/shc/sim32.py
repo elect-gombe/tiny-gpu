@@ -211,6 +211,10 @@ class Warp:
             return
         if h == "VOTE":                                     # is the number (its lower 16 bits, with their sign) negative in all threads of the warp?
             assert on.all(), "a vote while threads are elsewhere"; self.all = bool((self.R[a[0][1]] & U(0x8000) != 0).all()); return
+        if h == "BRV":                                      # the same and the branch in one; threads that wait elsewhere have no vote
+            if bool(((self.R[a[0][1]] & U(0x8000) != 0) | ~on).all()):
+                top[0] = a[1][1]
+            return
         if h == "BRALL":
             if self.all:
                 top[0] = a[0][1]

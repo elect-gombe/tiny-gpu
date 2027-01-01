@@ -440,7 +440,7 @@ Gowin, `P4` = 1, `QMG` = 3: `NB` 4 -> 8: LUT 71,646 -> 71,818, FF +85; with `NS`
 
 **VOTE and BRALL in one** (`brv.diff`, parameter `BRV`, for 138k-fast80 with `QMG`): the figure's pixel program asks five times whether all lanes agree, a compare and a branch each time: 21 % of the instructions while drawing. `BRV rs, L` (BR with nzp = 0 and ins[24], rs at [22:18]): goes to L if bit 15 of rs is set in every lane that runs. `fuse.py` changes a scene's program, 62 -> 57 instructions. A circuit without it never takes that branch: a picture comes out, but wrong or slow; software has to ask first: bit 27 of 0xF800061C says that the circuit has it.
 
-Gowin, with `NB` = 8, `NS` = 4: `BRV` 0 -> 1: LUT 71,856 -> 71,860, FF and the rest the same, no group of registers deeper; with 0 the netlist is the one from before (120,284 parts). The status bit 27 came after these runs and was not synthesized. Random triangles, a desktop, knot and a mixed picture with `BRV` = 1 and `NB` = 8: the same pictures. The branch itself was only tried in the figure's program, no random test.
+Gowin, with `NB` = 8, `NS` = 4: `BRV` 0 -> 1: LUT 71,856 -> 71,860, FF and the rest the same, no group of registers deeper; with 0 the netlist is the one from before (120,284 parts). The status bit 27 came after these runs and was not synthesized. Random triangles, a desktop, knot and a mixed picture with `BRV` = 1 and `NB` = 8: the same pictures. The random test came later, see the end.
 
 ## Mesa on the circuit, `QMG` off and on; programs of more than 512 instructions (2027-01-02, simulated)
 
@@ -453,3 +453,21 @@ Source: 138k-fast80 c92a559, `P4` = 1, CTRL bit 6 never set. Jobs as Mesa hands 
 **A fault of the circuit came out of it, with `QMG` = 0 too: a program of more than 512 instructions goes wrong.** An instruction cache refill made its SDRAM address as `{pbase[MA-9:2], pf_line[5:0], 4'b0000}` when instructions have 64 bits, and bit 9 of the instruction's number (`pf_line[6]`) was lost: from instruction 512 on the program's beginning comes again. The GTK jobs with such programs (the longest: 926 instructions) never ended. It is there since the 138K's first circuit with 64-bit instructions (be374f3). Figure and window programs are shorter. The model runs them rightly, so tests on the model do not see it.
 
 `long-programs/pc9.diff`: the bit is added to the base in the cycle that takes the line. An OR is not enough, a program may begin at any multiple of 4 KB (`TINYGPU_BO_PROGRAM`): with a program moved by 4 KB the OR hangs, the sum is right. Synthesis (`P4` = 1, `QMG` = 3): LUT the same, +16 FF, +16 ALU, no register group deeper. Not placed, not on the board.
+
+## BRV at random and in the compiler; why 8 misses can be slower (2027-01-02, simulated, 138k-fast80 51ac621)
+
+**`vote-branch/brv_random.py`**: 24 programs a seed of up to about 800 instructions, launches of 113 to 127 threads (the last warp has lanes without a thread). `BRV` forwards, several in a row, backwards as a loop, and between a CMP and the branch that belongs to it; with all lanes or only some between BNZ / BZ and JOIN, where those that wait have bit 15 set or not; rs loaded, or written 0 to 3 instructions before. 6 seeds, 662,431 results, 0 wrong; the same with CMP and BRp in its place, 643,824 results, 0 wrong. Two circuits broken on purpose (no wait for rs; lanes that wait have a vote) give 80 to 91 % wrong results.
+
+**tools/shc**: `TG_BRV=1` writes `BRV` for a vote and its branch; default off, then every program is as before. `KINDS=vote test_system.py`: random C++ programs with `all_negative` on the simulated circuit, 4 lists of 16: memory as sim32.py says, with and without, and the same results in both. Up to 15 instructions fewer a program; the time of these programs, which mostly wait for memory, does not change (-0.2 to +0.3 %).
+
+**NB = 8 and the vertices of the knot and the terrain** (`cache_requests.py`, `cache_requests_read.py`). It is not the order of the DDR3's work: reads that change to another 4 KB are 6 -> 12 and 36 -> 21. It is that lines push each other out of their one place: lines read again within the next 8 reads, 41 -> 180 (knot), 160 -> 329 (terrain): a line that a warp still needs goes, because another warp stores to the same place. It is chance and not a property of 8 misses: with the same launches in groups of 24, and with the terrain's triangle table 8 or 16 KB further on (the same picture), 8 misses are faster than 4:
+
+| vertices and setup, cycles | 4 misses | 8 misses |
+|---|---:|---:|
+| knot | 57,264 | 60,576 |
+| knot, groups of 24 | 64,896 | 62,160 |
+| terrain | 85,200 | 87,360 |
+| terrain, groups of 24 | 91,536 | 82,896 |
+| terrain, table moved by 8 KB / 16 KB | 86,496 / 88,512 | 85,056 / 86,640 |
+
+Mixing bits of the tag into the place (three ways) is no cure: figure -0.5 to -0.9 % with 8 misses and the best of them, but knot +1.4 % with the same one, window +0.8 %, and it would be a level more in front of the tags.
