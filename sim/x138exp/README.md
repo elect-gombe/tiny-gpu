@@ -528,3 +528,21 @@ Two banks bring 5.0 to 6.3 % where there is no ST4, but only 1.6 to 2.0 % more t
 (The pictures are the same but for the known pixel of equal depth, in 245 with 2 cycles.) An operation right behind another and without a miss waits 2.7 cycles for its first answer, in the setup and the vertices 15,113 of the 27,018 times that an operation begins and gets an answer before its misses are back. So about 2.6 to 2.9 % if every start cost nothing, about 1.5 % for those that could overlap. An estimate along a line, not a simulated circuit.
 
 A load of the setup, 31.1 cycles: answers 12.2; before the first answer 8.3, which is more than one start, as 3,823 of 6,986 loads miss, go aside and begin a second time; between answers 2.6; nothing in the unit 3.4; waiting with only misses left 3.5; the register file 0.6; the rest 0.5.
+
+**Lines of the data cache fetched ahead, and where a line lies** (`lines-ahead/`; 2027-01-02, one bank, 8 misses under way, 256 lines of 128 bytes, each with one place only). Simulated, not synthesized:
+
+| | 245 | 90 | 160 | window | terrain | waves |
+|---|---:|---:|---:|---:|---:|---:|
+| as it is | 1,067,952 | 1,047,216 | 1,182,288 | 517,440 | 273,120 | 256,272 |
+| lines read come at once, nothing of the DDR3's time taken (`ideal_lines.py`) | -3.6 % | -3.9 % | | -4.2 % | | |
+| the same, 16 cycles later | -2.1 % | -2.4 % | | -2.7 % | | |
+| next line too at a miss, 4 of 8 places free (`next_line.py` +PFM=1 +PFF=4) | -0.7 % | -0.3 % | | -1.0 % | -1.3 % | -0.2 % |
+| also when such a line is used first, 6 free (+PFM=2 +PFF=6) | -0.7 % | -1.0 % | | -1.3 % | -1.4 % | -0.2 % |
+| a line's place: bit 3 ^ bit 8 of its number (`mixed_index.py 3:8`) | -0.8 % | -0.6 % | 0.0 % | -0.3 % | +2.2 % | 0.0 % |
+| bit 2 ^ 8, bit 3 ^ 9 | -0.9 % | +0.1 % | -0.4 % | -0.2 % | -1.3 % | +0.2 % |
+| all eight bits ^ the next eight | -1.1 % | -1.3 % | -0.6 % | +0.8 % | -0.4 % | 0.0 % |
+| two bits, and +PFM=2 +PFF=4 | -0.9 % | -1.0 % | -1.0 % | -2.3 % | -1.7 % | -0.2 % |
+
+Pictures: the same, but for the known pixel of equal depth in 245 in some of the runs. Eight or sixteen wishes kept instead of one (`wishes.py`): no better, more lines for nobody. A third to a half of the lines fetched ahead is never used.
+
+Why lines are read again: the vertices read 4,958 lines, 2,754 of them for a second time, much of it the light's map of depths: its rows are 2,048 bytes apart and 512 long, so it has only 64 of the cache's 256 places. In the setup 1,464 of 4,493 are read again. A line that is read costs about 4 cycles of the frame (38,448 cycles for 9,884), so without any second reading about 1.5 %, and with the arrays moved apart (`place_arrays.py`, counted from the accesses, not simulated: 1,207 fewer misses of 22,334) about 0.4 %. Other orders of the quads or the vertices were not tried; they cannot bring more than that 1.5 %.
