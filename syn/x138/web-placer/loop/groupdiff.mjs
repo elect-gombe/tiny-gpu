@@ -1,0 +1,9 @@
+// groupdiff.mjs DATA_A PLACE_A DATA_B PLACE_B : cells, wires to other cells and their length by group, in two circuits; the largest differences
+import fs from 'fs'; const A='file:///C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(new URL(A+u));return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import(A+'core.js'),a=process.argv.slice(2),U=x=>x.replace('sys/gpu_instance/cores[0].','').replace(/^sys\//,'').replace('wide.core_instance/','c/').replace('raster_instance/','r/').replace(/\d+/g,'#').replace(/_(s#?|RAMREG.*)$/,'').split('/').slice(0,4).join('/').slice(0,44);
+const one=async(dn,pl)=>{const d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(new URL(A+'data/'+dn+'/names.txt'),'utf8').split('\n'),b=fs.readFileSync(A.slice(8)+'results/'+pl+'.place'),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length)),G=new Map,g=k=>G.get(k)??G.set(k,[0,0,0]).get(k),S=new Map,{ca,cb,cnet}=d.a;for(let i=0;i<d.N;i++)g(U(nm[i]))[0]++;
+for(let j=0;j<ca.length;j++)if(cnet[j]>=0){const s=S.get(cnet[j])??S.set(cnet[j],[ca[j],999,-1,999,-1]).get(cnet[j]);for(const k of[ca[j],cb[j]]){const y=pos[k]>>11,x=pos[k]>>3&255;s[1]=Math.min(s[1],y);s[2]=Math.max(s[2],y);s[3]=Math.min(s[3],x);s[4]=Math.max(s[4],x);}}
+for(const[s,y0,y1,x0,x1]of S.values()){const v=g(U(nm[s]));v[1]++;v[2]+=y1-y0+x1-x0;}return G;};
+const P=await one(a[0],a[1]),Q=await one(a[2],a[3]),K=[...new Set([...P.keys(),...Q.keys()])].map(k=>[k,P.get(k)??[0,0,0],Q.get(k)??[0,0,0]]);const t=(G)=>[...G.values()].reduce((s,v)=>s+v[2],0);console.log('net half-perimeters in all',t(P),t(Q));
+for(const[k,p,q]of K.sort((a,b)=>(b[2][2]-b[1][2])-(a[2][2]-a[1][2])).slice(0,14))console.log('  +'+(q[2]-p[2]),k,'cells',p[0],'->',q[0],'nets',p[1],'->',q[1]);
