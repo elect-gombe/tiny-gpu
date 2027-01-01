@@ -1151,7 +1151,7 @@ module core_pipe_wide #(
         end else begin : qn
             localparam SB_ = (NS > 1) ? $clog2(NS) : 1, NE = (NS > 4) ? 16 : 8, EB = $clog2(NE);      // rows of tab: NS places, one in Q, two in P, one that is filled in next, and one that became free a cycle ago
             // the order: P
-            reg [1:0] pn; reg ph, pt; reg [(T+3)/4-1:0] phq /* synthesis syn_preserve = 1 */;     // phq: ph for every four lanes (timing)
+            reg [1:0] pn; reg ph, pt; reg [2*((T+3)/4)-1:0] phq /* synthesis syn_preserve = 1 */;     // phq: ph for every four lanes, for the addresses and for the data (timing)
             reg [WB-1:0] pf_w [1:0]; reg [RB-1:0] pf_rd [1:0]; reg [T-1:0] pf_en [1:0]; reg [1:0] pf_two, pf_f, pf_ld, pf_pr; reg [EB-1:0] pf_e [1:0];
             // the places
             reg [NS-1:0] sl_v, sl_r, sl_two, sl_f, sl_ld, sl_pr; reg [WB-1:0] sl_w [NS-1:0]; reg [RB-1:0] sl_rd [NS-1:0]; reg [T-1:0] sl_en [NS-1:0]; reg [EB-1:0] sl_e [NS-1:0]; wire [NS-1:0] sl_b;      // sl_r: its lines are there
@@ -1168,8 +1168,8 @@ module core_pipe_wide #(
                 end
             end
             wire tks = q_free && srdy, srn = !rst_q && (tks ? |sc1 : |sc0); always @(posedge clk) begin srdy <= srn; sri <= sin; end
-            wire [(T+3)/4-1:0] srq; wire [EB-1:0] sle [(T+3)/4-1:0];
-            for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : srqc reg v /* synthesis syn_preserve = 1 */; reg [EB-1:0] e /* synthesis syn_preserve = 1 */; always @(posedge clk) begin v <= srn; e <= sl_e[sin]; end assign srq[q] = v, sle[q] = e; end
+            wire [2*((T+3)/4)-1:0] srq; wire [EB-1:0] sle [2*((T+3)/4)-1:0];      // (the upper half: for the data, which are stored elsewhere than the addresses go)
+            for (genvar q = 0; q < 2*((T+3)/4); q = q + 1) begin : srqc reg v /* synthesis syn_preserve = 1 */; reg [EB-1:0] e /* synthesis syn_preserve = 1 */; always @(posedge clk) begin v <= srn; e <= sl_e[sin]; end assign srq[q] = v, sle[q] = e; end
 `ifdef SB_SIM
             always @(posedge clk) if (!rst_q && srdy && !(sl_v[sri] && sl_r[sri] && sle[0] == sl_e[sri])) $display("SB_ERROR t=%0t LSU: the place that goes on", $time);
 `endif
@@ -1204,11 +1204,12 @@ module core_pipe_wide #(
             // addresses and data
             reg [NE-1:0] eu; reg [EB-1:0] fe, fen; always @(*) begin fen = '0; for (int i = NE - 1; i >= 0; i = i - 1) if (!eu[i] && fe != EB'(i)) fen = EB'(i); end
             wire [EB-1:0] re = srdy ? sl_e[sri] : pf_e[ph];
-            wire [EB-1:0] req [(T+3)/4-1:0]; for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : reqc assign req[q] = srq[q] ? sle[q] : pf_e[phq[q]]; end
+            wire [EB-1:0] req [2*((T+3)/4)-1:0]; for (genvar q = 0; q < 2*((T+3)/4); q = q + 1) begin : reqc assign req[q] = srq[q] ? sle[q] : pf_e[phq[q]]; end
             for (gl = 0; gl < T; gl = gl + 1) begin : tb
-                (* ram_style = "distributed" *) reg [DATA_MEM_ADDR_BITS+2*D-1:0] tab [0:NE-1]; wire [DATA_MEM_ADDR_BITS+2*D-1:0] o = tab[req[gl / 4]]; assign nx_a[gl] = o[DATA_MEM_ADDR_BITS-1:0];
-                always @(posedge clk) tab[fe] <= {s2_rt_hi[gl], s2_rt[gl], s2_a[gl]};       // (all the time: row fe is free, and with s2_m it is the op's)
-                always @(posedge clk) if (qt2[gl]) {q_wd_hi[gl], q_wd[gl], q_addr[gl]} <= o;
+                (* ram_style = "distributed" *) reg [DATA_MEM_ADDR_BITS-1:0] taba [0:NE-1]; (* ram_style = "distributed" *) reg [2*D-1:0] tabd [0:NE-1];
+                wire [DATA_MEM_ADDR_BITS-1:0] o = taba[req[gl / 4]]; wire [2*D-1:0] od = tabd[req[(T+3)/4 + gl / 4]]; assign nx_a[gl] = o;
+                always @(posedge clk) begin taba[fe] <= s2_a[gl]; tabd[fe] <= {s2_rt_hi[gl], s2_rt[gl]}; end       // (all the time: row fe is free, and with s2_m it is the op's)
+                always @(posedge clk) if (qt2[gl]) begin q_addr[gl] <= o; {q_wd_hi[gl], q_wd[gl]} <= od; end
             end
             always @(posedge clk) if (rst_q) begin
                 p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; rldq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; phq <= '0; pt <= 1'b0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
@@ -1240,7 +1241,7 @@ module core_pipe_wide #(
                 if (q_park) begin sl_w[spi] <= q_w; sl_rd[spi] <= q_rd; sl_en[spi] <= q_ms; sl_e[spi] <= q_e; end       // (one write port)
                 if (tks) srr <= sr1;
                 // P
-                pn <= pn + 2'(s2_m) - 2'(tkp); if (tkp) begin ph <= !ph; phq <= {((T+3)/4){!ph}}; end
+                pn <= pn + 2'(s2_m) - 2'(tkp); if (tkp) begin ph <= !ph; phq <= {(2*((T+3)/4)){!ph}}; end
                 if (s2_m) begin pt <= !pt; pf_w[pt] <= s2_w; pf_rd[pt] <= fd(s2_ins); pf_two[pt] <= s2_two; pf_f[pt] <= FR && s2_ins[4]; pf_ld[pt] <= s2_ld; pf_pr[pt] <= s2_pr; pf_en[pt] <= s2_en; pf_e[pt] <= fe; end
                 // the rows
                 if (q_end) eu[q_e] <= 1'b0; if (s2_m) begin eu[fe] <= 1'b1; fe <= fen; end
