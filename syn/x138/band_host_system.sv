@@ -193,7 +193,7 @@ module band_host_system #(
     // reads its aligned 8 words as one burst (core ICFILL = 1), the words go straight to the core
     wire p_valid; wire [9:0] p_addr [0:0];
     wire [IW-1:0] p_data_a [0:0];
-    reg [6:0] pf_line;
+    reg [6:0] pf_line; reg [MA-11:0] pf_hi;      // (64-bit instructions: the program's base with bit 9 of the instruction's number added: programs of more than 512 instructions)
 
     // compute data memory: SDRAM words dbase + A / 2 through a small cache (dmem_sd.sv)
     wire [DCH-1:0] d_rvalid, d_wvalid, d_rready, d_wready;
@@ -247,12 +247,12 @@ module band_host_system #(
         if (rst_g) begin pf_req <= 1'b0; pf_busy <= 1'b0; end
         else begin
             if (l_req && !pf_busy) begin pf_req <= 1'b1; pf_busy <= 1'b1; pf_l <= 1'b1; end
-            else if (p_valid && !pf_busy) begin pf_l <= 1'b0; pf_req <= 1'b1; pf_busy <= 1'b1; pf_line <= p_addr[0][9:3]; end
+            else if (p_valid && !pf_busy) begin pf_l <= 1'b0; pf_req <= 1'b1; pf_busy <= 1'b1; pf_line <= p_addr[0][9:3]; pf_hi <= pbase[MA-9:2] + (MA-10)'(p_addr[0][9]); end
             if (s_ack[4]) pf_req <= 1'b0;
             if (s_done[4]) pf_busy <= 1'b0;
         end
     end
-    assign s_req[4] = pf_req; assign s_we[4] = 1'b0; assign s_addr[4] = pf_l ? {l_addr, 3'b000} : (IW == 64) ? {pbase[MA-9:2], pf_line[5:0], 4'b0000} : {pbase[MA-9:2], pf_line, 3'b000};
+    assign s_req[4] = pf_req; assign s_we[4] = 1'b0; assign s_addr[4] = pf_l ? {l_addr, 3'b000} : (IW == 64) ? {pf_hi, pf_line[5:0], 4'b0000} : {pbase[MA-9:2], pf_line, 3'b000};
     assign l_ack = l_req && !pf_busy; assign l_we = pf_l && s_rd_valid[4]; assign l_end = pf_l && s_done[4];
     assign s_nb[4] = (IW == 64 && !pf_l) ? 6'd2 : 6'd1; assign s_wdata[4] = 32'd0;
     // (64-bit instructions: two words each, the low one first)
