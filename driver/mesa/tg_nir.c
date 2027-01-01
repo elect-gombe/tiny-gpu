@@ -39,7 +39,7 @@ struct cc {
    int *def; uint8_t *file; int nd;                       /* a def's first register (one a component), its file */
    struct { uint32_t x; int v; uint8_t file; } kc[64]; int nk;      /* the numbers that a block has in registers */
    struct form slot[16]; int nslot, ubo_slot[4]; uint32_t words[64]; int nwords; bool pixel_y;
-   uint32_t in[72 * 4]; int nin, number; struct { int loc, comp, reg, n, kind; } var[64]; int nvar; struct { int loc, comp; } far[64]; int nfar, far_at; bool any_far; int far_min, tight, nv0; uint32_t outw[64 * 3]; int nout;
+   uint32_t in[72 * 4]; int nin, number; struct { int loc, comp, reg, n, kind; } var[64]; int nvar; struct { int loc, comp; } far[64]; int nfar, far_at; bool any_far; int tight, nv0; uint32_t outw[64 * 3]; int nout;
    int o[4], kill, w, color; bool has_color, uses_ubo_mem, pairs;
 };
 #define NO(...) do { snprintf(c->why, c->why_n, __VA_ARGS__); longjmp(c->out, 1); } while (0)
@@ -337,21 +337,18 @@ static int in_kind(const nir_intrinsic_instr *i)
 {
    int mode = i->intrinsic == nir_intrinsic_load_interpolated_input ? (int)nir_intrinsic_interp_mode(nir_def_as_intrinsic(i->src[0].ssa)) : INTERP_MODE_FLAT; return mode == INTERP_MODE_FLAT ? 2 : mode == INTERP_MODE_NOPERSPECTIVE ? 1 : 0;
 }
-static void inputs(struct cc *c)
+static void inputs(struct cc *c)                           /* their places, in the order of their locations: the driver has one list for the opaque and the blended program of a shader, and those may come from different tries */
 {
-   uint8_t seen[256] = { 0 }; int flat = 0;               /* first those with three numbers; then it is known if the flat ones fit */
-   for (int turn = 0; turn < 2; turn++) nir_foreach_block(b, c->f) nir_foreach_instr(q, b) {
+   uint8_t kind[256] = { 0 }; int flat = 0;
+   nir_foreach_block(b, c->f) nir_foreach_instr(q, b) {
       if (q->type != nir_instr_type_intrinsic) continue;
       nir_intrinsic_instr *i = nir_instr_as_intrinsic(q); int o = i->intrinsic == nir_intrinsic_load_interpolated_input; if ((!o && i->intrinsic != nir_intrinsic_load_input) || !nir_src_is_const(i->src[o])) continue;
       int l = nir_intrinsic_io_semantics(i).location + nir_src_as_uint(i->src[o]); if (l > 63 || l == VARYING_SLOT_POS || l == VARYING_SLOT_FACE || l == VARYING_SLOT_PNTC) NO("input %d of a pixel shader", l);
-      for (int j = 0; j < i->def.num_components && l < 64; j++) if (nir_def_components_read(&i->def) >> j & 1) {
-         int e = nir_intrinsic_component(i) + j; bool f = is_flat(c, l, e, in_kind(i)); if (e > 3 || seen[4 * l + e] > turn) continue;
-         seen[4 * l + e] = turn + 1; if (!turn && f) flat++;
-         if (turn) c->any_far = c->far_min + flat > 28;
-         if (turn ? f && !c->any_far : !f) varying(c, l, e, in_kind(i));
-         if (!turn) c->far_min = c->number;
-      }
+      for (int j = 0, e = nir_intrinsic_component(i); j < i->def.num_components && e < 4; j++, e++) if (nir_def_components_read(&i->def) >> j & 1) kind[4 * l + e] = is_flat(c, l, e, in_kind(i)) ? 3 : 1 + in_kind(i);
    }
+   for (int e = 0; e < 256; e++) { if (kind[e] && kind[e] < 3) varying(c, e / 4, e % 4, kind[e] - 1); flat += kind[e] == 3; }
+   c->any_far = c->number + flat > 28;                     /* (then it is known if the flat ones fit) */
+   for (int e = 0; e < 256; e++) if (kind[e] == 3) { if (c->any_far) far(c, e / 4, e % 4); else varying(c, e / 4, e % 4, 2); }
 }
 
 /* what lies in the constants or, as a flat input, in the memory: where registers are few it is read again for each use, and kept nowhere */
