@@ -1,0 +1,319 @@
+diff -ruN '--exclude=*.o' a/arch/riscv/Kconfig b/arch/riscv/Kconfig
+--- a/arch/riscv/Kconfig	2026-12-07 23:28:20.000000000 +0900
++++ b/arch/riscv/Kconfig	2026-12-30 23:57:54.817799992 +0900
+@@ -665,6 +665,13 @@
+ 	  versions of clang and GCC to be passed to GAS, which has the same result
+ 	  as passing zicsr and zifencei to -march.
+ 
++config RISCV_A25_CACHE
++	bool "Andes A25: write page tables back from the data cache"
++	depends on 32BIT && !SMP
++	help
++	  For the RISC-V of the Gowin GW5AST-138 (AE350). Its page-table walker
++	  does not look into the data cache.
++
+ config FPU
+ 	bool "FPU support"
+ 	default y
+diff -ruN '--exclude=*.o' a/arch/riscv/include/asm/a25.h b/arch/riscv/include/asm/a25.h
+--- a/arch/riscv/include/asm/a25.h	1970-01-01 09:00:00.000000000 +0900
++++ b/arch/riscv/include/asm/a25.h	2026-12-31 01:54:22.502909782 +0900
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _ASM_RISCV_A25_H
++#define _ASM_RISCV_A25_H
++/*
++ * Andes A25 (AE350): the page-table walker reads the memory and does not see what is still in the data cache.
++ * So a page table's lines are written back after each change. (CSRs 0x80b: an address, 0x80c: 1 = write its line back.)
++ */
++#ifdef CONFIG_RISCV_A25_CACHE
++extern int a25_full;
++#endif
++static __always_inline void a25_wb(const void *p, unsigned long size)
++{
++#ifdef CONFIG_RISCV_A25_CACHE
++	unsigned long a = (unsigned long)p & ~31UL, e = (unsigned long)p + size;
++
++	if (a25_full) {		/* "a25_full" on the command line: a fence empties the whole data cache instead */
++		__asm__ __volatile__ ("fence iorw, iorw" : : : "memory");
++		return;
++	}
++	for (; a < e; a += 32)
++		__asm__ __volatile__ ("csrw 0x80b, %0\n\tcsrw 0x80c, %1" : : "r" (a), "r" (1UL) : "memory");
++#endif
++}
++#ifdef CONFIG_RISCV_A25_CACHE
++/* a fence for devices also writes back and empties this CPU's data cache */
++#define a25_flush_all() __asm__ __volatile__ ("fence iorw, iorw" : : : "memory")
++#else
++#define a25_flush_all() do { } while (0)
++#endif
++#endif
+diff -ruN '--exclude=*.o' a/arch/riscv/include/asm/pgalloc.h b/arch/riscv/include/asm/pgalloc.h
+--- a/arch/riscv/include/asm/pgalloc.h	2024-03-11 05:38:09.000000000 +0900
++++ b/arch/riscv/include/asm/pgalloc.h	2026-12-30 23:58:15.989834831 +0900
+@@ -20,6 +20,8 @@
+ {
+ 	unsigned long pfn = virt_to_pfn(pte);
+ 
++	a25_wb(pte, PAGE_SIZE);
++
+ 	set_pmd(pmd, __pmd((pfn << _PAGE_PFN_SHIFT) | _PAGE_TABLE));
+ }
+ 
+@@ -28,6 +30,8 @@
+ {
+ 	unsigned long pfn = virt_to_pfn(page_address(pte));
+ 
++	a25_wb(page_address(pte), PAGE_SIZE);
++
+ 	set_pmd(pmd, __pmd((pfn << _PAGE_PFN_SHIFT) | _PAGE_TABLE));
+ }
+ 
+@@ -153,6 +157,7 @@
+ 		memset(pgd, 0, USER_PTRS_PER_PGD * sizeof(pgd_t));
+ 		/* Copy kernel mappings */
+ 		sync_kernel_mappings(pgd);
++		a25_wb(pgd, PAGE_SIZE);
+ 	}
+ 	return pgd;
+ }
+diff -ruN '--exclude=*.o' a/arch/riscv/include/asm/pgtable.h b/arch/riscv/include/asm/pgtable.h
+--- a/arch/riscv/include/asm/pgtable.h	2026-12-07 23:28:20.000000000 +0900
++++ b/arch/riscv/include/asm/pgtable.h	2026-12-31 02:41:44.896510187 +0900
+@@ -38,7 +38,12 @@
+ 
+ #define VMALLOC_SIZE     (KERN_VIRT_SIZE >> 1)
+ #define VMALLOC_END      PAGE_OFFSET
++#ifdef CONFIG_RISCV_A25_CACHE
++/* a25: the ILM at 0xa0000000 and the DLM at 0xa0200000 catch these virtual addresses before the page tables do */
++#define VMALLOC_START    (PAGE_OFFSET - VMALLOC_SIZE + SZ_4M)
++#else
+ #define VMALLOC_START    (PAGE_OFFSET - VMALLOC_SIZE)
++#endif
+ 
+ #define BPF_JIT_REGION_SIZE	(SZ_128M)
+ #ifdef CONFIG_64BIT
+@@ -77,7 +82,7 @@
+ #define VMEMMAP_SHIFT \
+ 	(VA_BITS - PAGE_SHIFT - 1 + STRUCT_PAGE_MAX_SHIFT)
+ #define VMEMMAP_SIZE	BIT(VMEMMAP_SHIFT)
+-#define VMEMMAP_END	VMALLOC_START
++#define VMEMMAP_END	(PAGE_OFFSET - VMALLOC_SIZE)
+ #define VMEMMAP_START	(VMALLOC_START - VMEMMAP_SIZE)
+ 
+ /*
+@@ -242,9 +247,12 @@
+ 	return pmd_present(pmd) && (pmd_val(pmd) & _PAGE_LEAF);
+ }
+ 
++#include <asm/a25.h>
++
+ static inline void set_pmd(pmd_t *pmdp, pmd_t pmd)
+ {
+ 	WRITE_ONCE(*pmdp, pmd);
++	a25_wb(pmdp, sizeof(*pmdp));
+ }
+ 
+ static inline void pmd_clear(pmd_t *pmdp)
+@@ -513,6 +521,7 @@
+ static inline void set_pte(pte_t *ptep, pte_t pteval)
+ {
+ 	WRITE_ONCE(*ptep, pteval);
++	a25_wb(ptep, sizeof(*ptep));
+ }
+ 
+ void flush_icache_pte(pte_t pte);
+@@ -559,6 +568,8 @@
+ {
+ 	pte_t pte = __pte(atomic_long_xchg((atomic_long_t *)ptep, 0));
+ 
++	a25_wb(ptep, sizeof(*ptep));
++
+ 	page_table_check_pte_clear(mm, pte);
+ 
+ 	return pte;
+@@ -569,6 +580,7 @@
+ 				      unsigned long address, pte_t *ptep)
+ {
+ 	atomic_long_and(~(unsigned long)_PAGE_WRITE, (atomic_long_t *)ptep);
++	a25_wb(ptep, sizeof(*ptep));
+ }
+ 
+ #define __HAVE_ARCH_PTEP_CLEAR_YOUNG_FLUSH
+@@ -884,7 +896,13 @@
+ #endif
+ 
+ #else
++#ifdef CONFIG_RISCV_A25_CACHE
++/* No program code from 0x90000000 to 0xbfffffff: on a trap to machine mode this CPU may fetch ahead from a predicted address of the program as a physical one, and on the
++ * AE350 nobody answers there: it stops for ever. (0x40000000 - 0x8fffffff answer.) Modules would be there too: build what is needed in. */
++#define TASK_SIZE	_AC(0x80000000, UL)
++#else
+ #define TASK_SIZE	FIXADDR_START
++#endif
+ #define TASK_SIZE_MIN	TASK_SIZE
+ #endif
+ 
+diff -ruN '--exclude=*.o' a/arch/riscv/include/asm/tlbflush.h b/arch/riscv/include/asm/tlbflush.h
+--- a/arch/riscv/include/asm/tlbflush.h	2026-12-07 23:28:20.000000000 +0900
++++ b/arch/riscv/include/asm/tlbflush.h	2026-12-30 23:58:15.990870106 +0900
+@@ -17,8 +17,11 @@
+ #ifdef CONFIG_MMU
+ extern unsigned long asid_mask;
+ 
++#include <asm/a25.h>
++
+ static inline void local_flush_tlb_all(void)
+ {
++	a25_flush_all();
+ 	__asm__ __volatile__ ("sfence.vma" : : : "memory");
+ }
+ 
+diff -ruN '--exclude=*.o' a/arch/riscv/kernel/entry.S b/arch/riscv/kernel/entry.S
+--- a/arch/riscv/kernel/entry.S	2026-12-07 23:28:20.000000000 +0900
++++ b/arch/riscv/kernel/entry.S	2026-12-30 23:58:15.991064948 +0900
+@@ -169,7 +169,9 @@
+ 	 * arbitrarily large.
+ 	 */
+ 	REG_L  a2, PT_EPC(sp)
++#ifndef CONFIG_RISCV_A25_CACHE	/* (there the firmware does lr/sc and knows whose reservation it is) */
+ 	REG_SC x0, a2, PT_EPC(sp)
++#endif
+ 
+ 	csrw CSR_STATUS, a0
+ 	csrw CSR_EPC, a2
+diff -ruN '--exclude=*.o' a/arch/riscv/kernel/head.S b/arch/riscv/kernel/head.S
+--- a/arch/riscv/kernel/head.S	2026-12-07 23:28:20.000000000 +0900
++++ b/arch/riscv/kernel/head.S	2026-12-30 23:58:15.990305393 +0900
+@@ -102,6 +102,9 @@
+ 	XIP_FIXUP_OFFSET a0
+ 	srl a0, a0, PAGE_SHIFT
+ 	or a0, a0, a1
++#ifdef CONFIG_RISCV_A25_CACHE
++	fence iorw, iorw	/* the page tables out of the data cache */
++#endif
+ 	sfence.vma
+ 	csrw CSR_SATP, a0
+ .align 2
+diff -ruN '--exclude=*.o' a/arch/riscv/mm/init.c b/arch/riscv/mm/init.c
+--- a/arch/riscv/mm/init.c	2026-12-07 23:28:20.000000000 +0900
++++ b/arch/riscv/mm/init.c	2026-12-31 01:54:22.505177586 +0900
+@@ -37,6 +37,12 @@
+ 
+ #include "../kernel/head.h"
+ 
++#ifdef CONFIG_RISCV_A25_CACHE
++int a25_full __ro_after_init;
++static int __init a25_full_set(char *p) { a25_full = 1; return 0; }
++early_param("a25_full", a25_full_set);
++#endif
++
+ struct kernel_mapping kernel_map __ro_after_init;
+ EXPORT_SYMBOL(kernel_map);
+ #ifdef CONFIG_XIP_KERNEL
+@@ -1381,6 +1387,7 @@
+ 	clear_fixmap(FIX_P4D);
+ 
+ 	/* Move to swapper page table */
++	a25_flush_all();
+ 	csr_write(CSR_SATP, PFN_DOWN(__pa_symbol(swapper_pg_dir)) | satp_mode);
+ 	local_flush_tlb_all();
+ 
+diff -ruN '--exclude=*.o' a/arch/riscv/mm/pgtable.c b/arch/riscv/mm/pgtable.c
+--- a/arch/riscv/mm/pgtable.c	2024-03-11 05:38:09.000000000 +0900
++++ b/arch/riscv/mm/pgtable.c	2026-12-30 23:58:15.989926001 +0900
+@@ -24,7 +24,10 @@
+ {
+ 	if (!pte_young(ptep_get(ptep)))
+ 		return 0;
+-	return test_and_clear_bit(_PAGE_ACCESSED_OFFSET, &pte_val(*ptep));
++	if (!test_and_clear_bit(_PAGE_ACCESSED_OFFSET, &pte_val(*ptep)))
++		return 0;
++	a25_wb(ptep, sizeof(*ptep));
++	return 1;
+ }
+ EXPORT_SYMBOL_GPL(ptep_test_and_clear_young);
+ 
+--- a/drivers/gpu/drm/Kconfig	2026-12-07 23:28:20.000000000 +0900
++++ b/drivers/gpu/drm/Kconfig	2026-12-31 02:29:42.247836346 +0900
+@@ -190,6 +190,7 @@
+ 
+ config DRM_TTM
+ 	tristate
++	default DRM
+ 	depends on DRM && MMU
+ 	help
+ 	  GPU memory management subsystem for devices with multiple
+@@ -234,12 +235,14 @@
+ 
+ config DRM_VRAM_HELPER
+ 	tristate
++	default DRM
+ 	depends on DRM
+ 	help
+ 	  Helpers for VRAM memory management
+ 
+ config DRM_TTM_HELPER
+ 	tristate
++	default DRM
+ 	depends on DRM
+ 	select DRM_TTM
+ 	help
+@@ -373,6 +376,14 @@
+ 
+ source "drivers/gpu/drm/tiny/Kconfig"
+ 
++config DRM_TINYGPU
++	bool "tiny-gpu"
++	depends on DRM && OF
++	select DRM_VRAM_HELPER
++	select DRM_TTM
++	select DRM_TTM_HELPER
++	select DRM_KMS_HELPER
++
+ source "drivers/gpu/drm/pl111/Kconfig"
+ 
+ source "drivers/gpu/drm/tve200/Kconfig"
+--- a/drivers/mmc/host/mmc_spi.c
++++ b/drivers/mmc/host/mmc_spi.c
+@@ -1062,8 +1062,14 @@
+ 		}
+ 
+ 		/* See 6.4.1 in the simplified SD card physical spec 2.0 */
+-		if (ios->power_mode == MMC_POWER_ON)
++		if (ios->power_mode == MMC_POWER_ON) {
++			/* the card's start is at the slow clock, these first bytes too (the status transfer keeps the speed of its first use) */
++			if (ios->clock != 0)
++				host->spi->max_speed_hz = ios->clock;
++			host->status.speed_hz = 0;
+ 			mmc_spi_initsequence(host);
++			host->status.speed_hz = 0;
++		}
+ 
+ 		/* If powering down, ground all card inputs to avoid power
+ 		 * delivery from data lines!  On a shared SPI bus, this
+@@ -1114,6 +1120,7 @@
+ 		int		status;
+ 
+ 		host->spi->max_speed_hz = ios->clock;
++		host->status.speed_hz = 0;
+ 		status = spi_setup(host->spi);
+ 		dev_dbg(&host->spi->dev, "  clock to %d Hz, %d\n",
+ 			host->spi->max_speed_hz, status);
+--- a/drivers/tty/hvc/hvc_console.c
++++ b/drivers/tty/hvc/hvc_console.c
+@@ -613,8 +613,13 @@
+  * one second) delay on the console before the console responds to input when
+  * there has been no input for some time.
+  */
++#ifdef CONFIG_RISCV_A25_CACHE	/* the board's serial line has 64 bytes of room, and the mouse comes over it */
++#define MIN_TIMEOUT		(4)
++#define MAX_TIMEOUT		(4)
++#else
+ #define MIN_TIMEOUT		(10)
+ #define MAX_TIMEOUT		(2000)
++#endif
+ static u32 timeout = MIN_TIMEOUT;
+ 
+ /*

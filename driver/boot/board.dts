@@ -1,0 +1,25 @@
+/dts-v1/;
+/* the Tang Console 138K: the GW5AST-138's own RISC-V (Andes A25), 1 GB of DDR3 with the GPU's 256 MB at its start. All of the buses at 50 MHz (another clock: clock.sh) */
+/ {
+	#address-cells = <1>; #size-cells = <1>; compatible = "sipeed,tang-console-138k", "andestech,a25"; model = "Tang Console 138K with tiny-gpu";
+	/* rng-seed: whoever loads this puts 32 fresh random bytes here (seed.sh); without them programs wait some 8 s for the first random numbers */
+	chosen { bootargs = "earlycon=sbi console=hvc0"; rng-seed = [a5a5a5a5 a5a5a5a5 a5a5a5a5 a5a5a5a5 a5a5a5a5 a5a5a5a5 a5a5a5a5 a5a5a5a5]; linux,initrd-start = <0x14000000>; linux,initrd-end = <0x14000000>; stdout-path = &serial2; };
+	aliases { serial0 = &serial2; };
+	cpus { #address-cells = <1>; #size-cells = <0>; timebase-frequency = <50000000>;
+		cpu@0 { device_type = "cpu"; reg = <0>; status = "okay"; compatible = "andestech,a25", "riscv"; riscv,isa = "rv32imfdc_zicsr_zifencei"; mmu-type = "riscv,sv32"; clock-frequency = <800000000>;
+			i-cache-size = <0x8000>; i-cache-line-size = <32>; d-cache-size = <0x8000>; d-cache-line-size = <32>;
+			cpu0_intc: interrupt-controller { #interrupt-cells = <1>; interrupt-controller; compatible = "riscv,cpu-intc"; }; }; };
+	memory@10400000 { device_type = "memory"; reg = <0x10400000 0x2fc00000>; };
+	reserved-memory { #address-cells = <1>; #size-cells = <1>; ranges; gpu_mem: gpu@0 { reg = <0x0 0x10000000>; no-map; }; };
+	soc { #address-cells = <1>; #size-cells = <1>; compatible = "simple-bus"; ranges; interrupt-parent = <&plic0>;
+		plic0: interrupt-controller@e4000000 { compatible = "sifive,plic-1.0.0", "riscv,plic0"; #address-cells = <0>; #interrupt-cells = <1>; interrupt-controller; reg = <0xe4000000 0x2000000>; riscv,ndev = <31>; interrupts-extended = <&cpu0_intc 11>, <&cpu0_intc 9>; };
+		serial2: serial@f0300000 { compatible = "ns16550a"; reg = <0xf0300000 0x1000>; reg-shift = <2>; reg-offset = <32>; reg-io-width = <4>; clock-frequency = <50000000>; no-loopback-test; status = "disabled"; };
+		gpu@f8000000 { compatible = "tinygpu,console138k-wide"; reg = <0xf8000000 0x1000>; memory-region = <&gpu_mem>; interrupts = <4>, <11>; };
+		dma@f8040000 { compatible = "tinygpu,console138k-dma"; reg = <0xf8040000 0x40>, <0xf800061c 4>; interrupts = <13>; };	/* (a circuit without it: the driver sees that and stays away) */
+		/* the SD card's slot, twice: with 4 lines (circuits that have sd_host) and in SPI mode; one of the two drivers takes the card, bit 0 of the word at f8050000 says which. The firmware looks for the name of the first in here:
+		 * without it Linux gets the card in SPI mode. Its clock is the DDR3's, no property tells it */
+		mmc@f8050000 { compatible = "tinygpu,console138k-mmc"; reg = <0xf8050000 0x1000>, <0xf800061c 4>; interrupts = <13>; };
+		/* the circuit's own sender (the second word says whether this circuit has it, the third and fourth whether the card is the other one's). 12.5 MHz until 25 has been seen to work on the board */
+		spi@f8000620 { compatible = "tinygpu,console138k-sd"; reg = <0xf8000620 8>, <0xf8000000 4>, <0xf800061c 4>, <0xf8050000 4>; #address-cells = <1>; #size-cells = <0>;
+			card@0 { compatible = "mmc-spi-slot"; reg = <0>; spi-max-frequency = <12500000>; voltage-ranges = <3200 3400>; disable-wp; }; }; };
+};
