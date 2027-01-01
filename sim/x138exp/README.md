@@ -376,6 +376,24 @@ With two banks (`two_banks_port.py`, then the same `quad_core.py`), against one 
 **Pixels put together.** Behind the early depth test a quad has only 2.3 to 2.7 pixels. Quads of one triangle that leave each other room share four lanes; every pixel then needs its own x, y. Anti-aliasing works on the finished picture at scan-out, so this does not reach it.
 **It breaks programs that look at their neighbours** (`fwidth`, `dFdx`, `dFdy`): a neighbouring lane may now hold a pixel of elsewhere. A desktop of several passes a tile, whose picture colours pixels by `fwidth`, came out with 31 to 42 other pixels; with that one instruction taken out of its program it was the same everywhere, passes and blending included. So the circuit needs a bit per program that turns this off, set by the compiler. Smaller warps alone (`fewer_quads.py`) change nothing. As written for simulation it is far too large: synthesis on f82 (4 back, not mirrored; `for_size.py`) gives +17,235 LUT, +3,876 FF, +6 block RAMs, about 15,500 of the LUTs and some 40 levels in the queue that looks for room and moves its entries; what follows it (each pixel's own place, conversion, ROP) is about 2,000. A queue that keeps a pixel's place in the tile (10 bits) instead of 54 bits and works in stages might come to 2,500-3,500 LUT in all: a guess, not measured. The mirrored form crashed the synthesis. Six more scenes (textures, knots, waves, random triangles) were the same.
 
+**The same for synthesis, two quads at most** (`pixel-merging/qmg.diff`, parameter `QMG`, for the source of 138k-fast80 at 277e7eb, applies to ded35d1 too; `git apply`; how it is made: docs/pixel-merging.md in it). One quad waits, a quad takes one other, turned over in one of four ways. Offline (`packing.py`) this keeps 24 / 22 / 18 % of the lane groups away (245 / 160 / 90), against 31 / 28 / 23 % of the large form above, which cost +17,235 LUT.
+
+| with LD4 / ST4 | 245 | 90 | 160 | window | knot | waves | terrain |
+|---|---|---|---|---|---|---|---|
+| `QMG` = 0 | 1,151,040 | 1,106,976 | 1,303,248 | 526,512 | 252,240 | 263,760 | 272,688 |
+| `QMG` = 3 | 1,086,816 | 1,063,776 | 1,210,800 | 521,328 | 245,328 | 258,144 | 270,960 |
+| | -5.6 % | -3.9 % | -7.1 % | -1.0 % | -2.7 % | -2.1 % | -0.6 % |
+
+With LD2 / ST2 only, 245: -4.9 %. The added cycles (one each for the second quads' x and y, one for each second quad in the colour buffer) are in it.
+
+| Gowin, settings of f83 | LUT | FF | SSRAM | deepest path |
+|---|---|---|---|---|
+| `P4` = 1, `QMG` = 0 | 69,982 | 46,584 | 1,621 | 14 levels |
+| `P4` = 1, `QMG` = 3 | 71,646 | 47,409 | 1,654 | 14 levels (12 in the rasterizer) |
+
+With both 0 the netlist is the one from before (113,773 parts, none joined otherwise). Not placed, not on the board; the synthesized netlist itself was not simulated.
+Pictures: 11 scenes the same (figure, window, desktop, knot, waves, terrain, random triangles), with `QMG` = 1 and 6 too; 10 of them were run again after the last change (the count of waiting quads in a register), in the same number of cycles. In one more, 245 with the LD2 / ST2 programs, a pixel differs where two triangles lie at the same depth; it changes with the timing of the circuits without this too. Passes that look at their neighbours need CTRL bit 6 (word 8 of the pass, 0x40): the desktop has 29 other pixels without it and none with it. `stopbit.py` puts it into a scene, in every pass or every other one.
+
 **Other shapes** (`pixel-merging/emit.py`, offline, lanes used against 2x2, frames 245 / 90 / 160, window): 1x2 across -23 / -20 / -22 %, -1 %; 1 pixel -44 / -34 / -40 %, -2 %; 4x2 +55 / +38 / +46 %, +2 %; 4x4 more than twice. 1x2 needs 8 sets of constants a warp instead of 4, 1 pixel 16; putting quads together (-31 / -23 / -29 % offline, mirrored) keeps 4.
 
 **An integer and an FP instruction side by side** (`dual_count.py`, `dual_print.py`). A warp of the other kind was ready in 29 % of the cycles in vertices and setup, 52 to 68 % in drawing, 44 % in the window. But in drawing FP instructions are only 24 to 25 % of the cycles and the rest 55 to 59 %, so at most about a quarter of the drawing goes, and in the window (3 % FP, 95 % others) nothing. Vertices and setup wait for the LSU.
