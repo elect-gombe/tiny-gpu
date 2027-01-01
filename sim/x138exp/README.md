@@ -505,3 +505,13 @@ Frame 245: drawing 37 % of the time, setup of the triangles 32 %, vertices 19 %,
 | random, seeds 3 / 7 / 12 | 436,080 / 455,088 / 281,136 | 394,608 / 424,992 / 248,592 | 384,672 / 410,736 / 243,120 |
 
 Every pixel of the 8 pictures a column is right (random seeds 4 and 9 too), and so are 180 random pictures of the VOTE form on the C++ model; the model has no `BRV`. The test counts 16 pixels in row 1016, below the picture, in every column: the bench puts its own first program there. Where the circuit has the DMA's COPY the driver gives it opaque rectangles from 128 x 128 pixels on, so the board gains less than this; it was not measured there. A first try added two registers in a load's address: there is no such form, one of them is dropped without a word.
+
+**Two banks on this source** (`two-banks/two-banks.diff` merged by hand onto the source above; `NB` = 8, `NS` = 2, `QMG` = 3, `BRV` = 1 in the circuit, programs without `BRV`; the pictures are the same):
+
+| | 245 | 90 | 160 | window |
+|---|---:|---:|---:|---:|
+| one bank, LD2 / ST2 | 1,136,208 | 1,119,504 | 1,259,040 | 517,440 |
+| one bank, and ST4 | 1,088,832 | 1,066,944 | 1,218,144 | 517,440 |
+| two banks, LD2 / ST2 | 1,066,656 | 1,049,520 | 1,195,536 | 501,600 |
+
+Two banks bring 5.0 to 6.3 % where there is no ST4, but only 1.6 to 2.0 % more than one bank with ST4 (window 3.1 %), for about +3,600 LUT (yosys, the older source). Two banks together with ST4 are not measured here: the two-bank cache has no stores of four words on this source. With LD4 / ST4 on the older source they brought about 3 % on top (see above).
