@@ -650,9 +650,9 @@ module raster_x #(
     // were taken in that cycle: after one is taken none is free for a cycle, so it does not count then (timing: preload_ok comes late, and accept goes to all the places)
     wire [3:0] qn_n /* synthesis syn_keep = 1 */, qn_a /* synthesis syn_keep = 1 */;      // qn of the next cycle when none is taken, when one is
     wire [4:0] age_n = (!qf_any || (QMG != 0 ? |mt : quad_take)) ? 5'd0 : (&q_age) ? q_age : q_age + 5'd1;
-    reg rd_r, rq_r; always @(posedge clk) begin rd_r <= free_c && !accept && !reset && (qn_n >= 4'(G) || (qn_n != 4'd0 && age_n >= 5'(NQ))); rq_r <= free_c && !accept && !reset && qn_n != 4'd0; end
+    wire accept /* synthesis syn_keep = 1 */; reg rd_r, rq_r; always @(posedge clk) begin rd_r <= free_c && !accept && !reset && (qn_n >= 4'(G) || (qn_n != 4'd0 && age_n >= 5'(NQ))); rq_r <= free_c && !accept && !reset && qn_n != 4'd0; end
     wire pl_go /* synthesis syn_keep = 1 */; assign pl_go = !pl_busy || pl_end;
-    wire accept /* synthesis syn_keep = 1 */; assign accept = (rd_r || (rq_r && q_last)) && pl_go;
+    assign accept = (rd_r || (rq_r && q_last)) && pl_go;
 `ifdef SB_SIM
     wire acc_s = qf_any && free_any && (!pl_busy || (pl_wr && pl_k == pl_last && preload_ok)) && (full || q_age >= 5'(NQ) || q_last);
     always @(posedge clk) if (!reset && mode && acc_s !== accept) $display("SB_ERROR t=%0t a warp taken: %b, not %b", $time, accept, acc_s);
@@ -667,7 +667,7 @@ module raster_x #(
         if (q == 0) begin : z assign ohs[q] = !full || ohr[G]; end else if (q <= QX) begin : a assign ohs[q] = ohr[q+G]; end else begin : n assign ohs[q] = 1'b0; end
         always @(posedge clk) ohr[q] <= reset ? q == 0 : accept ? qn_a == 4'(q) : qn_n == 4'(q);
         if (q < G + QX) begin : p
-            wire n0 = mt[0] && ohr[q], a0 = mt[0] && ohs[q], n1, a1;
+            wire n1, a1; wire n0 = mt[0] && ohr[q], a0 = mt[0] && ohs[q];
             if (q == 0) begin : f assign n1 = mt[1] && !mt[0] && ohr[q], a1 = mt[1] && !mt[0] && ohs[q]; end
             else begin : f assign n1 = mt[1] && (mt[0] ? ohr[q-1] : ohr[q]), a1 = mt[1] && (mt[0] ? ohs[q-1] : ohs[q]); end
             wire cn /* synthesis syn_keep = 1 */, ca /* synthesis syn_keep = 1 */; assign cn = n0 || n1, ca = a0 || a1 || q < QX;
