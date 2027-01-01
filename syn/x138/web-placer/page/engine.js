@@ -84,7 +84,7 @@ export async function optimise(d, g, hard, from, o, say = () => {}, halt = () =>
   const keep = () => { const j = goal.score(m, zero); if (j < bestJ - 1e-6) { bestJ = j; best = pos.slice(); bestM = m; gain = true; } };
   // First only what makes it better, without any heat: a few parts that lie far from their own (moved by hand and let go again, for one) go home, and that is kept
   // even if nothing better than the whole of it is found once it has been warm.
-  const mild = o.mild ?? { kt: 1, kc: 0.1 }; const cold = raw || o.cold === 0 ? 0 : Math.min(5000, 0.2 * total);
+  const mild = o.mild ?? { kt: 1, kc: 0.1 }; const cold = raw || o.calm || o.cold === 0 ? 0 : /* (not with the crowding held down: this stretch hardly sees it, kept what was shorter but fuller, and every further run filled the middle again) */ Math.min(5000, 0.2 * total);
   while (!halt() && performance.now() - t0 < cold) {
     const a = performance.now(); while (performance.now() - a < 300) await g.run(Array.from({ length: batch }, () => pattern[k++ % pattern.length]), { ...base, ...mild, T: 0.01, radius: 12, pull: 0.5, n: 12288 });
     const r = await g.read(), n = bestJ; pos.set(r.pos); swaps += r.done; const h = hard.run(pos, w, { ...base, ...mild, T: 0.01, radius: 12, price: m.price, far }, 25); for (const i of h.moved) g.dev.queue.writeBuffer(g.b.pos, 4 * i, pos, i, 1);
