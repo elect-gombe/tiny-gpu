@@ -1,6 +1,23 @@
 `default_nettype none
 // a colour over what is there (rgb565): a = 31: all of it. (s w + d (32 - w) + 16) / 32, w = a + (a >> 4); add: d + (s w + 16) / 32, at most full.
 // One product a colour, d 32 + (s - d) w, in LUTs (five and six bits: a DSP would only make the wires longer)
+// blend's sum in two cycles: q + (p - q) w = p w + q (32 - w), and p w + 1/2 (pw) does not wait for the old colour q (timing: the last pixel's result is the next one's q)
+module blend_a (input wire clk, input wire [15:0] s, input wire [4:0] a, input wire add, output reg [32:0] pw, output reg [5:0] wq);
+    wire [5:0] w = {1'b0, a} + 6'(a[4]); wire [17:0] sc = {1'b0, s[15:11], s[10:5], 1'b0, s[4:0]};
+    for (genvar i = 0; i < 3; i = i + 1) begin : c
+        (* syn_dspstyle = "logic" *) wire [11:0] m = sc[6*i +: 6] * w; always @(posedge clk) pw[11*i +: 11] <= 11'(m + 12'd16);
+    end
+    always @(posedge clk) wq <= add ? 6'd32 : 6'd32 - w;
+endmodule
+module blend_b (input wire [15:0] s, input wire [15:0] d, input wire [32:0] pw, input wire [5:0] wq, input wire on, output wire [15:0] y);
+    wire [17:0] dc = {1'b0, d[15:11], d[10:5], 1'b0, d[4:0]}; wire [17:0] r;
+    for (genvar i = 0; i < 3; i = i + 1) begin : c
+        localparam [5:0] TOP = i == 1 ? 6'd63 : 6'd31;
+        (* syn_dspstyle = "logic" *) wire [11:0] m = dc[6*i +: 6] * wq; wire [11:0] t = m + 12'(pw[11*i +: 11]);
+        assign r[6*i +: 6] = t[11:5] > 7'(TOP) ? TOP : t[10:5];
+    end
+    assign y = on ? {r[16:12], r[11:6], r[4:0]} : s;
+endmodule
 module blend (input wire [15:0] s, input wire [15:0] d, input wire [4:0] a, input wire add, input wire on, output wire [15:0] y);
     wire [5:0] w = {1'b0, a} + 6'(a[4]);
     wire [17:0] sc = {1'b0, s[15:11], s[10:5], 1'b0, s[4:0]}, dc = {1'b0, d[15:11], d[10:5], 1'b0, d[4:0]}; wire [17:0] r;
@@ -70,6 +87,7 @@ module raster_x #(
     // warp control (raster mode)
     output reg [WARPS-1:0] warp_reset,
     output reg [WARPS-1:0] warp_start,
+    output reg [$clog2(T):0] warp_threads [WARPS-1:0],      // four a quad: a warp may start with fewer than T / 4. The other lanes' registers have what an older quad left, of another drawing even: they must not load (from an address of the shared memory that nobody fills the load never ended), store, vote or branch
     output wire [9:0] warp_pc [WARPS-1:0],
     input wire [WARPS-1:0] warp_done,
     output reg [WARPS-1:0] preload_we,
@@ -77,6 +95,7 @@ module raster_x #(
     output reg [D-1:0] preload_d [T-1:0],
     output reg preload_wide,                   // also write preload_d_hi to register preload_ra + 1
     output reg [D-1:0] preload_d_hi [T-1:0],
+    output wire [1:0] preload_nx,              // there is something to write in the next cycle; [1]: F registers too
     input wire preload_ok,                     // the core writes the preload this cycle (else hold it)
 
     // texture port of the core
@@ -92,9 +111,9 @@ module raster_x #(
     input wire [15:0] tq_a [T-1:0],
     input wire tq_l,                           // TEX.L: between the four texels around the place
     input wire [7:0] tq_f [T-1:0],             // where between them, 16ths: {v, u}
-    input wire tq_lf, input wire [31:0] tq_x [T-1:0],      // TEX.LF: u, v are FP32, 1.0 the whole side; the upper halves of v, u
+    input wire [(T+3)/4-1:0] tq_lf, input wire [31:0] tq_x [T-1:0],      // (tq_lf: with tq_valid in it, a copy for every four lanes) TEX.LF: u, v are FP32, 1.0 the whole side; the upper halves of v, u
     output wire tq_pop,
-    output wire tr_valid,
+    output wire tr_valid, output wire [(T+3)/4-1:0] tr_v2,       // tr_v2: the same from registers of their own, one for four lanes (timing)
     output wire [((WARPS > 1) ? $clog2(WARPS) : 1)-1:0] tr_w,
     output wire [RNB-1:0] tr_rd,
     output wire [D-1:0] tr_d [T-1:0],
@@ -240,26 +259,27 @@ module raster_x #(
 
     // ---- textures: two caches (up to 16 lanes: one), each looks up its half of the warp's lanes: a quad a cycle, or (TEX.L) the four texels around one lane's place, blended.
     // One TEX waits in registers (in LUT RAMs, eight of them were 770 LUTs); the warp gets its texels when both caches have sent their last.
-    localparam G = T / 4, NTC = (T > 16) ? 2 : 1, KQ = (G + NTC - 1) / NTC;     // quads; of them in one cache
+    localparam G = T / 4, NTC = (T > 24) ? 2 : 1, KQ = (G + NTC - 1) / NTC, KW = (KQ > 4) ? 3 : 2;     // quads; of them in one cache
     (* ram_style = "distributed" *) reg [T-1:0] wt_mask [WARPS-1:0];
-    reg sg_v, sg_l, sg_pl; reg [WB-1:0] sg_w; reg [T-1:0] sg_m; reg [15:0] sg_a [T-1:0]; reg [7:0] sg_f [T-1:0]; reg [31:0] sg_x [T-1:0]; reg sg_lf; reg [3:0] tk;     // sg_pl: the kind of the last ones
-    wire [1:0] c_busy, c_free, c_dv, c_dl; wire [WB-1:0] c_dw [1:0]; wire [1:0] c_dq [1:0]; wire [3:0] c_de [1:0]; wire [15:0] c_dd [1:0][3:0];    // answers: last one, warp, quad, lanes, texels
+    reg sg_v, sg_l, sg_pl; reg [WB-1:0] sg_w; reg [T-1:0] sg_m; reg [15:0] sg_a [T-1:0]; reg [7:0] sg_f [T-1:0]; reg [31:0] sg_x [T-1:0]; reg sg_lf; reg [KW+1:0] tk;     // sg_pl: the kind of the last ones
+    wire [1:0] c_busy, c_free, c_dv, c_dl; wire [WB-1:0] c_dw [1:0]; wire [KW-1:0] c_dq [1:0]; wire [3:0] c_de [1:0]; wire [15:0] c_dd [1:0][3:0];    // answers: last one, warp, quad, lanes, texels
     wire tk_go = sg_v && (&c_free) && (sg_l == sg_pl || !(|c_busy));                     // (the two kinds take turns: they come out at different times)
-    wire tk_last = tk == (sg_l ? 4'(4 * KQ - 1) : 4'(KQ - 1));
-    wire [1:0] tk_q = sg_l ? tk[3:2] : tk[1:0];
+    wire tk_last = tk == (sg_l ? (KW+2)'(4 * KQ - 1) : (KW+2)'(KQ - 1));
+    wire [KW-1:0] tk_q = sg_l ? tk[KW+1:2] : tk[KW-1:0];
     assign x_we[1:0] = 2'b00; assign x_we[5] = 1'b1; assign x_nb[5] = TILE ? 6'd4 : 6'(FB_W / 16);
     assign tq_pop = tk_go && tk_last;
     always @(posedge clk) begin
         if (tq_valid) begin
-            sg_w <= tq_w; sg_m <= wt_mask[tq_w]; sg_l <= tq_l; sg_lf <= tq_lf;
-            for (int l = 0; l < T; l = l + 1) begin sg_a[l] <= tq_a[l]; sg_f[l] <= tq_f[l]; if (tq_lf) sg_x[l] <= tq_x[l]; end
+            sg_w <= tq_w; sg_m <= wt_mask[tq_w]; sg_l <= tq_l; sg_lf <= tq_lf[0];
+            for (int l = 0; l < T; l = l + 1) begin sg_a[l] <= tq_a[l]; sg_f[l] <= tq_f[l]; end
         end
+        for (int l = 0; l < T; l = l + 1) if (tq_lf[l / 4]) sg_x[l] <= tq_x[l];
         if (tk_go) sg_pl <= sg_l;
         if (reset) begin sg_v <= 1'b0; tk <= '0; sg_pl <= 1'b0; end
         else begin
             if (tq_pop) sg_v <= 1'b0;
             if (tq_valid) sg_v <= 1'b1;
-            if (tk_go) tk <= tk_last ? 4'd0 : tk + 4'd1;
+            if (tk_go) tk <= tk_last ? '0 : tk + 1'b1;
         end
     end
     for (genvar c = 0; c < 2; c = c + 1) begin : tc
@@ -267,15 +287,15 @@ module raster_x #(
             (* keep *) wire [31:0] n_look, n_fill;
             wire [23:0] qa [3:0]; wire [3:0] qm;                     // the quad: {fractions, v, u}, lanes that count
             for (genvar l = 0; l < 4; l = l + 1) begin : la
-                wire [23:0] m [0:3]; wire [3:0] n;
-                for (genvar q = 0; q < 4; q = q + 1) begin : qu localparam I = 4 * (c * KQ + q % KQ) + l; assign m[q] = {sg_f[I], sg_a[I]}; assign n[q] = sg_m[I]; end
+                wire [23:0] m [0:(1<<KW)-1]; wire [(1<<KW)-1:0] n;
+                for (genvar q = 0; q < (1 << KW); q = q + 1) begin : qu localparam I = 4 * (c * KQ + q % KQ) + l; assign m[q] = {sg_f[I], sg_a[I]}; assign n[q] = sg_m[I]; end
                 assign qa[l] = m[tk_q]; assign qm[l] = n[tk_q];
             end
             wire [23:0] ln = qa[tk[1:0]];
             // a bilinear one: the lane's place in a register, then two steps to 16ths of a texel (or as it came), then the four texels; one lane a cycle, and
             // because the lanes go one after the other one pair of converters serves all of them
-            wire [31:0] xm [0:15]; for (genvar q = 0; q < 16; q = q + 1) begin : qx assign xm[q] = sg_x[4 * (c * KQ + (q / 4) % KQ) + q % 4]; end
-            localparam MB = 6 + WB;                                 // {last, quad, lane, warp, the lane counts}
+            wire [31:0] xm [0:(4<<KW)-1]; for (genvar q = 0; q < (4 << KW); q = q + 1) begin : qx assign xm[q] = sg_x[4 * (c * KQ + (q / 4) % KQ) + q % 4]; end
+            localparam MB = 4 + KW + WB;                                 // {last, quad, lane, warp, the lane counts}
             wire [31:0] xh = xm[tk]; reg [25:0] pu, pv; reg [11:0] iu, iv; reg pf; reg [2:0] pp; reg [MB-1:0] pm [2:0]; wire [13:0] ku, kv12;
             always @(posedge clk) begin
                 pu <= {xh[15:0], ln[7:0], ln[19:18]}; pv <= {xh[31:16], ln[15:8], ln[23:22]}; iu <= {ln[7:0], ln[19:16]}; iv <= {ln[15:8], ln[23:20]}; pf <= sg_lf;
@@ -284,21 +304,27 @@ module raster_x #(
             uv_fix xu (.clk(clk), .x(pu), .lw(tex_lw), .raw(!pf), .i(iu), .y(ku)), xv (.clk(clk), .x(pv), .lw(tex_lh), .raw(!pf), .i(iv), .y(kv12));
             wire [9:0] u0 = ku[13:4], v0 = kv12[13:4], u1 = u0 + 10'd1, v1 = v0 + 10'd1; wire bl = pp[2]; wire [MB-1:0] bm = pm[2];
             wire [19:0] ca [3:0]; for (genvar l = 0; l < 4; l = l + 1) begin : cc assign ca[l] = !bl ? {2'd0, qa[l][15:8], 2'd0, qa[l][7:0]} : {(l >= 2) ? v1 : v0, (l % 2 == 1) ? u1 : u0}; end
-            localparam TB = 14 + WB;                                // {last, kind, quad, lane, warp, fractions}
+            localparam TB = 12 + KW + WB;                                // {last, kind, quad, lane, warp, fractions}
             wire rv, cb; wire [TB-1:0] rt; wire [15:0] rd [3:0];
             tex_cache_w #(.MA(MA), .TB(TB), .NS(8)) cache (.clk(clk), .reset(reset), .tw(tex_lw), .th(tex_lh), .tbase(tex_base), .inval(tex_inval), .busy(cb), .q_n(2'(pp[0]) + 2'(pp[1]) + 2'(pp[2])), .q_free(c_free[c]),
-                .q_valid(bl || (tk_go && !sg_l)), .q_t(bl ? {bm[MB-1], 1'b1, bm[1 +: WB + 4], kv12[3:0], ku[3:0]} : {tk_last, 1'b0, tk_q, 2'd0, sg_w, 8'd0}), .q_a(ca), .q_en(bl ? {4{bm[0]}} : qm), .r_valid(rv), .r_t(rt), .r_d(rd),
+                .q_valid(bl || (tk_go && !sg_l)), .q_t(bl ? {bm[MB-1], 1'b1, bm[1 +: WB + KW + 2], kv12[3:0], ku[3:0]} : {tk_last, 1'b0, tk_q, 2'd0, sg_w, 8'd0}), .q_a(ca), .q_en(bl ? {4{bm[0]}} : qm), .r_valid(rv), .r_t(rt), .r_d(rd),
                 .m_req(x_req[c]), .m_addr(x_addr[c]), .m_nb(x_nb[c]), .m_ack(x_ack[c]), .m_rd_valid(x_rd_valid[c]), .m_rdata(x_rdata[c]), .n_look(n_look), .n_fill(n_fill));
             // the blend and what goes with it
             wire [15:0] by; bilerp mix (.clk(clk), .t(rd), .fu(rt[3:0]), .fv(rt[7:4]), .y(by));
-            reg [1:0] bv; reg [WB+4:0] b0, b1;                      // {last, quad, lane, warp}
-            always @(posedge clk) begin bv <= reset ? 2'b00 : {bv[0], rv && rt[TB-2]}; b0 <= {rt[TB-1], rt[8 +: WB + 4]}; b1 <= b0; end
+            reg [1:0] bv; reg [WB+KW+2:0] b0, b1;                      // {last, quad, lane, warp}
+            always @(posedge clk) begin bv <= reset ? 2'b00 : {bv[0], rv && rt[TB-2]}; b0 <= {rt[TB-1], rt[8 +: WB + KW + 2]}; b1 <= b0; end
             wire kv = rv && !rt[TB-2];
-            assign c_dv[c] = bv[1] || kv;
-            wire [WB+4:0] o = bv[1] ? b1 : {rt[TB-1], rt[8 +: WB + 4]};
-            assign c_dl[c] = o[WB+4]; assign c_dw[c] = o[WB-1:0]; assign c_dq[c] = o[WB+2 +: 2];
-            for (genvar l = 0; l < 4; l = l + 1) begin : dd assign c_dd[c][l] = bv[1] ? by : rd[l]; assign c_de[c][l] = bv[1] ? o[WB +: 2] == 2'(l) : kv; end
-            assign c_busy[c] = cb || rv || (|bv) || (|pp);
+            // (the answer in registers: from the cache to the lanes it is half the chip; timing)
+            reg av, al; reg [WB-1:0] aw; reg [KW-1:0] aq; reg [3:0] ae; reg [15:0] ad [3:0];
+            always @(posedge clk) begin
+                av <= !reset && (bv[1] || kv); al <= o[WB+KW+2]; aw <= o[WB-1:0]; aq <= o[WB+2 +: KW];
+                for (int l = 0; l < 4; l = l + 1) begin ad[l] <= bv[1] ? by : rd[l]; ae[l] <= !reset && (bv[1] ? o[WB +: 2] == 2'(l) : kv); end
+            end
+            assign c_dv[c] = av;
+            wire [WB+KW+2:0] o = bv[1] ? b1 : {rt[TB-1], rt[8 +: WB + KW + 2]};
+            assign c_dl[c] = al; assign c_dw[c] = aw; assign c_dq[c] = aq;
+            for (genvar l = 0; l < 4; l = l + 1) begin : dd assign c_dd[c][l] = ad[l]; assign c_de[c][l] = ae[l]; end
+            assign c_busy[c] = cb || rv || (|bv) || (|pp) || av;
         end else begin : off
             assign c_busy[c] = 1'b0; assign c_free[c] = 1'b1; assign c_dv[c] = 1'b0; assign c_dl[c] = 1'b0; assign c_dw[c] = '0; assign c_dq[c] = '0; assign c_de[c] = '0;
             for (genvar l = 0; l < 4; l = l + 1) begin : z assign c_dd[c][l] = 16'd0; end
@@ -307,19 +333,19 @@ module raster_x #(
     end
     reg [1:0] jv [WARPS-1:0]; (* ram_style = "distributed" *) reg [RNB-1:0] jrd [WARPS-1:0];
     localparam [1:0] JA = (NTC > 1) ? 2'b11 : 2'b01;
-    reg jo; reg [WB-1:0] jw; wire jp = jo && tr_ready;
+    reg jo; reg [(T+3)/4-1:0] jo2 /* synthesis syn_preserve = 1 */; reg [WB-1:0] jw; reg [WB-1:0] jwq [0:(T+3)/4-1] /* synthesis syn_preserve = 1 */; wire jp = jo && tr_ready;
     always @(posedge clk) begin              // (a register: from here it goes through the write port's choice to every lane; timing)
         if (tq_valid) jrd[tq_w] <= tq_rd;
-        jo <= 1'b0;
-        for (int w = WARPS - 1; w >= 0; w = w - 1) if (jv[w] == JA && !(jp && jw == WB'(w)) && !reset) begin jo <= 1'b1; jw <= WB'(w); end
+        jo <= 1'b0; jo2 <= '0;
+        for (int w = WARPS - 1; w >= 0; w = w - 1) if (jv[w] == JA && !(jp && jw == WB'(w)) && !reset) begin jo <= 1'b1; jo2 <= '1; jw <= WB'(w); for (int q = 0; q < (T+3)/4; q = q + 1) jwq[q] <= WB'(w); end
     end
-    assign tr_valid = jo; assign tr_w = jw; assign tr_rd = jrd[jw];
+    assign tr_valid = jo; assign tr_v2 = jo2; assign tr_w = jw; assign tr_rd = jrd[jw];
     // (a lane is always looked up by the same cache: one small RAM a lane, one write port)
     for (genvar l = 0; l < T; l = l + 1) begin : jl
         localparam C = l / 4 / KQ;
         (* ram_style = "distributed" *) reg [15:0] jd [0:WARPS-1];
-        always @(posedge clk) if (c_de[C][l % 4] && c_dq[C] == 2'(l / 4 - C * KQ)) jd[c_dw[C]] <= c_dd[C][l % 4];
-        assign tr_d[l] = jd[jw];
+        always @(posedge clk) if (c_de[C][l % 4] && c_dq[C] == KW'(l / 4 - C * KQ)) jd[c_dw[C]] <= c_dd[C][l % 4];
+        assign tr_d[l] = jd[jwq[l / 4]];
     end
     always @(posedge clk) begin
         if (jp) jv[jw] <= '0;
@@ -350,7 +376,7 @@ module raster_x #(
     wire [31:0] ts_org; wire [15:0] ts_z; wire [SLB-1:0] ts_slot;
     wire rt_v, rt_ready, rt_neg; wire [31:0] rt_p0, rt_p1, rt_p2; wire [15:0] rt_z;
     wire [CB-1:0] band_y0, band_x0;
-    wire band_set;                     // the band buffer of the band being walked
+    wire band_set, band_set2;                     // the band buffer of the band being walked
     wire slot_ok;                      // no warp holds the constant slot the next record goes to
     wire rec_got, rec_take;
     reg [SLB-1:0] pslot, n_slot;       // slot of the record being read; of the next triangle taken
@@ -391,13 +417,22 @@ module raster_x #(
         assign wcov[4*(gl/2) + 2 + gl%2] = in && n1 == 3'd0 && wy != sy1;
     end
     localparam WE = 16 + 32 + SLB + RW + 2 * CB + 4 * WQ;
-    reg [2:0] wf_w, wf_r; wire [2:0] wf_n = wf_w - wf_r; wire wf_any = wf_n != 3'd0;
+    reg wh_v;                                       // there is a window at the head
+    reg [2:0] wf_w, wf_r; wire [2:0] wf_n = wf_w - wf_r; wire wf_any = wf_n != 3'd0 || wh_v;
     reg wp_v; reg [WE-1:0] wp;                      // a window on its way into wf, a cycle after the walk (timing: coverage first, then whether any)
     wire wp_go = wp_v && (|wp[4*WQ-1:0]);
     wire wf_full = wf_n[2] || (wf_n == 3'd3 && wp_v);
     reg [WE-1:0] wf [0:WF-1];
     wire w_adv = scanning && !wf_full;             // (timing: an empty window waits for room too, so the walk does not depend on the coverage)
-    wire w_lastx = {1'b0, wx} + 2 * WQ > {1'b0, sx1}, w_lasty = {1'b0, wy} + 2 > {1'b0, sy1};
+    reg w_lastx, w_lasty, w_onex;                  // the row's, the triangle's last window; a row is one window wide. (Worked out as wx, wy change: their way leads through the setup back to the list; timing)
+    wire t_onex = {1'b0, ts_x0} + 2 * WQ > {1'b0, ts_x1};
+    always @(posedge clk) begin
+        if (ts_ready) begin w_onex <= t_onex; w_lastx <= t_onex; w_lasty <= {1'b0, ts_y0} + 2 > {1'b0, ts_y1}; end
+        else if (w_adv) begin
+            if (w_lastx) begin w_lastx <= w_onex; w_lasty <= {1'b0, wy} + 4 > {1'b0, sy1}; end
+            else w_lastx <= {1'b0, wx} + 4 * WQ > {1'b0, sx1};
+        end
+    end
     wire w_end = w_adv && w_lastx && w_lasty;
     assign ts_ready = !scanning || w_end;
     always @(posedge clk) begin
@@ -425,35 +460,38 @@ module raster_x #(
         end
     end
     // quads out of the windows
-    wire [WE-1:0] wh = wf[wf_r[1:0]];
+    // (the window at the head has registers of its own, and which of its quads are left is worked out as it moves there; timing)
+    reg [WE-1:0] wh; wire [WE-1:0] wh_n = wf[wf_r[1:0]]; wire w_pop; wire wh_ld = wf_n != 3'd0 && (!wh_v || w_pop);
     wire [4*WQ-1:0] wh_c = wh[4*WQ-1:0]; wire [CB-1:0] wh_x = wh[4*WQ +: CB], wh_y = wh[4*WQ+CB +: CB]; wire [RW-1:0] wh_row = wh[4*WQ+2*CB +: RW];
     wire [SLB-1:0] wh_slot = wh[4*WQ+2*CB+RW +: SLB];
     // two quads a cycle: one of an even and one of an odd quad column (x[1]), whose depths lie in different memories
-    reg [WQ-1:0] w_done, w_left, w_tk; reg [2:0] w_sel [1:0]; reg [1:0] w_av;
+    reg [WQ-1:0] w_left, w_tk; reg [2:0] w_sel [1:0]; reg [1:0] w_av;
     wire z_room; wire [1:0] z_hazard;
-    wire [1:0] z_go2 = {2{wf_any && z_room}} & w_av & ~z_hazard;
+    wire [1:0] z_go2 = {2{wh_v && z_room}} & w_av & ~z_hazard;
     always @(*) begin
-        for (int q = 0; q < WQ; q = q + 1) w_left[q] = (|wh_c[4*q +: 4]) && !w_done[q];
         w_av = 2'b00; w_sel[0] = '0; w_sel[1] = '0;
         for (int q = WQ - 1; q >= 0; q = q - 1) if (w_left[q]) begin w_av[wh_x[1] ^ q[0]] = 1'b1; w_sel[wh_x[1] ^ q[0]] = 3'(q); end
         w_tk = '0;
         for (int p = 0; p < 2; p = p + 1) if (z_go2[p]) w_tk[w_sel[p]] = 1'b1;
     end
     (* keep *) wire z_go = |z_go2;
-    wire w_pop = z_go && (w_left & ~w_tk) == '0;
+    assign w_pop = z_go && (w_left & ~w_tk) == '0;
     reg [1:0] zq_v2; wire zq_v = |zq_v2; reg [3:0] covq [1:0]; reg [CB-1:0] qx [1:0]; reg [CB-1:0] qy; reg [31:0] q_org; reg [15:0] q_z; reg [SLB-1:0] q_slot;
-    wire [CB-1:0] w_qx [1:0]; for (genvar p = 0; p < 2; p = p + 1) begin : wqx assign w_qx[p] = wh_x + {w_sel[p], 1'b0}; end
+    reg [CB-1:0] wh_qx [WQ-1:0]; always @(posedge clk) if (wh_ld) for (int q = 0; q < WQ; q = q + 1) wh_qx[q] <= wh_n[4*WQ +: CB] + CB'(2 * q);      // (each quad's column, as the window is taken over: no sum behind the choice; timing)
+    wire [CB-1:0] w_qx [1:0]; for (genvar p = 0; p < 2; p = p + 1) begin : wqx assign w_qx[p] = wh_qx[w_sel[p] % WQ]; end
     always @(posedge clk) begin
-        if (reset) begin wf_r <= '0; w_done <= '0; zq_v2 <= 2'b00; end
+        if (wh_ld) wh <= wh_n;
+        if (reset) begin wf_r <= '0; wh_v <= 1'b0; zq_v2 <= 2'b00; end
         else begin
             zq_v2 <= z_go2;
-            if (w_pop) begin wf_r <= wf_r + 3'd1; w_done <= '0; end
-            else w_done <= w_done | w_tk;
+            if (wh_ld) begin wf_r <= wf_r + 3'd1; wh_v <= 1'b1; for (int q = 0; q < WQ; q = q + 1) w_left[q] <= |wh_n[4*q +: 4]; end
+            else begin if (w_pop) wh_v <= 1'b0; w_left <= w_left & ~w_tk; end
         end
         for (int p = 0; p < 2; p = p + 1) begin covq[p] <= wh_c[4*w_sel[p] +: 4]; qx[p] <= w_qx[p]; end
         qy <= wh_y; {q_z, q_org} <= wh[WE-1 -: 48]; q_slot <= wh_slot;
     end
-    wire [1:0] q_hid; wire [1:0] qt = zq_v2 & ~q_hid; (* keep *) wire quad_take = |qt; (* keep *) wire quad_two = &qt; (* keep *) wire z_two = &z_go2;
+    wire [1:0] q_hid; reg [1:0] qt; always @(posedge clk) qt <= reset ? 2'b00 : zq_v2 & ~q_hid;      // (seen, a cycle later: timing)
+    (* keep *) wire quad_take = |qt; (* keep *) wire quad_two = &qt; (* keep *) wire z_two = &z_go2;
     // constant memory: 2 banks, the even words and the odd ones, filled 4 words at a time (a record's words 0 .. 11 and 17 .. 27, 29: slot, slot + 1), two in each half
     // of the cycle (cm_ram); every two quads of a warp have a copy, and a quad reads its word and the one before it from different banks
     wire bw_we; wire [3:0] bw_k; wire [127:0] bw_d; wire [1:0] bw_ty;
@@ -527,9 +565,12 @@ module raster_x #(
         always @(posedge clk) if (wt_we) m[pl_w] <= {b_x[q][XL-1:0], YB'(b_y[q][YB-1:0] - band_y0[YB-1:0])};
     end
     reg [WARPS-1:0] wt_set;            // the band buffer its quads go to
-    wire [2:0] pl_last = (npre == 3'd2) ? 3'd1 : 3'd2;
+    reg [$clog2(T)-2:0] b_n;           // the buffered quads
+    wire [2:0] pl_last = (npre == 3'd2 && PF1) ? 3'd1 : 3'd2;     // (G < 8: F1 goes in step 2)
     // (8 quads: a converter to FP32 for two quads, not two a quad: pl_n counts four conversions in steps 0 and 1, F0 and F1, written the cycle after)
-    localparam PF1 = G == 8; reg [2:0] pl_n; wire pl_wr = pl_busy && (!PF1 || pl_k >= 3'd2 || pl_n[2]);
+    localparam PF1 = G == 8; reg [2:0] pl_n; reg pl_c; reg [1:0] pl_m;        // pl_c, pl_m: the place chosen a cycle ago is converted now (timing)
+    wire pl_wr = pl_busy && (!PF1 || pl_k >= 3'd2 || (pl_n[2] && !pl_c));
+    always @(posedge clk) begin pl_c <= PF1 && !reset && pl_busy && !pl_n[2]; pl_m <= pl_n[1:0]; end
     wire pl_end = pl_wr && (pl_k == pl_last) && preload_ok;
     assign wt_we = pl_end && !reset && mode;
     // (free_any, free_w: from the cycle before; only a warp's taking makes it less free, and none is free in the cycle after one: timing)
@@ -545,10 +586,10 @@ module raster_x #(
     // covered quads wait here; a warp takes G of them. A lone one waits a little for company
     localparam QE = 32 + 4 + SLB + 2 * CB, QA = $clog2(QF);
     wire [15:0] q_fy = 16'({qy, 4'b1000}) - q_org[31:16];
-    wire [QE-1:0] qi_d [1:0];
+    reg [QE-1:0] qi_d [1:0];
     for (genvar p = 0; p < 2; p = p + 1) begin : qid
         wire [15:0] fx = 16'({qx[p], 4'b1000}) - q_org[15:0];
-        assign qi_d[p] = {q_fy, fx, q_slot, covq[p], qy, qx[p]};
+        always @(posedge clk) qi_d[p] <= {q_fy, fx, q_slot, covq[p], qy, qx[p]};
     end
     // the next warp's quads are gathered here; it starts when they are G, or nothing has come for NQ cycles, or the band has no more.
     // QX places more: quads that come while no warp is free, moved down when one takes the first G
@@ -562,14 +603,15 @@ module raster_x #(
     (* keep *) wire full = qn >= 4'(G);
     wire qf_any = qn != '0;
     wire band_fin;
-    wire q_last = band_fin && !tri_busy && !wp_v && !wf_any && !zq_v && !scanning;
+    reg q_last; always @(posedge clk) q_last <= band_fin && !tri_busy && !wp_v && !wf_any && !zq_v && !scanning && qt == 2'b00;      // (a cycle late: timing)
     wire accept = qf_any && free_any && (!pl_busy || pl_end) && (full || q_age >= 5'(NQ) || q_last);
     always @(posedge clk) begin free_any <= free_c && !accept && !reset; free_w <= free_cw; end
     wire [3:0] q_tk = full ? 4'(G) : qn;
     wire [3:0] q_base = accept ? qn - q_tk : qn;
-    wire [3:0] q_base1 = q_base + 4'(qt[0]);
+    // (the places worked out for both answers of accept, which comes late: timing)
+    wire [3:0] qb_n = qn, qb_a = full ? qn - 4'(G) : 4'd0, qb1_n = qb_n + 4'(qt[0]), qb1_a = qb_a + 4'(qt[0]);
     wire [SLB-1:0] qh_slot = qh[0][QE-33 -: SLB];
-    assign z_room = 5'(qn) + 5'(zq_v2[0]) + 5'(zq_v2[1]) + 5'd2 <= 5'(G + QX);
+    assign z_room = 5'(qn) + 5'(zq_v2[0]) + 5'(zq_v2[1]) + 5'(qt[0]) + 5'(qt[1]) + 5'd2 <= 5'(G + QX);
     always @(posedge clk) begin
         if (reset) begin qn <= '0; q_age <= '0; end
         else begin
@@ -577,12 +619,15 @@ module raster_x #(
             q_age <= (!qf_any || accept || quad_take) ? 5'd0 : (&q_age) ? q_age : q_age + 5'd1;
         end
         for (int q = 0; q < G + QX; q = q + 1) begin
-            if (qt[1] && q_base1 == 4'(q)) qh_r[q*QE +: QE] <= qi_d[1];
-            else if (qt[0] && q_base == 4'(q)) qh_r[q*QE +: QE] <= qi_d[0];
+            if (qt[1] && (accept ? qb1_a == 4'(q) : qb1_n == 4'(q))) qh_r[q*QE +: QE] <= qi_d[1];
+            else if (qt[0] && (accept ? qb_a == 4'(q) : qb_n == 4'(q))) qh_r[q*QE +: QE] <= qi_d[0];
             else if (accept && q < QX) qh_r[q*QE +: QE] <= qh_r[((q + G) % (G + QX))*QE +: QE];
         end
     end
-    reg [SLB-1:0] wt_slot [WARPS-1:0][G-1:0]; reg [G-1:0] wt_sv [WARPS-1:0];
+    // The slot of each quad of each warp, and whether there is one. Plain vectors written with constant indices, not arrays: Gowin's synthesis (V1.9.12.04) made one
+    // table of the two arrays that were here, written as rows of {slots, valid} a warp and read as if all the valid bits came first; so "held" looked at other bits
+    // and a slot got new constants while a warp still drew with the old ones (a few wrong pixels a picture, never in a simulation of the source).
+    reg [WARPS*G*SLB-1:0] wt_slot; reg [WARPS*G-1:0] wt_sv;
     // BLD: a warp with see-through quads gives its colours out only when every warp that started before it has: so they are mixed in the order of the list.
     // (Inside a warp and in the ROP's queue the quads are in order anyway.)
     wire [G-1:0] eb_w;                 // of the warp in emit_pre
@@ -609,21 +654,25 @@ module raster_x #(
         held = 1'b0; wr_held = 1'b0;
         for (int w = 0; w < WARPS; w = w + 1)
             for (int q = 0; q < G; q = q + 1)
-            if ((running[w] || (pl_busy && pl_w == w)) && wt_sv[w][q]) begin
-                if (near(wt_slot[w][q])) held = 1'b1;
-                if (wt_slot[w][q] == pslot || wt_slot[w][q] == SLB'(pslot + 1)) wr_held = 1'b1;
+            if ((running[w] || (pl_busy && pl_w == w)) && wt_sv[w*G+q]) begin
+                if (near(wt_slot[(w*G+q)*SLB +: SLB])) held = 1'b1;
+                if (wt_slot[(w*G+q)*SLB +: SLB] == pslot || wt_slot[(w*G+q)*SLB +: SLB] == SLB'(pslot + 1)) wr_held = 1'b1;
             end
         if (scanning && near(s_slot)) held = 1'b1;
         if (tz_near) held = 1'b1;
         if (wp_v && near(wp[4*WQ+2*CB+RW +: SLB])) held = 1'b1;
-        if (wf_any && near(wh_slot)) held = 1'b1;
+        if (wh_v && near(wh_slot)) held = 1'b1;
+        if (wf_n != 3'd0 && !wh_v && near(wh_n[4*WQ+2*CB+RW +: SLB])) held = 1'b1;     // (the oldest window)
         if (zq_v && near(q_slot)) held = 1'b1;
+        if (qt[0] && near(qi_d[0][QE-33 -: SLB])) held = 1'b1;
+        if (qt[1] && near(qi_d[1][QE-33 -: SLB])) held = 1'b1;
         if (qf_any && near(qh_slot)) held = 1'b1;     // (the oldest quad waiting)
         if (scanning && s_slot == pslot) wr_held = 1'b1;
         if (wp_v && wp[4*WQ+2*CB+RW +: SLB] == pslot) wr_held = 1'b1;
     end
     always @(posedge clk) begin
-        if (accept) for (int q = 0; q < G; q = q + 1) begin wt_slot[free_w][q] <= qh[q][QE-33 -: SLB]; wt_sv[free_w][q] <= 4'(q) < q_tk; end
+        for (int w = 0; w < WARPS; w = w + 1) if (accept && free_w == WB'(w))
+            for (int q = 0; q < G; q = q + 1) begin wt_slot[(w*G+q)*SLB +: SLB] <= qh[q][QE-33 -: SLB]; wt_sv[w*G+q] <= 4'(q) < q_tk; end
         slot_ok_r <= !held;
     end
     assign slot_ok = slot_ok_r;
@@ -651,24 +700,28 @@ module raster_x #(
         s2f = !n[15] ? 32'd0 : {v[15], 8'd142 - {4'd0, lz}, n[14:0], 8'd0};
     endfunction
     // (timing: worked out the cycle before: F0 as the quads are taken, F1 in step 0)
-    assign preload_f_we = pl_wr && (pl_k < 3'd2);
-    assign preload_fa = RNB'(pl_k[0]);
+    // (G < 8: in steps 1 and 2, converted from b_fx in step 0 and from b_fy in step 1)
+    assign preload_nx = {PF1 || !accept, accept || (pl_busy && !pl_end)};
+    assign preload_f_we = pl_wr && (PF1 ? pl_k < 3'd2 : pl_k != 3'd0);
+    assign preload_fa = PF1 ? RNB'(pl_k[0]) : RNB'(pl_k[1]);
     wire pf_1 = pl_busy && (pl_k == 3'd0);
+    (* syn_preserve = 1 *) reg pf_s; always @(posedge clk) pf_s <= !(reset || !mode || sw_rdy) && (accept || (pf_s && !preload_ok));      // (the same beside accept, where it counts, from a register: timing)
     for (genvar h = 0; h < G / 2; h = h + 1) begin : pc
         wire [15:0] c = pl_a[2 * h] ? (pl_n[0] ? b_fy[2 * h + 1] : b_fy[2 * h]) : (pl_n[0] ? b_fx[2 * h + 1] : b_fx[2 * h]);
-        wire [31:0] f; if (PF1) begin : y assign f = s2f({c[15:4] + 12'(pl_n[1]), c[3:0]}); end else begin : n assign f = '0; end
+        reg [15:0] cq; always @(posedge clk) cq <= {c[15:4] + 12'(pl_n[1]), c[3:0]};
+        wire [31:0] f; if (PF1) begin : y assign f = s2f(cq); end else begin : n assign f = '0; end
     end
     for (genvar q = 0; q < G; q = q + 1) begin : pfl
         reg [31:0] pf0, pf1;
         if (PF1) begin : one
-            wire cv = pl_busy && !pl_n[2];            // (not by preload_ok: timing)
-            always @(posedge clk) if (cv && pl_n[0] == 1'(q)) begin if (pl_n[1]) pf1 <= pc[q / 2].f; else pf0 <= pc[q / 2].f; end
+            always @(posedge clk) if (pl_c && pl_m[0] == 1'(q)) begin if (pl_m[1])       // (not by preload_ok: timing)
+                pf1 <= pc[q / 2].f; else pf0 <= pc[q / 2].f; end
         end else begin : two
-            wire [15:0] pf_b = pf_1 ? b_fy[q] : qh[q][QE-32 +: 16];
-            always @(posedge clk) if (accept || (pf_1 && preload_ok)) begin pf0 <= s2f(pf_b); pf1 <= s2f(pf_b + 16'd16); end
+            wire [15:0] pf_b = pl_k[0] ? b_fy[q] : b_fx[q];
+            always @(posedge clk) if (pl_k == 3'd0 || (pl_k[0] && preload_ok)) begin /* (step 2 may have to wait: then it stays) */ pf0 <= s2f(pf_b); pf1 <= s2f(pf_b + 16'd16); end
         end
         for (genvar gp = 0; gp < 4; gp = gp + 1) begin : l
-            assign preload_fd[4*q+gp] = (pl_a[q] ? (gp >> 1) & 1 : gp & 1) ? pf1 : pf0;
+            assign preload_fd[4*q+gp] = ((pl_a[q] ^ !PF1) ? (gp >> 1) & 1 : gp & 1) ? pf1 : pf0;
         end
     end
     always @(*) begin
@@ -692,6 +745,8 @@ module raster_x #(
         always @(posedge clk) if (accept) for (int q = 0; q < G; q = q + 1) b_ty[q] <= s_ty[qh[q][QE-33 -: SLB-1]];
     end else begin : nsrec always @(*) for (int q = 0; q < G; q = q + 1) b_ty[q] = 2'd0; end endgenerate
     always @(posedge clk) begin
+        if (accept) b_n <= ($clog2(T)-1)'(q_tk);
+        if (pl_end) warp_threads[pl_w] <= {b_n, 2'b00};
         if (accept) for (int q = 0; q < G; q = q + 1) begin
             b_x[q] <= qh[q][CB-1:0]; b_y[q] <= qh[q][2*CB-1:CB]; b_mask[4*q +: 4] <= 4'(q) < q_tk ? qh[q][2*CB +: 4] : 4'd0;
             b_slot[q] <= qh[q][QE-33 -: SLB]; {b_fy[q], b_fx[q]} <= qh[q][QE-1 -: 32];
@@ -763,6 +818,7 @@ module raster_x #(
     localparam EA = $clog2(2 * WARPS);
     reg [G-1:0] eqv [0:(1<<EA)-1];
     reg [EA:0] ew, er_; wire [EA-1:0] eh = er_[EA-1:0];
+    wire [EA-1:0] ehq [G-1:0];      // (a copy of eh for each quad's RAM: one net to all was 6 ns)
     reg [G-1:0] eg_done;
     reg e_set; reg [(1<<EA)-1:0] eqs; reg [EA:0] e_ns [1:0];      // the EMITs' band buffers; how many wait for each
     wire [G-1:0] eleft = eqv[eh] & ~eg_done;
@@ -786,7 +842,11 @@ module raster_x #(
     end else begin : eql assign eo = eqo[egi]; end
     for (genvar q = 0; q < G; q = q + 1) if (!EQB) begin : eqr
         (* ram_style = "distributed" *) reg [EB-1:0] eq [0:(1<<EA)-1];
-        assign eqo[q] = eq[eh];
+        reg [EA-1:0] rq /* synthesis syn_preserve = 1 */; always @(posedge clk) if (reset) rq <= '0; else if (e_last) rq <= rq + 1'b1;
+        assign ehq[q] = rq; assign eqo[q] = eq[ehq[q]];
+`ifdef SB_SIM
+        always @(posedge clk) if (!reset && rq != eh) $display("SB_ERROR t=%0t ehq", $time);
+`endif
         always @(posedge clk) if (emit_valid)
             eq[ew[EA-1:0]] <= EB'({ea_[q], ex[q], ey[q], em[4*q +: 4], emit_z[4*q+3], emit_z[4*q+2], emit_z[4*q+1], emit_z[4*q], emit_color[4*q+3], emit_color[4*q+2], emit_color[4*q+1], emit_color[4*q]});
     end
@@ -836,13 +896,14 @@ module raster_x #(
 
     // W stage
     reg [BA-1:0] w_addr;
-    reg [15:0] w_z [0:3];
-    reg [15:0] w_color [0:3];
-    reg [3:0] lw_valid;                        // last cycle's writes, for a read of the same quad
-    reg [BA-1:0] lw_addr;
-    reg [15:0] lw_z [0:3];
-    reg w_bl; reg [5:0] w_a [0:3]; reg [3:0] lwc_valid; reg [15:0] lw_c [0:3];       // BLD: mixed; how; last cycle's colours
-    wire [3:0] w_pass;
+    (* syn_ramstyle = "registers", syn_preserve = 1 *) reg [3:0][15:0] w_z, w_color;
+    // A quad's way (timing: one step a cycle): R: its places are read. A: the old words come (a_*). B: depth compared, colour mixed (b_*). W: written (w_*). L: a cycle after that.
+    // An older quad of the same place that is in A, B or W while this one is in R has not written what this one reads: seen in R (n1, n2, n3), taken over in B, A, A
+    reg w_bl; reg [3:0] w_pass, lw_valid, lwc_valid; (* syn_ramstyle = "registers", syn_preserve = 1 *) reg [3:0][15:0] lw_z, lw_c;       // w_pass: these are written; lw_: the last ones that were: depths, colours
+    reg [3:0] a_msk, b_msk; reg [BA-1:0] a_addr, b_addr; reg a_bl, b_bl;
+    // (plain vectors kept as registers: as arrays Gowin's synthesis made block RAMs of the chain a, b, in a mode the chip does not have: PA2122)
+    (* syn_ramstyle = "registers", syn_preserve = 1 *) reg [3:0][15:0] a_z, b_z, a_color, b_color; (* syn_ramstyle = "registers", syn_preserve = 1 *) reg [3:0][5:0] a_a, b_a;
+    reg [EZA:0] a_ea, b_ea; reg a_ep, b_ep;
     // the clear writes in cycles the ROP does not (BAND: it runs beside the drawing)
     wire clr_step = clearing && (!BAND || w_mask == 4'd0);
 
@@ -873,13 +934,18 @@ module raster_x #(
             wire [15:0] zrs [1:0]; reg zrs_s; always @(posedge clk) zrs_s <= r_addr[BA-1];
             assign z_rd[gb] = zrs[zrs_s];
             assign f_rd[gb] = fr;
-            // the last write was at this place: compared a cycle earlier (lw_addr follows w_addr, w_addr follows r_addr), one register for the depth and one for the colour
-            reg hz /* synthesis syn_preserve = 1 */, hc /* synthesis syn_preserve = 1 */; always @(posedge clk) begin hz <= r_addr == w_addr; hc <= r_addr == w_addr; end
-            wire [15:0] z_old = (lw_valid[gb] && hz) ? lw_z[gb] : z_rd[gb];
-            assign w_pass[gb] = w_mask[gb] && (w_z[gb] < z_old);
+            reg wpc /* synthesis syn_preserve = 1 */;      // w_pass[gb] again, for the colour that is taken over (timing)
+            reg n1 /* synthesis syn_preserve = 1 */, n2 /* synthesis syn_preserve = 1 */, n3 /* synthesis syn_preserve = 1 */, n1b /* synthesis syn_preserve = 1 */;
+            reg [15:0] zo;                     // the old depth in B
+            wire [15:0] zo_b = (n1b && w_pass[gb] && !w_bl) ? w_z[gb] : zo;
+            always @(posedge clk) begin
+                n1 <= r_addr == a_addr; n2 <= r_addr == b_addr; n3 <= r_addr == w_addr; n1b <= n1;
+                zo <= (n2 && w_pass[gb] && !w_bl) ? w_z[gb] : (n3 && lw_valid[gb]) ? lw_z[gb] : z_rd[gb];
+                w_pass[gb] <= !reset && b_msk[gb] && (b_z[gb] < zo_b); wpc <= !reset && b_msk[gb] && (b_z[gb] < zo_b);
+            end
             wire we = clr_step || w_pass[gb];
             wire [BA-1:0] wa = clr_step ? c_addr : w_addr;
-            wire [15:0] w_mix;
+            reg [15:0] w_mix;
             if (BLD == 0) begin : cb1
                 (* no_rw_check *) reg [15:0] cbuf [0:BN-1];
                 always @(posedge clk) if (we) cbuf[wa] <= clr_step ? clear_color : w_color[gb];
@@ -893,7 +959,7 @@ module raster_x #(
                 end else begin : fv
                     always @(posedge fb_clk) fr <= cbuf[f_addr];
                 end
-                assign w_mix = '0;
+                always @(*) w_mix = '0;
             end else begin : cb2
                 wire [15:0] cr [1:0]; reg fs, ds; always @(posedge clk) begin fs <= fl_set; ds <= r_addr[BA-1]; end
                 always @(*) fr = cr[fs];
@@ -906,9 +972,14 @@ module raster_x #(
                     always @(posedge clk) if (lb || cc || (w_pass[gb] && w_addr[BA-1] == 1'(s))) cbuf[ca] <= lb ? ld_d[16*(gb & 1) +: 16] : cc ? clear_color : w_mix;
                     always @(posedge clk) if (cc || lb) cbuf[fa] <= lb ? ld_d[32 + 16*(gb & 1) +: 16] : clear_color; else q <= cbuf[fa];        // (no read in a write's cycle: this chip has no read-before-write)
                 end
-                wire [15:0] c_old = lwc_valid[gb] && hc ? lw_c[gb] : cr[ds];
-                blend mix (.s(w_color[gb]), .d(c_old), .a(w_a[gb][5:1]), .add(w_a[gb][0]), .on(w_bl), .y(w_mix));
-                always @(posedge clk) lw_c[gb] <= w_mix;
+                reg c1b /* synthesis syn_preserve = 1 */; reg [15:0] co; wire [15:0] mx; wire [15:0] co_b = (c1b && wpc) ? w_mix : co;
+                wire [32:0] pw; wire [5:0] wq; blend_a mixa (.clk(clk), .s(a_color[gb]), .a(a_a[gb][5:1]), .add(a_a[gb][0]), .pw(pw), .wq(wq));
+                blend_b mix (.s(b_color[gb]), .d(co_b), .pw(pw), .wq(wq), .on(b_bl), .y(mx));
+`ifdef SB_SIM
+                wire [15:0] mx0; blend mix0 (.s(b_color[gb]), .d(co_b), .a(b_a[gb][5:1]), .add(b_a[gb][0]), .on(b_bl), .y(mx0));
+                always @(posedge clk) if (!reset && b_msk[gb] && mx != mx0) $display("SB_ERROR t=%0t blend", $time);
+`endif
+                always @(posedge clk) begin c1b <= n1; co <= (n2 && wpc) ? w_mix : (n3 && lwc_valid[gb]) ? lw_c[gb] : cr[ds]; w_mix <= mx; lw_c[gb] <= w_mix; end
             end
             for (genvar s = 0; s < 2; s = s + 1) begin : zs
                 (* no_rw_check *) reg [15:0] zbuf [0:ZBN-1]; reg [15:0] zr;
@@ -940,18 +1011,17 @@ module raster_x #(
     wire c_last = HX ? (c_addr[CLB-1:0] == CLB'(CELLS / 2 - 1)) : BAND ? (c_addr[BA-(PP ? 2 : 1):8] == {(BHB - 1){1'b1}} && c_addr[7:0] == CW - 1) : (c_addr == BN - 1);
     always @(posedge clk) begin
         if (reset) begin
-            w_mask <= 4'd0;
-            lw_valid <= 4'd0; lwc_valid <= 4'd0; w_bl <= 1'b0;
+            w_mask <= 4'd0; a_msk <= 4'd0; b_msk <= 4'd0;
+            lw_valid <= 4'd0; lwc_valid <= 4'd0; w_bl <= 1'b0; a_bl <= 1'b0; b_bl <= 1'b0;
             clearing <= 1'b0;
         end else begin
-            lw_valid <= w_bl ? 4'd0 : w_pass; lwc_valid <= w_pass; w_bl <= oa[24]; for (int l = 0; l < 4; l = l + 1) w_a[l] <= oa[6*l +: 6];
-            lw_addr <= w_addr;
-            for (int l = 0; l < 4; l = l + 1) lw_z[l] <= w_z[l];
-            w_mask <= r_v ? omask : 4'd0;
-            w_addr <= r_addr; w_ea <= {r_set, cell_e(oy[YB-1:1], 7'(ox[XL-1:2]))}; w_ep <= ox[1];
+            lw_valid <= w_bl ? 4'd0 : w_pass; lwc_valid <= w_pass;
+            a_msk <= r_v ? omask : 4'd0; a_addr <= r_addr; a_ea <= {r_set, cell_e(oy[YB-1:1], 7'(ox[XL-1:2]))}; a_ep <= ox[1]; a_bl <= oa[24];
+            b_msk <= a_msk; b_addr <= a_addr; b_ea <= a_ea; b_ep <= a_ep; b_bl <= a_bl;
+            w_mask <= b_msk; w_addr <= b_addr; w_ea <= b_ea; w_ep <= b_ep; w_bl <= b_bl;
             for (int l = 0; l < 4; l = l + 1) begin
-                w_z[l] <= eo[64 + 16*l +: 16];
-                w_color[l] <= eo[16*l +: 16];
+                lw_z[l] <= w_z[l]; w_z[l] <= b_z[l]; b_z[l] <= a_z[l]; a_z[l] <= eo[64 + 16*l +: 16];
+                w_color[l] <= b_color[l]; b_color[l] <= a_color[l]; a_color[l] <= eo[16*l +: 16]; b_a[l] <= a_a[l]; a_a[l] <= oa[6*l +: 6];
             end
             if (!BAND && clear_go) begin
                 clearing <= 1'b1;
@@ -971,13 +1041,13 @@ module raster_x #(
     // BAND: binning, band order, write-out
     // ------------------------------------------------------------------
     // the walk has nothing left of this band (the warps may still draw it): band_ctl goes on to the next one
-    wire pipe_idle = !qf_any && !tri_busy && !wp_v && !wf_any && !zq_v && !scanning && !pl_busy;
+    wire pipe_idle = !qf_any && !tri_busy && !wp_v && !wf_any && !zq_v && qt == 2'b00 && !scanning && !pl_busy;
     reg [1:0] back_busy;
     always @(*) for (int s = 0; s < 2; s = s + 1)
-        back_busy[s] = (|(running & (s[0] ? wt_set : ~wt_set))) || (pl_busy && band_set == s[0]) || (emit_pre && wt_set[emit_pre_w] == s[0]) || (emit_valid && e_set == s[0]) ||
-                       e_ns[s] != '0 || ((|w_mask) && w_addr[BA-1] == s[0]);
+        back_busy[s] = (|(running & (s[0] ? wt_set : ~wt_set))) || (pl_busy && band_set2 == s[0]) || (emit_pre && wt_set[emit_pre_w] == s[0]) || (emit_valid && e_set == s[0]) ||
+                       e_ns[s] != '0 || ((|w_mask) && w_addr[BA-1] == s[0]) || ((|b_msk) && b_addr[BA-1] == s[0]) || ((|a_msk) && a_addr[BA-1] == s[0]);
     wire render_busy;
-    always @(posedge clk) sw_rdy <= !reset && sw_req && !sw_done && pipe_idle && back_busy == 2'b00 && !(|running) && !tc_busy && w_mask == 4'd0;
+    always @(posedge clk) sw_rdy <= !reset && sw_req && !sw_done && pipe_idle && back_busy == 2'b00 && !(|running) && !tc_busy && {a_msk, b_msk, w_mask} == 12'd0;
     generate if (BAND) begin : bandc
         wire [4:0] rec_addr; wire rec_re; wire [31:0] rec_word = 32'd0;
         wire cmd = reg_we && reg_addr == 5'd1;
@@ -994,7 +1064,7 @@ module raster_x #(
             .rec_word(rec_word), .rec_addr(rec_addr), .rec_re(rec_re),
             .h_by0(h_by0), .hw_we(hw_we), .hw_addr(hw_addr), .hw_data(hw_data),
             .cur_id(cur_id), .zmin(b_zmin), .rec_start(rec_start), .bc_we(bc_we), .bc_k(bc_k), .bc_n(), .bc_d(bc_d), .rec_got(rec_got), .rec_take(rec_take), .box_we(box_we), .box(box), .org(bc_org), .eg_we(eg_we), .eg_i(eg_i), .eg_a(eg_a), .eg_b(eg_b), .eg_e(eg_e), .slot_ok(slot_ok), .tri_go(tri_go_nc), .tri_pend(1'b0), .back_busy(back_busy), .band_fin(band_fin), .pipe_idle(pipe_idle),
-            .band_y0(band_y0), .band_x0(band_x0), .band_set(band_set),
+            .band_y0(band_y0), .band_x0(band_x0), .band_set(band_set), .band_set2(band_set2),
             .fl_set(fl_set), .fl_line(fl_line), .fl_k(fl_k), .fl_rdata(fl_rdata),
             .clr_go(clr_go), .clr_set(clr_set), .clr_busy(clearing), .zclr_go(), .zclr_busy(1'b0),
             .m_req(), .m_we(), .m_addr(), .m_nb(), .m_ack(1'b0), .m_wr_next(1'b0), .m_wdata(), .m_rd_valid(1'b0), .m_rdata(32'd0), .m_done(1'b0),
@@ -1003,7 +1073,7 @@ module raster_x #(
             .o_req(x_req[5]), .o_addr(x_addr[5]), .o_ack(x_ack[5]), .o_wr_next(x_wr_next2), .o_done(x_done[5]), .o_k(o_k), .x_rec(x_rdata[2]), .x_y(x_rdata[4][31:0]), .x_done(x_done[4:2]), .ld_we(ld_we), .ld_line(ld_line), .ld_x(ld_x), .ld_d(ld_d), .bw_we(bw_we), .bw_k(bw_k), .bw_d(bw_d), .bw_ty(bw_ty), .n_tri_bands(n_tri_bands), .n_carry(n_carry));
     end endgenerate
 
-    assign busy = qf_any || e_any || (EQB && r_vq) || tc_busy || scan_busy || scanning || wp_v || pl_busy || (|running) || emit_valid || (|w_mask) || clearing || clear_go || render_busy;
+    assign busy = qf_any || e_any || (EQB && r_vq) || tc_busy || scan_busy || scanning || wp_v || pl_busy || (|running) || emit_valid || (|w_mask) || (|b_msk) || (|a_msk) || clearing || clear_go || render_busy;
 endmodule
 
 // 8 words of EB bits written together, one read (a cycle later): a block RAM for every 4 bits, 32 bits wide at its write port
@@ -1052,14 +1122,15 @@ module cm_ram #(parameter AB = 10, parameter G = 8) (
     input wire [AB-1:0] ra [G-1:0], output wire [31:0] q [G-1:0]
 );
 `ifdef TG_GOWIN
-    if (G <= 4) begin : sm      // up to 16 lanes: a memory a quad, read with a whole cycle to go (shared by two quads, what is read had half a cycle: the slowest path of the 32 lanes' circuit)
+    if (G <= 6) begin : sm      // up to 24 lanes: a memory a quad, read with a whole cycle to go (shared by two quads, what is read had half a cycle: the slowest path of the 32 lanes' circuit)
         reg tg = 1'b0, tg2 = 1'b0, mid /* synthesis syn_preserve = 1 */ = 1'b0; always @(posedge clk) tg <= !tg; always @(posedge clk2) begin tg2 <= tg; mid <= tg == tg2; end
-        reg v0, v1; reg [AB-1:0] a0, a1; reg [31:0] d0, d1;
-        always @(posedge clk) begin v0 <= we0; v1 <= we1; a0 <= wa0; a1 <= wa1; d0 <= wd0; d1 <= wd1; end
-        reg w; reg [AB-1:0] a; reg [31:0] d;
-        always @(posedge clk2) begin w <= mid ? v0 : v1; a <= mid ? a0 : a1; d <= mid ? d0 : d1; end
         for (genvar g = 0; g < G; g = g + 1) begin : c
             wire [AB-1:0] rg = ra[g];
+            reg v0 /* synthesis syn_preserve = 1 */, v1 /* synthesis syn_preserve = 1 */; reg [AB-1:0] a0 /* synthesis syn_preserve = 1 */, a1 /* synthesis syn_preserve = 1 */; reg [31:0] d0 /* synthesis syn_preserve = 1 */, d1 /* synthesis syn_preserve = 1 */;
+            always @(posedge clk) begin v0 <= we0; v1 <= we1; a0 <= wa0; a1 <= wa1; d0 <= wd0; d1 <= wd1; end
+            // (what is written, once a memory: they lie all over the chip and there is half a cycle to get there)
+            reg w /* synthesis syn_preserve = 1 */; reg [AB-1:0] a /* synthesis syn_preserve = 1 */; reg [31:0] d /* synthesis syn_preserve = 1 */;
+            always @(posedge clk2) begin w <= mid ? v0 : v1; a <= mid ? a0 : a1; d <= mid ? d0 : d1; end
             if (AB <= 9) begin : n
                 wire [31:0] o; assign q[g] = o;
                 SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(32), .BIT_WIDTH_1(32), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (

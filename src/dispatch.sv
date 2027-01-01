@@ -8,6 +8,7 @@
 module dispatch #(
     parameter NUM_CORES = 2,
     parameter THREADS_PER_BLOCK = 4,
+    parameter BLK = THREADS_PER_BLOCK,         // threads of a block: fewer than a warp has lanes (24 lanes, blocks of 16: launches as for 16 lanes)
     parameter USE = NUM_CORES,                 // blocks go to the first USE cores (warps) only
     parameter PART = 0                         // split: this GPU takes every other block, from block PART on (two_core.sv)
 ) (
@@ -43,8 +44,8 @@ module dispatch #(
     output reg done
 );
     // Calculate the total number of blocks based on total threads & threads per block
-    wire [7:0] total_blocks;
-    assign total_blocks = (thread_count + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK;
+    reg [7:0] total_blocks;            // (a register: the count is there for some cycles before the start; timing)
+    always @(posedge clk) total_blocks <= 8'((thread_count + BLK - 1) / BLK);
 
     // Keep track of how many blocks have been processed
     reg [7:0] blocks_dispatched; // How many blocks have been sent to cores?
@@ -53,8 +54,8 @@ module dispatch #(
     reg [NUM_CORES-1:0] core_busy; // Which cores have a block?
     reg all_out;                   // every block was sent (a cycle late)
     // threads of the last block: 1 .. THREADS_PER_BLOCK
-    wire [9:0] rest = thread_count & 10'(THREADS_PER_BLOCK - 1);
-    wire [$clog2(THREADS_PER_BLOCK):0] last_threads = (rest == 0) ? THREADS_PER_BLOCK : rest;
+    reg [9:0] rest; always @(posedge clk) rest <= thread_count % 10'(BLK);      // (BLK need not be a power of two; a register as total_blocks)
+    wire [$clog2(THREADS_PER_BLOCK):0] last_threads = (rest == 0) ? BLK : rest;
     wire [2:0] ahead = blocks_dispatched[3:1] - sm_out;
     reg hold; always @(posedge clk) hold <= sm_rec4 && ahead > 3'd2;
     reg start_execution; // EDA: Unimportant hack used because of EDA tooling
@@ -70,7 +71,7 @@ module dispatch #(
                 core_start[i] <= 0;
                 core_reset[i] <= 1;
                 core_block_id[i] <= 0;
-                core_thread_count[i] <= THREADS_PER_BLOCK;
+                core_thread_count[i] <= BLK;
             end
         end else if (start) begin    
             // EDA: Indirect way to get @(posedge start) without driving from 2 different clocks
@@ -93,7 +94,7 @@ module dispatch #(
                 core_start[slot] <= 1;
                 core_busy[slot] <= 1;
                 core_block_id[slot] <= blocks_dispatched;
-                core_thread_count[slot] <= (blocks_dispatched + 8'd1 == total_blocks) ? last_threads : THREADS_PER_BLOCK;
+                core_thread_count[slot] <= (blocks_dispatched + 8'd1 == total_blocks) ? last_threads : BLK;
                 blocks_dispatched <= blocks_dispatched + (split ? 8'd2 : 8'd1);
             end
 

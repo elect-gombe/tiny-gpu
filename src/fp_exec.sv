@@ -53,7 +53,7 @@ module fp_exec #(
 `ifdef TG_BIG
     input  wire reset,
 
-    input  wire [8:0] gop_p [(T+7)/8-1:0],   // {-, fma_p, fmac_p, op_p (FCVT to an integer: FADD), sub_p}
+    input  wire [8:0] gop_p [(T+3)/4-1:0],   // {-, fma_p, fmac_p, op_p (FCVT to an integer: FADD), sub_p}
     input  wire [T-1:0] gz_p,                // FCVT to an integer, a copy for each lane
 `else
     input  wire clk2, input wire mid,        // CM2X: twice clk; its next edge is the one between
@@ -73,6 +73,8 @@ module fp_exec #(
     input  wire fma_p,               // FMA: rs * cst_p + rt
     input  wire [31:0] cst_p [(T+3)/4-1:0],        // FMA's constant (the same for all threads)
     input  wire fmai_p,              // FMAI: the core turns the result into an integer; done_op is 9 for it
+    input  wire [2:0] fk_p,          // ... the field it becomes; pre_fk: that of the result a cycle before done
+    output wire [2:0] pre_fk,
     input  wire fmac_p,              // FMAC: rs * cst_p + cst2_p
     input  wire [31:0] cst2_p [(T+3)/4-1:0],
     input  wire [6:0] ridx_e [T-1:0],// TABX: each thread's FRCP table index, the cycle before start_p
@@ -100,10 +102,14 @@ module fp_exec #(
     reg start; reg [WB-1:0] w; reg [3:0] op; reg fmt; reg [1:0] sub; reg [RW-1:0] rd;
     reg [31:0] rs [T-1:0];
     reg [31:0] rt [T-1:0];
+    // (GOP with IREG: the copies near the lanes wait a cycle, too)
+    wire [8:0] gop_i [(T+3)/4-1:0]; wire [T-1:0] gz_i;
     localparam TG = (T + 3) / 4;       // a constant for every four threads 
     reg mul, fma, fmac, fmai; reg [31:0] cst [TG-1:0], cst2 [TG-1:0];
     generate
         if (IREG) begin : ireg
+            for (genvar q = 0; q < (T + 3) / 4; q = q + 1) begin : gq reg [8:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) r <= gop_p[q]; assign gop_i[q] = r; end
+            reg [T-1:0] z /* synthesis syn_preserve = 1 */; always @(posedge clk) z <= gz_p; assign gz_i = z;
             always @(posedge clk) begin
                 start <= reset ? 1'b0 : start_p;
                 w <= w_p; op <= op_p; fmt <= fmt_p; sub <= sub_p; rd <= rd_p;
@@ -111,6 +117,7 @@ module fp_exec #(
                 for (int l = 0; l < T; l = l + 1) begin rs[l] <= rs_p[l]; rt[l] <= rt_p[l]; end
             end
         end else begin : noireg
+            assign gop_i = gop_p; assign gz_i = gz_p;
             always @(*) begin
                 start = start_p; w = w_p; op = op_p; fmt = fmt_p; sub = sub_p; rd = rd_p;
                 mul = (FMA != 0) && mul_p; fma = (FMA != 0) && fma_p; for (int q = 0; q < TG; q = q + 1) begin cst[q] = cst_p[q]; cst2[q] = cst2_p[q]; end fmac = (FMA != 0) && fmac_p; fmai = (FMA != 0) && fmai_p;
@@ -153,6 +160,11 @@ module fp_exec #(
     wire mfma = st ? fma : cur_fma;
     wire mfmac = st ? fmac : cur_fmac;
     reg [FMD-1:0] mi_d;              // FMAI
+    reg [2:0] fk_r, mk_d [FMD-1:0], fk_sh [LAT-1:0]; wire [2:0] fk_s = IREG ? fk_r : fk_p; assign pre_fk = fk_sh[LAT-2];
+    always @(posedge clk) begin
+        fk_r <= fk_p; mk_d[0] <= fk_s; for (int i = 1; i < FMD; i = i + 1) mk_d[i] <= mk_d[i-1];
+        fk_sh[0] <= mstart && m0_d[FMD-1] ? mk_d[FMD-1] : fk_s; for (int i = 1; i < LAT; i = i + 1) fk_sh[i] <= fk_sh[i-1];
+    end
     reg [FMD-1:0] mf_d, m0_d;        // a multiply pass / its pass 0, FMD-1 .. 0 cycles ago
     reg mfmt_d [FMD-1:0];
     reg [WB-1:0] mw_d [FMD-1:0];
@@ -214,7 +226,7 @@ module fp_exec #(
     wire [3:0] f_op = mmain ? 4'hA : f_op0;
     wire f_fmt = mmain ? mfmt_d[FMD-1] : f_fmt0;
     wire [1:0] f_sub = mmain ? 2'd0 : f_sub0;
-    wire [31:0] f_out [NFP-1:0];
+    wire [31:0] f_out [NFP-1:0], c_out [NFP-1:0];
     wire [2:0] f_nzp [NFP-1:0];
     // FRCP's table: one block ROM with two ports for every two lanes
     localparam TABR = (RCP != 0) && !RCP1 && (FPIPE >= 2 || TABX);
@@ -234,7 +246,7 @@ module fp_exec #(
 `ifdef TG_BIG
         for (g = 0; g < (T + 7) / 8; g = g + 1) begin : grp       // GOP: what eight lanes share
             reg mg /* synthesis syn_preserve = 1 */; always @(posedge clk) mg <= !reset && mf_d[FMD-2];
-            assign gop[g] = mg ? 4'hA : gop_p[g][5:2]; assign gsub[g] = mg ? 2'd0 : gop_p[g][1:0];
+            assign gop[g] = mg ? 4'hA : gop_i[g][5:2]; assign gsub[g] = mg ? 2'd0 : gop_i[g][1:0];
         end
 `endif
         for (g = 0; g < NFP; g = g + 1) begin : lane
@@ -245,7 +257,7 @@ module fp_exec #(
             wire [31:0] b = st ? rt[g] : buf_rt[bp * NFP + g];
             wire [31:0] la, lb;
 `ifdef TG_BIG
-            wire l_x0 = GOP ? XF2I && gz_p[g] : f_x0, l_fma = GOP ? gop_p[g / 8][7] : mfma, l_fmac = GOP ? gop_p[g / 8][6] : mfmac;
+            wire l_x0 = GOP ? XF2I && gz_i[g] : f_x0, l_fma = GOP ? gop_i[g / 4][7] : mfma, l_fmac = GOP ? gop_i[g / 4][6] : mfmac;
             wire [3:0] l_op = GOP ? gop[g / 8] : f_op; wire [1:0] l_sub = GOP ? gsub[g / 8] : f_sub;
 `endif
             if (FMA) begin : fm
@@ -291,7 +303,7 @@ module fp_exec #(
                 .rs(la), .rt(lb), .out(a_out), .nzp(f_nzp[g]));
             if (RCP && RCP1) begin : rcp1
                 assign rt_a[g] = 7'd0;
-                assign f_out[g] = sy_v ? sy[g] : a_out;
+                assign f_out[g] = sy_v ? sy[g] : a_out; assign c_out[g] = a_out;      // (the converter behind, c_out, takes no reciprocal: timing)
             end else if (RCP) begin : rcp
                 wire [31:0] r_out;
                 // frcp takes 2 cycles; with FPIPE = 2 it reads its table from a block ROM in
@@ -303,10 +315,10 @@ module fp_exec #(
                 wire rfmt = (f_fmt || ONLY32) && (HAS32 != 0);
                 assign rt_a[g] = TABX ? (start ? ridx_q[NFP + g] : ridx_e[g]) : (rfmt ? a[22:16] : a[9:3]);
                 frcp #(.TABREG(FPIPE >= 2), .XREG(FPIPE >= 3), .TABIN(TABX)) u_rcp (.clk(clk), .fmt(rfmt), .x(a), .r0_in(rt_q[g]), .y(r_out));
-                assign f_out[g] = is_rcp[FPIPE] ? r_out : a_out;
+                assign f_out[g] = is_rcp[FPIPE] ? r_out : a_out; assign c_out[g] = f_out[g];
             end else begin : norcp
                 assign rt_a[g] = 7'd0;
-                assign f_out[g] = a_out;
+                assign f_out[g] = a_out; assign c_out[g] = a_out;
             end
         end
     endgenerate
@@ -332,7 +344,7 @@ module fp_exec #(
     end
 
     genvar lo;
-    generate for (lo = 0; lo < NFP; lo = lo + 1) begin : lout assign lane_out[lo] = f_out[lo]; end endgenerate
+    generate for (lo = 0; lo < NFP; lo = lo + 1) begin : lout assign lane_out[lo] = c_out[lo]; end endgenerate
     // ---- collect each pass's results; the last pass comes straight from the lanes
     reg [31:0] r_buf [T-1:0];
     reg [2:0] nzp0;

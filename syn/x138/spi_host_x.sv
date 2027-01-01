@@ -100,6 +100,10 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
     function automatic [4:0] preg(input [2:0] k); case (k) 3'd0: preg = 5'h00; 3'd1: preg = 5'h1a; 3'd2: preg = 5'h1b; 3'd3: preg = 5'h17; 3'd4: preg = 5'h02; 3'd5: preg = 5'h1c; 3'd6: preg = 5'h1d; default: preg = 5'h1f; endcase endfunction
     reg [3:0] ls; reg [2:0] lk; reg l_last;
     reg [1:0] l_c; reg nx_c;             // l_c: reads of 8 constants left, before the next descriptor's
+`ifdef SB_SIM
+    always @(posedge clk) if (!reset && ls == L_RD && nx_v && nx_ps && l_idle && idle_q && !l_ybusy && (!busy_q || ctl_reset) && band_host_system.dm_busy) $display("SB_ERROR t=%0t a launch starts beside a kernel's store", $time);
+`endif
+    reg busy_q, idle_q; always @(posedge clk) begin busy_q <= r_busy; idle_q <= l_idle && !reset; end      // (the raster unit's busy is gathered from all of it: looked at a cycle later, with l_idle of that cycle; timing)
     reg f_act, f_bsy, nx_v, nx_tk, nx_last; reg [9:0] nx_thr; reg [MA-1:0] nx_b0, nx_b2, nx_b3; reg [MA-9:0] nx_p;
     assign nx_rec = nx_b2 != MA'(0) && !nx_ps;      // it writes records
     assign nx_new = nx_v && !nx_tk && !nx_ps && !c_ps;      // (its list is read while a kernel runs, not while a pass does)
@@ -184,7 +188,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
             if (nx_take) nx_tk <= 1'b1;
             case (ls)
                 L_RD: if (nx_v && nx_ps) begin
-                    if (l_idle && !l_ybusy && (!r_busy || ctl_reset)) begin      // (in reset, as at the start of a list, it says busy)
+                    if (l_idle && idle_q && !l_ybusy && (!busy_q || ctl_reset)) begin      // (in reset, as at the start of a list, it says busy)
                         l_split <= 1'b0; l_last <= nx_last; p_n <= {nx_h, nx_md[0], nx_md[1], nx_ent}; n_ent <= 13'd0; dbase <= nx_b0; dbase1 <= nx_b1; dbase2 <= nx_b2; dbase3 <= nx_b3; pbase <= nx_p;
                         l_keep <= ic_v[nx_p[2]] ? ic_p[nx_p[2]] == nx_p[12:3] : |ic_v;
                         ic_p[nx_p[2]] <= nx_p[12:3]; ic_v[nx_p[2]] <= 1'b1; if (ic_v[nx_p[2]] && ic_p[nx_p[2]] != nx_p[12:3]) ic_v[!nx_p[2]] <= 1'b0;
@@ -221,7 +225,7 @@ module spi_host_x #(parameter MA = 21, parameter MCU = 0, parameter PAIRED = 0) 
                     if (!(&pc)) pc <= pc + 5'd1;
                     reg_addr <= 5'd1; reg_we <= pc == 5'd8 || pc == 5'd10 || pc == 5'd12; if (sw_req && !sw_done && (&pc)) begin ls <= L_SW; g_i <= sw_p; g_b <= 2'd0; g_w <= 1'b0; g_k <= 3'd0; end
                     reg_wdata <= pc == 5'd8 ? 32'd4 : pc == 5'd10 ? {p_n, 16'h0010} : 32'd8;
-                    if ((&pc) && !r_busy) begin c_ps <= 1'b0; grp <= 4'd0; ic_id <= 4'd0; if (c_gp) l_addr <= g_at + (MA-3)'({5'(grp) + 5'd1, 2'b00}); l_pd <= 1'b1; l_first <= 1'b1; l_n <= l_n + 12'(grp) + 12'd1; ls <= l_last ? L_IDLE : L_RD; end      // (l_first: the picture may be read by the next kernel)
+                    if ((&pc) && !busy_q) begin c_ps <= 1'b0; grp <= 4'd0; ic_id <= 4'd0; if (c_gp) l_addr <= g_at + (MA-3)'({5'(grp) + 5'd1, 2'b00}); l_pd <= 1'b1; l_first <= 1'b1; l_n <= l_n + 12'(grp) + 12'd1; ls <= l_last ? L_IDLE : L_RD; end      // (l_first: the picture may be read by the next kernel)
                 end
                 L_REL: ls <= L_THR;
                 L_THR: begin dcr_we <= 1'b1; ls <= L_GO; end

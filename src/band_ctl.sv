@@ -122,6 +122,7 @@ module band_ctl #(
 
     output reg [CB-1:0] band_y0,
     output reg band_set,                         // band buffer being drawn (PP)
+    output reg band_set2 /* synthesis syn_preserve = 1 */,      // the same, for back_busy (timing)
 
     // band buffers: write-out read port (data a cycle after the address) and clear
     output reg fl_set,
@@ -596,8 +597,8 @@ module band_ctl #(
 `endif
     always @(posedge clk) if (!ATTR) begin
         if (rs == R_CHK || rs == R_CY) begin
-            xmn <= (mn01 < vx2) ? mn01 : vx2;
-            xmx <= (mx01 > vx2) ? mx01 : vx2;
+            xmn <= (vx0 < vx1) ? (vx0 < vx2 ? vx0 : vx2) : (vx1 < vx2 ? vx1 : vx2);      // (side by side: timing)
+            xmx <= (vx0 < vx1) ? (vx1 < vx2 ? vx2 : vx1) : (vx0 < vx2 ? vx2 : vx0);
         end
         if (rs == (PAIRS ? R_CY : R_BX)) begin bx0_c <= bx0_n[CB-1:0]; bx1_c <= bx1_n[CB-1:0]; end
     end
@@ -665,6 +666,7 @@ module band_ctl #(
     reg [NBB-1:0] cs_lo, cs_hi;                  // so far
     reg cs_we; reg [8:0] cs_wa; reg [CSW-1:0] cs_wd;
     reg sk_v;                                    // cs_q belongs to wtri
+    reg sk_p;                                    // ... in the next cycle
     // a group: a pass's notes come at its first walk; they begin at row pt_c of the four memories, behind the earlier passes' (bit 7: no room, it goes without)
     reg [15:0] pt_nd; reg [7:0] w_cb;
     wire w_first = GRP != 0 && gon ? !pt_nd[w_p] : TILE ? {w_ty, w_tx} == {4'd0, TX0} : wband == NBB'(CORE);
@@ -678,7 +680,8 @@ module band_ctl #(
     for (genvar i = 0; i < 4; i = i + 1) begin : csm
         (* ram_style = "block", no_rw_check *) reg [CSW-1:0] cs [0:127]; reg [CSW-1:0] q;
         always @(posedge clk) begin if (cs_we && cs_wa[1:0] == 2'(i)) cs[cs_wa[8:2]] <= cs_wd; q <= cs[wtri[13:7] + w_cb[6:0]]; end
-        assign cs_r[i] = q; assign sk_in[i] = TILE ? t_in(16'(q), w_ty, w_tx) : (q[NBB-1:0] <= wband) && (q[2*NBB-1:NBB] >= wband);
+        reg in_q; always @(posedge clk) in_q <= TILE ? t_in(16'(q), w_ty, w_tx) : (q[NBB-1:0] <= wband) && (q[2*NBB-1:NBB] >= wband);      // (timing: a cycle for the RAM, one to choose)
+        assign cs_r[i] = q; assign sk_in[i] = in_q;
         assign sk_h[i] = sk_in[i] && 2'(i) >= wtri[6:5];
     end
     wire sk_out = !sk_in[wtri[6:5]];
@@ -742,7 +745,7 @@ module band_ctl #(
             end
             if (go_render) begin cs_lo <= '1; cs_hi <= '0; tn <= 16'h0F0F; end
 `ifdef TG_BIG
-            sk_v <= w_go && sk_chk && wtri != wn && (!sk_v || (sk_out && (|sk_h)));     // (within a row the notes are still there)
+            sk_p <= w_go && sk_chk && wtri != wn && !sk_p && !sk_v; sk_v <= w_go && sk_chk && wtri != wn && (sk_p || (sk_v && sk_out && (|sk_h)));     // (within a row the notes are still there)
 `else
             sk_v <= wrun && !ybusy && !sk_v && sk_chk && wtri != next_id;
 `endif
@@ -824,7 +827,7 @@ module band_ctl #(
         if (reset) begin
             bs <= B_IDLE; rs <= R_IDLE; next_id <= 16'd0; go_render <= 1'b0;
             c3_req <= 1'b0; c2_req <= 1'b0; fl_req <= 1'b0; fl_busy <= 1'b0; fl_clr <= 1'b0; fl_pend <= 1'b0;
-            band_set <= 1'b0; band <= 0; band_y0 <= 0;
+            band_set <= 1'b0; band_set2 <= 1'b0; band <= 0; band_y0 <= 0;
             n_tri_bands <= 0; n_carry <= 0;    // statistics: counted only with TINYGPU_STATS (simulation)
             rk <= 5'd0; fk <= 6'd0; wk <= 4'd0; ph <= 2'd0;
             ywr <= 1'b0; y_flush <= 1'b0; kset <= 1'b0; rf_ahead <= 1'b0; te_w <= 5'd0; te_r <= 5'd0; fl_e <= 1'b0;
@@ -925,7 +928,7 @@ module band_ctl #(
             case (rs)
                 R_IDLE: if (go_render) begin
                     go_render <= 1'b0;
-                    r_p <= 4'd0; l_p <= 4'd0; drawn <= 1'b0; clr_z <= 1'b0; band <= NBB'(CORE); band_y0 <= TILE ? CB'(0) : CB'(CORE * BH); band_set <= 1'b0; b_tx <= TX0; b_ty <= 4'd0;
+                    r_p <= 4'd0; l_p <= 4'd0; drawn <= 1'b0; clr_z <= 1'b0; band <= NBB'(CORE); band_y0 <= TILE ? CB'(0) : CB'(CORE * BH); band_set <= 1'b0; band_set2 <= 1'b0; b_tx <= TX0; b_ty <= 4'd0;
                     clr_go <= 1'b1; clr_set <= 1'b0;
                     rs <= R_CLR;
                 end
@@ -1006,14 +1009,14 @@ module band_ctl #(
                         band <= band + NBB'(CORES);
                         band_y0 <= !TILE ? band_y0 + CB'(CORES * BH) : b_lx ? band_y0 + CB'(64) : band_y0;
                         b_tx <= b_lx ? nrow(b_ty) : b_tx + TST; if (b_lx) b_ty <= b_ty + 4'd1;
-                        if (PP) begin band_set <= !band_set; rs <= R_GO; zclr_go <= ZSE; end
+                        if (PP) begin band_set <= !band_set; band_set2 <= !band_set; rs <= R_GO; zclr_go <= ZSE; end
 `else
                     fl_set <= band_set; fl_y0 <= band_y0; f_tx <= b_tx; f_ty <= b_ty; fl_line <= 0; fl_k <= 0; o_k <= 0;
                     if (TILE ? b_lx && b_ly : 32'(band) + CORES > 32'(lastb)) rs <= R_DONE;
                     else begin
                         band <= band + NBB'(CORES); band_y0 <= band_y0 + CB'(CORES * BH);
                         b_tx <= b_lx ? nrow(b_ty) : b_tx + TST; if (b_lx) b_ty <= b_ty + 4'd1;
-                        if (PP) begin band_set <= !band_set; rs <= R_GO; zclr_go <= ZSE && !TILE; end
+                        if (PP) begin band_set <= !band_set; band_set2 <= !band_set; rs <= R_GO; zclr_go <= ZSE && !TILE; end
 `endif
                         else rs <= R_WAITNOPP;
                     end

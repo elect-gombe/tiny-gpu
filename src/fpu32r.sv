@@ -24,11 +24,16 @@ endmodule
 
 // FP32-18 -> int16, toward zero, saturating, NaN -> 0 (core_pipe_wide's f2i16; the FP unit makes one NaN only, 7FC00000), the shift and the sign in one DSP: 45 LUTs, not 125.
 // The 16 bits of the significand times 2^k, k = exponent - 126 = 1 .. 15, less than nothing if negative; 2^16 - 1 more then: toward zero.
-module f2i16d #(parameter SHLUT = `TG_SHLUT_D) (input wire [31:0] f, output wire [15:0] y);
+module f2i16d #(parameter SHLUT = `TG_SHLUT_D, FLD = 0) (input wire [31:0] f, input wire [12:0] c, output wire [15:0] y);      // FLD: c: the field it becomes (core_pipe_wide's fkdec)
     wire [3:0] k = f[26:23] + 4'd2; wire s = f[31];
     wire lo = f[30:23] < 8'd127 || (&f[30:22]), hi = f[30:23] >= 8'd142;
     wire [15:0] p;
-    generate if (SHLUT) begin : g_lut
+    generate if (FLD) begin : g_fld
+        wire [3:0] sh = c[7:4] - f[26:23]; wire [15:0] m = {1'b1, f[22:8]} >> sh, fm = {{5{c[12]}}, {3{c[11]}}, {3{c[10]}}, {5{c[9]}}};
+        assign p = s ? -m : m;
+        wire big = f[30] && ((|f[29:27]) || f[26:23] >= c[3:0]), en = !lo && !big && !(s && c[8]), mx = !lo && big && !s, mn = !lo && big && s && !c[8];
+        assign y = (p & fm & {16{en}}) | (fm & {mx && c[8] || mn, {15{mx}}});
+    end else if (SHLUT) begin : g_lut
         // (sig << k) >> 16 = sig >> (16 - k), then the sign
         wire [15:0] m = {1'b1, f[22:8]} >> (5'd16 - {1'b0, k});
         assign p = s ? -m : m;
@@ -43,7 +48,7 @@ module f2i16d #(parameter SHLUT = `TG_SHLUT_D) (input wire [31:0] f, output wire
     wire [31:0] u = {1'b1, f[22:8]} * b; assign p = s ? 16'(({16'd0, {16{s}}} - u) >> 16) : u[31:16];
 `endif
     end endgenerate
-    assign y = (p & {16{!lo && !hi}}) | ({s, {15{!s}}} & {16{hi && !lo}});
+    if (!FLD) assign y = (p & {16{!lo && !hi}}) | ({s, {15{!s}}} & {16{hi && !lo}});
 endmodule
 `endif
 
@@ -168,8 +173,12 @@ module alu32f #(
     wire sy = u_s(yy, f32) ^ (!swap & bsub);
     wire [9:0] ex = u_e(xx, f32), ey = u_e(yy, f32);
     wire zx = u_zero(xx, f32), zy = u_zero(yy, f32);
-    wire [9:0] dd = ex - ey;
-    wire [4:0] dc = (dd > 10'(AW)) ? 5'(AW) : dd[4:0];
+    // (the exponents' own difference, taken both ways: which number is the larger comes later, and with equal exponents it is 0 anyway; timing)
+    wire [9:0] ea = u_e(rs, f32), eb = u_e(rt, f32), dab = ea - eb, dba = eb - ea;
+    wire [4:0] dc = dab[9] ? ((dba > 10'(AW)) ? 5'(AW) : dba[4:0]) : ((dab > 10'(AW)) ? 5'(AW) : dab[4:0]);
+`ifdef SB_SIM
+    wire [9:0] dd = ex - ey; always @(posedge clk) if (en && dc != ((dd > 10'(AW)) ? 5'(AW) : dd[4:0]) && !$isunknown(rs) && !$isunknown(rt)) $display("SB_ERROR t=%0t fpu dc", $time);
+`endif
     wire a_nan = u_nan(rs, f32) || u_nan(rt, f32) ||
                  (u_inf(rs, f32) && u_inf(rt, f32) && ((u_s(rs, f32) ^ u_s(rt, f32)) != bsub));
     wire a_inf = u_inf(rs, f32) || u_inf(rt, f32);
@@ -516,5 +525,40 @@ module alu32f #(
 `endif
             nzp <= q_nzp;
         end
+    end
+endmodule
+
+// One lane of the PXU (core_pipe_wide.sv): four a * c + b * d + 128 of 12 bits, a DSP each, registers at their inputs, products and outputs.
+// The blend factor waits in LUT RAM, a word a warp; by: which bits of a it comes from. m[2:0]: 1 SETF, 2 LERP8, 3 PK565, 4 UP565; o: a cycle before y (bytes, 565)
+module px8 #(parameter WB = 3, parameter R = 0) (       // R: a register more, behind the factor's memory (mr: m a cycle later)
+    input wire clk, input wire [3:0] m, input wire [3:0] mr, input wire [2:0] by, input wire [WB-1:0] w, input wire we, input wire [31:0] a_, input wire [31:0] b_,
+    input wire [1:0] o, output reg [31:0] y
+);
+    (* ram_style = "distributed" *) reg [8:0] fm [(1<<WB)-1:0];
+    wire [7:0] ab = a_[8*by[1:0] +: 8];
+    always @(posedge clk) if (we) fm[w] <= by[2] ? {1'b0, ab} + 9'(ab[7]) : a_[8:0];
+    wire [31:0] a, b; wire [8:0] f; wire [8:0] g = 9'd256 - f; wire [3:0] n;
+    generate if (R) begin : r1 reg [31:0] ar, br; reg [8:0] fr; always @(posedge clk) begin ar <= a_; br <= b_; fr <= fm[w]; end assign a = ar, b = br, f = fr, n = mr; end
+    else begin : r0 assign a = a_, b = b_, f = fm[w], n = m; end endgenerate
+    wire l = !n[2] && !n[0], u = n[2], s = n[3];          // LERP8, UP565 (else PK565); the other order of red and blue
+    wire [4:0] lo = s ? a[15:11] : a[4:0], hi = s ? a[4:0] : a[15:11];
+    wire [7:0] xl = s ? a[23:16] : a[7:0], xh = s ? a[7:0] : a[23:16];
+    wire [11:0] a0 [3:0], a1 [3:0], c0, c1, d; wire [47:0] r [3:0];
+    // (s is LERP8's "rt is 0": its bytes must not change places)
+    assign a0[0] = {4'd0, l ? a[7:0] : u ? {lo, 2'b00} : xl}, a0[1] = {4'd0, u ? {a[10:5], 2'b00} : a[15:8]}, a0[2] = {4'd0, l ? a[23:16] : u ? {hi, 2'b00} : xh}, a0[3] = {4'd0, u ? 8'd124 : a[31:24]};
+    assign c0 = l ? {3'd0, g} : u ? 12'd527 : 12'd249, c1 = l ? {3'd0, g} : u ? 12'd259 : 12'd253, d = l ? {3'd0, f} : 12'd1;
+    for (genvar k = 0; k < 4; k = k + 1) begin : q
+        assign a1[k] = l ? {4'd0, s ? 8'd0 : b[8*k +: 8]} : k == 1 ? (u ? 12'd4 : 12'd377) : (u ? -12'sd36 : 12'd886);
+`ifdef TG_GOWIN
+        MULTADDALU12X12 #(.A0REG_CLK("CLK0"), .A1REG_CLK("CLK0"), .B0REG_CLK("CLK0"), .B1REG_CLK("CLK0"), .PREG0_CLK("CLK0"), .PREG1_CLK("CLK0"), .OREG_CLK("CLK0"), .PRE_LOAD(48'd128)) x (
+            .DOUT(r[k]), .CASO(), .A0(a0[k]), .B0(k == 1 ? c1 : c0), .A1(a1[k]), .B1(d), .CASI(48'd0), .ACCSEL(1'b0), .CASISEL(1'b0), .ADDSUB(2'b00), .CLK({1'b0, clk}), .CE(2'b11), .RESET(2'b00));
+`else
+        reg signed [11:0] p0, q0, p1, q1; reg signed [23:0] h0, h1; reg signed [47:0] z; assign r[k] = z;
+        always @(posedge clk) begin p0 <= a0[k]; q0 <= k == 1 ? c1 : c0; p1 <= a1[k]; q1 <= d; h0 <= p0 * q0; h1 <= p1 * q1; z <= 48'(h0) + 48'(h1) + 48'sd128; end
+`endif
+    end
+    always @(posedge clk) begin
+        y[31:16] <= {r[3][15:8], r[2][15:8]} & {16{o[0]}};
+        y[15:0] <= ({r[1][15:8], r[0][15:8]} & {16{o[0]}}) | ({r[2][15:11], r[1][15:10], r[0][15:11]} & {16{o[1]}});
     end
 endmodule

@@ -13,8 +13,10 @@ module ae350_apb (
     input  wire        io_ready
 );
     reg got, here; reg [31:0] q;                // the read was taken: its data comes now; it is in q
-    wire acc = psel && penable;
-    assign io_we = acc && pwrite, io_re = acc && !pwrite && !got && !here, io_a = psel ? paddr[9:0] : 10'd0, io_d = pwdata;
-    assign pready = pwrite ? io_ready : here, prdata = q;
+    // what the bus gives is taken in registers first, the access starts a cycle later: the CPU's pins are in the chip's corner, and the word went on from there to all of the host's registers (timing)
+    reg w_on, r_on; reg [9:0] a_q; reg [31:0] d_q; wire acc = psel && penable;
+    always @(posedge clk) begin a_q <= paddr[9:0]; d_q <= pwdata; w_on <= !reset && acc && pwrite && !(w_on && io_ready); r_on <= !reset && acc && !pwrite && !here; end
+    assign io_we = w_on, io_re = r_on && !got && !here, io_a = a_q, io_d = d_q;
+    assign pready = (w_on && io_ready) || here, prdata = q;
     always @(posedge clk) begin got <= !reset && io_re && io_ready; here <= !reset && got; q <= io_q; end
 endmodule

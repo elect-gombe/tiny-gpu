@@ -1,6 +1,6 @@
 create_clock -name clk_in -period 20 -waveform {0 10} [get_ports {clk}]
-create_generated_clock -name clk_gpu -source [get_ports {clk}] -master_clock clk_in -divide_by 1 [get_pins {pll/CLKOUT0}]
-create_generated_clock -name clk_rf -source [get_ports {clk}] -master_clock clk_in -multiply_by 2 [get_pins {pll/CLKOUT1}]
+create_generated_clock -name clk_gpu -source [get_ports {clk}] -master_clock clk_in -divide_by 1 [get_pins {gc.cpu_pll/CLKOUT0}]
+create_generated_clock -name clk_rf -source [get_ports {clk}] -master_clock clk_in -multiply_by 2 [get_pins {gc.cpu_pll/CLKOUT2}]
 // rf_2x with SWAP (DUAL = 3): no exceptions, half a cycle between the clocks both ways
 create_generated_clock -name clk_mem -source [get_ports {clk}] -master_clock clk_in -multiply_by 8 [get_pins {pll/CLKOUT2}]
 create_generated_clock -name clk_ddr -source [get_pins {pll/CLKOUT2}] -master_clock clk_mem -divide_by 4 [get_pins {ddr/gw3_top/u_ddr_phy_top/fclkdiv/CLKOUT}]

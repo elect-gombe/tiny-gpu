@@ -25,6 +25,15 @@ module ctl_model #(parameter DL = 22, QD = 16) (input wire ck, crst, output wire
         if (qh != qt && now >= due[qh % QD]) begin if (!isw[qh % QD]) begin rd_v <= 1; rd_data <= dat[qh % QD]; end qh++; end
     end
 endmodule
+`ifndef STR
+`define STR 3
+`endif
+`ifndef AHD
+`define AHD 3
+`endif
+`ifndef AHT
+`define AHT 5
+`endif
 `ifndef L2
 `define L2 11
 `endif
@@ -42,7 +51,7 @@ module tb;
         .ck(ck), .crst(cr[2]), .cmd_ready(a), .cmd_en(b), .cmd(m), .c_addr(ad), .wr_rdy(c), .wr_en(d), .wr_data(wd), .rd_v(e), .rd_data(q));
     int dl; ctl_model u (.ck(ck), .crst(cr[2]), .cmd_ready(a), .cmd_en(b), .cmd(m), .addr(ad), .wr_rdy(c), .wr_en(d), .wr_data(wd), .rd_v(e), .rd_data(q));
     reg [31:0] haddr = 0; reg [1:0] htrans = 0; reg hwrite = 0; reg [2:0] hsize = 0; reg [63:0] hwdata = 0; wire [63:0] hrdata; wire hready; reg sync = 0; wire clean;
-    ae350_ddr #(.AW(AW), .L2(`L2)) dut (.sn_v(sv), .sn_w(sw), .sn_own(so), .sn_a(sa), .clk(clk), .reset(rst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sync), .clean(clean),
+    ae350_ddr #(.AW(AW), .L2(`L2), .STR(`STR), .AHEAD(`AHD), .AHT(`AHT)) dut (.sn_v(sv), .sn_w(sw), .sn_own(so), .sn_a(sa), .clk(clk), .reset(rst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sync), .clean(clean),
         .m_req(cq_), .m_we(cw_), .m_addr(ca_), .m_ack(ack[6]), .m_wr_next(wn[6]), .m_wdone(wdn[6]), .m_wdata(cd_), .m_rd_valid(rv[6]), .m_rdata(rdata[6*128 +: 128]));
     int unsigned bad = 0, nt = 0, nsync = 0, ngpu = 0, seed, n; bit speed, gpu;
     // ---- the GPU's ports, in the 8 MB from word GB on: 1, 9 wide reads, 5 a narrow one (nobody writes there: the first values), 4 narrow and 10 wide writes, read back at the end
@@ -93,6 +102,9 @@ module tb;
             t0 = cyc; for (int i = 0; i < 2048; i++) line(32'h2000000 + 32 * i, 0, 0); rate("lines read one after the other", 65536);
             for (int i = 0; i < 2048; i++) line(32'h3000000 + 32 * i, 1, 0); rate("lines written one after the other", 65536);
             for (int i = 0; i < 1024; i++) begin line(32'h2000000 + 32 * i, 0, 0); line(32'h4000000 + 32 * i, 1, 0); end rate("copied (read + written)", 65536);
+            for (int i = 0; i < 4096; i++) begin line(32'h6000000 + 32 * i, 0, 0); line(32'h6600000 + 32 * i, 0, 0); line(32'h65F8000 + 32 * i, 1, 0); end rate("copied as the CPU's cache does it (the destination is read too)", 131072);
+            for (int i = 0; i < 2048; i++) begin line(32'h7000000 + 32 * i, 0, 0); line(32'h7304000 + 32 * i, 0, 0); line(32'h7608000 + 32 * i, 0, 0); line(32'h7600000 + 32 * i, 1, 0); end rate("two read, one written the same way", 65536);
+            for (int i = 0; i < 2048; i++) begin line(32'h8000000 + 32 * i, 0, 0); line(32'h8600000 + 32 * i, 0, 0); if (i % 4 == 3) line(32'h9000000 + ($urandom & 32'hFFFFE0), 0, 0); end rate("two read in order, a line from anywhere after every 8th", 65536);
             for (int i = 0; i < 1024; i++) line($urandom & 32'h3BFFFFE0, 0, 0); rate("lines read from anywhere", 32768); 
             for (int i = 0; i < 1024; i++) line(32'h2000000 + 32 * i, 0, 0); drain; t0 = cyc; for (int i = 0; i < 1024; i++) line(32'h2000000 + 32 * (i * 37 % 1024), 0, 0); rate("lines read again, from anywhere in 32 KB", 32768);
             for (int i = 0; i < 2048; i++) one(32'h5000000 + 4 * i, 1, 2, 0); rate("words written one after the other (no cache)", 8192);
@@ -101,7 +113,8 @@ module tb;
             case ($urandom_range(9))
                 0: for (int i = 0; i < 12; i++) line(x + 32 * i, 0, $urandom_range(3));
                 1: for (int i = 0; i < 12; i++) line(x + 32 * i, 1, $urandom_range(3));
-                2: for (int i = 0; i < 8; i++) begin line(x + 32 * i, 0, 0); line(area[$urandom_range(7)] + 32 * i, 1, 0); end
+                2: if ($urandom_range(1)) for (int i = 0; i < 8; i++) begin line(x + 32 * i, 0, 0); line(area[$urandom_range(7)] + 32 * i, 1, 0); end
+                   else begin int unsigned y, z; y = area[$urandom_range(7)] + 32 * $urandom_range(3); z = area[$urandom_range(7)]; for (int i = 0; i < 12; i++) begin line(x + 32 * i, 0, 0); line(y + 32 * i, 0, $urandom_range(2)); if ($urandom_range(3) == 0) line(z + 32 * i, $urandom_range(1), 0); if (i > 1 && $urandom_range(1)) line(y + 32 * (i - 2), 1, 0); end end
                 3, 4, 5: for (int i = 0; i < 24; i++) one(area[$urandom_range(7)] + $urandom_range(255), $urandom_range(1), $urandom_range(3), $urandom_range(9) == 0 ? 15 : 0);
                 6, 7: for (int i = 0; i < 20; i++) one(x + $urandom_range(127), $urandom_range(3) == 0, $urandom_range(3), $urandom_range(1));
                 8: begin one(x, 1, 0, 0); drain; repeat ($urandom_range(120)) @(negedge clk); end

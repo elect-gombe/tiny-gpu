@@ -8,6 +8,7 @@
 // > Has memory controllers to interface between external memory and its multiple cores
 // > Configurable number of cores and thread capacity per core
 module gpu #(
+    parameter BLK = 0,                       // threads of a launch's block (0: all lanes)
     parameter MA = 21,             // bits of a memory address (32-bit words): 21: 8 MB, 26: 256 MB
     parameter DATA_MEM_ADDR_BITS = 8,        // Number of bits in data memory address (256 rows)
     parameter DATA_MEM_DATA_BITS = 8,        // Number of bits in data memory value (8 bit data)
@@ -66,6 +67,7 @@ module gpu #(
     parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
     parameter HASCMP = 1,                    // 0: no FCMP
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
+    parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
     parameter WQ = 8,                        // raster_x: quads the walker looks at in a cycle
     parameter BLD = 0,                       // raster_x: see-through triangles
     parameter XM = 0,                        // 1: raster_x with DDR3 ports (gx_*)
@@ -111,6 +113,8 @@ module gpu #(
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [DATA_MEM_NUM_CHANNELS-1:0],
     output wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_wide,                            // WRD
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [DATA_MEM_NUM_CHANNELS-1:0],
+    input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy,      // NB: dcache_dp.sv
+    output wire [3*DATA_MEM_NUM_CHANNELS-1:0] data_mem_pre,                                  // core_pipe_wide.sv (one core)
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address_q [DATA_MEM_NUM_CHANNELS-1:0],   // WIDE + MEMQ: from a register, good from a read's second cycle on
     input wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_ready,
     input wire [2:0] sm_out,                                                                // SMH
@@ -300,7 +304,7 @@ module gpu #(
     dispatch #(
         .NUM_CORES(NUM_SLOTS),
         .USE((CWARPS != 0 && CWARPS < NUM_SLOTS) ? CWARPS : NUM_SLOTS),
-        .THREADS_PER_BLOCK(THREADS_PER_BLOCK), .PART(CORE)
+        .THREADS_PER_BLOCK(THREADS_PER_BLOCK), .BLK(BLK != 0 ? BLK : THREADS_PER_BLOCK), .PART(CORE)
     ) dispatch_instance (
         .split(split),
         .clk(clk),
@@ -335,6 +339,8 @@ module gpu #(
             wire [THREADS_PER_BLOCK-1:0] core_ww;
             wire [DATA_MEM_DATA_BITS-1:0] core_wd_hi [THREADS_PER_BLOCK-1:0];
             wire [DATA_MEM_ADDR_BITS-1:0] core_ra_q [THREADS_PER_BLOCK-1:0];
+            wire [3*THREADS_PER_BLOCK-1:0] core_pre;
+            if (i == 0) begin : pre assign data_mem_pre = (3*DATA_MEM_NUM_CHANNELS)'(core_pre); end
             for (genvar j = 0; j < DATA_MEM_NUM_CHANNELS; j = j + 1) begin : wwo
                 if (i == 0) begin : c0
                     assign data_mem_write_wide[j] = (WRD && j < THREADS_PER_BLOCK) ? core_ww[j % THREADS_PER_BLOCK] : 1'b0;
@@ -362,7 +368,8 @@ module gpu #(
             localparam TAB = 12;
             wire r_mode;
             wire [W-1:0] r_reset, r_start, r_pl_we;
-            wire [9:0] r_pc [W-1:0];
+            wire [9:0] r_pc [W-1:0]; wire [$clog2(THREADS_PER_BLOCK):0] r_th [W-1:0];
+            if (!(RA && XM)) begin : rth for (genvar q = 0; q < W; q = q + 1) begin : w assign r_th[q] = THREADS_PER_BLOCK; end end
             wire [9:0] warp_reset_pc [W-1:0];
             wire [RB-1:0] r_pl_ra;
             wire [DATA_MEM_DATA_BITS-1:0] r_pl_d [THREADS_PER_BLOCK-1:0];
@@ -370,10 +377,10 @@ module gpu #(
             wire r_pl_wide;
             wire [TAB-1:0] r_tex_addr_a, r_tex_addr_b;
             wire [DATA_MEM_DATA_BITS-1:0] r_tex_data_a, r_tex_data_b;
-            wire r_tq_valid, r_tq_pop, r_tr_valid, r_tr_ready, r_pl_ok;
+            wire [1:0] r_pl_nx; wire r_tq_valid, r_tq_pop, r_tr_valid, r_tr_ready, r_pl_ok; wire [(THREADS_PER_BLOCK+3)/4-1:0] r_tr_v2;
             wire [WBI-1:0] r_tq_w, r_tr_w;
             wire [RB-1:0] r_tq_rd, r_tr_rd;
-            wire [15:0] r_tq_a [THREADS_PER_BLOCK-1:0]; wire r_tq_l; wire [7:0] r_tq_f [THREADS_PER_BLOCK-1:0]; wire r_tq_lf; wire [31:0] r_tq_x [THREADS_PER_BLOCK-1:0];     // (TEX.L: raster_x only)
+            wire [15:0] r_tq_a [THREADS_PER_BLOCK-1:0]; wire r_tq_l; wire [7:0] r_tq_f [THREADS_PER_BLOCK-1:0]; wire [(THREADS_PER_BLOCK+3)/4-1:0] r_tq_lf; wire [31:0] r_tq_x [THREADS_PER_BLOCK-1:0];     // (TEX.L: raster_x only)
             wire [DATA_MEM_DATA_BITS-1:0] r_tr_d [THREADS_PER_BLOCK-1:0];
             wire r_emit_valid, r_emit_ok, r_emit_pre;
             wire [W-1:0] r_emit_okw; wire [5:0] r_emit_a [THREADS_PER_BLOCK-1:0];
@@ -399,13 +406,13 @@ module gpu #(
                     .grp(grp), .pt_we(pt_we), .pt_f(pt_f), .pt_i(pt_i), .pt_d(pt_d), .sw_req(sw_req), .sw_rdy(sw_rdy), .sw_p(sw_p), .sw_done(sw_done),
                     .reg_we(reg_we), .reg_addr(reg_addr), .reg_wdata(reg_wdata),
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
-                    .warp_reset(r_reset), .warp_start(r_start), .warp_pc(r_pc), .warp_done(warp_done),
+                    .warp_reset(r_reset), .warp_threads(r_th), .warp_start(r_start), .warp_pc(r_pc), .warp_done(warp_done),
                     .preload_we(r_pl_we), .preload_ra(r_pl_ra), .preload_d(r_pl_d),
-                    .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi), .preload_ok(r_pl_ok),
+                    .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi), .preload_nx(r_pl_nx), .preload_ok(r_pl_ok),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
                     .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_l(r_tq_l), .tq_f(r_tq_f), .tq_lf(r_tq_lf), .tq_x(r_tq_x), .tq_pop(r_tq_pop),
-                    .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d), .tr_ready(r_tr_ready),
+                    .tr_valid(r_tr_valid), .tr_v2(r_tr_v2), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d), .tr_ready(r_tr_ready),
                     .x_req(gx_req), .x_we(gx_we), .x_addr(gx_addr), .x_nb(gx_nb), .x_wdata(gx_wdata), .x_wdata2(gx_wdata2), .x_ack(gx_ack), .x_wr_next(gx_wr_next), .x_wr_next2(gx_wr_next2),
                     .x_rd_valid(gx_rd_valid), .x_rdata(gx_rdata), .x_done(gx_done), .reg_ready(reg_ready),
                     .emit_pre(r_emit_pre), .emit_pre_w(r_emit_pre_w),
@@ -416,6 +423,7 @@ module gpu #(
             end else if (RA) begin : rast
                 assign gx_req = 6'd0; assign gx_we = 6'd0; assign gx_wdata = 32'd0; assign gx_wdata2 = 32'd0;
                 for (genvar q = 0; q < 6; q = q + 1) begin : gz assign gx_addr[q] = MA'(0); assign gx_nb[q] = 6'd1; end
+                assign r_tr_v2 = {((THREADS_PER_BLOCK+3)/4){r_tr_valid}};
                 raster #(.MA(MA), .WARPS(W), .T(THREADS_PER_BLOCK), .D(DATA_MEM_DATA_BITS),
                          .FB_W(FB_W), .FB_H(FB_H), .TEX_AB(TAB), .TEX_INIT(TEX_INIT),
                          .PAIR((FP_LANES > 0) && FP32 && !FPRF), .TEXC(TEXC), .TILE(TILE), .BAND(BAND), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS),
@@ -425,7 +433,7 @@ module gpu #(
                     .raster_mode(r_mode), .scan_busy(raster_scan_busy), .busy(raster_busy),
                     .warp_reset(r_reset), .warp_start(r_start), .warp_pc(r_pc), .warp_done(warp_done),
                     .preload_we(r_pl_we), .preload_ra(r_pl_ra), .preload_d(r_pl_d),
-                    .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi), .preload_ok(r_pl_ok),
+                    .preload_wide(r_pl_wide), .preload_d_hi(r_pl_d_hi), .preload_nx(r_pl_nx), .preload_ok(r_pl_ok),
                     .tex_raddr_a(r_tex_addr_a), .tex_raddr_b(r_tex_addr_b),
                     .tex_rdata_a(r_tex_data_a), .tex_rdata_b(r_tex_data_b),
                     .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_pop(r_tq_pop),
@@ -452,7 +460,7 @@ module gpu #(
                 assign r_tex_data_b = '0;
                 assign r_emit_ok = 1'b1;
                 assign r_tq_pop = 1'b0;
-                assign r_tr_valid = 1'b0;
+                assign r_tr_valid = 1'b0; assign r_tr_v2 = '0;
                 assign r_tr_w = '0;
                 assign r_tr_rd = 5'd0;
                 for (genvar q = 0; q < W; q = q + 1) begin : zp
@@ -485,7 +493,7 @@ module gpu #(
                 assign warp_start[k] = r_mode ? r_start[k] : core_start[s];
                 assign core_done[s] = warp_done[k];
                 assign warp_block_id[k] = r_mode ? 8'd0 : core_block_id[s];
-                assign warp_thread_count[k] = r_mode ? THREADS_PER_BLOCK : core_thread_count[s];
+                assign warp_thread_count[k] = r_mode ? r_th[k] : core_thread_count[s];
                 assign fetcher_read_valid[s] = warp_fetch_valid[k];
                 assign fetcher_read_address[s] = warp_fetch_address[k];
                 assign warp_fetch_ready[k] = fetcher_read_ready[s];
@@ -528,6 +536,7 @@ module gpu #(
 
             if (PIPELINE && WIDE) begin : wide
                 core_pipe_wide #(
+                    .NB(NB), .NS(NS),
                     .ICACHE(ICACHE),
                     .FP_LANES(FP_LANES),
                     .FP32(FP32),
@@ -574,7 +583,8 @@ module gpu #(
                     .data_mem_read_ready(core_lsu_read_ready),
                     .data_mem_read_data(core_lsu_read_data),
                     .data_mem_read_data_hi(core_rd_hi),
-                    .data_mem_read_address_q(core_ra_q), .data_mem_write_wide(core_ww), .data_mem_write_data_hi(core_wd_hi),
+                    .dm_rm(THREADS_PER_BLOCK'(dm_rm)), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_busy),
+                    .data_mem_read_address_q(core_ra_q), .data_mem_pre(core_pre), .data_mem_write_wide(core_ww), .data_mem_write_data_hi(core_wd_hi),
                     .data_mem_write_valid(core_lsu_write_valid),
                     .data_mem_write_address(core_lsu_write_address),
                     .data_mem_write_data(core_lsu_write_data),
@@ -594,8 +604,8 @@ module gpu #(
 `else
                     .tq_valid(r_tq_valid), .tq_w(r_tq_w), .tq_rd(r_tq_rd), .tq_a(r_tq_a), .tq_pop(r_tq_pop),
 `endif
-                    .tr_valid(r_tr_valid), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d), .tr_ready(r_tr_ready),
-                    .preload_ok(r_pl_ok),
+                    .tr_valid(r_tr_valid), .tr_v2(r_tr_v2), .tr_w(r_tr_w), .tr_rd(r_tr_rd), .tr_d(r_tr_d), .tr_ready(r_tr_ready),
+                    .preload_nx(r_pl_nx), .preload_ok(r_pl_ok),
                     .emit_pre(r_emit_pre),
                     .emit_pre_w(r_emit_pre_w),
                     .emit_valid(r_emit_valid),

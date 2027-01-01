@@ -23,7 +23,7 @@ FPOPS = {"FADD": 0xA, "FSUB": 0xB, "FMUL": 0xC, "FCMP": 0xD, "FCVT": 0xE, "FCVTU
 # 32-bit integers (core I32, 64-bit instructions): opcode 6, what in bits 11:7, an immediate #n in bits 63:32 instead of rt; F0.. as an operand or
 # result: the FP file. CMOV rd, rs, rt: only in the threads where bit 0 of rs is 1. MOV rd, rt. LD rd, rs, #n / ST rs, rt, #n: 32 bits at rs + n, in 16-bit words (even)
 I32 = {"IADD": 0, "ISUB": 1, "IAND": 2, "IOR": 3, "IXOR": 4, "ISHL": 5, "ISHR": 6, "IMUL": 7, "IMULHU": 8, "IEQ": 9, "ILT": 10, "ILTU": 11, "CMOV": 12, "MOV": 13,
-       "FEQ": 14, "FLT": 15, "FLE": 16, "LD": 17, "ST": 18, "LDK": 19, "BNZ": 20, "BZ": 21, "JOIN": 22}      # LDK rd, #k: constant k, 0 .. 15 the triangle's, 16 .. 31 the frame's
+       "FEQ": 14, "FLT": 15, "FLE": 16, "LD": 17, "ST": 18, "LDK": 19, "BNZ": 20, "BZ": 21, "JOIN": 22, "FSAT": 23}      # LDK rd, #k: constant k, 0 .. 15 the triangle's, 16 .. 31 the frame's
 # BNZ / BZ rs, L, J: the threads whose rs has bit 0 set / clear go to L, the others on; they meet at J, where a JOIN stands (every way must come there)
 SPECIAL = {"%blockidx": 29, "%blockdim": 30, "%threadidx": 31}
 
@@ -100,6 +100,15 @@ def assemble(src, want_labels=False):
                 word |= (int(n[1:], 0) & 0xFFFFFFFF) << 32
             out.append(word)
             continue
+        fk = 0                                       # FMAI.32:2 (FMULI, FCVT .., 1, FCVTU): the field
+        M0 = m
+        if ":" in m: m, fk = m.split(":"); fk = int(fk); m, f32 = (m[:-3], 1) if m.endswith(".32") else (m, f32)
+        if m in ("SETF", "LERP8", "PK565", "UP565"):   # SETF rs | SETF:k rs (byte k); LERP8 rd, ra, rb | #0; PK565 / UP565[:1] rd, rs (1: red and blue change places): 138K, core_pipe_wide.sv PXU
+            mo = ("SETF", "LERP8", "PK565", "UP565").index(m) + 1; hi = mo << 3; d = "R31" if mo == 1 else args[0]; a = args[0] if mo == 1 else args[1]
+            if mo == 1: hi |= (4 | fk) if ":" in M0 else 0
+            elif mo == 2: hi |= (args[2] == "#0") << 6
+            else: hi |= fk << 6
+            out.append(FPOPS["FCVT"] << 28 | R(d, 23) | R(a, 18) | (R(args[2], 13) if mo == 2 and args[2] != "#0" else 0) | 1 << 12 | 1 << 10 | hi << 32); continue
         if m in FPOPS:
             op = FPOPS[m] << 28
             if m == "FCMP":
@@ -120,7 +129,7 @@ def assemble(src, want_labels=False):
                 word = op | R(args[0], 23) | R(args[1], 18) | (3 << 10)
             else:
                 word = op | R(args[0], 23) | R(args[1], 18) | R(args[2], 13)
-            out.append(word | (f32 << 12))
+            out.append(word | (f32 << 12) | fk << 32)
             continue
         if m.startswith("BR"):
             flags = m[2:] or "NZP"

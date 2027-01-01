@@ -47,7 +47,9 @@ module tex_cache_w #(
     reg [3:0] hit, miss; reg al; reg [19:0] ma;
     reg [3:0] inm, bar;                // the texel's tile is on its way; its place belongs to one on its way
     wire [3:0] teq; wire [NM-1:0] ts [3:0], tg [3:0];      // the tag read is the texel's; its tile has the place, the tag of this one of those on their way
-    wire tag_we = al || fdone || clr; wire [5:0] tag_a = fdone ? f_set : clr ? ci : set_of(ma);
+    reg al_q; reg [5:0] al_s;      // the place that a tile gives up is marked a cycle later (timing); its words stay until the new ones come
+    wire tag_we = al_q || fdone || clr; wire [5:0] tag_a = fdone ? f_set : clr ? ci : al_s;
+    always @(posedge clk) begin al_q <= !reset && (al || (al_q && (fdone || clr))); if (al) al_s <= set_of(ma); end
     for (genvar l = 0; l < 4; l = l + 1) begin : lane
         (* ram_style = "distributed" *) reg [19:0] s_a [0:NS-1];
         (* ram_style = "distributed" *) reg [15:0] s_r [0:NS-1];
@@ -66,6 +68,7 @@ module tex_cache_w #(
             eq_l #(.N(8)) j (.a(m_t[m][13:6]), .b(tag_of(a[l])), .y(tg[l][m]));
         end
     end
+    reg mq_v; reg [MA-1:0] mq_a;       // a tile to ask for: its address is there first, the sum a cycle later (timing)
     always @(*) begin
         al = 1'b0; ma = a[0];
         for (int l = 0; l < 4; l = l + 1) begin
@@ -75,7 +78,7 @@ module tex_cache_w #(
         end
         // (a tile that takes the place of one still on its way waits)
         for (int l = 3; l >= 0; l = l - 1) if (miss[l] && !inm[l]) begin al = !bar[l]; ma = a[l]; end
-        if (mv[mw] || (m_req && !m_ack) || !av || clearing || fdone) al = 1'b0;
+        if (mv[mw] || (m_req && !m_ack) || mq_v || al_q || !av || clearing || fdone) al = 1'b0;
     end
     genvar g, h;
     generate for (g = 0; g < 2; g = g + 1) begin : cp
@@ -94,7 +97,7 @@ module tex_cache_w #(
         if (q_valid) s_t[wo] <= q_t;
         ai <= si;
         if (reset) begin
-            sv <= '0; sf <= '0; sw <= '0; sc <= '0; mv <= '0; mw <= '0; mr <= '0; mk <= '0; m_req <= 1'b0; av <= 1'b0; clearing <= 1'b1; ci <= '0; n_look <= 0; n_fill <= 0;
+            sv <= '0; sf <= '0; sw <= '0; sc <= '0; mv <= '0; mw <= '0; mr <= '0; mk <= '0; m_req <= 1'b0; mq_v <= 1'b0; av <= 1'b0; clearing <= 1'b1; ci <= '0; n_look <= 0; n_fill <= 0;
             wo <= '0; ro <= '0;
         end else begin
             if (q_valid) begin sv[wo] <= 1'b1; s_n[wo] <= q_en; sc[wo] <= q_en == 4'd0; sw[wo] <= 1'b0; sf[wo] <= 1'b0; wo <= wo + 1'b1; end
@@ -113,9 +116,10 @@ module tex_cache_w #(
                 else if (!al && !fdone && mv != '0) sw[ai] <= 1'b1;       // (after a request of its own, or a tile that comes now: look again)
             end
             if (m_req && m_ack) m_req <= 1'b0;
+            mq_v <= al; if (mq_v) begin m_req <= 1'b1; m_addr <= tbase + mq_a; end
             if (al) begin
                 mv[mw] <= 1'b1; m_t[mw] <= {tag_of(ma), set_of(ma)}; mw <= mw + 1'b1;
-                m_req <= 1'b1; m_addr <= tbase + MA'({({7'd0, ma[19:13]} << (tw - 4'd3)) | {7'd0, ma[9:3]}, 5'd0});
+                mq_a <= MA'({({7'd0, ma[19:13]} << (tw - 4'd3)) | {7'd0, ma[9:3]}, 5'd0});
 `ifdef TINYGPU_STATS
                 n_fill <= n_fill + 1;
 `endif

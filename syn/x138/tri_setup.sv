@@ -14,9 +14,9 @@ module tri_setup #(parameter CB = 10, parameter EW = 24, parameter SLB = 5, para
     assign i_ready = en; assign busy = |v; assign o_v = v[5];
     // 1: least and most x, y
     function automatic signed [15:0] mn(input signed [15:0] a, input signed [15:0] b, input signed [15:0] c);
-        reg signed [15:0] m; begin m = a < b ? a : b; mn = m < c ? m : c; end endfunction
+        begin mn = a < b ? (a < c ? a : c) : (b < c ? b : c); end endfunction      // (side by side: timing)
     function automatic signed [15:0] mx(input signed [15:0] a, input signed [15:0] b, input signed [15:0] c);
-        reg signed [15:0] m; begin m = a > b ? a : b; mx = m > c ? m : c; end endfunction
+        begin mx = a < b ? (b < c ? c : b) : (a < c ? c : a); end endfunction
     reg signed [15:0] xn, xm, yn, ym;
     // 2: the box
     wire signed [16:0] fx0 = ($signed({xn[15], xn}) + 17'sd7) >>> 4, fx1 = ($signed({xm[15], xm}) - 17'sd8) >>> 4;

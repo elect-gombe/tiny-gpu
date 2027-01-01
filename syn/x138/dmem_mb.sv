@@ -28,19 +28,21 @@ module dmem_mb #(
     parameter VP = 2,           // lanes a bank of it serves a cycle (2 or 1)
     parameter VD = 0,           // 1: the y table (512 words, only written by the kernels) has RAMs of its own, and the unused rows are left out
     parameter NR = 2,           // the data cache's
+    parameter DNB = 0, parameter DNV = 2,        // the data cache's NB and NV (dcache_dp.sv)
     parameter SREC = 0          // 2, 3: shorter records (band_ctl.sv). The last store's bits 3:2 (word 12's bits 19:18) are the record's kind; NS records of a cycle go out with
                                 // as many words as the longest of them needs: 8 (words 8 .. 15), 24 or 32. And nx_h: a pair's input has 8 words, the second slot is not filled (PN = 1)
 ) (
     input wire clk, input wire reset, input wire inv, input wire flush,
     input wire [12:0] n_ent,
-    output wire busy,
+    output wire busy, output wire idle_l,      // idle_l: not busy, for the start of a launch: without the word that a kernel may write in this cycle (none runs then; timing)
     // launches follow each other in one ring of slots: the next one's list comes in while the current kernel runs, the last one's records go out
     input wire nx_new, input wire nx_pr, input wire [1:0] nx_md, input wire nx_h, output wire k_rec4, input wire [12:0] nx_ent, input wire [MA-1:0] nx_b1, output wire nx_take, input wire l_go, output wire l_ok, output wire l_ybusy,
     input wire [MA-1:0] base, input wire [MA-1:0] base1, input wire [MA-1:0] base2, input wire [MA-1:0] base3,
-    input wire [CH-1:0] rv, input wire [AW-1:0] ra [CH-1:0], input wire [AW-1:0] raq [CH-1:0],
+    input wire [CH-1:0] rv, input wire [AW-1:0] ra [CH-1:0], input wire [AW-1:0] raq [CH-1:0], input wire [3*CH-1:0] pre,      // pre: core_pipe_wide.sv's data_mem_pre
     output wire [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
     input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0],
     input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output wire [CH-1:0] wr,
+    output wire [CH-1:0] dm_rm, output wire [((DNB > 0) ? DNB : 1)-1:0] dm_rm_id, output wire dm_rm_sp, output wire [((DNB > 0) ? DNB : 1)-1:0] dm_busy,      // dcache_dp's rm, rm_id, rm_sp, mbusy
     output reg [2:0] sm_out,        // the oldest slot in use, as the kernel counts (mod 2^(SLW + 1)), / 2^(SLW - 2)
     // the cache's port (32 bits, CRW = 2: 128)
     output wire m_req, output wire m_we, output wire [MA-1:0] m_addr, output wire [5:0] m_nb, input wire m_ack, input wire m_wr_next, output wire [(32<<CRW)-1:0] m_wdata, output wire [(2<<CRW)-1:0] m_wskip,
@@ -50,6 +52,8 @@ module dmem_mb #(
     output reg [1:0] r_req, output reg [MA-1:0] r_addr [1:0], output reg [5:0] r_nb [1:0], input wire [1:0] r_ack, input wire [1:0] r_rd_valid, input wire [127:0] r_rdata [1:0],
     output reg [1:0] w_req, output reg [MA-1:0] w_addr [1:0], output wire [5:0] w_nb [1:0], input wire [1:0] w_ack, input wire [1:0] w_wr_next, output wire [127:0] w_wdata [1:0], input wire [1:0] w_done
 );
+    // (each block has a register of its own for the reset, a cycle later: one for all of them was a net over the whole chip; timing)
+    reg rst_q /* synthesis syn_preserve = 1 */; always @(posedge clk) rst_q <= reset;
     localparam LB = VLB, NB = 1 << LB, RV = 13 - LB;     // the vertex memory's banks (4 or more), their row's bits below the y table's
     localparam LS = SLS, NS = 1 << LS;            // the shared memory's (4 half words a row, a block RAM each)
     localparam CB = $clog2(CH);
@@ -72,15 +76,31 @@ module dmem_mb #(
     reg [12:0] k_p; reg k_m; reg [1:0] k_md;    // the current launch's first slot; its slots lie as a pairs launch's; nx_md
     assign k_rec4 = k_md[1];
     wire [NB-1:0] y_use;                        // vertex banks the y table's write-out reads now
+    wire [NB-1:0] y_blk;                        // ... or may read in this cycle: no lane is let in there (does not ask the memory port whether it takes a beat: timing)
     wire [CH-1:0] act, is_s, is_v;
-    reg [SLW:0] in_d;
+    reg [SLW:0] in_d, in_lk;
+    // a load of a slot that nothing fills (a wild address: a launch without a list has none) was never answered, and the GPU stood still. Now, after 2^GVB cycles in which
+    // nobody got an answer and no row came in, the ring looks turned by half (in_lk, in_d otherwise) until they have one: whatever lies there
+    localparam GVB = 14;
+    reg [GVB-1:0] gup; reg gu_w, gu_a;
+    always @(posedge clk) begin
+        gu_w <= |(s_any & ~s_ok); gu_a <= rst_q || (|ansd) || in_p[SLW:0] != in_d;
+        gup <= gu_a || !(gu_w || (&gup)) ? '0 : (&gup) ? gup : gup + 1'b1;
+        in_lk <= {in_p[SLW] ^ (&gup), in_p[SLW-1:0]};
+    end
+`ifdef SB_SIM
+    always @(posedge clk) if (!rst_q && (&gup) && !gu_a) $display("SB_NOTE t=%0t dmem: a load of a slot that nothing fills", $time);
+`endif
     reg [CH-1:0] gs, gv;                        // granted now
     genvar g;
     generate for (g = 0; g < CH; g = g + 1) begin : ln
         assign a[g] = 18'(rv[g] ? ra[g] : wa[g]); localparam OB = (AW > 22) ? 22 : 0; assign fl[g] = (AW > 18) && (rv[g] ? ra[g][AW-1] || ra[g][OB] : wa[g][AW-1] || wa[g][OB]);      // (bit 22: programs made for MA = 21, dcache_dp)
-        assign act[g] = (rv[g] || wv[g]) && !ansd[g];
-        assign is_s[g] = a[g][17:16] == 2'd2 && !fl[g];
-        assign is_v[g] = (a[g][17:15] == 3'd1 || (!rv[g] && a[g][17:15] == 3'd7)) && !fl[g];      // (7: the y table waits in the vertex memory's free half)
+        assign act[g] = pre[g] && !ansd[g];
+        assign is_s[g] = pre[2*CH+g];
+        assign is_v[g] = pre[CH+g];
+`ifdef SB_SIM
+        always @(posedge clk) if (!rst_q && (pre[g] != (rv[g] || wv[g]) || (pre[g] && (is_s[g] != (a[g][17:16] == 2'd2 && !fl[g]) || is_v[g] != ((a[g][17:15] == 3'd1 || (!rv[g] && a[g][17:15] == 3'd7)) && !fl[g]))))) $display("SB_ERROR t=%0t dmem: pre, lane %0d", $time, g);
+`endif      // (7: the y table waits in the vertex memory's free half)
     end endgenerate
 
     // ---- the shared memory's lanes: NS of them a cycle
@@ -89,7 +109,7 @@ module dmem_mb #(
     generate for (g = 0; g < BS; g = g + 1) begin : sb
         assign s_any[g] = |(act[g*NS +: NS] & is_s[g*NS +: NS]);
         assign s_sl[g] = a[g*NS][5 +: SLW + 1] + k_p[SLW:0];           // the kernel's slot j is the ring's k_p + j
-        wire [SLW:0] rel = (s_sl[g] | (k_m ? (SLW+1)'(2 * NS - 1) : (SLW+1)'(NS - 1))) - in_d;      // the last slot these lanes use
+        wire [SLW:0] rel = (s_sl[g] | (k_m ? (SLW+1)'(2 * NS - 1) : (SLW+1)'(NS - 1))) - in_lk;      // the last slot these lanes use
         assign s_ok[g] = s_any[g] && ((!rv[g*NS] && !k_md[1]) || rel[SLW]);
     end endgenerate
     always @(*) begin
@@ -99,7 +119,7 @@ module dmem_mb #(
     end
     // chosen in one cycle, served in the next (timing: the address' decoding, the slot, the choice and the memory were one path); the lanes hold their request until the answer
     reg [TS-1:0] sq; reg sq_v; reg [CH-1:0] sq_g; reg [SLW:0] sq_s [BS-1:0];
-    always @(posedge clk) begin sq <= st; sq_v <= !reset && s_v; sq_g <= reset ? '0 : gs; for (int b = 0; b < BS; b = b + 1) sq_s[b] <= s_sl[b]; end
+    always @(posedge clk) begin sq <= st; sq_v <= !rst_q && s_v; sq_g <= rst_q ? '0 : gs; for (int b = 0; b < BS; b = b + 1) sq_s[b] <= s_sl[b]; end
     wire [17:0] s_a = a[sq * NS]; wire s_w = sq_v && !rv[sq * NS]; wire [2:0] s_k = s_a[2:0]; wire [SLW:0] s_s = sq_s[sq];
     wire [SRB-1:0] s_r = {srow(k_m, s_s[SLW-1:0]), s_a[4:3]};
     // ---- the vertex memory's lanes: NB of them a cycle, two a bank, the lowest first
@@ -108,7 +128,7 @@ module dmem_mb #(
     generate for (g = 0; g < BT; g = g + 1) begin : vb assign v_any[g] = |(act[g*NB +: NB] & is_v[g*NB +: NB]); end
     for (g = 0; g < NB; g = g + 1) begin : vl
         wire [17:0] va = a[vt * NB + g];
-        assign v_act[g] = act[vt * NB + g] && is_v[vt * NB + g] && !(CH == 32 && sq_v); assign v_rd[g] = rv[vt * NB + g]; assign v_d[g] = wd[vt * NB + g];
+        assign v_act[g] = act[vt * NB + g] && is_v[vt * NB + g] && !(CH >= 24 && sq_v); assign v_rd[g] = rv[vt * NB + g]; assign v_d[g] = wd[vt * NB + g];
         assign vbank[g] = va[16] ? va[1 +: LB] : va[3 +: LB];          // (va[16]: the y table)
         assign vrow[g] = va[16] ? {1'b1, RV'({va[9:1+LB], va[0]})} : {1'b0, RV'({va[12:3+LB], va[2:0]})};
     end endgenerate
@@ -118,21 +138,33 @@ module dmem_mb #(
         for (int b = BT - 1; b >= 0; b = b - 1) if (v_any[b]) vt = TB'(b);
         for (int b = 0; b < NB; b = b + 1) begin
             v_v0[b] = 1'b0; v_c0[b] = '0; v_v1[b] = 1'b0; v_c1[b] = '0;
-            for (int c = 0; c < NB; c = c + 1) if (v_act[c] && vbank[c] == LB'(b) && !y_use[b]) begin
+            for (int c = 0; c < NB; c = c + 1) if (v_act[c] && vbank[c] == LB'(b) && !y_blk[b]) begin
                 if (!v_v0[b]) begin v_v0[b] = 1'b1; v_c0[b] = LB'(c); v_g[c] = 1'b1; end
                 else if (VP > 1 && !v_v1[b]) begin v_v1[b] = 1'b1; v_c1[b] = LB'(c); v_g[c] = 1'b1; end
             end
         end
         for (int c = 0; c < CH; c = c + 1) gv[c] = v_g[c % NB] && vt == TB'(c / NB);
     end
-    wire y_wr = |(v_g & ~v_rd) && a[vt * NB][16];
+    // VQ: chosen in one cycle, served in the next, as in the shared memory (timing). (The y table's write-out has RAMs of its own then: VD)
+    localparam VQ = VD;
+    reg [TB-1:0] vq_t; reg [CH-1:0] vq_g; reg [NB-1:0] vq_v0, vq_v1, vq_rd; reg [LB-1:0] vq_c0 [0:NB-1], vq_c1 [0:NB-1], vq_b [NB-1:0]; reg [RV:0] vq_w [NB-1:0];
+    // a store to the y table (VQ: looked at a cycle later, from registers: timing)
+    reg [NB-1:0] vq_c; always @(posedge clk) vq_c <= rst_q ? '0 : v_g;
+    wire y_wr = VQ ? |(vq_c & ~vq_rd) && vq_w[0][RV] : |(v_g & ~v_rd) && a[vt * NB][16];
+    always @(posedge clk) begin
+        vq_t <= vt; vq_g <= rst_q || !VQ ? '0 : gv; vq_v0 <= rst_q ? '0 : v_v0; vq_v1 <= rst_q ? '0 : v_v1; vq_rd <= v_rd;
+        for (int b = 0; b < NB; b = b + 1) begin vq_c0[b] <= v_c0[b]; vq_c1[b] <= v_c1[b]; vq_b[b] <= vbank[b]; vq_w[b] <= vrow[b]; end
+    end
+`ifdef SB_SIM
+    always @(posedge clk) if (VQ && !rst_q) for (int b = 0; b < NB; b = b + 1) if (y_use[b] && vq_v0[b] && vq_w[vq_c0[b]][RV]) $display("ERROR dmem_mb: the y table is written while it goes out");
+`endif
     reg [CH-1:0] q_s, q_v; reg [NB-1:0] q_p; reg [LB-1:0] q_b [NB-1:0]; reg [2:0] q_k; reg q_m; reg [CH-1:0] q_r;
     wire [CH-1:0] c_rr, c_wr;
     always @(posedge clk) begin
-        ansd <= reset ? '0 : (gs | sq_g | gv);
-        q_r <= rv; q_s <= sq_g; q_v <= gv; q_k <= s_k; q_m <= k_m;
+        ansd <= rst_q ? '0 : (gs | sq_g | gv | vq_g);
+        q_r <= rv; q_s <= sq_g; q_v <= VQ ? vq_g : gv; q_k <= s_k; q_m <= k_m;
         for (int c = 0; c < NB; c = c + 1) begin
-            q_b[c] <= vbank[c]; q_p[c] <= VP > 1 && !(v_v0[vbank[c]] && v_c0[vbank[c]] == LB'(c));
+            q_b[c] <= VQ ? vq_b[c] : vbank[c]; q_p[c] <= VP > 1 && (VQ ? !(vq_v0[vq_b[c]] && vq_c0[vq_b[c]] == LB'(c)) : !(v_v0[vbank[c]] && v_c0[vbank[c]] == LB'(c)));
         end
     end
 
@@ -149,7 +181,7 @@ module dmem_mb #(
     reg [SLW-1:0] o_s [1:0]; reg [1:0] o_r [1:0]; reg [SLW-1:0] fs [1:0]; reg [1:0] fk; reg [1:0] ff_any, ff_go;
     wire [127:0] ff_q [1:0];
     wire [SRB-1:0] o_a [1:0], i_a [1:0]; wire [LS-1:0] o_b [1:0], i_b [1:0]; reg [LS-1:0] b_bk [1:0], b_bk2 [1:0]; reg [NS-1:0] o_bm [1:0], i_bm [1:0];     // the banks of a row: two
-    wire [1:0] o_v; wire [LS-1:0] i_f [1:0];
+    wire [1:0] o_p; wire [LS-1:0] i_f [1:0];
     localparam GB = SLW - LS - 1;               // 2 NS slots are a group: of one launch
     reg [(1<<GB)-1:0] gm;                       // of a pairs launch
     for (genvar s = 0; s < 2; s = s + 1) begin : pba
@@ -158,7 +190,8 @@ module dmem_mb #(
         assign o_a[s] = {srow(om, o_s[s]), o_r[s]}; assign i_a[s] = {srow(im, fs[s]), 1'b0, fk[s]};
         assign o_b[s] = sbank(om, o_s[s]); assign i_b[s] = sbank(im, fs[s]);
         always @(posedge clk) begin b_bk[s] <= o_b[s]; b_bk2[s] <= o_b[s] ^ sfl(om); end
-        always @(*) begin o_bm[s] = NS'(o_v[s]) << o_b[s] | NS'(o_v[s]) << (o_b[s] ^ sfl(om)); i_bm[s] = NS'(ff_any[s]) << i_b[s] | NS'(ff_any[s]) << (i_b[s] ^ sfl(im)); end
+        // (o_p: a write-out waits: its banks are read all the time and are its own until it has gone; whether the memory takes the beat in this cycle came too late for the arrived rows: timing)
+        always @(*) begin o_bm[s] = NS'(o_p[s]) << o_b[s] | NS'(o_p[s]) << (o_b[s] ^ sfl(om)); i_bm[s] = NS'(ff_any[s]) << i_b[s] | NS'(ff_any[s]) << (i_b[s] ^ sfl(im)); end
         assign i_f[s] = sfl(im);
     end
     always @(*) begin
@@ -166,17 +199,23 @@ module dmem_mb #(
         ff_go[1] = ff_any[1] && !(|(i_bm[1] & (o_bm[0] | o_bm[1] | i_bm[0])));
     end
     wire [63:0] sa_q [0:NS-1], sb_q [0:NS-1];
+    // what the lanes write: the beat's NS lanes first, then the bank's one of them; the half words 0 and 2 get the low word, 1 and 3 the low or the high one (STR.F: always at an even address). One choice for
+    // each pair, not one for each of the four (fewer LUTs and wires around these RAMs: they were the chip's most crowded place)
+    wire [15:0] sg_l [NS-1:0] /* synthesis syn_keep = 1 */, sg_h [NS-1:0] /* synthesis syn_keep = 1 */;
+    for (g = 0; g < NS; g = g + 1) begin : sgw assign sg_l[g] = wd[sq * NS + g]; assign sg_h[g] = wd_hi[sq * NS + g]; end
     generate for (g = 0; g < NS; g = g + 1) begin : smb
         wire [LS-1:0] l = LS'(g) ^ (s_k[2] ? sfl(k_m) : LS'(0));         // the lane that uses this bank now
-        wire [15:0] wl = wd[sq * NS + l], wh2 = wd_hi[sq * NS + l];
+        localparam G0 = g ^ (1 << (LS - 1)), G1 = g ^ 1;                    // (the three that it can be: g, G1, G0: sfl)
+        wire [15:0] wl /* synthesis syn_keep = 1 */, wo /* synthesis syn_keep = 1 */; wire swd = ww[sq * NS];
+        assign wl = s_k[2] ? (k_m ? sg_l[G0] : sg_l[G1]) : sg_l[g]; assign wo = swd ? (s_k[2] ? (k_m ? sg_h[G0] : sg_h[G1]) : sg_h[g]) : wl;
         wire we = s_w && sq_g[sq * NS + l];
         wire w0 = ff_go[0] && i_bm[0][g], w1 = ff_go[1] && i_bm[1][g];
         wire h0 = i_b[0] != LS'(g), h1 = i_b[1] != LS'(g);               // the row's upper half is this bank's
         wire [SRB:0] rb = o_bm[0][g] ? {o_a[0], o_b[0] != LS'(g)} : o_bm[1][g] ? {o_a[1], o_b[1] != LS'(g)} : w0 ? {i_a[0], h0} : {i_a[1], h1};
         wire [63:0] db = w0 ? ff_q[0][64 * h0 +: 64] : ff_q[1][64 * h1 +: 64];
         for (genvar h = 0; h < 4; h = h + 1) begin : col
-            wire hi = ww[sq * NS] && s_k[1:0] == 2'(h ^ 1);              // (STR.F at an odd address: only the high half, at the address before)
-            smb_ram #(.AB(SRB + 1)) r (.clk(clk), .wa(we && ((s_k[1:0] == 2'(h) && !(ww[sq * NS] && s_k[0])) || hi)), .a({s_r, s_k[2]}), .da(hi ? wh2 : wl), .qa(sa_q[g][16*h +: 16]),
+            wire hi = h[0] && swd && s_k[1:0] == 2'(h ^ 1);              // (STR.F at an odd address, which no program may have: nothing)
+            smb_ram #(.AB(SRB + 1)) r (.clk(clk), .wa(we && ((s_k[1:0] == 2'(h) && !(swd && s_k[0])) || hi)), .a({s_r, s_k[2]}), .da(h[0] ? wo : wl), .qa(sa_q[g][16*h +: 16]),
                 .wb(w0 || w1), .b(rb), .db(db[16*h +: 16]), .qb(sb_q[g][16*h +: 16]));
         end
     end endgenerate
@@ -185,13 +224,15 @@ module dmem_mb #(
     assign w_wdata[0] = y_d1 ? y_d : {sb_q[b_bk2[0]], sb_q[b_bk[0]]}; assign w_wdata[1] = {sb_q[b_bk2[1]], sb_q[b_bk[1]]};
 
     // ---- the vertex memory
+    wire [15:0] vq_d [NB-1:0] /* synthesis syn_keep = 1 */; for (g = 0; g < NB; g = g + 1) begin : vqd assign vq_d[g] = wd[vq_t * NB + g]; end      // (the beat's lanes first, as above)
     generate for (g = 0; g < NB; g = g + 1) begin : vmb
-        wire [LB-1:0] c0 = v_c0[g], c1 = v_c1[g];
+        wire [LB-1:0] c0 = VQ ? vq_c0[g] : v_c0[g], c1 = VQ ? vq_c1[g] : v_c1[g];
         if (VD) begin : two
-            wire w0 = v_v0[g] && !v_rd[c0], w1 = v_v1[g] && !v_rd[c1]; localparam YR = 10 - LB; wire [RV:0] r0 = vrow[c0], r1 = vrow[c1];
-            smb_ram #(.AB(RV)) r (.clk(clk), .wa(w0 && !r0[RV]), .a(r0[RV-1:0]), .da(v_d[c0]), .qa(va_q[g]), .wb(w1 && !r1[RV]), .b(r1[RV-1:0]), .db(v_d[c1]), .qb(vb_q[g]));
-            smb_ram #(.AB(YR)) y (.clk(clk), .wa(w0 && r0[RV]), .a(y_use[g] ? {yk[8:LB], 1'b0} : r0[YR-1:0]), .da(v_d[c0]), .qa(ya_q[g]),
-                .wb(w1 && r1[RV]), .b(y_use[g] ? {yk[8:LB], 1'b1} : r1[YR-1:0]), .db(v_d[c1]), .qb(yb_q[g]));
+            wire w0 = vq_v0[g] && !vq_rd[c0], w1 = vq_v1[g] && !vq_rd[c1]; localparam YR = 10 - LB; wire [RV:0] r0 = vq_w[c0], r1 = vq_w[c1];
+            wire [15:0] d0 = vq_d[c0], d1 = vq_d[c1];
+            smb_ram #(.AB(RV)) r (.clk(clk), .wa(w0 && !r0[RV]), .a(r0[RV-1:0]), .da(d0), .qa(va_q[g]), .wb(w1 && !r1[RV]), .b(r1[RV-1:0]), .db(d1), .qb(vb_q[g]));
+            smb_ram #(.AB(YR)) y (.clk(clk), .wa(w0 && r0[RV]), .a(y_use[g] ? {yk[8:LB], 1'b0} : r0[YR-1:0]), .da(d0), .qa(ya_q[g]),
+                .wb(w1 && r1[RV]), .b(y_use[g] ? {yk[8:LB], 1'b1} : r1[YR-1:0]), .db(d1), .qb(yb_q[g]));
         end else begin : one
         assign ya_q[g] = va_q[g]; assign yb_q[g] = vb_q[g];
         smb_ram #(.AB(RV + 1)) r (.clk(clk), .wa(v_v0[g] && !v_rd[c0]), .a(y_use[g] ? {1'b1, RV'({yk[8:LB], 1'b0})} : vrow[c0]), .da(v_d[c0]), .qa(va_q[g]),
@@ -202,14 +243,15 @@ module dmem_mb #(
     // ---- the cache for the rest
     wire [15:0] c_rd [CH-1:0], c_rh [CH-1:0]; wire c_busy, c_lbusy;
     wire [CH-1:0] c_rv = rv & ~is_s & ~is_v, c_wv = wv & ~rv & ~is_s & ~is_v;
-    dcache_dp #(.MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
+    dcache_dp #(.NB(DNB), .NV(DNV), .MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.rm(dm_rm), .rm_id(dm_rm_id), .rm_sp(dm_rm_sp), .mbusy(dm_busy), .clk(clk), .reset(rst_q), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
         .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(c_rv), .ra(ra), .rr(c_rr), .rd(c_rd), .rd_hi(c_rh),
         .wv(c_wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(c_wr), .m_nb(m_nb),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));
-    wire [15:0] s_q [NS-1:0], s_qh [NS-1:0], v_q [NB-1:0];
+    wire [15:0] s_q [NS-1:0], s_qh [NS-1:0], v_q [NB-1:0]; wire [15:0] sr_o [NS-1:0] /* synthesis syn_keep = 1 */, sr_w [NS-1:0] /* synthesis syn_keep = 1 */;
     generate for (g = 0; g < NS; g = g + 1) begin : an
-        wire [63:0] r = sa_q[LS'(g) ^ (q_k[2] ? sfl(q_m) : LS'(0))];
-        assign s_q[g] = r[16 * q_k[1:0] +: 16]; assign s_qh[g] = r[16 * {q_k[1], 1'b1} +: 16];
+        localparam G0 = g ^ (1 << (LS - 1)), G1 = g ^ 1;
+        assign sr_o[g] = q_k[1] ? sa_q[g][63:48] : sa_q[g][31:16]; assign sr_w[g] = q_k[0] ? sr_o[g] : q_k[1] ? sa_q[g][47:32] : sa_q[g][15:0];      // (the word first, then the bank: fewer wires)
+        assign s_q[g] = q_k[2] ? (q_m ? sr_w[G0] : sr_w[G1]) : sr_w[g]; assign s_qh[g] = q_k[2] ? (q_m ? sr_o[G0] : sr_o[G1]) : sr_o[g];
     end
     wire [15:0] sv_q [NS-1:0]; reg q_sb; always @(posedge clk) q_sb <= sq_v;
     for (g = 0; g < NS; g = g + 1) begin : ansv wire [15:0] h /* synthesis syn_keep=1 */; assign h = q_sb ? s_q[g] : v_q[g % NB]; assign sv_q[g] = h; end
@@ -219,8 +261,8 @@ module dmem_mb #(
     for (g = 0; g < CH; g = g + 1) begin : ans
         assign rr[g] = (q_s[g] || q_v[g]) ? q_r[g] : c_rr[g];
         assign wr[g] = (q_s[g] || q_v[g]) ? !q_r[g] : c_wr[g];
-        // (32 lanes: the two memories do not answer in the same cycle, so their words are chosen once a bank, not once a lane)
-        if (CH == 32 && NS == NB) begin : one
+        // (24 and 32 lanes: the two memories do not answer in the same cycle, so their words are chosen once a bank, not once a lane)
+        if (CH >= 24 && NS == NB) begin : one
             assign rd[g] = (q_s[g] || q_v[g]) ? sv_q[g % NS] : c_rd[g]; assign rd_hi[g] = (q_s[g] || q_v[g]) ? s_qh[g % NS] : c_rh[g];
         end else begin : two
             assign rd[g] = q_s[g] ? s_q[g % NS] : q_v[g] ? v_q[g % NB] : c_rd[g]; assign rd_hi[g] = q_s[g] ? s_qh[g % NS] : c_rh[g];
@@ -244,25 +286,32 @@ module dmem_mb #(
     reg [3:0] hf; reg [2:0] hf_w, hf_r, frw;    // the bursts on their way (4 at most): of this kind; rows come in of the first one
     wire fh = SREC != 0 && hf[hf_r[1:0]];
     wire in_s = (PN > 1) && rq_p[2];                        // the port of the next burst
-    wire [12:0] ahead = rq_p - {op, 1'b0};
+    reg [12:0] ahead;                           // rq_p - {op, 1'b0}, kept beside them (as i_dq: timing)
+    wire op_n = 12'(wq_p[12:1]) != op && snt[op[4:0]];
     // (a group is filled only when all of it is free: the two kinds of launch place its slots differently)
     wire i_fr = rq_p[LS:0] != '0 || ahead <= 13'(SLOTS - ((SREC != 0 && NS < 4) ? 8 : 2 * NS));
-    wire i_go = i_run && !i_md[1] && !r_req[in_s] && i_fr && 13'(rq_p - in_p) <= (io_h ? 13'd24 : 13'(16 * PN - 4));
+    reg [5:0] i_dq;                             // rq_p - in_p, kept beside them (28 + 8 at most; the subtraction was the slowest way in here: timing)
+    wire i_go = i_run && !i_md[1] && !r_req[in_s] && i_fr && i_dq <= (io_h ? 6'd24 : 6'(16 * PN - 4));
+`ifdef SB_SIM
+    always @(posedge clk) if (!rst_q && 13'(i_dq) != 13'(rq_p - in_p)) $display("SB_ERROR t=%0t dmem i_dq %0d, rq_p - in_p %0d", $time, i_dq, 13'(rq_p - in_p));
+    always @(posedge clk) if (!rst_q && ahead != 13'(rq_p - {op, 1'b0})) $display("SB_ERROR t=%0t dmem ahead %0d", $time, ahead);
+`endif
     wire i_go4 = i_run && i_md[1] && i_fr && io_eq;          // (records of 64 words: the slots are only taken, once all lists have come; PN = 1)
     assign nx_take = nx_new && !nx_tk && !i_run;
     reg [4:0] wo;                               // write-outs asked for and not done
     reg [9:0] y_n; reg [MA-1:0] y_b3; reg fl_d;
     reg [31:0] snt;                             // pairs sent or given back, from op on (low 5 bits)
     // the launch whose slots leave: o_left pairs more, then what its last burst brought too much, then the current launch (o_lag)
+    reg o_nz;                                   // o_left is not 0 (timing)
     reg o_lag; reg [11:0] o_left; reg [MA-1:0] o_ad; reg o_m, o_r4; reg [CB:0] ow;      // (ow: which half record of its warp)
     wire [MA-1:0] o_st = !o_r4 ? (o_m ? MA'(32) : MA'(16)) : !(&ow[CB-1:0]) ? MA'(64) : ow[CB] ? MA'(32) : MA'(32 - 64 * (CH - 1));
     wire [SLW-1:0] oi = wq_p[SLW-1:0];
     wire os = (PN > 1) && wq_p[1];                          // the port of the next record
     wire [1:0] o_k;                             // of its group: {8 words, 24}
-    reg o_wn; always @(posedge clk) o_wn <= !reset && 12'(wq_p[12:1] - op) < 12'd30;       // (from the cycle before, when it was one less at most: timing)
-    wire do_gap = o_left == 12'd0 && o_lag && wq_p != k_p && o_wn;
-    wire do_rl = o_left != 12'd0 && o_wn && rls[oi[SLW-1:LS]];
-    wire do_wq = o_left != 12'd0 && o_wn && (fin[oi[SLW-1:LS+1]] || (o_r4 && ow[CB])) && !w_req[os] && wo < 5'd12;
+    reg o_wn; always @(posedge clk) o_wn <= !rst_q && 12'(wq_p[12:1] - op) < 12'd30;       // (from the cycle before, when it was one less at most: timing)
+    wire do_gap = !o_nz && o_lag && wq_p != k_p && o_wn;
+    wire do_rl = o_nz && o_wn && rls[oi[SLW-1:LS]];
+    wire do_wq = o_nz && o_wn && (fin[oi[SLW-1:LS+1]] || (o_r4 && ow[CB])) && !w_req[os] && wo < 5'd12;
     wire do_yq = yph && !w_req[0] && !(do_wq && !os) && wo < 5'd12 && yq < y_n;
     generate if (SREC != 0) begin : gkm
         (* ram_style = "distributed" *) reg [1:0] gk [0:(1<<GB)-1];
@@ -273,21 +322,50 @@ module dmem_mb #(
     reg [5:0] ff_w [1:0], ff_r [1:0];
     wire [1:0] w_y;                             // the port sends the y table
     for (genvar s = 0; s < 2; s = s + 1) begin : ffs
-        (* ram_style = "distributed" *) reg [127:0] ff [0:31];
+        for (genvar k = 0; k < 4; k = k + 1) begin : w      // (a word of the row each, with the read pointer ff_r once more: its way out was the longest)
+            (* ram_style = "distributed" *) reg [31:0] ff [0:31]; reg [4:0] r /* synthesis syn_preserve = 1 */;
+            always @(posedge clk) begin if (rrv[s]) ff[ff_w[s][4:0]] <= r_rdata[s][32*k +: 32]; if (rst_q) r <= '0; else if (ff_go[s]) r <= r + 5'd1; end
+            assign ff_q[s][32*k +: 32] = ff[r];
+`ifdef SB_SIM
+            always @(posedge clk) if (!rst_q && r != ff_r[s][4:0]) $display("SB_ERROR t=%0t dmem: ff_r", $time);
+`endif
+        end
         reg [SLW+3:0] wq [0:15];
-        always @(posedge clk) if (rrv[s]) ff[ff_w[s][4:0]] <= r_rdata[s];
-        assign ff_q[s] = ff[ff_r[s][4:0]];
-        always @(*) ff_any[s] = ff_w[s] != ff_r[s];
+        // (= ff_w != ff_r, from a register: timing)
+        always @(posedge clk) ff_any[s] <= !rst_q && (rrv[s] || (ff_w[s] != ff_r[s] && !(ff_go[s] && ff_w[s] == 6'(ff_r[s] + 6'd1))));
+`ifdef SB_SIM
+        always @(posedge clk) if (!rst_q && ff_any[s] != (ff_w[s] != ff_r[s])) $display("SB_ERROR t=%0t dmem: ff_any", $time);
+`endif
         wire wq_y = (s == 0) && do_yq;
         always @(posedge clk) if (wq_y || (do_wq && os == s[0])) wq[wh_w[s][3:0]] <= wq_y ? {4'b0011, SLW'(0)} : {o_k, o_m, 1'b0, oi};
         assign wh[s] = wq[wh_r[s][3:0]]; assign w_y[s] = wh[s][SLW];
-        assign o_v[s] = wnx[s] && !w_y[s];
+        // (wnz: wh_w != wh_r, from a register: timing)
+        reg wnz; assign o_p[s] = wnz && !w_y[s]; wire wpop = wnx[s] && wk[s] == (w_y[s] || wh[s][SLW+3] ? 3'd1 : wh[s][SLW+2] ? 3'd5 : {wh[s][SLW+1], 2'd3});
+        always @(posedge clk) wnz <= !rst_q && (wq_y || (do_wq && os == s[0]) || (wh_w[s] != wh_r[s] && !(wpop && wh_w[s] == 5'(wh_r[s] + 5'd1))));
+`ifdef SB_SIM
+        always @(posedge clk) if (!rst_q && wnz != (wh_w[s] != wh_r[s])) $display("SB_ERROR t=%0t dmem: wnz", $time);
+`endif
+`ifdef SB_SIM
+        always @(posedge clk) if (!rst_q && wnx[s] && !w_y[s] && (!o_p[s] || (s == 1 && |(o_bm[0] & o_bm[1])))) $display("SB_ERROR t=%0t dmem: a beat goes that was not read", $time);
+`endif
         always @(*) begin o_s[s] = {wh[s][SLW-1:1], wh[s][SLW+1] ? wk[s][2] : wk[s][1]}; o_r[s] = {(wh[s][SLW+1] && wk[s][1]) || wh[s][SLW+3], wk[s][0]}; end      // (a vertex: half of its slot)
     end
-    wire y_take = wnx[0] && w_y[0];
-    for (genvar b = 0; b < NB; b = b + 1) begin : yu assign y_use[b] = y_take && ((yk[LB-1:0] ^ LB'(b)) >> 2) == '0; end
+    wire y_take = wnx[0] && w_y[0];            // (y_blk: only while something is in the queue: what lay in an empty one would hold the banks for ever)
+`ifdef SB_SIM
+    integer n_yt = 0, n_yb = 0, n_ys = 0; always @(posedge clk) if (!rst_q) begin
+        if (VD == 0 && |(y_use & ~y_blk)) $display("SB_ERROR t=%0t dmem y_use without y_blk", $time);
+        if (VD != 0 && y_take && y_wr) $display("SB_ERROR t=%0t dmem: a store to the y table while it goes out", $time);      // (the table's RAMs are its own: nothing else has to wait)
+        if (y_take) n_yt <= n_yt + 1; if ((|y_blk) && !y_take) n_yb <= n_yb + 1; if (w_y[0] && wh_w[0] == wh_r[0]) n_ys <= n_ys + 1;
+    end
+    final $display("DT y table: beats %0d, held without a beat %0d, old entry in an empty queue %0d", n_yt, n_yb, n_ys);
+`endif
+    for (genvar b = 0; b < NB; b = b + 1) begin : yu assign y_blk[b] = VD == 0 && wh_w[0] != wh_r[0] && w_y[0] && ((yk[LB-1:0] ^ LB'(b)) >> 2) == '0; assign y_use[b] = y_take && ((yk[LB-1:0] ^ LB'(b)) >> 2) == '0; end
     reg [31:0] got;                             // slots filled, from in_p on (low 5 bits)
     reg [2:0] in_c;                             // so many of them follow in_p without a gap
+    reg [2:0] in_cq; reg [4:0] in_pq;           // in_c and in_p of the cycle before: those marks go now (timing; nobody looks at them in between: in_p is past them, and their slots are not filled again so soon)
+`ifdef SB_SIM
+    always @(posedge clk) if (!rst_q) for (int i = 0; i < 4; i = i + 1) for (int j = 0; j < 4; j = j + 1) if (3'(i) < in_cq && 5'(in_pq + 5'(i)) == 5'(in_p[4:0] + 5'(j))) $display("SB_ERROR t=%0t dmem got: a mark that goes is looked at", $time);
+`endif
     always @(*) begin
         in_c = 3'd0;
         for (int i = 3; i >= 0; i = i - 1) in_c = got[5'(in_p[4:0] + 5'(i))] ? in_c + 3'd1 : 3'd0;
@@ -295,12 +373,12 @@ module dmem_mb #(
     reg [2:0] w_h [1:0]; assign w_nb[0] = 6'(w_h[0]); assign w_nb[1] = 6'(w_h[1]);
     wire [2:0] o_nb = !o_m ? 3'd2 : o_k[1] ? 3'd1 : o_k[0] ? 3'd3 : 3'd4;
     always @(posedge clk) begin y_bk <= yk[LB-1:0]; y_d1 <= w_y[0]; end
-    assign l_ok = !c_lbusy && !o_lag && !fset && !flush && !l_go; assign l_ybusy = y_us || yph;
+    assign l_ok = !c_lbusy && !o_lag && !fset && !flush && !l_go; assign l_ybusy = y_us || yph || (VQ && (|vq_c));
     always @(posedge clk) begin
         in_d <= in_p[SLW:0];
-        if (reset) begin
-            rq_p <= '0; in_p <= '0; wq_p <= '0; op <= '0; r_req <= 2'b00; w_req <= 2'b00; fk <= 2'b00; got <= '0; snt <= '0;
-            fl_d <= 1'b0; fin <= '0; rls <= '0; fr_v <= 2'b00; wo <= '0; yph <= 1'b0; y_used <= 1'b0; y_wq <= 1'b0; yk <= '0; yq <= '0; i_run <= 1'b0; nx_tk <= 1'b0; nx_p <= '0; k_p <= '0; k_md <= 2'b00; o_lag <= 1'b0; o_left <= '0; io_h <= 1'b0; hf_w <= '0; hf_r <= '0; frw <= '0;
+        if (rst_q) begin
+            rq_p <= '0; in_p <= '0; i_dq <= '0; ahead <= '0; wq_p <= '0; op <= '0; r_req <= 2'b00; w_req <= 2'b00; fk <= 2'b00; got <= '0; in_cq <= 3'd0; snt <= '0;
+            fl_d <= 1'b0; fin <= '0; rls <= '0; fr_v <= 2'b00; wo <= '0; yph <= 1'b0; y_used <= 1'b0; y_wq <= 1'b0; yk <= '0; yq <= '0; i_run <= 1'b0; nx_tk <= 1'b0; nx_p <= '0; k_p <= '0; k_md <= 2'b00; o_lag <= 1'b0; o_left <= '0; o_nz <= 1'b0; io_h <= 1'b0; hf_w <= '0; hf_r <= '0; frw <= '0;
             for (int s = 0; s < 2; s = s + 1) begin ff_w[s] <= '0; ff_r[s] <= '0; wk[s] <= '0; fs[s] <= SLW'(4 * s); wh_w[s] <= '0; wh_r[s] <= '0; end
         end else begin
             // lists: the next launch's follows as soon as the last one's is asked for
@@ -316,8 +394,11 @@ module dmem_mb #(
             io_eq <= in_p == rq_p;
             if (i_go4) begin rq_p <= rq_p + 13'd4; i_n <= i_n - 13'd4; if (i_n <= 13'd4) i_run <= 1'b0; end
             if (l_go) begin k_p <= nx_p; k_m <= i_m; k_md <= i_md; nx_tk <= 1'b0; o_lag <= 1'b1; end
-            for (int i = 0; i < 4; i = i + 1) if (3'(i) < in_c) got[5'(in_p[4:0] + 5'(i))] <= 1'b0;
+            for (int i = 0; i < 4; i = i + 1) if (3'(i) < in_cq) got[5'(in_pq + 5'(i))] <= 1'b0;
+            in_cq <= in_c; in_pq <= in_p[4:0];
             in_p <= in_p + (i_go4 ? 13'd4 : 13'(in_c));
+            ahead <= ahead + (i_go ? (i_h ? 13'd8 : 13'd4) : i_go4 ? 13'd4 : 13'd0) - (op_n ? 13'd2 : 13'd0);
+            i_dq <= i_dq + (i_go ? (i_h ? 6'd8 : 6'd4) : 6'd0) - (i_go4 ? 6'd0 : 6'(in_c));      // (i_go4: both go on by 4)
             for (int s = 0; s < 2; s = s + 1) begin
                 if (rrv[s]) ff_w[s] <= ff_w[s] + 6'd1;
                 if (ff_go[s]) begin
@@ -339,9 +420,9 @@ module dmem_mb #(
             if (do_gap || do_rl) snt[wq_p[5:1]] <= 1'b1;
             if (do_rl && (&(oi | ~SLW'(NS - 2)))) rls[oi[SLW-1:LS]] <= 1'b0;        // (a kernel releases or writes out, not both)
             if (do_wq) begin if (&oi[LS:1]) fin[oi[SLW-1:LS+1]] <= 1'b0; w_req[os] <= 1'b1; w_addr[os] <= o_ad | {17'd0, o_k[1], 3'd0}; w_h[os] <= o_nb; end
-            if (do_rl || do_wq) begin o_left <= o_left - 12'd1; o_ad <= o_ad + o_st; ow <= ow + 1'b1; end
-            if (o_lag && !l_go && o_left == 12'd0 && wq_p == k_p) begin o_lag <= 1'b0; o_left <= n_ent[12:1]; o_ad <= base2; o_m <= k_m; o_r4 <= k_md[1]; ow <= '0; end
-            if (12'(wq_p[12:1]) != op && snt[op[4:0]]) begin snt[op[4:0]] <= 1'b0; op <= op + 12'd1; end
+            if (do_rl || do_wq) begin o_left <= o_left - 12'd1; o_nz <= o_left != 12'd1; o_ad <= o_ad + o_st; ow <= ow + 1'b1; end
+            if (o_lag && !l_go && !o_nz && wq_p == k_p) begin o_lag <= 1'b0; o_left <= n_ent[12:1]; o_nz <= n_ent[12:1] != 12'd0; o_ad <= base2; o_m <= k_m; o_r4 <= k_md[1]; ow <= '0; end
+            if (op_n) begin snt[op[4:0]] <= 1'b0; op <= op + 12'd1; end
             // the y table, when its kernel is done
             y_wq <= y_wr; if (y_wq) y_used <= 1'b1;
             // (yph: the last kernel's table is still going out; this one, short, has none, or it would not have been started)
@@ -361,7 +442,7 @@ module dmem_mb #(
         end
     end
 `ifdef TINYGPU_STATS
-    always @(posedge clk) if (!reset) begin
+    always @(posedge clk) if (!rst_q) begin
         if (nx_take && nx_ent != 13'd0 && !nx_md[1] && nx_b1[4:3] != 2'd3) $display("ERROR dmem_mb: list not at 32 n - 8 words");
         if (l_go && !nx_tk) $display("ERROR dmem_mb: launch without its list");
         if (nx_take && rq_p[LS:0] != '0) $display("ERROR dmem_mb: a launch's first slot is %0d", rq_p);
@@ -374,7 +455,8 @@ module dmem_mb #(
     end
 `endif
     always @(posedge clk) fset <= s_w && s_a[4:1] == 4'd12;
-    assign busy = c_busy || fset || s_w || o_lag || l_go || o_left != 12'd0 || wo != 5'd0 || (|w_req) || y_us || yph || flush;
+    wire bz = c_busy || fset || o_lag || l_go || o_nz || wo != 5'd0 || (|w_req) || y_us || (VQ && (|vq_c)) || yph || flush;
+    assign busy = bz || s_w, idle_l = !bz;
 
 `ifdef TINYGPU_STATS
     (* keep *) reg n_cwv, n_swv;
@@ -385,7 +467,7 @@ module dmem_mb #(
     reg [31:0] h_acc;
     always @(posedge clk) begin
         n_miss <= 0; n_wb <= 0; n_busy <= 0; n_cfill <= 0; n_cwb <= 0; n_ml0 <= 0; n_ml1 <= 0; n_ml2 <= 0; n_ml3 <= 0; n_ms0 <= 0; n_ms1 <= 0; n_ms2 <= 0; n_ms3 <= 0; n_ahead <= 0;
-        if (reset) begin n_acc <= 0; n_stuck <= 0; n_req <= 0; n_ans <= 0; n_swait <= 0; n_sconf <= 0; n_vconf <= 0; n_cw <= 0; end
+        if (rst_q) begin n_acc <= 0; n_stuck <= 0; n_req <= 0; n_ans <= 0; n_swait <= 0; n_sconf <= 0; n_vconf <= 0; n_cw <= 0; end
         else begin
             n_acc <= n_acc + $countones(gs | gv);
             if (|act) n_req <= n_req + 1;
