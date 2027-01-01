@@ -41,6 +41,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
     // the interrupts' lines 0, 1/4, 1/2 or 3/4 of a cycle after clk's edge, chosen for each (0xF800061C, a write with bit 31: bits 9:8 GP_INT[0], 11:10 [1], 13:12 [2], 15:14 [3]). On the board the interrupt unit lost some
     // that came at one distance from the edges of its own clock, which is not ours (a quarter: with a core of ten times clk, half a cycle of the core's)
     // (pdq: pend once more, by the CPU's corner, so that all the lines have the same short way)
+    // (this word's bit 20: the core has MOD565 and HADD565)
     reg [1:0] pdq /* synthesis syn_preserve = 1 */; always @(posedge clk) pdq <= pend;
     wire tpq; reg tpqq /* synthesis syn_preserve = 1 */; always @(posedge clk) tpqq <= tpq;      // (the DMA's and the SD unit's, in the same way)
     localparam NI = DMA != 0 ? 4 : 3; reg [7:0] iph; wire [NI-1:0] i0 = NI'({tpqq, ui, pdq}); wire [NI-1:0] gpi; reg [NI-1:0] i1 /* synthesis syn_preserve = 1 */, i2 /* synthesis syn_preserve = 1 */, i3 /* synthesis syn_preserve = 1 */;
@@ -55,7 +56,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
     wire xw = xo && pwq && !xb, xr = xo && !pwq && !xb && !xh; assign xdn = xo && (pwq ? !xb : xh);
     assign fl_cs = pin[2], fl_sck = fb ? fc[1] : pin[0], fl_mosi = fb ? sh[31] : pin[1], pready = ur || xdn || ar || tdn, prdata = us ? uq : tdn ? tq : xh ? xq : aq;
     always @(posedge clk) begin
-        xh <= xr; xq <= sd ? sq : pq[2] ? {12'd0, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
+        xh <= xr; xq <= sd ? sq : pq[2] ? {11'd0, 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
         if (psel && penable && pwrite && !ua && !ta && paddr[10:2] == 9'h185) pin <= pwdata[2:0];
         if (xw && !sd && !pq[2]) begin sh <= dq; fc <= 8'h80; end else if (fb) begin fc <= fc + 1'b1; if (fc[1:0] == 2'd3) sh <= {sh[30:0], mi}; end      // (mi: the pin a cycle before SCK falls)
         pend <= (pend & ~({2{xw && !sd && pq[2] && !dq[31]}} & dq[1:0])) | {ev[1] ^ e0[1], (ev[0] && !e0[0]) || pe};

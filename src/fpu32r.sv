@@ -529,7 +529,7 @@ module alu32f #(
 endmodule
 
 // One lane of the PXU (core_pipe_wide.sv): four a * c + b * d + 128 of 12 bits, a DSP each, registers at their inputs, products and outputs.
-// The blend factor waits in LUT RAM, a word a warp; by: which bits of a it comes from. m[2:0]: 1 SETF, 2 LERP8, 3 PK565, 4 UP565; o: a cycle before y (bytes, 565)
+// The blend factor waits in LUT RAM, a word a warp; by: which bits of a it comes from. m[2:0]: 1 SETF, 2 LERP8, 3 PK565, 4 UP565, 5 MOD565, 6 HADD565; o: a cycle before y (bytes, 565)
 module px8 #(parameter WB = 3, parameter R = 0) (       // R: a register more, behind the factor's memory (mr: m a cycle later)
     input wire clk, input wire [3:0] m, input wire [3:0] mr, input wire [2:0] by, input wire [WB-1:0] w, input wire we, input wire [31:0] a_, input wire [31:0] b_,
     input wire [1:0] o, output reg [31:0] y
@@ -540,25 +540,26 @@ module px8 #(parameter WB = 3, parameter R = 0) (       // R: a register more, b
     wire [31:0] a, b; wire [8:0] f; wire [8:0] g = 9'd256 - f; wire [3:0] n;
     generate if (R) begin : r1 reg [31:0] ar, br; reg [8:0] fr; always @(posedge clk) begin ar <= a_; br <= b_; fr <= fm[w]; end assign a = ar, b = br, f = fr, n = mr; end
     else begin : r0 assign a = a_, b = b_, f = fm[w], n = m; end endgenerate
-    wire l = !n[2] && !n[0], u = n[2], s = n[3];          // LERP8, UP565 (else PK565); the other order of red and blue
+    wire l = !n[2] && !n[0], u = n[2], s = n[3], mo = n[0], ha = n[1]; wire [11:0] c2;      // (mo, ha: where u) MOD565 a * (b + 1) >> 5, 6, 5; HADD565 a + b[12:8], [12:7], [12:8], held at the top
+             // LERP8, UP565 (else PK565); the other order of red and blue
     wire [4:0] lo = s ? a[15:11] : a[4:0], hi = s ? a[4:0] : a[15:11];
     wire [7:0] xl = s ? a[23:16] : a[7:0], xh = s ? a[7:0] : a[23:16];
     wire [11:0] a0 [3:0], a1 [3:0], c0, c1, d; wire [47:0] r [3:0];
     // (s is LERP8's "rt is 0": its bytes must not change places)
     assign a0[0] = {4'd0, l ? a[7:0] : u ? {lo, 2'b00} : xl}, a0[1] = {4'd0, u ? {a[10:5], 2'b00} : a[15:8]}, a0[2] = {4'd0, l ? a[23:16] : u ? {hi, 2'b00} : xh}, a0[3] = {4'd0, u ? 8'd124 : a[31:24]};
-    assign c0 = l ? {3'd0, g} : u ? 12'd527 : 12'd249, c1 = l ? {3'd0, g} : u ? 12'd259 : 12'd253, d = l ? {3'd0, f} : 12'd1;
+    assign c0 = l ? {3'd0, g} : !u ? 12'd249 : mo ? {3'd0, b[4:0], 4'd0} : ha ? 12'd512 : 12'd527, c2 = l ? {3'd0, g} : !u ? 12'd249 : mo ? {3'd0, b[15:11], 4'd0} : ha ? 12'd512 : 12'd527, c1 = l ? {3'd0, g} : !u ? 12'd253 : mo ? {4'd0, b[10:5], 2'd0} : ha ? 12'd256 : 12'd259, d = l ? {3'd0, f} : u && ha ? 12'd256 : u && mo ? 12'd16 : 12'd1;
     for (genvar k = 0; k < 4; k = k + 1) begin : q
-        assign a1[k] = l ? {4'd0, s ? 8'd0 : b[8*k +: 8]} : k == 1 ? (u ? 12'd4 : 12'd377) : (u ? -12'sd36 : 12'd886);
+        assign a1[k] = u && mo ? (k == 1 ? {6'd0, a[10:5]} : {5'd0, a0[k][6:0]}) - 12'd8 : u && ha ? (k == 1 ? {4'd0, b[12:7], 2'd0} : {4'd0, b[12:8], 3'd0}) : l ? {4'd0, s ? 8'd0 : b[8*k +: 8]} : k == 1 ? (u ? 12'd4 : 12'd377) : (u ? -12'sd36 : 12'd886);
 `ifdef TG_GOWIN
         MULTADDALU12X12 #(.A0REG_CLK("CLK0"), .A1REG_CLK("CLK0"), .B0REG_CLK("CLK0"), .B1REG_CLK("CLK0"), .PREG0_CLK("CLK0"), .PREG1_CLK("CLK0"), .OREG_CLK("CLK0"), .PRE_LOAD(48'd128)) x (
-            .DOUT(r[k]), .CASO(), .A0(a0[k]), .B0(k == 1 ? c1 : c0), .A1(a1[k]), .B1(d), .CASI(48'd0), .ACCSEL(1'b0), .CASISEL(1'b0), .ADDSUB(2'b00), .CLK({1'b0, clk}), .CE(2'b11), .RESET(2'b00));
+            .DOUT(r[k]), .CASO(), .A0(a0[k]), .B0(k == 1 ? c1 : k == 2 ? c2 : c0), .A1(a1[k]), .B1(d), .CASI(48'd0), .ACCSEL(1'b0), .CASISEL(1'b0), .ADDSUB(2'b00), .CLK({1'b0, clk}), .CE(2'b11), .RESET(2'b00));
 `else
         reg signed [11:0] p0, q0, p1, q1; reg signed [23:0] h0, h1; reg signed [47:0] z; assign r[k] = z;
-        always @(posedge clk) begin p0 <= a0[k]; q0 <= k == 1 ? c1 : c0; p1 <= a1[k]; q1 <= d; h0 <= p0 * q0; h1 <= p1 * q1; z <= 48'(h0) + 48'(h1) + 48'sd128; end
+        always @(posedge clk) begin p0 <= a0[k]; q0 <= k == 1 ? c1 : k == 2 ? c2 : c0; p1 <= a1[k]; q1 <= d; h0 <= p0 * q0; h1 <= p1 * q1; z <= 48'(h0) + 48'(h1) + 48'sd128; end
 `endif
     end
     always @(posedge clk) begin
         y[31:16] <= {r[3][15:8], r[2][15:8]} & {16{o[0]}};
-        y[15:0] <= ({r[1][15:8], r[0][15:8]} & {16{o[0]}}) | ({r[2][15:11], r[1][15:10], r[0][15:11]} & {16{o[1]}});
+        y[15:0] <= ({r[1][15:8], r[0][15:8]} & {16{o[0]}}) | ({r[2][15:11] | {5{r[2][16]}}, r[1][15:10] | {6{r[1][16]}}, r[0][15:11] | {5{r[0][16]}}} & {16{o[1]}});
     end
 endmodule

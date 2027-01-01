@@ -103,12 +103,12 @@ def assemble(src, want_labels=False):
         fk = 0                                       # FMAI.32:2 (FMULI, FCVT .., 1, FCVTU): the field
         M0 = m
         if ":" in m: m, fk = m.split(":"); fk = int(fk); m, f32 = (m[:-3], 1) if m.endswith(".32") else (m, f32)
-        if m in ("SETF", "LERP8", "PK565", "UP565"):   # SETF rs | SETF:k rs (byte k); LERP8 rd, ra, rb | #0; PK565 / UP565[:1] rd, rs (1: red and blue change places): 138K, core_pipe_wide.sv PXU
-            mo = ("SETF", "LERP8", "PK565", "UP565").index(m) + 1; hi = mo << 3; d = "R31" if mo == 1 else args[0]; a = args[0] if mo == 1 else args[1]
+        if m in ("SETF", "LERP8", "PK565", "UP565", "MOD565", "HADD565"):   # SETF rs | SETF:k rs (byte k); LERP8 rd, ra, rb | #0; PK565 / UP565[:1] rd, rs (1: red and blue change places): 138K, core_pipe_wide.sv PXU
+            mo = ("SETF", "LERP8", "PK565", "UP565", "MOD565", "HADD565").index(m) + 1; hi = mo << 3; d = "R31" if mo == 1 else args[0]; a = args[0] if mo == 1 else args[1]
             if mo == 1: hi |= (4 | fk) if ":" in M0 else 0
             elif mo == 2: hi |= (args[2] == "#0") << 6
             else: hi |= fk << 6
-            out.append(FPOPS["FCVT"] << 28 | R(d, 23) | R(a, 18) | (R(args[2], 13) if mo == 2 and args[2] != "#0" else 0) | 1 << 12 | 1 << 10 | hi << 32); continue
+            out.append(FPOPS["FCVT"] << 28 | R(d, 23) | R(a, 18) | (R(args[2], 13) if mo in (2, 5, 6) and args[2] != "#0" else 0) | 1 << 12 | 1 << 10 | hi << 32); continue
         if m in FPOPS:
             op = FPOPS[m] << 28
             if m == "FCMP":

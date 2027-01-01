@@ -312,7 +312,7 @@ module core_pipe_wide #(
             default: r_rs = 1'b1;
         endcase
     endfunction
-    function automatic px_two(input [IW-1:0] ins); reg [63:0] i; begin i = 64'(ins); px_two = i[38:35] == 4'b0010; end endfunction
+    function automatic px_two(input [IW-1:0] ins); reg [63:0] i; begin i = 64'(ins); px_two = i[38:35] == 4'b0010 || i[38:35] == 4'b0101 || i[38:35] == 4'b0110; end endfunction
     function automatic r_rt(input [IW-1:0] ins);
         case (ins[31:28])
             OP_NOP: r_rt = is_tex(ins) || is_emit(ins) || is_logic(ins);
@@ -341,6 +341,7 @@ module core_pipe_wide #(
     // PXU (138K): four bytes at once and RGB565, FCVT kind 1 with ins[37:35] not 0: it takes the converter's way out of the FP unit (px8 in fpu32r.sv).
     // 1: SETF rs: the lane's blend factor for this warp's next LERP8s: rs[8:0] (0 .. 256), ins[34]: byte ins[33:32] of rs, 0 .. 255 made 0 .. 256 (use rd = R31: a 0 is written)
     // 2: LERP8 rd, rs, rt: each byte (rs * (256 - f) + rt * f + 128) >> 8; ins[38]: rt is 0
+    // 5: MOD565 rd, rs, rt: 565 each, rs * (rt + 1) >> 5 (green: 6) a colour; 6: HADD565 rd, rs, rt: rt[12:8] to red and blue, rt[12:7] to green, held at the top; the upper half word is 0
     // 3: PK565 rd, rs: 8888 to 565, rounded; 4: UP565 rd, rs: 565 in rs[15:0] to 8888, alpha 255; ins[38]: red and blue change places
 `ifdef TG_NOPX
     localparam PXU = 1'b0;      // (left out: 3,000 LUTs and 64 DSPs in the middle of the core; band_host_system.sv's status says so in bit 30)
@@ -1864,7 +1865,7 @@ module core_pipe_wide #(
         end
         for (genvar q = 0; q < KG; q = q + 1) begin : c
             reg z /* synthesis syn_preserve = 1 */; reg [1:0] o /* synthesis syn_preserve = 1 */;      // o: the result is bytes; 565
-            always @(posedge clk) begin z <= !rst_q && ve; o <= {ve && me == 3'd3, ve && (me == 3'd2 || me == 3'd4)}; end
+            always @(posedge clk) begin z <= !rst_q && ve; o <= {ve && (me == 3'd3 || me == 3'd5 || me == 3'd6), ve && (me == 3'd2 || me == 3'd4)}; end
             assign px_z[q] = z;
         end
         for (gl = 0; gl < T; gl = gl + 1) begin : l
