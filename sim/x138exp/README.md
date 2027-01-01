@@ -193,3 +193,13 @@ Size, yosys, the added parts alone (pair_one_bank_size.v): LD2 640 LUTs, 512 fli
 | SIMD on top of LD2, ST2 and the look-ahead | -5.2 % | -4.2 % | |
 
 The register file's free half does not help: the ports are the limit, so 2 more block RAMs a lane (32). A second FP unit is about 10,200 LUTs for 16 lanes (synthesis report), a second integer unit 5,700 without shifts (yosys), 8,000 to 10,000 with them (a guess): 14,000 to 20,000 LUTs in all. Not worth it now: the two-word loads and stores give more for about 1,100.
+
+**LD2, ST2 and F registers of 32 bits in a form for synthesis (pairs/*.diff, on 138k-fast80 e7f725e; simulated, not synthesized).** Three diffs, one parameter each (`P2L`, `P2S`, `FALL`), rules in the first one's docs/pair-memory-ops.md. The core and the cache talk through ports: 32 wires for the second word of a load, 32 for that of a store, 16 for the lane stored next, 1 for the kind. Cycles at 80 MHz against the same source with the three at 0 (look-ahead in both):
+
+| | 245 | 160 | 90 |
+|---|---|---|---|
+| e7f725e | 1,351,253 | 1,498,819 | 1,322,381 |
+| LD2 (`P2L`, `FALL`), 32 registers | 1,270,692 (-6.0 %) | | 1,246,843 (-5.7 %) |
+| all three, 32 registers, "x, y + depth" | **1,200,784 (-11.1 %)** | **1,350,850 (-9.9 %)** | **1,164,232 (-12.0 %)** |
+
+Pictures the same but for the known pixel in 245. Old programs (245, 160, 90, window, terrain, knot, random mix): the same number of cycles and the same pictures, with the parameters at 0 and at 1. Random tests, 0 wrong: pair_random.py (24 seeds of about 91,000 results with both, 6 with LD2 alone, 4 with ST2 alone: same 8 bytes close together, during misses, some lanes only, LDR / STR between, second-word addresses), pair_random_onchip.py (9 seeds, shared and vertex memory), and the older tests of memory, FMULI / FCVT, 565 instructions. With `FALL` the test of FSAT finds other low 6 bits, as meant.

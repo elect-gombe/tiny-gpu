@@ -1,0 +1,166 @@
+diff --git a/src/core_pipe_wide.sv b/src/core_pipe_wide.sv
+index fa46384..3c41645 100644
+--- a/src/core_pipe_wide.sv
++++ b/src/core_pipe_wide.sv
+@@ -124,6 +124,7 @@ module core_pipe_wide #(
+     parameter NS = 2,              //    NS: an op that only waits for lines goes aside into one of NS places, and others go on
+     parameter P2L = 0,             // NB, one bank of data cache: 1: LD2 rd, [rs + #k] (LD with ins[17]): two words, rd (even) and rd + 1, from an address of 8 bytes in the data cache. They are written one after the other
+     parameter P2S = 0,             // the same: 1: ST2 [rs + #k], rt (ST with ins[27]): two words, rt (even) and rt + 1. rt + 1 is read a cycle after rt: no instruction issues in between
++    parameter FALL = 0,            // RF2X = 2, F26: 1: F registers keep all 32 bits (loads, LDC.F, MOV.F, the preload), and MIN16, MAX16 may have one as rt (ins[5]). The FP unit still takes the lowest 6 for 0
+     parameter SB = 0               // 1: scoreboard: a warp keeps issuing while earlier instructions are
+                                    //    in flight (in order; stalls on a busy source / destination)
+                                    // 2: the same, but the program says what to wait for (sim/sbann.py):
+@@ -373,7 +374,7 @@ module core_pipe_wide #(
+         s_f = FR && (is_texf(ins) || (is_fp(ins) && !(ins[31:28] == OP_FCVT && (ins[11:10] == 2'd0 || is_px(ins)))) || (is_i32(ins) && ins[6]));
+     endfunction
+     function automatic t_f(input [IW-1:0] ins);       // rt is an F register
+-        t_f = FR && (is_texf(ins) || (is_fp(ins) && ins[31:28] != OP_FCVT) || (ins[31:28] == OP_STR && ins[4]) || (is_i32(ins) && ins[5]));
++        t_f = FR && (is_texf(ins) || (is_fp(ins) && ins[31:28] != OP_FCVT) || (ins[31:28] == OP_STR && ins[4]) || (FALL != 0 && ins[31:28] == 4'd0 && ins[11:9] == 3'd5 && !ins[12] && ins[5]) || (is_i32(ins) && ins[5]));
+     endfunction
+     function automatic wb_f(input [IW-1:0] ins);      // written at WB into F (LDC.F, CONST.F)
+         wb_f = FR && w_int(ins) && d_f(ins);
+@@ -1940,6 +1941,10 @@ module core_pipe_wide #(
+             default: y = x[7:0];
+         endcase fld = {k[3] ? 8'd0 : x[15:8], y}; end
+     endfunction
++    wire [(T+1)/2-1:0] fam;             // FALL: the FP unit's rs is an F register: its lowest bits do not count
++    for (genvar q = 0; q < (T + 1) / 2; q = q + 1) begin : famq
++        if (FALL != 0 && FLO != 0) begin : y reg r /* synthesis syn_preserve = 1 */; always @(posedge clk) r <= s_f(s1_ins); assign fam[q] = r; end else begin : n assign fam[q] = 1'b0; end
++    end
+     wire [3:0] fuk [(T+1)/2-1:0];       // (for every two lanes: timing)
+     for (genvar q = 0; q < (T + 1) / 2; q = q + 1) begin : fuq
+         reg [3:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) r <= (s1_ins[31:28] == OP_FCVT && s1_ins[11:10] == 2'd0) ? {|s1_ins[34:32], s1_ins[34:32]} : 4'd0;
+@@ -2011,7 +2016,7 @@ module core_pipe_wide #(
+             for (gl = 0; gl < T; gl = gl + 1) begin : opnd
+                 // FPRF: an F register's low FLO bits are 0 already; FCVT int -> float looks at bits 15:0 only
+ `ifdef TG_BIG
+-                assign a[gl] = FR ? {e_rs_hi[gl][15:1], (DUAL == 0 && go[gl / 4][8]) ? e_ins[9] : e_rs_hi[gl][0], DUAL == 0 ? fld(fuk[gl / 2], {e_rs_hi[gl], e_rs[gl]}) : e_rs[gl]} :     // (I32: FCVT kind 0, ins[9]: unsigned)
++                assign a[gl] = FR ? {e_rs_hi[gl][15:1], (DUAL == 0 && go[gl / 4][8]) ? e_ins[9] : e_rs_hi[gl][0], DUAL == 0 ? fld(fuk[gl / 2], {e_rs_hi[gl], e_rs[gl]}) & (fam[gl / 2] ? FMSK : 16'hFFFF) : e_rs[gl]} :     // (I32: FCVT kind 0, ins[9]: unsigned)
+                                src32 ? {e_rs_hi[gl], e_rs[gl] & FMSK} : {16'd0, e_rs[gl]};
+                 assign b[gl] = FLO != 0 ? {e_rt_hi[gl], e_rt[gl] & FMSK} : src32 ? {e_rt_hi[gl], e_rt[gl]} : {16'd0, e_rt[gl]};
+ `else
+@@ -2549,9 +2554,9 @@ module core_pipe_wide #(
+                 rf_u2x #(.AB(AB), .SWAP(1)) rf (.clk(clk), .clk2(clk2), .mid(rf_mid[gl]),
+                     .wei(a_any && (a_all || a_am[gl]) && !(s3_wq[gl / 4] ? s3_no[gl] : NB != 0 && a_lhq[gl / 4] && shlsu.r_nm[gl])), .wai(a_wa), .wai_q(a_wq[gl / 4]), .waf_q(b_wq[gl / 4]),
+                     .wdi({s3_wq[gl / 4] ? s3_val_hi[gl] : (lsu_out_hi[gl] & {16{a_lhq[gl / 4] && (ml_f[mw] || shlsu.r_two)}}) | px_q[gl][31:16],
+-                          (s3_wq[gl / 4] ? s3_val[gl] : xi_vq[gl / 4] ? xi_d[gl] : a_txq[gl / 4] ? tex_res[gl] : a_ld ? lsu_out[gl] : preload_d[gl]) & (a_fm[gl / 4] ? FMSK : 16'hFFFF)}),
++                          (s3_wq[gl / 4] ? s3_val[gl] : xi_vq[gl / 4] ? xi_d[gl] : a_txq[gl / 4] ? tex_res[gl] : a_ld ? lsu_out[gl] : preload_d[gl]) & ((FALL == 0 && a_fm[gl / 4]) ? FMSK : 16'hFFFF)}),
+                     .wef(b_any && (pl_f || b_am[gl])), .waf(b_wa),
+-                    .wdf((b_fq[gl / 4] ? fp_res[gl] : (pl_f || LDA) ? preload_fd[gl] : {lsu_out_hi[gl] & {16{ld_f || shlsu.r_two}}, lsu_out[gl]}) & {16'hFFFF, b_wa[AB] ? FMSK : 16'hFFFF}),
++                    .wdf((b_fq[gl / 4] ? fp_res[gl] : (pl_f || LDA) ? preload_fd[gl] : {lsu_out_hi[gl] & {16{ld_f || shlsu.r_two}}, lsu_out[gl]}) & {16'hFFFF, (FALL == 0 && b_wa[AB]) ? FMSK : 16'hFFFF}),
+                     .ra1_early({iss_f1, iss_a1}), .ra2_early((P2S != 0 && s1_sq[0]) ? rqu2[gl / 2] | (AB+1)'(1) : {iss_f2, iss_a2}), .ra1_q(rqu1[gl / 2]), .ra2_q(rqu2[gl / 2]), .rd1(uq1), .rd2(uq2));
+ `else
+                 rf_u2x #(.AB(AB)) rf (.clk(clk), .clk2(clk2), .mid(rf_mid[gl]),
+@@ -2586,7 +2591,7 @@ module core_pipe_wide #(
+             if (!RF2X) begin : nhi assign i_rs_hi[gl] = '0; assign i_rt_hi[gl] = '0; end        // (I32 needs RF2X)
+             // F26: FP32-18 ignores fraction bits 5:0 and writes them as 0: not stored, read as 0
+             if (RF2X == 2) begin : frfu
+-                assign f_rs[gl][31:FLO] = uq1[31:FLO]; assign f_rt[gl][31:FLO] = uq2[31:FLO];
++                assign f_rs[gl][31:FLO] = uq1[31:FLO]; assign f_rt[gl][31:FLO] = uq2[31:FLO];      // (the low ones: nobody looks here for them: UW takes uq1, uq2 as they are)
+             end else if (RF2X) begin : frfx
+                 rf_2x #(.SWAP(SWAP), .WIDTH(32 - FLO), .AB(AB)) frf (
+                     .clk(clk), .clk2(clk2), .mid(rf_mid[gl]), .we(fen), .wa({fw_w, fw_r}), .wd(fwd[31:FLO]), .rd_early_en(issue_fire || issue_f),
+diff --git a/src/gpu.sv b/src/gpu.sv
+index 45331c8..51f896a 100644
+--- a/src/gpu.sv
++++ b/src/gpu.sv
+@@ -68,6 +68,7 @@ module gpu #(
+     parameter HASCMP = 1,                    // 0: no FCMP
+     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
+     parameter P2L = 0, parameter P2S = 0,    // core_pipe_wide: LD2, ST2
++    parameter FALL = 0,                      // core_pipe_wide: F registers of 32 bits
+     parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
+     parameter WQ = 8,                        // raster_x: quads the walker looks at in a cycle
+     parameter BLD = 0,                       // raster_x: see-through triangles
+@@ -538,7 +539,7 @@ module gpu #(
+ 
+             if (PIPELINE && WIDE) begin : wide
+                 core_pipe_wide #(
+-                    .NB(NB), .NS(NS), .P2L(P2L), .P2S(P2S),
++                    .NB(NB), .NS(NS), .P2L(P2L), .P2S(P2S), .FALL(FALL),
+                     .ICACHE(ICACHE),
+                     .FP_LANES(FP_LANES),
+                     .FP32(FP32),
+diff --git a/syn/x138/ae350_cpu.sv b/syn/x138/ae350_cpu.sv
+index cbf470e..dde928d 100644
+--- a/syn/x138/ae350_cpu.sv
++++ b/syn/x138/ae350_cpu.sv
+@@ -2,7 +2,7 @@
+ // Program: a block RAM at 0x80000000 (CPU_ROM, $readmemh). Data: 0x00000000 up, the GPU's memory (ae350_mem). Commands: the extended APB slave at 0xF8000000,
+ // the same words as rv_pipe's at 0x80000000. core_clk: PLL_R[0]'s CLKOUT1 (MUG1031), up to 800 MHz; the buses run on clk. The other ties are LiteX's.
+ // The program is to turn the caches off first (ae350/start.S) and to "fence" between writing memory and a command that reads it.
+-module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW = 23, parameter BIG = 0, parameter L2 = 0, parameter USB = 0, parameter DMA = 0, parameter P2L = 0, parameter P2S = 0) (      // BIG: all of the DDR3 (1 GB) at 0, by a port of its own (ae350_ddr.sv), for the caches and an operating system; 0: the first 8 MB (ae350_mem.sv). L2 (with BIG): a second-level cache of 2^(L2 + 6) bytes (11: 128 KB), 0: none. USB: 1: a USB host (usb_lite.sv), 0: none. DMA (with BIG): 1: the shared DMA (tg_dma.sv) and the SD card's 4-bit unit (sd_host.sv), 0: none
++module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW = 23, parameter BIG = 0, parameter L2 = 0, parameter USB = 0, parameter DMA = 0, parameter P2L = 0, parameter P2S = 0, parameter FALL = 0) (      // BIG: all of the DDR3 (1 GB) at 0, by a port of its own (ae350_ddr.sv), for the caches and an operating system; 0: the first 8 MB (ae350_mem.sv). L2 (with BIG): a second-level cache of 2^(L2 + 6) bytes (11: 128 KB), 0: none. USB: 1: a USB host (usb_lite.sv), 0: none. DMA (with BIG): 1: the shared DMA (tg_dma.sv) and the SD card's 4-bit unit (sd_host.sv), 0: none
+          // 2^RSTW cycles of reset (23: 0.17 s)
+     input  wire        clk, core_clk, reset, clk2,                         // clk2: twice clk, an edge of it at each of clk's
+     output wire        io_we, io_re, output wire [9:0] io_a, output wire [31:0] io_d, input wire [31:0] io_q, input wire io_ready,
+@@ -41,7 +41,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
+     // the interrupts' lines 0, 1/4, 1/2 or 3/4 of a cycle after clk's edge, chosen for each (0xF800061C, a write with bit 31: bits 9:8 GP_INT[0], 11:10 [1], 13:12 [2], 15:14 [3]). On the board the interrupt unit lost some
+     // that came at one distance from the edges of its own clock, which is not ours (a quarter: with a core of ten times clk, half a cycle of the core's)
+     // (pdq: pend once more, by the CPU's corner, so that all the lines have the same short way)
+-    // (this word's bit 20: the core has MOD565 and HADD565; 21: LD2; 22: ST2)
++    // (this word's bit 20: the core has MOD565 and HADD565; 21: LD2; 22: ST2; 23: the F registers keep all 32 bits)
+     reg [1:0] pdq /* synthesis syn_preserve = 1 */; always @(posedge clk) pdq <= pend;
+     wire tpq; reg tpqq /* synthesis syn_preserve = 1 */; always @(posedge clk) tpqq <= tpq;      // (the DMA's and the SD unit's, in the same way)
+     localparam NI = DMA != 0 ? 4 : 3; reg [7:0] iph; wire [NI-1:0] i0 = NI'({tpqq, ui, pdq}); wire [NI-1:0] gpi; reg [NI-1:0] i1 /* synthesis syn_preserve = 1 */, i2 /* synthesis syn_preserve = 1 */, i3 /* synthesis syn_preserve = 1 */;
+@@ -56,7 +56,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
+     wire xw = xo && pwq && !xb, xr = xo && !pwq && !xb && !xh; assign xdn = xo && (pwq ? !xb : xh);
+     assign fl_cs = pin[2], fl_sck = fb ? fc[1] : pin[0], fl_mosi = fb ? sh[31] : pin[1], pready = ur || xdn || ar || tdn, prdata = us ? uq : tdn ? tq : xh ? xq : aq;
+     always @(posedge clk) begin
+-        xh <= xr; xq <= sd ? sq : pq[2] ? {9'd0, 1'(P2S != 0), 1'(P2L != 0), 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
++        xh <= xr; xq <= sd ? sq : pq[2] ? {8'd0, 1'(FALL != 0), 1'(P2S != 0), 1'(P2L != 0), 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
+         if (psel && penable && pwrite && !ua && !ta && paddr[10:2] == 9'h185) pin <= pwdata[2:0];
+         if (xw && !sd && !pq[2]) begin sh <= dq; fc <= 8'h80; end else if (fb) begin fc <= fc + 1'b1; if (fc[1:0] == 2'd3) sh <= {sh[30:0], mi}; end      // (mi: the pin a cycle before SCK falls)
+         pend <= (pend & ~({2{xw && !sd && pq[2] && !dq[31]}} & dq[1:0])) | {ev[1] ^ e0[1], (ev[0] && !e0[0]) || pe};
+diff --git a/syn/x138/band_host_system.sv b/syn/x138/band_host_system.sv
+index 4b89953..479975b 100644
+--- a/syn/x138/band_host_system.sv
++++ b/syn/x138/band_host_system.sv
+@@ -20,6 +20,7 @@ module band_host_system #(
+     parameter NV = 2,              // NB: its changed lines that wait to be written back
+     parameter P2L = 0,             // NB, BK = 1: the core has LD2, two words a load (core_pipe_wide.sv)
+     parameter P2S = 0,             // the same: ST2
++    parameter FALL = 0,            // F registers keep all 32 bits
+     parameter NS = 2,              // NB: memory ops of the core that wait for their lines beside the others (core_pipe_wide.sv)
+     parameter WARPS_PER_CORE = 4,
+     parameter FP_LANES = 2,
+@@ -162,7 +163,7 @@ module band_host_system #(
+         reg pw; wire pq = !busy && !hm_busy && !reg_pend && !cpu_we && x_b == 4'd0; wire pe = pw && pq; always @(posedge clk) pw <= !rst_h && !l_busy && (busy || (pw && !pq));
+         reg utx; wire txd2;                         // the line by the program's bits, and by the chip's own UART2
+         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
+-            ae350_cpu #(.P2L(P2L), .P2S(P2S), .CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG), .L2(CPU_BIG ? CPU_L2 : 0), .USB(USB), .DMA(CPU_BIG ? DMA : 0)) cpu (.t_req(t_req), .t_we(t_we), .t_addr(t_addr), .t_nb(t_nb), .t_wdata(t_wdata), .t_wskip(t_wskip), .t_ack(t_ack), .t_wr_next(t_wr_next), .t_wdone(t_wdone), .t_rd_valid(t_rd_valid), .t_rdata(t_rdata), .ck(ck), .crst(crst), .sh_o(sh_o), .sh_i(sh_i), .clk48(clk48), .us_o(us_o), .us_i(us_i), .sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .pe(pe), .clk(clk), .clk2(clk2), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
++            ae350_cpu #(.P2L(P2L), .P2S(P2S), .FALL(FALL), .CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG), .L2(CPU_BIG ? CPU_L2 : 0), .USB(USB), .DMA(CPU_BIG ? DMA : 0)) cpu (.t_req(t_req), .t_we(t_we), .t_addr(t_addr), .t_nb(t_nb), .t_wdata(t_wdata), .t_wskip(t_wskip), .t_ack(t_ack), .t_wr_next(t_wr_next), .t_wdone(t_wdone), .t_rd_valid(t_rd_valid), .t_rdata(t_rdata), .ck(ck), .crst(crst), .sh_o(sh_o), .sh_i(sh_i), .clk48(clk48), .us_o(us_o), .us_i(us_i), .sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .pe(pe), .clk(clk), .clk2(clk2), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
+                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done),
+                 .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(b_ack), .b_wr_next(b_wr_next), .b_wdone(b_wdone), .b_rd_valid(b_rd_valid), .b_rdata(b_rdata),
+                 .rxd(uart_rx), .txd(txd2), .fl_sck(fl_sck), .fl_mosi(fl_mosi), .fl_cs(fl_cs), .fl_miso(fl_miso), .sd_o(sd_o), .sd_i(sd_i), .ev({field, st_b[5]}));
+@@ -302,7 +303,7 @@ module band_host_system #(
+         .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),
+         .frame_start(frame_start), .fb_rdata(fb_d));
+ 
+-    gpu #(.P2L(P2L), .P2S(P2S), .NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
++    gpu #(.FALL(FALL), .P2L(P2L), .P2S(P2S), .NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
+         .NUM_CORES(1), .XM(1), .CORES(CORES), .CORE(CORE), .CWARPS(CWARPS), .BLK(BLK), .THREADS_PER_BLOCK(T), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
+         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(PAIRED != 0 ? SLW + 3 : 0), .SMF(PAIRED), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+         .ICACHE_LINES(1024), .ICK(1), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),
+diff --git a/syn/x138/top_ddr.sv b/syn/x138/top_ddr.sv
+index cf67084..bffa528 100644
+--- a/syn/x138/top_ddr.sv
++++ b/syn/x138/top_ddr.sv
+@@ -9,7 +9,7 @@ module top_ddr #(
+     parameter FP_LANES = 8,
+     parameter SLW = 10,
+     parameter IX = 9,
+-    parameter P2L = 0, parameter P2S = 0, parameter BK = 1, parameter NB = 0, parameter NV = 2, parameter NS = 2,        // the data cache goes on during misses (band_host_system.sv)
++    parameter FALL = 0, parameter P2L = 0, parameter P2S = 0, parameter BK = 1, parameter NB = 0, parameter NV = 2, parameter NS = 2,        // the data cache goes on during misses (band_host_system.sv)
+     parameter IW = 32,
+     parameter RB = 5,
+     parameter I32 = 0,
+@@ -119,7 +119,7 @@ module top_ddr #(
+     ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
+     wire [7:0] wk;
+     wire [2:0] so_; wire [8:0] sh; wire t_req, t_we; wire [27:0] t_addr; wire [5:0] t_nb; wire [127:0] t_wdata; wire [7:0] t_wskip;
+-    band_host_system #(.P2L(P2L), .P2S(P2S), .BK(BK), .NB(NB), .NV(NV), .NS(NS), .MA(MA), .BLK(BLK), .TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .CPU_BIG(CPU_BIG), .CPU_L2(CPU_L2), .USB(USB), .DMA(DMA), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WQ(WQ), .BLD(BLD), .RH(RH), .SREC(SREC), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(1), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
++    band_host_system #(.FALL(FALL), .P2L(P2L), .P2S(P2S), .BK(BK), .NB(NB), .NV(NV), .NS(NS), .MA(MA), .BLK(BLK), .TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .CPU_BIG(CPU_BIG), .CPU_L2(CPU_L2), .USB(USB), .DMA(DMA), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WQ(WQ), .BLD(BLD), .RH(RH), .SREC(SREC), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(1), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
+         .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(), .aa_on(aa_on), .btn_reset(rs[2]), .led_done(), .led_x(), .pc_we_o(), .pc_a_o(), .pc_d_o(), .pc_we(1'b0), .pc_a(8'd0), .pc_d(32'd0), .st_o(), .st_i(7'd0), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
+         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
+         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_wskip(wk), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd),

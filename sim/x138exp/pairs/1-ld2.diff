@@ -1,0 +1,392 @@
+diff --git a/docs/pair-memory-ops.md b/docs/pair-memory-ops.md
+new file mode 100644
+index 0000000..2e0e1e6
+--- /dev/null
++++ b/docs/pair-memory-ops.md
+@@ -0,0 +1,19 @@
++# LD2 and ST2: two words with one memory instruction (138K)
++
++For the data cache with one bank (`NB` > 0, `BK` = 1, `CRW` = 2). Three parameters of `top_ddr.sv`, all 0 as they come (the circuit is then the same as without them):
++
++| parameter | what the core gets | 0xF800061C |
++|---|---|---|
++| `P2L` | LD2 rd, [rs + #k]: LD with ins[17] set; rd and rd + 1 | bit 21 |
++| `P2S` | ST2 [rs + #k], rt: ST with ins[27] set; rt and rt + 1 | bit 22 |
++| `FALL` | F registers keep all 32 bits (LD, LDC.F, MOV.F, the preload); MIN16 and MAX16 may have one as rt (ins[5]) | bit 23 |
++
++Rules:
++
++- rd and rt are even. Integer and F registers are both allowed.
++- The address is one of the data cache (SDRAM) and a multiple of 8 bytes (4 half words). At 8 n + 4 the first register belongs to the word at the address and the second one to the other word of the same 8 bytes, at 8 n, not to the next word. Nothing crosses 8 bytes.
++- In the shared and the vertex memory the first register is as with LD and ST. LD2's second register then holds anything, ST2 leaves the second word as it was.
++- LD2 writes its two registers one after the other. A program waits for it as for a load; the wait covers both registers. ST2 reads rt + 1 a cycle after rt, and no instruction issues in between.
++- `FALL`: the FP unit still takes the lowest 6 bits of an F register for 0. All other instructions see them: a comparison or FSAT of a loaded F register may give other low bits than without `FALL`.
++
++How it is made: a row of the data cache's four block RAMs is read together, so the second word is there already. It goes to the lanes through one register (`dm_q2`), the choice of it is made once. For a store the cache says which lane is next (`dm_sl`), the core gives that lane's second word (`dm_w2`), and the block RAM beside the first one is written in the same cycle.
+diff --git a/src/core_pipe_wide.sv b/src/core_pipe_wide.sv
+index 7f1583c..8740f40 100644
+--- a/src/core_pipe_wide.sv
++++ b/src/core_pipe_wide.sv
+@@ -122,6 +122,7 @@ module core_pipe_wide #(
+     parameter LKW = 1,             // LKA: a result that is written in this cycle counts as there
+     parameter NB = 0,              // TG_BIG, SHLSU, RF2X = 2, !MEMQ, FPRF, WRD, SB = 2: the data cache goes on during NB misses (dcache_dp.sv): a lane whose line is on its way is told so (dm_rm);
+     parameter NS = 2,              //    NS: an op that only waits for lines goes aside into one of NS places, and others go on
++    parameter P2L = 0,             // NB, one bank of data cache: 1: LD2 rd, [rs + #k] (LD with ins[17]): two words, rd (even) and rd + 1, from an address of 8 bytes in the data cache. They are written one after the other
+     parameter SB = 0               // 1: scoreboard: a warp keeps issuing while earlier instructions are
+                                    //    in flight (in order; stalls on a busy source / destination)
+                                    // 2: the same, but the program says what to wait for (sim/sbann.py):
+@@ -165,6 +166,7 @@ module core_pipe_wide #(
+     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [THREADS_PER_BLOCK-1:0], // ... its second word
+     input wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_write_ready,
+     input wire [THREADS_PER_BLOCK-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy, output wire dm_hv, output wire [5:0] dm_h, output wire [DATA_MEM_ADDR_BITS+21:0] dm_nx,      // NB
++    input wire [31:0] dm_q2,                               // P2L: the second word of what was answered a cycle ago
+     input wire [2:0] sm_out,                               // SMH: the oldest slot in use of the shared memory, / 32
+ 
+     // Fragment warps (RASTER = 1)
+@@ -973,7 +975,7 @@ module core_pipe_wide #(
+         // Issue lets two ops past it that have not finished Q (mu_cnt), so P always has room.
+         // A load answered while R still holds the op before is not taken: its request stays and
+         // is answered again.
+-        localparam EVF = EVENF && WRD && FR, PQ = (RF2X == 2) && !MEMQ;
++        localparam RG = (T + 3) / 4; localparam EVF = EVENF && WRD && FR, PQ = (RF2X == 2) && !MEMQ;
+         reg [1:0] mu_cnt; localparam QED = UW;
+         reg p_v, p_two, p_ld, q_v, q_two, q_ld, r_v;
+         reg [WB-1:0] p_w, q_w, mu_w;                        // mu_w: R's warp
+@@ -985,16 +987,18 @@ module core_pipe_wide #(
+         reg [D-1:0] p_wd [T-1:0], p_wd_hi [T-1:0], q_wd [T-1:0], q_wd_hi [T-1:0];
+         reg [D-1:0] mu_out [T-1:0], mu_out_hi [T-1:0];
+         wire s2_m = s2_mv;
+-        wire s2_ld = s2_ldq;
++        wire s2_ld = s2_ldq; wire s2_pr = (P2L != 0) && s2_ld && s2_i && s2_ins[17];      // a pair
++        // P2L: r_pr: R has a pair whose first word is not written yet: nothing else may come into R. Then r_ph (for every four lanes: timing): its second word goes, out of mu_o2
++        reg q_pr; wire [RG-1:0] r_prq, r_ph; wire r_pr = r_prq[0]; reg [31:0] mu_o2 [T-1:0];
+         // (UW: R's result is taken unless the port is reserved or a TEX answer goes first, said by registers of its own; mem_take is the same: timing)
+-        localparam RG = (T + 3) / 4;           // (what R waits for, once for every four lanes: one for all went to 236 readers; timing)
++        // (what R waits for, once for every four lanes: one for all went to 236 readers; timing)
+         reg [RG-1:0] iwlq /* synthesis syn_preserve = 1 */, rvq /* synthesis syn_preserve = 1 */, rldq /* synthesis syn_preserve = 1 */; wire [RG-1:0] r_okq;
+         reg iwl /* synthesis syn_preserve = 1 */; wire iwl_n = !rst_q && (rsv_i[1] || iss_ri[0] || (RASTER && preload_nx[0] && !(preload_nx[1] && rsv_f[1]))); always @(posedge clk) begin iwl <= iwl_n; iwlq <= {RG{iwl_n}}; end
+-        wire r_ok = (UW && FR && TEXC) ? !r_v || !r_ld || !(iwl || (RASTER && tr_v2[0])) : !r_v || mem_take[mu_w];
+-        for (genvar q = 0; q < RG; q = q + 1) begin : rok assign r_okq[q] = (UW && FR && TEXC) ? !rvq[q] || !rldq[q] || !(iwlq[q] || (RASTER && tr_v2[q])) : r_ok; end
++        wire r_ok = (UW && FR && TEXC) ? !r_v || !r_ld || !(iwl || r_pr || (RASTER && tr_v2[0])) : !r_v || mem_take[mu_w];
++        for (genvar q = 0; q < RG; q = q + 1) begin : rok assign r_okq[q] = (UW && FR && TEXC && P2L != 0) ? !rldq[q] || !(iwlq[q] || r_prq[q] || (RASTER && tr_v2[q])) : (UW && FR && TEXC) ? !rvq[q] || !rldq[q] || !(iwlq[q] || (RASTER && tr_v2[q])) : r_ok; end
+ `ifdef SB_SIM
+         always @(posedge clk) if (!rst_q && r_okq != {RG{r_ok}}) $display("SB_ERROR t=%0t LSU: r_okq", $time);
+-        always @(posedge clk) if (!rst_q && r_ok != (!r_v || mem_take[mu_w])) $display("SB_ERROR t=%0t LSU: r_ok", $time);
++        always @(posedge clk) if (!rst_q && r_ok != (!r_v || (mem_take[mu_w] && !r_pr))) $display("SB_ERROR t=%0t LSU: r_ok", $time);
+ `endif
+         // FPRF: LDR.F / STR.F move two words (k, k + 1): a lane goes again for the second (q_again)
+         // unless one access has both (WRD, even address). EVF: the address is always even (a rule for programs)
+@@ -1131,11 +1135,11 @@ module core_pipe_wide #(
+             localparam SB_ = (NS > 1) ? $clog2(NS) : 1, NE = (NS > 4) ? 16 : 8, EB = $clog2(NE);      // rows of tab: NS places, one in Q, two in P, one that is filled in next, and one that became free a cycle ago
+             // the order: P
+             reg [1:0] pn; reg ph, pt; reg [(T+3)/4-1:0] phq /* synthesis syn_preserve = 1 */;     // phq: ph for every four lanes (timing)
+-            reg [WB-1:0] pf_w [1:0]; reg [RB-1:0] pf_rd [1:0]; reg [T-1:0] pf_en [1:0]; reg [1:0] pf_two, pf_f, pf_ld; reg [EB-1:0] pf_e [1:0];
++            reg [WB-1:0] pf_w [1:0]; reg [RB-1:0] pf_rd [1:0]; reg [T-1:0] pf_en [1:0]; reg [1:0] pf_two, pf_f, pf_ld, pf_pr; reg [EB-1:0] pf_e [1:0];
+             // the places
+-            reg [NS-1:0] sl_v, sl_r, sl_two, sl_f, sl_ld; reg [WB-1:0] sl_w [NS-1:0]; reg [RB-1:0] sl_rd [NS-1:0]; reg [T-1:0] sl_en [NS-1:0]; reg [EB-1:0] sl_e [NS-1:0]; wire [NS-1:0] sl_b;      // sl_r: its lines are there
++            reg [NS-1:0] sl_v, sl_r, sl_two, sl_f, sl_ld, sl_pr; reg [WB-1:0] sl_w [NS-1:0]; reg [RB-1:0] sl_rd [NS-1:0]; reg [T-1:0] sl_en [NS-1:0]; reg [EB-1:0] sl_e [NS-1:0]; wire [NS-1:0] sl_b;      // sl_r: its lines are there
+             // Q
+-            reg [EB-1:0] q_e; reg [T-1:0] q_ms, q_ten; reg [NB-1:0] q_id; reg q_sp, q_rp, q_w8, q_any; reg r_lq; reg [T-1:0] r_nq; assign q_mis = q_ms, q_rep = q_rp, r_l = r_lq, r_nm = r_nq;      // lanes that wait, those of the op; q_w8: nobody of it asks; q_any: some are answered
++            reg [EB-1:0] q_e; reg [T-1:0] q_ms, q_ten; reg [NB-1:0] q_id; reg q_sp, q_rp, q_w8, q_any; reg r_lq, r_ll; reg [T-1:0] r_nq; assign q_mis = q_ms, q_rep = q_rp, r_l = r_lq, r_nm = r_nq;      // lanes that wait, those of the op; q_w8: nobody of it asks; q_any: some are answered
+             reg [SB_-1:0] srr, sri, sfi; always @(*) begin      // the places are looked at in turn
+                 sri = '0; sfi = '0;
+                 for (int s = NS - 1; s >= 0; s = s - 1) begin
+@@ -1181,12 +1185,13 @@ module core_pipe_wide #(
+                 always @(posedge clk) if (qt2[gl]) {q_wd_hi[gl], q_wd[gl], q_addr[gl]} <= o;
+             end
+             always @(posedge clk) if (rst_q) begin
+-                p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; phq <= '0; pt <= 1'b0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
++                p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; rldq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; phq <= '0; pt <= 1'b0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
+             end else begin
+                 mu_cnt <= mu_cnt + 2'(iss_mem) - 2'(q_ec);
+                 // R
+-                if (q_end || (q_park && q_ld && q_any)) begin r_v <= 1'b1; rvq <= '1; rldq <= {RG{q_ld}}; mu_w <= q_w; r_rd <= q_rd; r_two <= q_two; r_f <= q_f; r_ld <= q_ld; r_lq <= !q_park; r_nq <= q_park ? ~(q_done & q_ten) : ~q_ten; end
+-                else if (mem_take[mu_w]) begin r_v <= 1'b0; rvq <= '0; end
++                if (q_end || (q_park && q_ld && q_any)) begin r_v <= 1'b1; rvq <= '1; rldq <= {RG{q_ld}}; mu_w <= q_w; r_rd <= q_rd; r_two <= q_two; r_f <= q_f; r_ld <= q_ld; r_lq <= !q_park && !((P2L != 0) && q_pr && q_ld); r_ll <= !q_park; r_nq <= q_park ? ~(q_done & q_ten) : ~q_ten; end
++                else if (mem_take[mu_w] && r_pr) begin r_rd[0] <= 1'b1; r_lq <= r_ll; end      // (the same lanes again, the other register; with it the op may be over)
++                else if (mem_take[mu_w]) begin r_v <= 1'b0; rvq <= '0; if (P2L != 0) rldq <= '0; end
+                 // Q
+                 for (int l = 0; l < T; l = l + 1) begin
+                     if (q_ans[l] && q_ld) begin mu_out[l] <= data_mem_read_data[l]; mu_out_hi[l] <= data_mem_read_data_hi[l]; end
+@@ -1198,23 +1203,33 @@ module core_pipe_wide #(
+                 if (q_rdy) begin q_en <= q_ms; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; end
+                 if (q_free) begin
+                     q_v <= nx_v; qv2 <= {T{nx_v}}; q_rp <= srdy; q_ld <= nx_ld; q_en <= nx_en; q_done <= ~nx_en; q_ten <= nx_en; q_ms <= '0; q_id <= '0; q_sp <= 1'b0;
+-                    q_w <= srdy ? sl_w[sri] : h_w; q_rd <= srdy ? sl_rd[sri] : pf_rd[ph]; q_two <= srdy ? sl_two[sri] : pf_two[ph]; q_f <= srdy ? sl_f[sri] : pf_f[ph]; q_e <= re;
++                    q_w <= srdy ? sl_w[sri] : h_w; q_rd <= srdy ? sl_rd[sri] : pf_rd[ph]; q_two <= srdy ? sl_two[sri] : pf_two[ph]; q_f <= srdy ? sl_f[sri] : pf_f[ph]; q_pr <= srdy ? sl_pr[sri] : pf_pr[ph]; q_e <= re;
+                 end
+                 // the places
+                 for (int s = 0; s < NS; s = s + 1) begin
+                     sl_r[s] <= sl_v[s] && !sl_b[s];
+                     if (tks && sri == SB_'(s)) begin sl_v[s] <= 1'b0; sl_r[s] <= 1'b0; end
+-                    if (q_park && spi == SB_'(s)) begin sl_v[s] <= 1'b1; sl_r[s] <= 1'b0; sl_two[s] <= q_two; sl_f[s] <= q_f; sl_ld[s] <= q_ld; end
++                    if (q_park && spi == SB_'(s)) begin sl_v[s] <= 1'b1; sl_r[s] <= 1'b0; sl_two[s] <= q_two; sl_f[s] <= q_f; sl_ld[s] <= q_ld; sl_pr[s] <= q_pr; end
+                 end
+                 if (q_park) begin sl_w[spi] <= q_w; sl_rd[spi] <= q_rd; sl_en[spi] <= q_ms; sl_e[spi] <= q_e; end       // (one write port)
+                 if (tks) srr <= (sri == SB_'(NS - 1)) ? '0 : sri + 1'b1;
+                 // P
+                 pn <= pn + 2'(s2_m) - 2'(tkp); if (tkp) begin ph <= !ph; phq <= {((T+3)/4){!ph}}; end
+-                if (s2_m) begin pt <= !pt; pf_w[pt] <= s2_w; pf_rd[pt] <= fd(s2_ins); pf_two[pt] <= s2_two; pf_f[pt] <= FR && s2_ins[4]; pf_ld[pt] <= s2_ld; pf_en[pt] <= s2_en; pf_e[pt] <= fe; end
++                if (s2_m) begin pt <= !pt; pf_w[pt] <= s2_w; pf_rd[pt] <= fd(s2_ins); pf_two[pt] <= s2_two; pf_f[pt] <= FR && s2_ins[4]; pf_ld[pt] <= s2_ld; pf_pr[pt] <= s2_pr; pf_en[pt] <= s2_en; pf_e[pt] <= fe; end
+                 // the rows
+                 if (q_end) eu[q_e] <= 1'b0; if (s2_m) begin eu[fe] <= 1'b1; fe <= fen; end
+             end
++            // (the second word comes a cycle after the answer, out of one register for all lanes; R's first word goes at the earliest in that cycle, so the second finds it here)
++            if (P2L != 0) begin : p2l
++                reg [T-1:0] an2; always @(posedge clk) an2 <= rst_q ? '0 : q_ans & {T{q_ld && q_pr}};
++                always @(posedge clk) for (int l = 0; l < T; l = l + 1) if (an2[l]) mu_o2[l] <= dm_q2;
++                reg [RG-1:0] pr /* synthesis syn_preserve = 1 */, ph2 /* synthesis syn_preserve = 1 */; assign r_prq = pr, r_ph = ph2;
++                always @(posedge clk) if (rst_q) begin pr <= '0; ph2 <= '0; end
++                    else if (q_end || (q_park && q_ld && q_any)) begin pr <= {RG{q_pr && q_ld}}; ph2 <= '0; end
++                    else if (mem_take[mu_w] && pr[0]) begin pr <= '0; ph2 <= '1; end
++            end else begin : np2l assign r_prq = '0, r_ph = '0; end
+ `ifdef SB_SIM
++            always @(posedge clk) if (P2L != 0 && !rst_q && q_v && q_pr && q_ld && q_rd[0]) $display("SB_ERROR t=%0t LD2: an odd register", $time);
+             always @(posedge clk) if (!rst_q && ((s2_m && pn == 2'd2 && !tkp) || eu[fe] || (s2_m && fen == fe) || (q_v && !eu[q_e]))) $display("SB_ERROR t=%0t LSU: P or the rows are full", $time);
+             integer np = 0, nw = 0, nh = 0, nb = 0, nt = 0; always @(posedge clk) if (!rst_q) begin np = np + 32'(q_park); nw = nw + 32'(q_w8 && !q_park); nh = nh + 32'(q_w8 && !q_park && !q_rdy && pn != 0); nb = nb + 32'(q_free && !srdy && pn != 0 && pblk); nt = nt + 32'(q_park && q_ld && q_any); end
+             final $display("NB core: put aside %0d (in two parts %0d), waited in Q %0d (another behind it %0d), order kept %0d cycles", np, nt, nw, nh, nb);
+@@ -1230,12 +1245,12 @@ module core_pipe_wide #(
+             assign mem_complete[gw] = r_v && (mu_w == gw);
+             assign ml_ld[gw] = r_ld; assign ml_f[gw] = r_f; assign ml_rd[gw] = r_rd; assign ml_ldl[gw] = r_ld && r_l; assign ml_l[gw] = r_l;
+             for (gl = 0; gl < T; gl = gl + 1) begin : lane
+-                assign lsu_out[gw * T + gl] = mu_out[gl];
++                assign lsu_out[gw * T + gl] = (P2L != 0 && r_ph[gl / 4]) ? mu_o2[gl][15:0] : mu_out[gl];
+             end
+         end
+         for (gl = 0; gl < T; gl = gl + 1) begin : lhi
+             assign data_mem_read_address_q[gl] = q_addr[gl];
+-            assign lsu_out_hi[gl] = mu_out_hi[gl];
++            assign lsu_out_hi[gl] = (P2L != 0 && r_ph[gl / 4]) ? mu_o2[gl][31:16] : mu_out_hi[gl];
+         end
+         // what the data memory wants to know first, a register each: known when Q is filled from P
+         reg [T-1:0] q_rq, q_cv, q_cs;
+diff --git a/src/gpu.sv b/src/gpu.sv
+index 2e0067f..740379f 100644
+--- a/src/gpu.sv
++++ b/src/gpu.sv
+@@ -67,6 +67,7 @@ module gpu #(
+     parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
+     parameter HASCMP = 1,                    // 0: no FCMP
+     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
++    parameter P2L = 0,                       // core_pipe_wide: LD2
+     parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
+     parameter WQ = 8,                        // raster_x: quads the walker looks at in a cycle
+     parameter BLD = 0,                       // raster_x: see-through triangles
+@@ -113,6 +114,7 @@ module gpu #(
+     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [DATA_MEM_NUM_CHANNELS-1:0],
+     output wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_wide,                            // WRD
+     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [DATA_MEM_NUM_CHANNELS-1:0],
++    input wire [31:0] dm_q2,                 // P2L
+     input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy, output wire dm_hv, output wire [5:0] dm_h, output wire [DATA_MEM_ADDR_BITS+21:0] dm_nx,      // NB: dcache_dp.sv
+     output wire [3*DATA_MEM_NUM_CHANNELS-1:0] data_mem_pre,                                  // core_pipe_wide.sv (one core)
+     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address_q [DATA_MEM_NUM_CHANNELS-1:0],   // WIDE + MEMQ: from a register, good from a read's second cycle on
+@@ -536,7 +538,7 @@ module gpu #(
+ 
+             if (PIPELINE && WIDE) begin : wide
+                 core_pipe_wide #(
+-                    .NB(NB), .NS(NS),
++                    .NB(NB), .NS(NS), .P2L(P2L),
+                     .ICACHE(ICACHE),
+                     .FP_LANES(FP_LANES),
+                     .FP32(FP32),
+@@ -583,7 +585,7 @@ module gpu #(
+                     .data_mem_read_ready(core_lsu_read_ready),
+                     .data_mem_read_data(core_lsu_read_data),
+                     .data_mem_read_data_hi(core_rd_hi),
+-                    .dm_rm(THREADS_PER_BLOCK'(dm_rm)), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_busy), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx),
++                    .dm_rm(THREADS_PER_BLOCK'(dm_rm)), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_busy), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_q2(dm_q2),
+                     .data_mem_read_address_q(core_ra_q), .data_mem_pre(core_pre), .data_mem_write_wide(core_ww), .data_mem_write_data_hi(core_wd_hi),
+                     .data_mem_write_valid(core_lsu_write_valid),
+                     .data_mem_write_address(core_lsu_write_address),
+diff --git a/syn/x138/ae350_cpu.sv b/syn/x138/ae350_cpu.sv
+index f566db6..4c8c39c 100644
+--- a/syn/x138/ae350_cpu.sv
++++ b/syn/x138/ae350_cpu.sv
+@@ -2,7 +2,7 @@
+ // Program: a block RAM at 0x80000000 (CPU_ROM, $readmemh). Data: 0x00000000 up, the GPU's memory (ae350_mem). Commands: the extended APB slave at 0xF8000000,
+ // the same words as rv_pipe's at 0x80000000. core_clk: PLL_R[0]'s CLKOUT1 (MUG1031), up to 800 MHz; the buses run on clk. The other ties are LiteX's.
+ // The program is to turn the caches off first (ae350/start.S) and to "fence" between writing memory and a command that reads it.
+-module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW = 23, parameter BIG = 0, parameter L2 = 0, parameter USB = 0, parameter DMA = 0) (      // BIG: all of the DDR3 (1 GB) at 0, by a port of its own (ae350_ddr.sv), for the caches and an operating system; 0: the first 8 MB (ae350_mem.sv). L2 (with BIG): a second-level cache of 2^(L2 + 6) bytes (11: 128 KB), 0: none. USB: 1: a USB host (usb_lite.sv), 0: none. DMA (with BIG): 1: the shared DMA (tg_dma.sv) and the SD card's 4-bit unit (sd_host.sv), 0: none
++module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW = 23, parameter BIG = 0, parameter L2 = 0, parameter USB = 0, parameter DMA = 0, parameter P2L = 0) (      // BIG: all of the DDR3 (1 GB) at 0, by a port of its own (ae350_ddr.sv), for the caches and an operating system; 0: the first 8 MB (ae350_mem.sv). L2 (with BIG): a second-level cache of 2^(L2 + 6) bytes (11: 128 KB), 0: none. USB: 1: a USB host (usb_lite.sv), 0: none. DMA (with BIG): 1: the shared DMA (tg_dma.sv) and the SD card's 4-bit unit (sd_host.sv), 0: none
+          // 2^RSTW cycles of reset (23: 0.17 s)
+     input  wire        clk, core_clk, reset, clk2,                         // clk2: twice clk, an edge of it at each of clk's
+     output wire        io_we, io_re, output wire [9:0] io_a, output wire [31:0] io_d, input wire [31:0] io_q, input wire io_ready,
+@@ -41,7 +41,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
+     // the interrupts' lines 0, 1/4, 1/2 or 3/4 of a cycle after clk's edge, chosen for each (0xF800061C, a write with bit 31: bits 9:8 GP_INT[0], 11:10 [1], 13:12 [2], 15:14 [3]). On the board the interrupt unit lost some
+     // that came at one distance from the edges of its own clock, which is not ours (a quarter: with a core of ten times clk, half a cycle of the core's)
+     // (pdq: pend once more, by the CPU's corner, so that all the lines have the same short way)
+-    // (this word's bit 20: the core has MOD565 and HADD565)
++    // (this word's bit 20: the core has MOD565 and HADD565; 21: LD2)
+     reg [1:0] pdq /* synthesis syn_preserve = 1 */; always @(posedge clk) pdq <= pend;
+     wire tpq; reg tpqq /* synthesis syn_preserve = 1 */; always @(posedge clk) tpqq <= tpq;      // (the DMA's and the SD unit's, in the same way)
+     localparam NI = DMA != 0 ? 4 : 3; reg [7:0] iph; wire [NI-1:0] i0 = NI'({tpqq, ui, pdq}); wire [NI-1:0] gpi; reg [NI-1:0] i1 /* synthesis syn_preserve = 1 */, i2 /* synthesis syn_preserve = 1 */, i3 /* synthesis syn_preserve = 1 */;
+@@ -56,7 +56,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
+     wire xw = xo && pwq && !xb, xr = xo && !pwq && !xb && !xh; assign xdn = xo && (pwq ? !xb : xh);
+     assign fl_cs = pin[2], fl_sck = fb ? fc[1] : pin[0], fl_mosi = fb ? sh[31] : pin[1], pready = ur || xdn || ar || tdn, prdata = us ? uq : tdn ? tq : xh ? xq : aq;
+     always @(posedge clk) begin
+-        xh <= xr; xq <= sd ? sq : pq[2] ? {11'd0, 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
++        xh <= xr; xq <= sd ? sq : pq[2] ? {10'd0, 1'(P2L != 0), 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
+         if (psel && penable && pwrite && !ua && !ta && paddr[10:2] == 9'h185) pin <= pwdata[2:0];
+         if (xw && !sd && !pq[2]) begin sh <= dq; fc <= 8'h80; end else if (fb) begin fc <= fc + 1'b1; if (fc[1:0] == 2'd3) sh <= {sh[30:0], mi}; end      // (mi: the pin a cycle before SCK falls)
+         pend <= (pend & ~({2{xw && !sd && pq[2] && !dq[31]}} & dq[1:0])) | {ev[1] ^ e0[1], (ev[0] && !e0[0]) || pe};
+diff --git a/syn/x138/band_host_system.sv b/syn/x138/band_host_system.sv
+index a0072d7..ecde5a7 100644
+--- a/syn/x138/band_host_system.sv
++++ b/syn/x138/band_host_system.sv
+@@ -18,6 +18,7 @@ module band_host_system #(
+     parameter BK = 1,             // banks of the data cache (dmem_mb.sv)
+     parameter NB = 0,              // misses of the data cache under way while others go on (0: everything waits for the line; dcache_dp.sv)
+     parameter NV = 2,              // NB: its changed lines that wait to be written back
++    parameter P2L = 0,             // NB, BK = 1: the core has LD2, two words a load (core_pipe_wide.sv)
+     parameter NS = 2,              // NB: memory ops of the core that wait for their lines beside the others (core_pipe_wide.sv)
+     parameter WARPS_PER_CORE = 4,
+     parameter FP_LANES = 2,
+@@ -160,7 +161,7 @@ module band_host_system #(
+         reg pw; wire pq = !busy && !hm_busy && !reg_pend && !cpu_we && x_b == 4'd0; wire pe = pw && pq; always @(posedge clk) pw <= !rst_h && !l_busy && (busy || (pw && !pq));
+         reg utx; wire txd2;                         // the line by the program's bits, and by the chip's own UART2
+         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
+-            ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG), .L2(CPU_BIG ? CPU_L2 : 0), .USB(USB), .DMA(CPU_BIG ? DMA : 0)) cpu (.t_req(t_req), .t_we(t_we), .t_addr(t_addr), .t_nb(t_nb), .t_wdata(t_wdata), .t_wskip(t_wskip), .t_ack(t_ack), .t_wr_next(t_wr_next), .t_wdone(t_wdone), .t_rd_valid(t_rd_valid), .t_rdata(t_rdata), .ck(ck), .crst(crst), .sh_o(sh_o), .sh_i(sh_i), .clk48(clk48), .us_o(us_o), .us_i(us_i), .sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .pe(pe), .clk(clk), .clk2(clk2), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
++            ae350_cpu #(.P2L(P2L), .CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG), .L2(CPU_BIG ? CPU_L2 : 0), .USB(USB), .DMA(CPU_BIG ? DMA : 0)) cpu (.t_req(t_req), .t_we(t_we), .t_addr(t_addr), .t_nb(t_nb), .t_wdata(t_wdata), .t_wskip(t_wskip), .t_ack(t_ack), .t_wr_next(t_wr_next), .t_wdone(t_wdone), .t_rd_valid(t_rd_valid), .t_rdata(t_rdata), .ck(ck), .crst(crst), .sh_o(sh_o), .sh_i(sh_i), .clk48(clk48), .us_o(us_o), .us_i(us_i), .sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .pe(pe), .clk(clk), .clk2(clk2), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
+                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done),
+                 .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(b_ack), .b_wr_next(b_wr_next), .b_wdone(b_wdone), .b_rd_valid(b_rd_valid), .b_rdata(b_rdata),
+                 .rxd(uart_rx), .txd(txd2), .fl_sck(fl_sck), .fl_mosi(fl_mosi), .fl_cs(fl_cs), .fl_miso(fl_miso), .sd_o(sd_o), .sd_i(sd_i), .ev({field, st_b[5]}));
+@@ -227,8 +228,8 @@ module band_host_system #(
+         assign x_req[W] = dw_req[s]; assign x_addr[MA*W +: MA] = dw_addr[s]; assign x_nb[6*W +: 6] = dw_nb[s]; assign x_wdata[128*W +: 128] = dw_data[s];
+     end
+     wire [2:0] sm_out;       // (gpu SMH = SLW + 3 would hold back a warp 513 slots ahead: 8 warps work on 512 of the 1,024 slots at a time, so none gets that far; about 150 LUT. Two cores: 256 of 512, and launches of four rounds: a warp two rounds ahead did stop all, so there it is on)
+-    wire [DCH-1:0] dm_rm; wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, dm_mb; wire dm_rm_sp, dm_hv; wire [5:0] dm_h; wire [AW+21:0] dm_nx;      // (NB: the data cache to the core: come again)
+-    dmem_mb #(.BK(BK), .DNB(NB), .DNV(NV), .MA(MA), .SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[4] ? 3 : RH[1] ? 1 : 2), .VLB(RH[4] ? 3 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb), .clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || ps_go || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
++    wire [DCH-1:0] dm_rm; wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, dm_mb; wire dm_rm_sp, dm_hv; wire [5:0] dm_h; wire [AW+21:0] dm_nx; wire [31:0] dm_q2;      // (NB: the data cache to the core: come again)
++    dmem_mb #(.P2L(P2L), .BK(BK), .DNB(NB), .DNV(NV), .MA(MA), .SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[4] ? 3 : RH[1] ? 1 : 2), .VLB(RH[4] ? 3 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.dm_q2(dm_q2), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb), .clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || ps_go || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
+         .flush(g_done && !done_d), .busy(dm_busy), .idle_l(dm_idle), .nx_new(nx_new), .nx_pr(nx_rec), .nx_md(nx_md), .nx_h(nx_h), .k_rec4(k_rec4), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
+         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .pre(d_pre), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
+         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
+@@ -300,14 +301,14 @@ module band_host_system #(
+         .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),
+         .frame_start(frame_start), .fb_rdata(fb_d));
+ 
+-    gpu #(.NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
++    gpu #(.P2L(P2L), .NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
+         .NUM_CORES(1), .XM(1), .CORES(CORES), .CORE(CORE), .CWARPS(CWARPS), .BLK(BLK), .THREADS_PER_BLOCK(T), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
+         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(PAIRED != 0 ? SLW + 3 : 0), .SMF(PAIRED), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
+         .ICACHE_LINES(1024), .ICK(1), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),
+         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
+         .TEXC(1), .TILE(TILE), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
+     ) gpu_instance (
+-        .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb),
++        .dm_q2(dm_q2), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb),
+         .split(l_split),
+         .ic_id(ic_id), .grp(grp), .pt_we(pt_we), .pt_f(pt_f), .pt_i(pt_i), .pt_d(pt_d), .sw_req(sw_req), .sw_rdy(sw_rdy), .sw_p(sw_p), .sw_done(sw_done),
+         .ic_keep(l_keep), .ic_ctx(pbase[2]),
+diff --git a/syn/x138/dcache_dp.sv b/syn/x138/dcache_dp.sv
+index b58a25a..5f44865 100644
+--- a/syn/x138/dcache_dp.sv
++++ b/syn/x138/dcache_dp.sv
+@@ -25,6 +25,7 @@ module dcache_dp #(
+     parameter NR = 2,           // addresses a cycle (2 or 1)
+     parameter WNR = 1,          // 1: a store that misses does not read the line
+     parameter NB = 0,           // misses under way at a time (1, 2, 4, 8; NR = 1, WNR = 1, RW = 2). Hits go on meanwhile, a lane that misses is told to come again (rm). 0: everything waits for the line
++    parameter P2L = 0,          // 1 (one bank; NR = 1, RW = 2): q2: the other word of the 8 bytes at each answer's address, a cycle after the answer
+     parameter NV = 2            // NB: changed lines that wait to be written back (1, 2, 4)
+ ) (
+     input wire clk, input wire reset, input wire inv, input wire flush, output wire busy, output wire lbusy,
+@@ -35,7 +36,7 @@ module dcache_dp #(
+     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
+     // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0. rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
+     output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
+-    input wire [AW+21:0] nx, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
++    input wire [AW+21:0] nx, output wire [31:0] q2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
+ );
+     // (each block has a register of its own for the reset, a cycle later: one for all of them was a net over the whole chip; timing)
+     reg rst_q /* synthesis syn_preserve = 1 */; always @(posedge clk) rst_q <= reset;
+@@ -319,6 +320,11 @@ module dcache_dp #(
+     for (g = 0; g < CH; g = g + 1) begin : an
+         assign rd[g] = s3[g] ? qh[1] : qh[0]; assign rd_hi[g] = s3[g] ? qp[1][31:16] : qp[0][31:16];
+     end
++    // the word beside it: the block RAMs of a row are read together, so it is there; through a register before it goes to the lanes (timing)
++    if (P2L != 0) begin : two reg [31:0] r; always @(posedge clk) r <= q[0][r3[0] ^ RL'(1)]; assign q2 = r; end else begin : ntwo assign q2 = '0; end
++`ifdef SB_SIM
++    initial if (P2L != 0 && (NR != 1 || RW == 0)) begin $display("ERROR dcache_dp: P2L needs NR = 1, RW > 0"); $finish; end
++`endif
+     assign m_addr = (NB != 0) ? nma : {lt, li, LW'(0)}; assign m_nb = 6'(1 << (LW - 3)); for (g = 0; g < B; g = g + 1) begin : mw assign m_wdata[32*g +: 32] = (NB != 0) ? nwd[32*g +: 32] : q[0][g]; end
+     reg [TW-1:0] nt;                            // the line to read after a write-back
+     assign busy = nbz || st != S_RUN || flush || inv || pfl || pin; assign lbusy = inv || pin || st == S_CLR;
+@@ -663,6 +669,7 @@ module dcache_sel #(
+     parameter NR = 2,           // addresses a cycle (2 or 1)
+     parameter WNR = 1,          // 1: a store that misses does not read the line
+     parameter NB = 0,           // misses under way at a time (1, 2, 4, 8; NR = 1, WNR = 1, RW = 2). Hits go on meanwhile, a lane that misses is told to come again (rm). 0: everything waits for the line
++    parameter P2L = 0,          // 1 (one bank; NR = 1, RW = 2): q2: the other word of the 8 bytes at each answer's address, a cycle after the answer
+     parameter NV = 2            // NB: changed lines that wait to be written back (1, 2, 4)
+ ) (
+     input wire clk, input wire reset, input wire inv, input wire flush, output wire busy, output wire lbusy,
+@@ -673,16 +680,17 @@ module dcache_sel #(
+     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
+     // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0. rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
+     output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
+-    input wire [AW+21:0] nx, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
++    input wire [AW+21:0] nx, output wire [31:0] q2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
+ );
+     wire [2:0] st;              // (for the benches)
+     generate if (BK == 4) begin : b4
++        assign q2 = '0;             // (P2L: not with four banks)
+         dcache_bk #(.MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
+ `ifdef VERILATOR
+         assign st = c.st;
+ `endif
+     end else begin : b1
+-        dcache_dp #(.MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.hv(hv), .h(h), .nx(nx), .clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
++        dcache_dp #(.P2L(P2L), .MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.q2(q2), .hv(hv), .h(h), .nx(nx), .clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
+ `ifdef VERILATOR
+         assign st = c.st;
+ `endif
+diff --git a/syn/x138/dmem_mb.sv b/syn/x138/dmem_mb.sv
+index ebd0d6f..927a48a 100644
+--- a/syn/x138/dmem_mb.sv
++++ b/syn/x138/dmem_mb.sv
+@@ -29,6 +29,7 @@ module dmem_mb #(
+     parameter VD = 0,           // 1: the y table (512 words, only written by the kernels) has RAMs of its own, and the unused rows are left out
+     parameter NR = 2,           // the data cache's
+     parameter BK = 1,             // banks of the data cache with an address each: 1 or 4 (dcache_bk in dcache_dp.sv)
++    parameter P2L = 0,             // the data cache gives two words (dm_q2)
+     parameter DNB = 0, parameter DNV = 2,        // the data cache's NB and NV (dcache_dp.sv)
+     parameter SREC = 0          // 2, 3: shorter records (band_ctl.sv). The last store's bits 3:2 (word 12's bits 19:18) are the record's kind; NS records of a cycle go out with
+                                 // as many words as the longest of them needs: 8 (words 8 .. 15), 24 or 32. And nx_h: a pair's input has 8 words, the second slot is not filled (PN = 1)
+@@ -43,6 +44,7 @@ module dmem_mb #(
+     output wire [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
+     input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0],
+     input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output wire [CH-1:0] wr,
++    output wire [31:0] dm_q2,
+     input wire dm_hv, input wire [5:0] dm_h, input wire [AW+21:0] dm_nx,      // the first lane of an op, in the first cycle it asks
+     output wire [CH-1:0] dm_rm, output wire [((DNB > 0) ? DNB : 1)-1:0] dm_rm_id, output wire dm_rm_sp, output wire [((DNB > 0) ? DNB : 1)-1:0] dm_busy,      // dcache_dp's rm, rm_id, rm_sp, mbusy
+     output reg [2:0] sm_out,        // the oldest slot in use, as the kernel counts (mod 2^(SLW + 1)), / 2^(SLW - 2)
+@@ -246,7 +248,7 @@ module dmem_mb #(
+     // ---- the cache for the rest
+     wire [15:0] c_rd [CH-1:0], c_rh [CH-1:0]; wire c_busy, c_lbusy;
+     wire [CH-1:0] c_rv = rv & ~is_s & ~is_v, c_wv = wv & ~rv & ~is_s & ~is_v;
+-    dcache_sel #(.BK(BK), .NB(DNB), .NV(DNV), .MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.hv(dm_hv), .h(dm_h), .nx(dm_nx), .rm(dm_rm), .rm_id(dm_rm_id), .rm_sp(dm_rm_sp), .mbusy(dm_busy), .clk(clk), .reset(rst_q), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
++    dcache_sel #(.P2L(P2L), .BK(BK), .NB(DNB), .NV(DNV), .MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.q2(dm_q2), .hv(dm_hv), .h(dm_h), .nx(dm_nx), .rm(dm_rm), .rm_id(dm_rm_id), .rm_sp(dm_rm_sp), .mbusy(dm_busy), .clk(clk), .reset(rst_q), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
+         .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(c_rv), .ra(ra), .rr(c_rr), .rd(c_rd), .rd_hi(c_rh),
+         .wv(c_wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(c_wr), .m_nb(m_nb),
+         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));
+diff --git a/syn/x138/top_ddr.sv b/syn/x138/top_ddr.sv
+index 0294c87..c6ca2c9 100644
+--- a/syn/x138/top_ddr.sv
++++ b/syn/x138/top_ddr.sv
+@@ -9,7 +9,7 @@ module top_ddr #(
+     parameter FP_LANES = 8,
+     parameter SLW = 10,
+     parameter IX = 9,
+-    parameter BK = 1, parameter NB = 0, parameter NV = 2, parameter NS = 2,        // the data cache goes on during misses (band_host_system.sv)
++    parameter P2L = 0, parameter BK = 1, parameter NB = 0, parameter NV = 2, parameter NS = 2,        // the data cache goes on during misses (band_host_system.sv)
+     parameter IW = 32,
+     parameter RB = 5,
+     parameter I32 = 0,
+@@ -119,7 +119,7 @@ module top_ddr #(
+     ELVDS_OBUF hp [3:0] (.I(ser), .O({tmds_clk_p, tmds_d_p}), .OB({tmds_clk_n, tmds_d_n}));
+     wire [7:0] wk;
+     wire [2:0] so_; wire [8:0] sh; wire t_req, t_we; wire [27:0] t_addr; wire [5:0] t_nb; wire [127:0] t_wdata; wire [7:0] t_wskip;
+-    band_host_system #(.BK(BK), .NB(NB), .NV(NV), .NS(NS), .MA(MA), .BLK(BLK), .TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .CPU_BIG(CPU_BIG), .CPU_L2(CPU_L2), .USB(USB), .DMA(DMA), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WQ(WQ), .BLD(BLD), .RH(RH), .SREC(SREC), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(1), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
++    band_host_system #(.P2L(P2L), .BK(BK), .NB(NB), .NV(NV), .NS(NS), .MA(MA), .BLK(BLK), .TILE(TILE), .FB_W(TILE ? 640 : 320), .FB_H(TILE ? 480 : 240), .T(T), .MCU(MCU), .CPU_ROM(CPU_ROM), .CPU_BIG(CPU_BIG), .CPU_L2(CPU_L2), .USB(USB), .DMA(DMA), .SLW(SLW), .IX(IX), .IW(IW), .RB(RB), .I32(I32), .DUAL(DUAL), .LEAN(LEAN), .CRW(CRW), .WQ(WQ), .BLD(BLD), .RH(RH), .SREC(SREC), .CORES(1), .CORE(0), .WARPS_PER_CORE(WARPS_PER_CORE), .CWARPS(WARPS_PER_CORE), .FP_LANES(FP_LANES), .HAS_DIV(0), .RCP(1), .LOGIC(1), .BHB(3), .PP(1), .TCTS(3), .ATTR(0), .FMA(1), .SUBMIT(0), .HASCMP(0), .PAIRS(1), .FP_IREG(1), .FP_FPIPE(3), .SB(2), .VM(1), .FP16(0), .FPRF(1)) sys (
+         .clk(clk_g), .clk2(clk2x), .core_clk(core_clk), .uart_tx(uart_tx), .uart_rx(uart_rx), .mcu_led(), .aa_on(aa_on), .btn_reset(rs[2]), .led_done(), .led_x(), .pc_we_o(), .pc_a_o(), .pc_d_o(), .pc_we(1'b0), .pc_a(8'd0), .pc_d(32'd0), .st_o(), .st_i(7'd0), .spi_sclk(MCU == 2 ? 1'b0 : spi_sclk), .spi_mosi(MCU == 2 ? 1'b0 : spi_mosi), .spi_cs_n(MCU == 2 ? 1'b1 : spi_cs_n), .spi_miso(spi_miso),
+         .pclk(clk_pix), .preset(rp), .fb_x(fx), .fb_y(fy), .row_start(row_start), .frame_start(frame_start), .fb_d(fb),
+         .x_req(rq), .x_we(we), .x_addr(ad), .x_nb(nb), .x_wdata(wd), .x_wskip(wk), .x_ack(ax), .x_wr_next(wn), .x_rd_valid(rv), .x_done(dn), .x_rdata(rd),
