@@ -556,7 +556,7 @@ module raster_x #(
     reg [G-1:0] pl_a /* synthesis syn_preserve = 1 */;       // its bit 0, a copy for each quad (timing)
     reg [WB-1:0] pl_w;
     reg [CB-1:0] b_x [G-1:0], b_y [G-1:0];             // buffered quads
-    reg [T-1:0] b_mask; reg [SLB-1:0] b_slot [G-1:0]; reg [1:0] b_ty [G-1:0]; reg [15:0] b_fx [G-1:0], b_fy [G-1:0];
+    reg [T-1:0] b_mask; reg [SLB-1:0] b_slot [G-1:0]; reg [15:0] b_fx [G-1:0], b_fy [G-1:0];
     // per warp: quad origins, for the ROP
     wire [XL+YB-1:0] wt_xy [G-1:0]; wire wt_we;
     for (genvar q = 0; q < G; q = q + 1) begin : wtr
@@ -724,6 +724,13 @@ module raster_x #(
             assign preload_fd[4*q+gp] = ((pl_a[q] ^ !PF1) ? (gp >> 1) & 1 : gp & 1) ? pf1 : pf0;
         end
     end
+    // what the step that comes now writes into R1 .. R3, chosen as the step before it ends: R1 (the constants' place) while no quad is there or in the last step, whether a warp starts or not
+    wire [1:0] ty_n [G-1:0]; reg [D-2:0] pd_h [G-1:0]; reg [3:0] pd_l [G-1:0];
+    wire pd_f = !pl_busy || pl_k == pl_last, pd_e = !pl_busy || (pl_wr && preload_ok);
+    for (genvar q = 0; q < G; q = q + 1) begin : pdg
+        wire [D-1:0] r1 = D'({ty_n[q], 6'(SLB'(qh[q][QE-33 -: SLB])), 4'b0000}), xy = pl_k == 3'd0 ? D'(b_x[q]) : D'(b_y[q]), v = pd_f ? r1 : xy;
+        always @(posedge clk) if (pd_e) begin pd_h[q] <= v[D-1:1]; pd_l[q] <= {4{v[0]}} | (pd_f ? 4'b0000 : pl_k == 3'd0 ? 4'b1010 : 4'b1100); end      // (a quad's corner is even)
+    end
     always @(*) begin
         preload_we = {WARPS{1'b0}};
         if (pl_wr) preload_we[pl_w] = 1'b1;
@@ -731,19 +738,15 @@ module raster_x #(
         preload_ra = RNB'(pl_k) + RNB'(1);
         for (int l = 0; l < T; l = l + 1) begin
             preload_d_hi[l] = '0;
-            case (pl_k)
-                3'd0: preload_d[l] = D'({b_ty[l / 4], 6'(b_slot[l / 4]), 4'b0000});
-                3'd1: preload_d[l] = b_x[l / 4] | (l & 1);           // (a quad's corner is even)
-                default: preload_d[l] = b_y[l / 4] | ((l >> 1) & 1);
-            endcase
+            preload_d[l] = {pd_h[l / 4], pd_l[l / 4][l % 4]};
         end
     end
 
     generate if (SREC != 0) begin : srec      // the kind of each pair of slots
         (* ram_style = "distributed" *) reg [1:0] s_ty [0:(1 << (SLB - 1))-1];
         always @(posedge clk) if (bw_we && bw_k[2:0] == 3'd2) s_ty[pslot[SLB-1:1]] <= r28 ? 2'd0 : bw_ty;
-        always @(posedge clk) if (accept) for (int q = 0; q < G; q = q + 1) b_ty[q] <= s_ty[qh[q][QE-33 -: SLB-1]];
-    end else begin : nsrec always @(*) for (int q = 0; q < G; q = q + 1) b_ty[q] = 2'd0; end endgenerate
+        for (genvar q = 0; q < G; q = q + 1) assign ty_n[q] = s_ty[qh[q][QE-33 -: SLB-1]];
+    end else begin : nsrec for (genvar q = 0; q < G; q = q + 1) assign ty_n[q] = 2'd0; end endgenerate
     always @(posedge clk) begin
         if (accept) b_n <= ($clog2(T)-1)'(q_tk);
         if (pl_end) warp_threads[pl_w] <= {b_n, 2'b00};
