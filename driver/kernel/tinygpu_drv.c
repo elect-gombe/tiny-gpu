@@ -10,8 +10,12 @@
  * That is the circuit whose addresses have 21 bits: more than 8 MB are not used, whatever the region's size. "tinygpu,console138k-wide":
  * the circuit has 26 bits and the region is the first 256 MB; it takes the frame to show as in tg_job.h, TG_IO_SHOW.
  *
+ * Two interrupts, the drawing's end and the screen's next frame (ae350_cpu.sv's GP_INT 0 and 1): they wait in a register of that circuit (byte 0x61c: a 1 takes one back).
  * The interrupt may come for any reason (a launch or a picture done, the screen's next frame): the handler looks at
  * the status word and does what there is to do. Without one a timer does the same.
+ *
+ * Copies (CMD_COPY) are the shared DMA's, whose driver is another module (tinygpu_dma.c, channel 1): looked for at the start and whenever a program asks what there is; without it, or on a circuit
+ * that has none, there are no copies and all else is the same. Its interrupt comes here through tg_told().
  *
  * Buffers: drm_gem_vram_helper: in the GPU's memory while something needs them there, in ordinary memory else. A job's buffers
  * are pinned when it is submitted, not when it runs: moving one out waits for the jobs that use it, so if the queue
@@ -52,15 +56,19 @@
 #include <drm/drm_syncobj.h>
 #include <drm/drm_vblank.h>
 #include <drm/drm_gem_atomic_helper.h>
+#include <drm/ttm/ttm_bo.h>
 #include <drm/ttm/ttm_device.h>
 #include <drm/ttm/ttm_resource.h>
 
 #include "../common/tg_job.h"
+#include "tinygpu_dma.h"
 
 #define TG_REGION	(128u << 10)			/* the driver's own: at the end of the GPU's memory, behind it the descriptors */
 #define TG_DESC		(64u << 10)
-#define TG_MAX_DESC	(TG_DESC / 4 / TG_DESC_WORDS)
-#define TG_TICK		ms_to_ktime(4)			/* without an interrupt */
+#define TG_MAX_DESC	(TG_DESC / 4)			/* words */
+#define TG_TICK		ms_to_ktime(4)			/* without an interrupt: for the picture's change */
+#define TG_BUSY		ns_to_ktime(1000 * clamp(READ_ONCE(busy_us), 20u, 5000u))	/* .. and while the GPU works: a pass takes some ms, and waits for three things */
+#define TG_LATE		ms_to_ktime(20)			/* .. where everything it waits for has an interrupt: should one get lost */
 #define TG_FRAME	ns_to_ktime(16683333)
 #define TG_CURSOR	64				/* the largest pointer, both ways */
 
@@ -68,6 +76,27 @@ static unsigned int timeout_ms = 5000;
 module_param(timeout_ms, uint, 0444);
 static bool fixed_size;
 module_param(fixed_size, bool, 0444);
+static bool no_irq;
+module_param(no_irq, bool, 0444);
+static unsigned int busy_us = 1000;		/* (200: a window follows the mouse at 47 pictures a second, 1000: at 50, the CPU is what it waits for) */
+module_param(busy_us, uint, 0644);
+static bool one_list = true;
+module_param(one_list, bool, 0644);
+static bool any_count;
+module_param(any_count, bool, 0644);
+static bool dma_copies = true;
+module_param(dma_copies, bool, 0644);
+static unsigned int late_copies;
+module_param(late_copies, uint, 0444);
+static unsigned int trace;
+module_param(trace, uint, 0644);
+MODULE_PARM_DESC(busy_us, "from look to look while the GPU works (a pass ends without an interrupt)");
+MODULE_PARM_DESC(one_list, "launches and passes of a job as one list, if the circuit can do that (0: each pass by registers, as before)");
+MODULE_PARM_DESC(any_count, "launches need not be a multiple of 16 threads (circuits from f10 on; an older one hangs)");
+MODULE_PARM_DESC(dma_copies, "copies by the shared DMA, if there is one (0: programs are told that there is none)");
+MODULE_PARM_DESC(late_copies, "copies whose end was seen by the timer: their interrupt was lost");
+MODULE_PARM_DESC(trace, "so many jobs from now on: when each of their steps was done");
+MODULE_PARM_DESC(no_irq, "look by a timer even where there are interrupts");
 MODULE_PARM_DESC(fixed_size, "the circuit draws pictures of 640 x 480 only");
 MODULE_PARM_DESC(timeout_ms, "a job that takes longer has hung the GPU");
 
@@ -80,7 +109,12 @@ struct tg_device {
 	void __iomem *io;
 	void __iomem *own;				/* region and descriptors */
 	u32 pool; bool wide;				/* bytes for buffers: from 0 to the driver's own */
-	int irq;
+	u32 caps; bool pass_irq;			/* TG_CAP_*; triangles started by a register have an interrupt at their end */
+	struct drm_gem_vram_object *zero;		/* the page at address 0: a launch's records can not go there */
+	struct drm_gem_object_funcs gem_funcs; void (*gem_free)(struct drm_gem_object *o);
+	const struct tg_dma_now *dma_now; struct tg_dma *dma; u32 dma_caps; struct mutex dma_find;	/* the shared DMA; NULL: none (yet). Once found it stays */
+	atomic_t staying;				/* bytes of buffers with BO_STAYS that are in their places */
+	int irq; bool two_irqs;
 	struct hrtimer timer; ktime_t next_frame;
 	bool vblank_on; u32 field;
 
@@ -90,13 +124,19 @@ struct tg_device {
 	spinlock_t fence_lock;
 
 	spinlock_t run_lock;				/* run, running */
-	struct tg_run run; bool running;
+	struct tg_run run; bool running, all_irq; int err;	/* all_irq: all that this job waits for has an interrupt; err: a copy failed */
+	struct { u32 at, us; } mark[96]; u32 marks; ktime_t begun;	/* (trace) */
 	wait_queue_head_t wait;				/* a job or its fence is done */
 	u64 finished;
+	u64 failed[16]; u32 nfailed;			/* the last jobs that did not come to their end (written before finished) */
 	bool dead;
 	struct drm_gem_object **lost; u32 lost_n;	/* the buffers of the job that hangs, pinned */
 };
 #define to_tg(d) container_of(d, struct tg_device, drm)
+
+/* a buffer: the helper's, and what BO_STAYS needs */
+struct tg_bo { struct drm_gem_vram_object g; bool stays, placed; };
+static struct tg_bo *tg_bo_of(struct drm_gem_object *o) { return container_of(drm_gem_vram_of_gem(o), struct tg_bo, g); }
 
 static void tg_cursor_blank(struct tg_device *tg);
 
@@ -105,10 +145,10 @@ struct tg_job {
 	struct tg_device *tg;
 	struct dma_fence fence;
 	struct dma_fence *in;
-	u64 seqno;
+	u64 seqno; ktime_t sent;
 	u32 *cmds, words; struct drm_tinygpu_reloc *rel; u32 nrel;
 	struct drm_gem_object **obj; struct tg_bo_range *range; void __iomem **map; u32 nbo, pinned;
-	struct tg_count count;
+	struct tg_count count; u32 caps;
 	struct tg_op *ops; u32 *desc;
 };
 
@@ -133,44 +173,99 @@ static u32 tg_rd(void *p)
 	return tg_readl(p);
 }
 
-static void tg_look(struct tg_device *tg)		/* from the interrupt, the timer, and once after a job was started */
+static int tg_copy(void *p, u32 at)			/* (the GPU's memory begins at the DMA's address 0, too: TG_BASE_OK) */
 {
-	const struct tg_io io = { tg_wr, tg_rd, tg }; unsigned long flags;
+	struct tg_device *tg = p;
+
+	return tg->dma_now->start(tg->dma, TG_DMA_COPY, at);
+}
+
+static int tg_copied(void *p, u32 records)
+{
+	struct tg_device *tg = p;
+
+	return tg->dma_now->look(tg->dma, TG_DMA_COPY, records);
+}
+
+static void tg_look(struct tg_device *tg, bool late)	/* from the interrupts, the timer (late), and once after a job was started */
+{
+	const struct tg_io io = { tg_wr, tg_rd, tg, tg_copy, tg_copied }; unsigned long flags; u32 j, at;
 
 	spin_lock_irqsave(&tg->run_lock, flags);
-	if (tg->running && tg_step(&tg->run, &io)) {
-		tg->running = false;
-		wake_up_all(&tg->wait);
+	for (j = 0, at = tg->run.at; tg->running; j++) {
+		u32 was = tg->run.at; int end = tg_step(&tg->run, &io);
+
+		if (late && !j && tg->all_irq && (end || tg->run.at != was) && tg->run.op[was].kind == TG_WAIT_COPY)
+			late_copies++;
+
+		if (READ_ONCE(trace) && (tg->run.at != was || end) && tg->marks < ARRAY_SIZE(tg->mark)) {
+			tg->mark[tg->marks].at = tg->run.at;
+			tg->mark[tg->marks++].us = ktime_us_delta(ktime_get(), tg->begun);
+		}
+		if (end) {
+			tg->err = min(end, 0);
+			tg->running = false;
+			wake_up_all(&tg->wait);
+			break;
+		}
+		if (at == tg->run.at || j == 10)	/* (something began just now: the short steps are done at once) */
+			break;
+		udelay(1);
 	}
 	spin_unlock_irqrestore(&tg->run_lock, flags);
 }
 
+static void tg_told(void *p) { tg_look(p, false); }	/* the DMA's interrupt */
+
 static irqreturn_t tg_irq(int irq, void *p)
 {
-	struct tg_device *tg = p; u32 f = tg_readl(tg) & TG_ST_FIELD;
+	struct tg_device *tg = p; u32 f;
 
+#ifndef TG_FAKE
+	if (tg->two_irqs)
+		writel(3, tg->io + 0x61c);	/* (before the look: what comes later asks again) */
+#endif
+	f = tg_readl(tg) & TG_ST_FIELD;
 	if (f != tg->field) {
 		tg->field = f;
 		tg_cursor_blank(tg);
 		if (READ_ONCE(tg->vblank_on))
 			drm_crtc_handle_vblank(&tg->pipe.crtc);
 	}
-	tg_look(tg);
+	tg_look(tg, false);
 	return IRQ_HANDLED;
+}
+
+/* (a job that begins on another CPU may start the timer while it is here: then its time is set already. run_lock: tg_job_do starts it under that) */
+static void tg_again(struct tg_device *tg, ktime_t in)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&tg->run_lock, flags);
+	if (!hrtimer_is_queued(&tg->timer))
+		hrtimer_forward_now(&tg->timer, in);
+	spin_unlock_irqrestore(&tg->run_lock, flags);
 }
 
 static enum hrtimer_restart tg_timer(struct hrtimer *t)
 {
 	struct tg_device *tg = container_of(t, struct tg_device, timer); ktime_t now = ktime_get();
 
+	if (tg->irq > 0) {		/* (triangles started by a register, not by a launch list, end without an interrupt) */
+		tg_look(tg, true);
+		if (!READ_ONCE(tg->running))
+			return HRTIMER_NORESTART;
+		tg_again(tg, READ_ONCE(tg->all_irq) ? TG_LATE : TG_BUSY);
+		return HRTIMER_RESTART;
+	}
 	if (ktime_after(now, tg->next_frame)) {
 		tg->next_frame = ktime_add(now, TG_FRAME);
 		tg_cursor_blank(tg);
 		if (READ_ONCE(tg->vblank_on))
 			drm_crtc_handle_vblank(&tg->pipe.crtc);
 	}
-	tg_look(tg);
-	hrtimer_forward_now(t, TG_TICK);
+	tg_look(tg, false);
+	tg_again(tg, READ_ONCE(tg->running) ? TG_BUSY : TG_TICK);
 	return HRTIMER_RESTART;
 }
 
@@ -189,10 +284,19 @@ static const struct dma_fence_ops tg_fence_ops = {
 	.get_driver_name = tg_fence_driver, .get_timeline_name = tg_fence_timeline, .release = tg_fence_release,
 };
 
+static void tg_unpin_one(struct drm_gem_object *o)	/* (drm_gem_vram_unpin() gives up when a signal waits, and the buffer would stay pinned) */
+{
+	struct ttm_buffer_object *b = &drm_gem_vram_of_gem(o)->bo;
+
+	ttm_bo_reserve(b, false, false, NULL);		/* (without interruption: it can not fail) */
+	ttm_bo_unpin(b);
+	ttm_bo_unreserve(b);				/* (back into the list of those that may be moved out) */
+}
+
 static void tg_unpin(struct tg_job *job)
 {
 	while (job->pinned)
-		drm_gem_vram_unpin(drm_gem_vram_of_gem(job->obj[--job->pinned]));
+		tg_unpin_one(job->obj[--job->pinned]);
 }
 
 static void tg_job_free(struct tg_job *job)		/* all but the fence, which others may still hold */
@@ -226,6 +330,28 @@ static void tg_write_relocs(struct tg_job *job)
 	}
 }
 
+/* after a job that does not end: registers, caches and the list's state are as after the start (every job sets what it needs); the memory and the screen stay */
+static bool tg_recover(struct tg_device *tg)
+{
+	unsigned int k;
+
+	if (!(tg_readl(tg) & TG_ST_HAS_RESET))
+		return false;
+	tg_writel(tg, TG_IO_CTRL(0), 8);
+	for (k = 0; k < 1000; k++) {			/* (some 80 us) */
+		usleep_range(20, 50);
+		if (!(tg_readl(tg) & (TG_ST_RESETS | TG_ST_BUSY | TG_ST_MEM | TG_ST_REG_PEND)))
+			break;
+	}
+	if (k == 1000)
+		return false;
+#ifndef TG_FAKE
+	if (tg->two_irqs)
+		writel(1, tg->io + 0x61c);
+#endif
+	return true;
+}
+
 static int tg_job_do(struct tg_job *job)
 {
 	struct tg_device *tg = job->tg; bool done;
@@ -234,21 +360,54 @@ static int tg_job_do(struct tg_job *job)
 		return -EIO;
 	tg_write_relocs(job);
 	tg->run.op = job->ops; tg->run.at = 0;
-	tg->run.n = tg_build(job->cmds, job->words, job->desc, tg->pool + TG_REGION, tg->pool, job->ops);
-	memcpy_toio(tg->own + TG_REGION, job->desc, 4 * TG_DESC_WORDS * job->count.launches);
+	tg->run.n = tg_build(job->cmds, job->words, job->desc, tg->pool + TG_REGION, tg->pool, job->ops, job->caps);
+	memcpy_toio(tg->own + TG_REGION, job->desc, 4 * job->count.words);
+	WRITE_ONCE(tg->all_irq, (tg->pass_irq || job->caps & TG_CAP_ONE_LIST) && (!job->count.copies || tg->dma_now->tells(tg->dma)));
+	tg->err = 0; tg->marks = 0; tg->begun = ktime_get();
+	mb();						/* (the AE350 writes back and empties its data cache here: the GPU reads the memory) */
 	spin_lock_irq(&tg->run_lock);
 	tg->running = true;
 	spin_unlock_irq(&tg->run_lock);
-	tg_look(tg);
+	tg_look(tg, false);
+	spin_lock_irq(&tg->run_lock);
+	if (tg->running)
+		hrtimer_start(&tg->timer, tg->irq > 0 && tg->all_irq ? TG_LATE : TG_BUSY, HRTIMER_MODE_REL);
+	spin_unlock_irq(&tg->run_lock);
 	done = wait_event_idle_timeout(tg->wait, !READ_ONCE(tg->running), msecs_to_jiffies(timeout_ms));
 	spin_lock_irq(&tg->run_lock);			/* (the interrupt does not look at ops from here on) */
 	tg->running = false;
 	spin_unlock_irq(&tg->run_lock);
+	mb();						/* (.. and here: nothing old may be left of what the GPU has written. After copies the DMA's STAT was read, tg_copied: that has to come before) */
+	if (trace) {
+		char s[256]; int n = 0; u32 j;
+
+		trace--;
+		for (j = 0; j < tg->marks && n < sizeof(s) - 24; j++)
+			n += scnprintf(s + n, sizeof(s) - n, " %u:%u", tg->mark[j].at, tg->mark[j].us);
+		drm_info(&tg->drm, "job %llu, %u launches, %u steps:%s; sent %lld begun %lld\n", job->seqno, job->count.launches, tg->run.n, s, ktime_to_us(job->sent), ktime_to_us(tg->begun));
+	}
+	if (!done && tg->run.at < tg->run.n && job->ops[tg->run.at].kind == TG_WAIT_COPY) {	/* the DMA hangs, the GPU has nothing to do */
+		bool again = !tg->dma_now->stop(tg->dma, TG_DMA_COPY);
+
+		mb();
+		drm_err(&tg->drm, "job %llu hangs in a copy at step %u of %u: %s\n", job->seqno, tg->run.at, tg->run.n,
+			again ? "the DMA was stopped, the next jobs go on" : "it does not stop, so the GPU is not used any more");
+		if (!again)
+			WRITE_ONCE(tg->dead, true);
+		return -EIO;
+	}
+	if (done && tg->err) {
+		drm_err(&tg->drm, "job %llu: a copy failed at step %u of %u: %d\n", job->seqno, tg->run.at, tg->run.n, tg->err);
+		return -EIO;
+	}
 	if (!done) {
-		/* there is no reset that also ends its accesses to the memory: no job after this one */
-		drm_err(&tg->drm, "job %llu hangs at step %u of %u, status %08x: the GPU is not used any more\n",
-			job->seqno, tg->run.at, tg->run.n, tg_readl(tg));
-		WRITE_ONCE(tg->dead, true);
+		u32 st = tg_readl(tg); bool again = tg_recover(tg);
+
+		/* (circuits without the reset: nothing ends its accesses to the memory, so no job after this one) */
+		drm_err(&tg->drm, "job %llu hangs at step %u of %u, status %08x: %s\n", job->seqno, tg->run.at, tg->run.n, st,
+			again ? "the GPU was reset, the next jobs go on" : "the GPU is not used any more");
+		if (!again)
+			WRITE_ONCE(tg->dead, true);
 		return -EIO;
 	}
 	return 0;
@@ -256,7 +415,7 @@ static int tg_job_do(struct tg_job *job)
 
 static void tg_job_work(struct work_struct *w)
 {
-	struct tg_job *job = container_of(w, struct tg_job, work); struct tg_device *tg = job->tg; int ret = 0; bool mark;
+	struct tg_job *job = container_of(w, struct tg_job, work); struct tg_device *tg = job->tg; int ret = 0; bool mark, copies;
 
 	if (job->in) {
 		ret = dma_fence_wait(job->in, false);
@@ -264,8 +423,13 @@ static void tg_job_work(struct work_struct *w)
 			ret = min(0, dma_fence_get_status(job->in));
 	}
 	mark = dma_fence_begin_signalling();		/* (lockdep looks at what is done from here on) */
+	if (!ret && job->count.copies)			/* (nobody holds the channel for long: who does may not wait for a fence) */
+		tg->dma_now->lock(tg->dma, TG_DMA_COPY, tg_told, tg);
+	copies = !ret && job->count.copies;
 	if (!ret)
 		ret = tg_job_do(job);
+	if (copies)
+		tg->dma_now->unlock(tg->dma, TG_DMA_COPY);
 	/* a GPU that hangs may still write: the job's buffers stay where they are until the driver goes (tg_stop) */
 	if (READ_ONCE(tg->dead) && !tg->lost && job->pinned) {
 		tg->lost = job->obj; tg->lost_n = job->pinned;
@@ -276,15 +440,43 @@ static void tg_job_work(struct work_struct *w)
 	dma_fence_signal(&job->fence);
 	dma_fence_end_signalling(mark);
 	tg_job_free(job);				/* (takes the buffers' locks: after the signal) */
+	if (ret)
+		WRITE_ONCE(tg->failed[tg->nfailed++ % ARRAY_SIZE(tg->failed)], job->seqno);
+	smp_wmb();					/* (failed before finished) */
 	WRITE_ONCE(tg->finished, job->seqno);
 	wake_up_all(&tg->wait);
 	dma_fence_put(&job->fence);
 }
 
+/* The shared DMA's driver may come after this one, or never. It can not go while this one is there (symbol_get) */
+static void tg_find_dma(struct tg_device *tg)
+{
+	const struct tg_dma_now *d; struct tg_dma *t;
+
+	if (smp_load_acquire(&tg->dma))
+		return;
+	mutex_lock(&tg->dma_find);
+	d = tg->dma ? NULL : symbol_get(tg_dma_now);
+	t = d ? d->get() : NULL;
+	if (t) {
+#ifdef TG_FAKE
+		tg_fake_dma();
+#endif
+		tg->dma_now = d; tg->dma_caps = TG_CAP_COPY | (d->can_merge(t) ? TG_CAP_MERGE : 0) | (d->can_half(t) ? TG_CAP_HALF : 0) | (d->can_split(t) ? TG_CAP_SPLIT : 0);
+		smp_store_release(&tg->dma, t);
+		drm_info(&tg->drm, "copies by the shared DMA\n");
+	} else if (d) {
+		symbol_put(tg_dma_now);
+	}
+	mutex_unlock(&tg->dma_find);
+}
+
+static u32 tg_dma_caps(struct tg_device *tg) { return READ_ONCE(dma_copies) && smp_load_acquire(&tg->dma) ? tg->dma_caps : 0; }
+
 /* Frames stay pinned for long while they are shown: at the upper end, so that the rest is one piece */
 static int tg_pin_one(struct drm_gem_vram_object *g)
 {
-	return drm_gem_vram_pin(g, DRM_GEM_VRAM_PL_FLAG_VRAM | (g->bo.page_alignment > 1 ? DRM_GEM_VRAM_PL_FLAG_TOPDOWN : 0));
+	return drm_gem_vram_pin(g, DRM_GEM_VRAM_PL_FLAG_VRAM | (g->bo.page_alignment > 1 || tg_bo_of(&g->bo.base)->stays ? DRM_GEM_VRAM_PL_FLAG_TOPDOWN : 0));
 }
 
 static int tg_pin(struct tg_job *job)
@@ -301,6 +493,26 @@ static int tg_pin(struct tg_job *job)
 		job->range[job->pinned++].addr = at;
 		if (at < 0)
 			return at;
+	}
+	return 0;
+}
+
+/* the buffers that stay from their first job on: pinned once more, until they are freed (tg_bo_free) */
+static int tg_place(struct tg_job *job)
+{
+	struct tg_device *tg = job->tg; u32 j; int ret;
+
+	for (j = 0; j < job->nbo; j++) {
+		struct tg_bo *b = tg_bo_of(job->obj[j]); u32 size = job->obj[j]->size;
+
+		if (!b->stays || b->placed)
+			continue;
+		if (size > tg->pool / 2 - (u32)atomic_read(&tg->staying))
+			return -ENOSPC;
+		ret = drm_gem_vram_pin(&b->g, 0);	/* (it is pinned: only the count goes up) */
+		if (ret)
+			return ret;
+		b->placed = true; atomic_add(size, &tg->staying);
 	}
 	return 0;
 }
@@ -374,15 +586,20 @@ static int tg_ioctl_submit(struct drm_device *drm, void *data, struct drm_file *
 		}
 		job->range[j].size = job->obj[j]->size;
 	}
-	ret = tg_check(job->cmds, job->words, job->rel, job->nrel, job->range, job->nbo, &job->count, &err);
-	if (!ret && job->count.launches > TG_MAX_DESC)
+	job->caps = (READ_ONCE(one_list) ? tg->caps : tg->caps & ~TG_CAP_ONE_LIST) | (fixed_size ? TG_CAP_FIXED : 0) | (READ_ONCE(any_count) ? TG_CAP_ANY : 0) | tg_dma_caps(tg);
+	ret = tg_check(job->cmds, job->words, job->rel, job->nrel, job->range, job->nbo, &job->count, &err, job->caps);
+	if (!ret && job->count.words > TG_MAX_DESC && job->caps & TG_CAP_ONE_LIST) {	/* (passes need no room if registers start them) */
+		job->caps &= ~TG_CAP_ONE_LIST;
+		ret = tg_check(job->cmds, job->words, job->rel, job->nrel, job->range, job->nbo, &job->count, &err, job->caps);
+	}
+	if (!ret && job->count.words > TG_MAX_DESC)
 		ret = -E2BIG;
 	if (ret) {
 		drm_dbg(drm, "job refused at word %u\n", err);
 		goto fail;
 	}
 	job->ops = kvmalloc_array(job->count.ops, sizeof(*job->ops), GFP_KERNEL);
-	job->desc = kvcalloc(max(job->count.launches, 1u), 4 * TG_DESC_WORDS, GFP_KERNEL);
+	job->desc = kvcalloc(max(job->count.words, 1u), 4, GFP_KERNEL);
 	if (!job->ops || !job->desc) {
 		ret = -ENOMEM;
 		goto fail;
@@ -419,6 +636,8 @@ static int tg_ioctl_submit(struct drm_device *drm, void *data, struct drm_file *
 		}
 	}
 	if (!ret)
+		ret = tg_place(job);
+	if (!ret)
 		ret = tg_map(job);
 	if (ret)
 		goto fail_lock;
@@ -431,7 +650,7 @@ static int tg_ioctl_submit(struct drm_device *drm, void *data, struct drm_file *
 		drm_gem_unlock_reservations(job->obj, job->nbo, &ctx);
 		goto fail_lock;
 	}
-	job->seqno = ++tg->submitted;
+	job->seqno = ++tg->submitted; job->sent = ktime_get();
 	dma_fence_init(&job->fence, &tg_fence_ops, &tg->fence_lock, tg->fence_context, job->seqno);
 	for (j = 0; j < job->nbo; j++)			/* (which ones it writes is not said: all) */
 		dma_resv_add_fence(job->obj[j]->resv, &job->fence, DMA_RESV_USAGE_WRITE);
@@ -459,7 +678,7 @@ fail:
 
 static int tg_ioctl_wait(struct drm_device *drm, void *data, struct drm_file *file)
 {
-	struct tg_device *tg = to_tg(drm); struct drm_tinygpu_wait *a = data; long t;
+	struct tg_device *tg = to_tg(drm); struct drm_tinygpu_wait *a = data; long t; u32 k;
 
 	if (a->timeout_ns < 0)
 		return -EINVAL;
@@ -474,21 +693,47 @@ static int tg_ioctl_wait(struct drm_device *drm, void *data, struct drm_file *fi
 		return t;
 	if (!t)
 		return -ETIME;
+	smp_rmb();
+	for (k = 0; k < ARRAY_SIZE(tg->failed); k++)
+		if (a->seqno && READ_ONCE(tg->failed[k]) == a->seqno)
+			return -EIO;
 	return READ_ONCE(tg->dead) ? -EIO : 0;
 }
 
 /* ---- buffers */
 
+static struct drm_gem_object *tg_bo_new(struct drm_device *drm, size_t size)
+{
+	struct tg_bo *b = kzalloc(sizeof(*b), GFP_KERNEL);
+
+	BUILD_BUG_ON(offsetof(struct tg_bo, g));	/* (the helper frees what it takes for its own) */
+	return b ? &b->g.bo.base : ERR_PTR(-ENOMEM);
+}
+
+static void tg_bo_free(struct drm_gem_object *o)	/* (no job has it any more: each holds its buffers) */
+{
+	struct tg_device *tg = to_tg(o->dev); struct tg_bo *b = tg_bo_of(o);
+
+	if (b->placed) {
+		tg_unpin_one(o); atomic_sub(o->size, &tg->staying);
+	}
+	tg->gem_free(o);
+}
+
 static int tg_ioctl_create(struct drm_device *drm, void *data, struct drm_file *file)
 {
 	struct drm_tinygpu_gem_create *a = data; struct drm_gem_vram_object *g; int ret;
 
-	if (!a->size || a->size > to_tg(drm)->pool || a->flags & ~(TINYGPU_BO_SCANOUT | TINYGPU_BO_PROGRAM) || a->pad)
+	if (!a->size || a->size > to_tg(drm)->pool || a->flags & ~(TINYGPU_BO_SCANOUT | TINYGPU_BO_PROGRAM | TINYGPU_BO_STAYS) || a->pad)
 		return -EINVAL;
 	a->size = PAGE_ALIGN(a->size);			/* (pages of 4 KB: programs lie right anyway) */
 	g = drm_gem_vram_create(drm, a->size, a->flags & TINYGPU_BO_SCANOUT ? (256 << 10) >> PAGE_SHIFT : 0);
 	if (IS_ERR(g))
 		return PTR_ERR(g);
+	if (a->flags & TINYGPU_BO_STAYS) {		/* (all others have the helper's functions as they are) */
+		tg_bo_of(&g->bo.base)->stays = true;
+		g->bo.base.funcs = &to_tg(drm)->gem_funcs;
+	}
 	ret = drm_gem_handle_create(file, &g->bo.base, &a->handle);
 	drm_gem_object_put(&g->bo.base);
 	return ret;
@@ -510,7 +755,14 @@ static int tg_ioctl_mmap(struct drm_device *drm, void *data, struct drm_file *fi
 
 static int tg_ioctl_info(struct drm_device *drm, void *data, struct drm_file *file)
 {
-	*(struct drm_tinygpu_info *)data = (struct drm_tinygpu_info){ .memory = to_tg(drm)->pool, .threads = TG_THREADS, .width = fixed_size ? TG_WIDTH : TG_MAX_PICTURE, .height = fixed_size ? TG_HEIGHT : TG_MAX_PICTURE, .stride = TG_STRIDE };
+	u32 dma;
+
+	tg_find_dma(to_tg(drm));
+	dma = tg_dma_caps(to_tg(drm));
+	*(struct drm_tinygpu_info *)data = (struct drm_tinygpu_info){ .memory = to_tg(drm)->pool, .threads = TG_THREADS, .width = fixed_size ? TG_WIDTH : TG_MAX_PICTURE, .height = fixed_size ? TG_HEIGHT : TG_MAX_PICTURE, .stride = TG_STRIDE,
+		.features = TINYGPU_INFO_STAYS | (to_tg(drm)->caps & TG_CAP_ONCHIP ? TINYGPU_INFO_DMA | TINYGPU_INFO_SHORT_RECORDS : 0) | (to_tg(drm)->caps & TG_CAP_ONE_LIST && READ_ONCE(one_list) ? TINYGPU_INFO_ONE_LIST : 0) |
+			(to_tg(drm)->caps & TG_CAP_FIELDS ? TINYGPU_INFO_FIELDS : 0) | (to_tg(drm)->caps & TG_CAP_PIXELS ? TINYGPU_INFO_PIXELS : 0) |
+			(dma & TG_CAP_COPY ? TINYGPU_INFO_COPY : 0) | (dma & TG_CAP_MERGE ? TINYGPU_INFO_MERGE : 0) | (dma & TG_CAP_HALF ? TINYGPU_INFO_HALF : 0) };
 	return 0;
 }
 
@@ -608,6 +860,8 @@ static void tg_pipe_update(struct drm_simple_display_pipe *p, struct drm_plane_s
 	struct drm_crtc *crtc = &p->crtc; struct drm_pending_vblank_event *ev = crtc->state->event;
 
 	tg_show(p);
+	if (trace && p->plane.state->fb)
+		drm_info(crtc->dev, "frame %u set at %lld\n", p->plane.state->fb->base.id, ktime_to_us(ktime_get()));
 	if (!ev)
 		return;
 	crtc->state->event = NULL;
@@ -679,7 +933,7 @@ static int tg_screen(struct tg_device *tg)
 DEFINE_DRM_GEM_FOPS(tg_fops);
 static const struct drm_driver tg_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_RENDER | DRIVER_MODESET | DRIVER_ATOMIC | DRIVER_SYNCOBJ,
-	.fops = &tg_fops, .ioctls = tg_ioctls, .num_ioctls = ARRAY_SIZE(tg_ioctls),
+	.fops = &tg_fops, .gem_create_object = tg_bo_new, .ioctls = tg_ioctls, .num_ioctls = ARRAY_SIZE(tg_ioctls),
 	.dumb_create = tg_dumb_create, .dumb_map_offset = drm_gem_ttm_dumb_map_offset,
 	.name = "tinygpu", .desc = "tiny-gpu, Tang Console 138K", .date = "20261230", .major = 0, .minor = 1,
 };
@@ -693,9 +947,33 @@ static void tg_stop(void *p)
 	while (tg->lost_n) {
 		struct drm_gem_object *o = tg->lost[--tg->lost_n];
 
-		drm_gem_vram_unpin(drm_gem_vram_of_gem(o)); drm_gem_object_put(o);
+		tg_unpin_one(o); drm_gem_object_put(o);
 	}
 	kvfree(tg->lost);
+	if (tg->dma)
+		symbol_put(tg_dma_now);
+	if (tg->zero) {
+		tg_unpin_one(&tg->zero->bo.base); drm_gem_vram_put(tg->zero);
+	}
+}
+
+/* What the circuit can do, and what follows from that before there are any buffers */
+static int tg_ask(struct tg_device *tg)
+{
+	struct drm_gem_vram_object *g; u32 st = tg_readl(tg); int ret;
+
+	tg->caps = TG_CAPS(st); tg->pass_irq = st & TG_ST_PASS_IRQ;
+	g = drm_gem_vram_create(&tg->drm, PAGE_SIZE, 0);
+	if (IS_ERR(g))
+		return PTR_ERR(g);
+	tg->gem_funcs = *g->bo.base.funcs; tg->gem_free = tg->gem_funcs.free; tg->gem_funcs.free = tg_bo_free;
+	ret = tg->caps & TG_CAP_ONCHIP ? drm_gem_vram_pin(g, DRM_GEM_VRAM_PL_FLAG_VRAM) : 0;	/* (the first one: it gets the first page) */
+	if (ret || !(tg->caps & TG_CAP_ONCHIP)) {
+		drm_gem_vram_put(g);
+		return ret;
+	}
+	tg->zero = g;
+	return WARN_ON(drm_gem_vram_offset(g)) ? -ENXIO : 0;
 }
 
 static int tg_probe(struct platform_device *pdev)
@@ -723,7 +1001,7 @@ static int tg_probe(struct platform_device *pdev)
 	tg->own = devm_ioremap_wc(dev, mem->base + tg->pool, TG_REGION + TG_DESC);
 	if (!tg->own)
 		return -ENOMEM;
-	mutex_init(&tg->submit_lock); spin_lock_init(&tg->fence_lock); spin_lock_init(&tg->run_lock); init_waitqueue_head(&tg->wait);
+	mutex_init(&tg->submit_lock); mutex_init(&tg->dma_find); spin_lock_init(&tg->fence_lock); spin_lock_init(&tg->run_lock); init_waitqueue_head(&tg->wait);
 	tg->fence_context = dma_fence_context_alloc(1);
 	ret = drmm_vram_helper_init(&tg->drm, mem->base, tg->pool);
 	if (ret)
@@ -743,27 +1021,44 @@ static int tg_probe(struct platform_device *pdev)
 	ret = tg_fake_start(tg);
 	if (ret)
 		return ret;
-	if (fake_irq)
-		goto ready;
 #endif
-	tg->irq = platform_get_irq_optional(pdev, 0);
+	ret = tg_ask(tg);
+	if (ret)
+		return ret;
+#ifdef TG_FAKE
+	if (fake_irq) {
+		tg->irq = 1;	/* (its thread calls tg_irq()) */
+		goto ready;
+	}
+#endif
+	tg->irq = no_irq ? 0 : platform_get_irq_optional(pdev, 0);
 	if (tg->irq == -EPROBE_DEFER)
 		return tg->irq;
 	if (tg->irq > 0) {
+		int second = platform_get_irq_optional(pdev, 1);
+
+		tg->two_irqs = second > 0;
+#ifndef TG_FAKE
+		if (tg->two_irqs)
+			writel(3, tg->io + 0x61c);	/* (the screen's has waited since the start) */
+#endif
 		ret = devm_request_irq(dev, tg->irq, tg_irq, 0, "tinygpu", tg);
+		if (!ret && second > 0)
+			ret = devm_request_irq(dev, second, tg_irq, 0, "tinygpu-screen", tg);
 		if (ret)
 			return ret;
 	} else {
-		dev_info(dev, "no interrupt: a timer looks every 4 ms\n");
+		dev_info(dev, "no interrupt: a timer looks every 4 ms, every 0.2 ms while the GPU works\n");
 		hrtimer_start(&tg->timer, TG_TICK, HRTIMER_MODE_REL);
 	}
 #ifdef TG_FAKE
 ready:
 #endif
+	tg_find_dma(tg);
 	ret = drm_dev_register(&tg->drm, 0);
 	if (ret)
 		return ret;
-	dev_info(dev, "%u KB for buffers\n", tg->pool >> 10);
+	dev_info(dev, "%u KB for buffers%s%s\n", tg->pool >> 10, tg->caps & TG_CAP_ONCHIP ? ", launches with DMA, short records" : "", tg->caps & TG_CAP_ONE_LIST ? ", passes in lists" : "");
 	drm_fbdev_generic_setup(&tg->drm, 16);
 	return 0;
 }

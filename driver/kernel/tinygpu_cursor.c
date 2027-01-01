@@ -50,17 +50,18 @@ static void tg_put_in(struct tg_cursor *c, struct tg_put *p)
 
 static void tg_cursor_blank(struct tg_device *tg)	/* in the interrupt, before the frame's end is told */
 {
-	struct tg_cursor *c = tg->cursor; unsigned long flags;
+	struct tg_cursor *c = tg->cursor; unsigned long flags; bool drawn = false;
 
 	spin_lock_irqsave(&c->lock, flags);
 	if (c->next->obj) {
 		tg_take_out(c->shown); c->shown->obj = NULL;
-		swap(c->shown, c->next);
+		swap(c->shown, c->next); drawn = true;
 	}
 	if (c->shown->obj && c->shown->number != c->number) {
-		tg_take_out(c->shown); tg_put_in(c, c->shown);
+		tg_take_out(c->shown); tg_put_in(c, c->shown); drawn = true;
 	}
-	wmb();
+	if (drawn)
+		mb();				/* (to the memory, where the screen reads; on the AE350 this empties the data cache: not at every frame) */
 	spin_unlock_irqrestore(&c->lock, flags);
 }
 
@@ -79,7 +80,7 @@ static void tg_cursor_frame(struct tg_device *tg, struct drm_gem_object *obj, vo
 			tg_put_in(c, c->next);
 		}
 	}
-	wmb();
+	mb();					/* (also what a program drew with the CPU) */
 	spin_unlock_irqrestore(&c->lock, flags);
 }
 
@@ -92,7 +93,7 @@ static void tg_cursor_forget(struct tg_device *tg, struct drm_gem_object *obj)	/
 		if (c->put[k].obj && (!obj || c->put[k].obj == obj)) {
 			tg_take_out(c->put + k); c->put[k].obj = NULL;
 		}
-	wmb();
+	mb();
 	spin_unlock_irqrestore(&c->lock, flags);
 }
 

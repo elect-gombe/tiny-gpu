@@ -9,7 +9,11 @@
 #ifndef ON_LINUX				/* (linux/t_scene.c takes the scenes for the kernel driver) */
 #define WINSYS(v) tg_winsys_sim(v[1], v[2])
 #endif
-enum { W = 640, H = 480 };
+#ifndef TG_W
+#define TG_W 640			/* (run.sh: SIZE=WxH) */
+#define TG_H 480
+#endif
+enum { W = TG_W, H = TG_H };
 struct v { float p[3], uv[2]; u32 c; };
 #define DIE(x) do { int r_ = (x); if (r_) { printf("%s: %d\n", #x, r_); exit(1); } } while (0)
 
@@ -107,13 +111,46 @@ static void cube(void) { for (int f = 0; f < 6; f++) { double c[4][3]; int a = f
 static struct tg_shader *load(const char *d, const char *n) { char p[400]; static char b[65536]; snprintf(p, sizeof p, "%s/%s.tgsh", d, n); FILE *f = fopen(p, "rb"); if (!f) { printf("no %s\n", p); exit(1); } size_t k = fread(b, 1, sizeof b, f); fclose(f); struct tg_shader *s = tg_shader_load(cx, b, k); if (!s) { printf("%s is refused\n", p); exit(1); } return s; }
 #endif
 
+#ifndef ON_LINUX
+/* Scenes from 1000 on: some small things onto a picture that is there, once with every tile and once with tg_part(): the same pixels? */
+static int parts(struct tg_winsys *ws, int seed, int check)
+{
+	static uint16_t old[1024 * 1024], all[1024 * 1024]; int rows = (H + 31) & ~31, bad = 0; long full = 0, some = 0; float m[16]; seed_ = seed; view(m, .3, .2, 0, 0, -5);
+	int rounds = getenv("TG_ROUNDS") ? atoi(getenv("TG_ROUNDS")) : 40;	/* (the circuit takes seconds for each) */
+	for (int round = 0; round < rounds; round++) {
+		int first = nc = 0, how = 1 + (round & 1); u32 a, tiles = 0; uint16_t *f = fb.map; nv = 0; (void)first;
+		for (int k = 0; k < 1024 * rows; k++) old[k] = k * 40503u >> 3 ^ round * 977;
+		for (int pass = 0; pass < 2; pass++) {
+			memcpy(f, old, 2048 * rows); tg_part(cx, pass ? how : 0);
+			if (!pass) for (int k = 0, n = 1 + (int)rnd(0, 4); k < n; k++) {
+				int three = rnd(0, 1) < .3, use = rnd(0, 1) < .5; struct tg_state s = st(three ? m : PIX, use ? tex : col, use ? tex_b : col_b, use ? check : -1); double x = rnd(-60, W), y = rnd(-60, H), w = rnd(1, 200), h = rnd(1, 120); a = nv;
+				if (three) for (int j = 0; j < 3; j++) V(rnd(-2, 2), rnd(-2, 2), rnd(-3, round % 8 == 7 ? 6 : 1), rnd(0, 2), rnd(0, 2), rgba(rnd(0, 1), rnd(0, 1), rnd(0, 1), rnd(0, 1)));
+				else quad(x, y, x + w, y + h, 0, 0, w / 64, h / 64, rgba(rnd(0, 1), rnd(0, 1), 0, rnd(0, 1)), rgba(0, rnd(0, 1), rnd(0, 1), rnd(0, 1)));
+				if (rnd(0, 1) < .5) s.scissor_on = 1, s.scissor[0] = rnd(0, W - 9), s.scissor[1] = rnd(0, H - 9), s.scissor[2] = rnd(1, 300), s.scissor[3] = rnd(1, 200);
+				if (rnd(0, 1) < .2) s.viewport[0] = (int)rnd(-90, 90), s.viewport[1] = (int)rnd(-90, 90);
+				if (rnd(0, 1) < .5) s.blend = 1, s.src = TG_SRC_ALPHA, s.dst = TG_ONE_MINUS_SRC_ALPHA;
+				draw(s, a, -1, 0);
+			} else for (int k = 0; k < nc; k++) DIE(tg_draw(cx, &call_[k].s, TG_TRIANGLES, call_[k].at, call_[k].n, 0));
+			DIE(tg_flush(cx)); DIE(ws->finish(ws)); if (!pass) memcpy(all, f, 2048 * rows), full += tg_stats(cx)->tiles; else some += tiles = tg_stats(cx)->tiles;
+		}
+		const int *b = tg_stats(cx)->box; int differ = 0, outside = 0, most = 0;
+		for (int y = 0; y < rows; y++) for (int x = 0; x < 1024; x++) { int k = y * 1024 + x; if (y >= H || x >= W) { if (y >= rows || x >= ((W + 63) & ~63)) outside += f[k] != old[k]; continue; }	/* (what is behind the picture in its last tiles is nobody's) */
+			differ += f[k] != all[k]; for (int j = 0; j < 3 && f[k] != all[k]; j++) { static const int sh[3] = { 11, 5, 0 }, ma[3] = { 31, 63, 31 }; int e = abs((f[k] >> sh[j] & ma[j]) - (all[k] >> sh[j] & ma[j])) * 63 / ma[j]; most = e > most ? e : most; } outside += f[k] != old[k] && (x < b[0] || x >= b[2] || y < b[1] || y >= b[3]); }
+		if (differ || outside) { bad++; printf("  round %d: %d pixels differ (up to %d of 63; %u triangles cut), %d changed outside of the box %d,%d - %d,%d\n", round, differ, most, tg_stats(cx)->clipped, outside, b[0], b[1], b[2], b[3]); }
+	}
+	printf("PARTS of the picture: %d of %d wrong; %ld tiles instead of %ld\n", bad, rounds, some, full); return bad || tg_sim_stray();
+}
+#endif
 int main(int argc, char **argv)
 {
 	int sc = argc > 4 ? atoi(argv[4]) : 0; struct tg_winsys *ws = WINSYS(argv); float m[16]; u32 a, white = rgba(1, 1, 1, 1);
 	if (argc < 4) return 2;
 	cx = tg_create(ws); vert = load(argv[3], "vert"); tex = load(argv[3], "tex"); tex_b = load(argv[3], "tex_b"); tint = load(argv[3], "tint"); tint_b = load(argv[3], "tint_b"); col = load(argv[3], "col"); col_b = load(argv[3], "col_b"); near_ = load(argv[3], "near"); (void)near_;
-	DIE(ws->create(ws, 2048 * H, TINYGPU_BO_SCANOUT, &fb)); DIE(ws->create(ws, 4096 * sizeof(struct v), 0, &vb)); vv = vb.map; tg_target(cx, &fb); bg[0] = .1f; bg[1] = .2f; bg[2] = .3f; tg_clear(cx, bg[0], bg[1], bg[2]);
+	DIE(ws->create(ws, 2048 * ((H + 63) & ~63), TINYGPU_BO_SCANOUT, &fb)); DIE(ws->create(ws, 4096 * sizeof(struct v), 0, &vb)); vv = vb.map; tg_target(cx, &fb); if (W != 640 || H != 480) tg_size(cx, W, H); bg[0] = .1f; bg[1] = .2f; bg[2] = .3f; tg_clear(cx, bg[0], bg[1], bg[2]);
 	int check = texture(64, 64, t_check, 0), win = texture(128, 96, t_win, 0), sh = texture(32, 32, t_shadow, 0), gl = texture(16, 16, t_glyph, 0), mip = texture(128, 128, t_check, 1);
+#ifndef ON_LINUX
+	if (sc >= 1000) { DIE(tg_flush(cx)); return parts(ws, sc, check); }
+#endif
 	if (sc == 0 || sc == 1) {			/* colours: a gradient over the frame; a triangle that goes behind the eye; one cut by the scissor */
 		a = nv; quad(0, 0, W, H, 0, 0, 1, 1, rgba(.15, .3, .6, 1), rgba(.5, .3, .5, 1)); draw(st(PIX, col, col_b, -1), a, -1, 0);
 		view(m, .3, 0, 0, -1, -2); a = nv; V(-1, 0, -6, 0, 0, rgba(1, .2, .2, 1)); V(3, 0, 4, 0, 0, rgba(.2, 1, .2, 1)); V(3, .3, -6, 0, 0, rgba(.2, .2, 1, 1)); draw(st(m, col, col_b, -1), a, -1, 0);
@@ -147,7 +184,7 @@ int main(int argc, char **argv)
 	DIE(ws->finish(ws)); return over(fb.map, q);
 #else
 	printf("%u launches, %u triangles drawn (%u of them cut, %u from behind), %u pairs, %u passes (%u go on with the picture; depths lost: %u), %u cycles: %.1f pictures a second at 50 MHz\n", q->launches, q->triangles, q->clipped, q->culled, q->pairs, q->passes, q->kept, q->lost_depth, tg_sim_cycles(), 5e7 / tg_sim_cycles());
-	ref(); const uint16_t *f = fb.map; char p[400]; snprintf(p, sizeof p, "%s/gpu.ppm", argv[1]); FILE *g = fopen(p, "wb"); snprintf(p, sizeof p, "%s/ref.ppm", argv[1]); FILE *h = fopen(p, "wb"); fprintf(g, "P6 640 480 255\n"); fprintf(h, "P6 640 480 255\n"); long far[4] = { 0 }, sum = 0, em = 0, off[8] = { 0 }; int shown = 0;
+	ref(); const uint16_t *f = fb.map; char p[400]; snprintf(p, sizeof p, "%s/gpu.ppm", argv[1]); FILE *g = fopen(p, "wb"); snprintf(p, sizeof p, "%s/ref.ppm", argv[1]); FILE *h = fopen(p, "wb"); fprintf(g, "P6 %d %d 255\n", W, H); fprintf(h, "P6 %d %d 255\n", W, H); long far[4] = { 0 }, sum = 0, em = 0, off[8] = { 0 }; int shown = 0;
 	for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { u32 c = f[y * 1024 + x]; int v[3] = { (c >> 11) * 255 / 31, (c >> 5 & 63) * 255 / 63, (c & 31) * 255 / 31 }, d = 0; for (int k = 0; k < 3; k++) { int r = (int)(pic[y][x][k] * 255 + .5), e = abs(r - v[k]); d = e > d ? e : d; fputc(v[k], g); fputc(r, h); }
 		if (edge[y][x]) { em++; continue; } sum++; far[0] += d > 6; far[1] += d > 10; far[2] += d > 20; far[3] += d > 60; if (d > 20 && shown++ < 5) printf("  %d, %d: %d %d %d, right %.0f %.0f %.0f\n", x, y, v[0], v[1], v[2], pic[y][x][0] * 255, pic[y][x][1] * 255, pic[y][x][2] * 255); }
 	fclose(g); fclose(h); (void)off;

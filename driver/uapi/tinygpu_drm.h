@@ -25,6 +25,9 @@ extern "C" {
 /* flags of a buffer */
 #define TINYGPU_BO_SCANOUT	0x1	/* may be shown: begins at a multiple of 256 KB */
 #define TINYGPU_BO_PROGRAM	0x2	/* holds programs: begins at a multiple of 4 KB */
+#define TINYGPU_BO_STAYS	0x4	/* (INFO_STAYS) from the first job that names it on it stays in its place until it is freed: addresses of
+					 * such buffers that a relocation has written into such a buffer remain right, so later jobs need not have
+					 * those relocations again. Every job still names both buffers. At most half of the memory: then the job gets -ENOSPC */
 
 struct drm_tinygpu_gem_create {
 	__u32 size;		/* in: bytes; out: rounded up */
@@ -43,12 +46,37 @@ struct drm_tinygpu_gem_mmap {
  * Word 0 of each: type | words << 16. "@": a relocation has to be there (WORD). "@?": there may be one. */
 #define TINYGPU_CMD_LAUNCH	1	/* a program in N threads: vertices, compute */
 #define TINYGPU_CMD_PASS	2	/* a whole picture: cleared, triangles drawn, written out */
+#define TINYGPU_CMD_LAUNCH_DMA	3	/* (INFO_DMA) a LAUNCH whose threads find their input in the chip's shared memory, and may leave records there */
+#define TINYGPU_CMD_TABLE	4	/* (INFO_SHORT_RECORDS) what the short records leave out */
+#define TINYGPU_CMD_COPY	5	/* (INFO_COPY) rows of memory copied, filled or merged by the circuit's DMA, without threads */
 
 /* LAUNCH, 19 words */
 #define TINYGPU_L_PROG		1	/* @ a multiple of 4 KB */
-#define TINYGPU_L_THREADS	2	/* 1 .. 992 */
+#define TINYGPU_L_THREADS	2	/* 16 .. 992, a multiple of 16 (of 32 where a warp has 32); others are refused where the status does not promise it: they hang circuits before f10 */
 #define TINYGPU_L_CONST		3	/* @? c[16] .. c[31] */
 #define TINYGPU_L_WORDS		19
+
+/* LAUNCH_DMA, 22 words. Thread i has the slot(s) of 16 words i (vertices) or 2 i and 2 i + 1 (pairs), at the shader's address 0x20000 + 32 * slot in 16-bit words;
+ * the first 8 words are its 32 bytes of the input. The rules for the program are the circuit's (docs/gpu-guide.md, dmem_mb.sv): all threads of a warp use the same word of
+ * their slots, and the last store of every thread goes to half word 25: 2: the slot is free, or with PAIRS kind << 2 | 1: the record is finished. A program that forgets it hangs.
+ * The chip has 512 slots, a ring that is freed in order. A thread with a slot more than 512 behind the oldest unfinished one waits, and may keep that one from finishing: so more than 512 threads are refused.
+ * Pairs have two slots each: up to 256 of them cannot get there; 512 ran well on the board, 992 stood still after some 30,000 launches.
+ * What the launches of a job leave in the vertex memory (0x8000 .. 0x9fff, 1024 vertices of 8 half words) stays for the later launches of the same job; at a job's start it is anything.
+ * The input is read ahead, while the launch before may still run: it must not be written by a launch of the same job with no PASS between the two. */
+#define TINYGPU_D_PROG		1	/* @ a multiple of 4 KB */
+#define TINYGPU_D_THREADS	2	/* a multiple of 16, up to 512 */
+#define TINYGPU_D_FLAGS		3
+#define TINYGPU_D_INPUT		4	/* @ 32 bytes a thread, from a multiple of 128 bytes on */
+#define TINYGPU_D_OUTPUT	5	/* with PAIRS @: the records, 128 bytes a thread, from a multiple of 128 bytes on; else 0 */
+#define TINYGPU_D_CONST		6	/* @? c[16] .. c[31] */
+#define TINYGPU_D_WORDS		22
+
+#define TINYGPU_DMA_PAIRS	0x1	/* pairs of triangles: two slots a thread, the record goes out to OUTPUT */
+
+/* TABLE, 49 words: 16 numbers for each of the kinds 1, 2, 3 (of 1 and 2 only 9 .. 11 count, of 3 only 3 .. 11), as the raster unit's register 12 takes them.
+ * It holds for the passes behind it, to the end of the job; another job starts with anything */
+#define TINYGPU_T_KIND(k)	(1 + 16 * ((k) - 1))
+#define TINYGPU_T_WORDS		49
 
 /* PASS, 27 words */
 #define TINYGPU_P_FLAGS		1
@@ -66,11 +94,36 @@ struct drm_tinygpu_gem_mmap {
 
 #define TINYGPU_PASS_RECORDS_64	0x1	/* 28 numbers a triangle, not 12 */
 #define TINYGPU_PASS_PIXEL_Y	0x2	/* the program wants the pixel's row in R3 (its column is always in R2) */
+#define TINYGPU_PASS_SHORT_RECORDS 0x4	/* the words of YTABLE may have a kind in their bits 1 .. 0 (and the records in theirs): a TABLE has to come before it in this job. Not with RECORDS_64 */
+
+/* COPY, 10 words. It begins when all commands before it are done, those behind it begin when it is done; COPYs one after the other may run as one. Every byte that it names has to lie in the buffer of its
+ * relocation. The places read and the places written must not overlap. An address or a length that is not allowed: -EINVAL */
+#define TINYGPU_C_FLAGS		1	/* COPY_* */
+#define TINYGPU_C_DST		2	/* @ RELOC_PLACE */
+#define TINYGPU_C_SRC		3	/* @ RELOC_PLACE; with FILL 0 */
+#define TINYGPU_C_SECOND	4	/* with MERGE @ RELOC_PLACE: the upper 16 bits of each result (SRC: the lower ones); with FILL the 32 bits that are written; with SPLIT @ RELOC_PLACE: where the upper halves go (DST: the lower ones); else 0 */
+#define TINYGPU_C_ROW		5	/* bytes written in a row, 2 .. 65535: a MERGE reads half as many from each of its two. HALF, SPLIT: bytes read in a row; half as many are written */
+#define TINYGPU_C_ROWS		6	/* 1 .. 65535 */
+#define TINYGPU_C_DST_PITCH	7	/* bytes from row to row, up to 65535 each */
+#define TINYGPU_C_SRC_PITCH	8
+#define TINYGPU_C_SECOND_PITCH	9
+#define TINYGPU_C_WORDS		10
+
+#define TINYGPU_COPY_COPY	0x0	/* addresses, ROW and pitches: multiples of 2 */
+#define TINYGPU_COPY_FILL	0x1	/* .. of 4 */
+#define TINYGPU_COPY_MERGE	0x2	/* (INFO_MERGE) two pictures of 16 bits become one of 32: DST, DST_PITCH and ROW multiples of 4, those of the two of 2 */
+#define TINYGPU_COPY_SWAP	0x200	/* (INFO_MERGE) with COPY or MERGE: bytes 0 and 2 of every 32-bit result change places (red and blue); a COPY then needs multiples of 4. (INFO_HALF) with HALF: before the half is taken */
+#define TINYGPU_COPY_HALF	0x5	/* (INFO_HALF) of a picture of 32 bits one half of each pixel, 16 bits: SRC, SRC_PITCH and ROW multiples of 4, DST and DST_PITCH of 2 */
+#define TINYGPU_COPY_UPPER	0x400	/* with HALF only: the upper 16 bits, else the lower ones */
+#define TINYGPU_COPY_SPLIT	0x6	/* (INFO_HALF) both halves at once: the lower 16 bits of each pixel to DST, the upper ones to SECOND. DST_PITCH is for both, SECOND_PITCH 0, multiples as with HALF; SWAP: before the split.
+					 * The two places written must not overlap each other either. (The driver does it in one go or in two, as the circuit can) */
 
 /* what a relocation writes: a = the address in bytes of buffer + delta, from the start of the GPU's memory */
 #define TINYGPU_RELOC_WORD	0	/* a / 4: what the commands take */
 #define TINYGPU_RELOC_BYTE	1	/* a shader's byte address of it (the driver knows where those begin) */
 #define TINYGPU_RELOC_HALF	2	/* half of that: a shader's address in 16-bit words */
+
+#define TINYGPU_RELOC_PLACE	3	/* a itself: a COPY's addresses */
 
 #define TINYGPU_RELOC_CMDS	0xffff	/* .where: the commands themselves */
 
@@ -105,8 +158,17 @@ struct drm_tinygpu_info {
 	__u32 threads;		/* of a warp: programs are made for this number */
 	__u32 width, height;	/* the biggest picture of a PASS */
 	__u32 stride;
-	__u32 pad;
+	__u32 features;		/* INFO_*; a driver from before them: 0 */
 };
+#define TINYGPU_INFO_DMA	0x1	/* CMD_LAUNCH_DMA */
+#define TINYGPU_INFO_SHORT_RECORDS 0x2	/* CMD_TABLE, PASS_SHORT_RECORDS; the kinds 2 and 3 have 8 words, kind 1 has 24 */
+#define TINYGPU_INFO_STAYS	0x4	/* BO_STAYS */
+#define TINYGPU_INFO_ONE_LIST	0x8	/* (to know, not to use) launches and passes of a job run without the CPU between them */
+#define TINYGPU_INFO_FIELDS	0x10	/* the instructions FSAT, FMAI / FMULI / FCVT / FCVTU with a field of a pixel. A circuit without them hangs at FSAT */
+#define TINYGPU_INFO_PIXELS	0x20	/* SETF, LERP8, PK565, UP565 */
+#define TINYGPU_INFO_COPY	0x40	/* CMD_COPY: COPY and FILL */
+#define TINYGPU_INFO_MERGE	0x80	/* .. and MERGE, SWAP */
+#define TINYGPU_INFO_HALF	0x100	/* .. and HALF, UPPER, SPLIT */
 
 #define DRM_IOCTL_TINYGPU_GEM_CREATE	DRM_IOWR(DRM_COMMAND_BASE + DRM_TINYGPU_GEM_CREATE, struct drm_tinygpu_gem_create)
 #define DRM_IOCTL_TINYGPU_GEM_MMAP	DRM_IOWR(DRM_COMMAND_BASE + DRM_TINYGPU_GEM_MMAP, struct drm_tinygpu_gem_mmap)
