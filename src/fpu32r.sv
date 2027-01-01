@@ -171,10 +171,12 @@ module alu32f #(
     wire [31:0] xx = swap ? rt : rs, yy = swap ? rs : rt;
     wire sx = u_s(xx, f32) ^ (swap & bsub);
     wire sy = u_s(yy, f32) ^ (!swap & bsub);
-    wire [9:0] ex = u_e(xx, f32), ey = u_e(yy, f32);
-    wire zx = u_zero(xx, f32), zy = u_zero(yy, f32);
+    // (exponent and zero of both numbers first, then the choice: swap comes late; timing)
+    wire [9:0] ea, eb; wire za0 /* synthesis syn_keep = 1 */, zb0 /* synthesis syn_keep = 1 */;
+    wire [9:0] ex = swap ? eb : ea, ey = swap ? ea : eb;
+    wire zx = swap ? zb0 : za0, zy = swap ? za0 : zb0;
     // (the exponents' own difference, taken both ways: which number is the larger comes later, and with equal exponents it is 0 anyway; timing)
-    wire [9:0] ea = u_e(rs, f32), eb = u_e(rt, f32), dab = ea - eb, dba = eb - ea;
+    assign ea = u_e(rs, f32), eb = u_e(rt, f32); wire [9:0] dab = ea - eb, dba = eb - ea;
     wire [4:0] dc = dab[9] ? ((dba > 10'(AW)) ? 5'(AW) : dba[4:0]) : ((dab > 10'(AW)) ? 5'(AW) : dab[4:0]);
 `ifdef SB_SIM
     wire [9:0] dd = ex - ey; always @(posedge clk) if (en && dc != ((dd > 10'(AW)) ? 5'(AW) : dd[4:0]) && !$isunknown(rs) && !$isunknown(rt)) $display("SB_ERROR t=%0t fpu dc", $time);
@@ -185,7 +187,7 @@ module alu32f #(
 
     // ---- compares (from the original operands, before the split)
     wire [2:0] fcmp_a;
-    wire za0 = u_zero(rs, f32), zb0 = u_zero(rt, f32);
+    assign za0 = u_zero(rs, f32), zb0 = u_zero(rt, f32);
     wire k_eq = (ka == kb);
     wire f_eq0 = (za0 && zb0) || (u_s(rs, f32) == u_s(rt, f32) && k_eq);
     // swap = |rs| < |rt|
