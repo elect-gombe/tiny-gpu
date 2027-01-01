@@ -265,3 +265,21 @@ Without the XOR the gain is about half (-3.1 / -3.3 % in 245 / 90). Pictures the
 Real overlays (tg_2d), PXG 4 and CVG 2: a window +0.4 %, half transparent +1.2 %, a page 0.0 %. Size of these parts alone, yosys, LUTs and carries / flip-flops / DSPs of the pixel units: 6,877 / 3,024 / 64; PXG 4: 4,794 / 2,212 / 16; PXG 4, CVG 2: 3,644 / 2,260 / 16; PXG 2, CVG 2: 4,365 / 2,534 / 32. (Gowin's synthesis makes less of all of them.) A LUT more stands before a shared converter.
 
 units_random.py makes programs in which FP, conversions, pixel instructions and integers lie close together, partly in some lanes only; the results are compared with those of the circuit that shares nothing: 16 seeds of 42,924 words, 0 unlike (8 of them with two banks too). Two faults put in on purpose (a rule for waiting left out) were found.
+
+## One multiplier for integers and FP (studied, not worth it now)
+
+`mulshare.py` puts a timing model into a copy of `core_pipe_wide.sv` (simulation only: the results are still made and written at once; the multiplier, the integer write port and the waiting warp are modelled). A lane has one MULT27X36 and one MULT12X12 for integer multiplies and all shifts, and one MULTALU27X18 for FMUL, which is in it a cycle later.
+
+- A1 (`+MS=1`): FP on the integer multiplier; an integer multiply or shift may not follow right behind an FMUL.
+- A2 (`+MS=1 +MOFF=1`): the same with registers in front of it; no conflict, the integer result comes a cycle later.
+- B (`+MS=1 +MOFF=1 +KS=2 +KL=3 +KH=4`): integers on the FP multiplier: shifts in 2 passes, MUL 3, MULHU 4.
+
+Cycles at 80 MHz on fc67c59 with P2L = P2S = FALL = 1, against the same circuit unshared (changes up to about 0.4 % either way are the order of the warps):
+
+| | frame 245 | 160 | 90 | window | terrain | mix | knot |
+|---|---|---|---|---|---|---|---|
+| A1 | +0.3 % | +0.2 % | +0.7 % | 0 | -0.1 % | +0.1 % | +1.4 % |
+| A2 | +0.2 % | +0.1 % | 0.0 % | +2.4 % | -0.4 % | +0.3 % | +0.1 % |
+| B | +0.1 % | +0.1 % | +0.1 % | +3.4 % | +3.0 % | +0.6 % | +2.2 % |
+
+Size of what stands round the multipliers, a lane, yosys (`mulshare/lane_size.sv`; LUT without LUT1 + ALU / FF): as now 194 / 150, A1 244 / 150, A2 243 / 137 (and the DSP's own input registers), B 224 / 248. So 16 lanes need about 800 (A) or 480 (B) LUTs MORE; 16 (A) or 40 (B) of 298 DSP places come free, of which about 162 are in use. The integer multiplier's path is at about 0 ns of slack at 80 MHz in routed circuits, so A1's multiplexer in front of it does not fit there. Not written as a circuit, not synthesized.
