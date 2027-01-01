@@ -393,6 +393,7 @@ module raster_x #(
     // the walker
     reg scanning; wire tri_pend = ts_v;
     reg [CB-1:0] wx, wy, sx0, sx1, sy1; reg [RW-1:0] w_row;
+    reg signed [EW-1:0] sd4 [0:2];     // sdy + 4 sdx, added up as they come (timing)
     reg signed [EW-1:0] ec [0:2], er [0:2], sdx [0:2], sdy [0:2];     // edge values at the window's first pixel, at the next row's start; steps
     reg [31:0] s_org; reg [15:0] s_z; reg [SLB-1:0] s_slot;
     wire [4*WQ-1:0] wcov;
@@ -401,7 +402,7 @@ module raster_x #(
     // once: {base of the lower row, ec} + sdx * {column - base's column, column}. The upper row's half is 2^(EW-1) higher, so it never borrows.
     wire [2*WQ-1:0] nu [2:0], nd [2:0];
     for (gi = 0; gi < 3; gi = gi + 1) begin : eg
-        wire signed [EW-1:0] dx4 = sdx[gi] <<< 2, dx8 = sdx[gi] <<< 3; wire signed [EW-1:0] b0 = ec[gi] + sdy[gi], b4 = b0 + dx4, b8 = b0 + dx8, b12 = b8 + dx4, u8 = ec[gi] + dx8;
+        wire signed [EW-1:0] dx4 = sdx[gi] <<< 2, dx8 = sdx[gi] <<< 3; wire signed [EW-1:0] b0 = ec[gi] + sdy[gi], b4 = ec[gi] + sd4[gi], b8 = b0 + dx8, b12 = b8 + dx4, u8 = ec[gi] + dx8;
         assign nu[gi][0] = ec[gi][EW-1]; assign nd[gi][0] = b0[EW-1];
         if (WQ == 8) begin : mid assign nu[gi][8] = u8[EW-1]; assign nd[gi][8] = b8[EW-1]; end
         for (gl = 1; gl < 2 * WQ; gl = gl + 1) if (gl != 8) begin : px
@@ -447,7 +448,7 @@ module raster_x #(
         if (ts_ready) begin
             wx <= ts_x0; wy <= ts_y0; sx0 <= ts_x0; sx1 <= ts_x1; sy1 <= ts_y1; w_row <= RW'((ts_y0[RW:0] - band_y0[RW:0]) >> 1); s_org <= ts_org; s_z <= ts_z; s_slot <= ts_slot;
             for (int i = 0; i < 3; i = i + 1) begin
-                sdx[i] <= EW'(ts_a[i]); sdy[i] <= EW'(ts_b[i]); ec[i] <= ts_e[i]; er[i] <= ts_e[i] + EW'(ts_b[i]) + EW'(ts_b[i]);
+                sdx[i] <= EW'(ts_a[i]); sdy[i] <= EW'(ts_b[i]); sd4[i] <= EW'(ts_b[i]) + (EW'(ts_a[i]) <<< 2); ec[i] <= ts_e[i]; er[i] <= ts_e[i] + EW'(ts_b[i]) + EW'(ts_b[i]);
             end
         end else if (w_adv) begin
             if (w_lastx) begin

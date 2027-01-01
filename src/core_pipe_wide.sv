@@ -2637,7 +2637,9 @@ module core_pipe_wide #(
         if (RF2X) begin : ph
             always @(posedge clk) tg <= !tg;
             wire tg_a /* synthesis syn_keep = 1 */ = ~tg, tg_b /* synthesis syn_keep = 1 */ = ~tg_a;       // two LUTs: at the shared edge the old tg is still there, however far apart clk and clk2 arrive
-            always @(posedge clk2) begin tg2 <= tg_b; rf_mid <= {T{tg_b == tg2}}; end
+            // (it turns with every edge of clk2, so two cycles later it is the same again: one register beside tg, one for every four lanes, then the lanes')
+            reg m0 = 1'b0; reg [(T+3)/4-1:0] m1 /* synthesis syn_preserve = 1 */ = '0;
+            always @(posedge clk2) begin tg2 <= tg_b; m0 <= tg_b == tg2; m1 <= {(T+3)/4{m0}}; for (int l = 0; l < T; l = l + 1) rf_mid[l] <= m1[l/4]; end
         end
         for (gl = 0; gl < T; gl = gl + 1) begin : lane
             assign iwd[gl] = wb_i ? s3_val[gl] : fp_iw ? fp_res[gl][D-1:0] : xi_v ? xi_d[gl] : tx_go ? tex_res[gl] : ld_i ? lsu_out[gl] : preload_d[gl];
@@ -2782,7 +2784,11 @@ module core_pipe_wide #(
             wire ib_tk = s3_valid && s3_w == gw && s3_br && s3_tk, ib_nx = nbuf_valid[gw] && !ib_tk && !ib_old[gw], ib_fr = !ibuf_valid[gw] || ib_tk || ib_old[gw];
             // nbuf, as long as nothing valid is in it, takes whatever the cache shows (nbuf_valid says whether it was the right word)
             if (IFW) begin : nfw always @(posedge clk) if (!nbuf_valid[gw]) begin nbuf[gw] <= ic_wd; nbd[gw] <= ic_dc; end end
-            if (IFW) begin : ifw always @(posedge clk) if (iss_oh[gw] || ib_fr) begin ibuf[gw] <= ib_nx ? nbuf[gw] : ic_wd; ibd[gw] <= ib_nx ? nbd[gw] : ic_dc; end end
+            if (IFW) begin : ifw      // (a gate each for the word's halves and for what is decoded of it: one for all had a hundred loads; timing)
+                wire [2:0] ce /* synthesis syn_keep = 1 */; for (genvar h = 0; h < 3; h = h + 1) begin : h3 assign ce[h] = iss_oh[gw] || ib_fr; end
+                wire [IW-1:0] ibw = ib_nx ? nbuf[gw] : ic_wd;
+                always @(posedge clk) begin if (ce[0]) ibuf[gw][IW/2-1:0] <= ibw[IW/2-1:0]; if (ce[1]) ibuf[gw][IW-1:IW/2] <= ibw[IW-1:IW/2]; if (ce[2]) ibd[gw] <= ib_nx ? nbd[gw] : ic_dc; end
+            end
 `ifdef SB_SIM
             reg [IW-1:0] ibx, nbx; reg [DW-1:0] idx, ndx;
             always @(posedge clk) begin

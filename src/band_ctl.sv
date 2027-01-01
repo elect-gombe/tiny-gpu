@@ -212,9 +212,13 @@ module band_ctl #(
     assign x_req = {a_req[3], a_req[1], nt_on ? nt_rq : ld_on ? ld_rq : a_req[0]}; assign x_we = 3'b010; assign x_addr[0] = nt_on ? nt_ad : ld_on ? ld_a : a_addr[0]; assign x_addr[1] = a_addr[1]; assign x_addr[2] = a_addr[3];
     assign x_nb[0] = (ld_on || nt_on) ? 6'd4 : a_nb[0]; assign x_nb[1] = a_nb[1]; assign x_nb[2] = a_nb[3]; assign x_wdata = a_wdata[1];
     generate if (XM) begin : xarb
+        reg r_ownq /* synthesis syn_preserve = 1 */; always @(posedge clk) r_ownq <= r_own;      // (for the words alone: none comes in the cycle after the port changes hands; timing)
+`ifdef SB_SIM
+        always @(posedge clk) if (!reset && x_rd_valid[0] && r_ownq != r_own) $display("SB_ERROR t=%0t band_ctl: a word as the port changes hands", $time);
+`endif
         assign m_req = 1'b0; assign m_we = 1'b0; assign m_addr = MA'(0); assign m_nb = 6'd1; assign m_wdata = 32'd0;
         assign a_ack = {x_ack[2], 1'b0, x_ack[1], x_ack[0] && r_own}; assign a_wr_next = {2'b00, x_wr_next, 1'b0};
-        assign a_rd_valid = {x_rd_valid[2], 2'b00, x_rd_valid[0] && r_own}; assign a_done = {x_done[2], 1'b0, x_done[1], x_done[0] && r_own};
+        assign a_rd_valid = {x_rd_valid[2], 2'b00, x_rd_valid[0] && r_ownq}; assign a_done = {x_done[2], 1'b0, x_done[1], x_done[0] && r_own};
     end else begin : sarb
     sd_arb #(.MA(MA), .N(4)) arb (.clk(clk), .reset(reset), .c_req(a_req), .c_we(a_we), .c_addr(a_addr), .c_nb(a_nb),
         .c_wdata(a_wdata), .c_ack(a_ack), .c_wr_next(a_wr_next), .c_rd_valid(a_rd_valid), .c_done(a_done),
