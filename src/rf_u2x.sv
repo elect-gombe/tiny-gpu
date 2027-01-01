@@ -103,3 +103,11 @@ module cmem_2r (
 endmodule
 
 `endif
+// a LUT4 named as such: synthesis leaves it alone; the simulator works it out from its number
+module lut4n #(parameter [15:0] INIT = 16'h0000) (input wire [3:0] i, output wire f);
+`ifdef VERILATOR
+    assign f = INIT[i];
+`else
+    LUT4 #(.INIT(INIT)) l (.F(f), .I0(i[0]), .I1(i[1]), .I2(i[2]), .I3(i[3]));
+`endif
+endmodule

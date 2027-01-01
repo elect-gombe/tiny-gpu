@@ -578,7 +578,7 @@ module core_pipe_wide #(
     reg [WB-1:0] issue_w;
     reg [WARPS-1:0] iss_hi;            // the ready warps from iss_first on
 `ifdef TG_BIG
-    reg [WARPS-1:0] lth, hm /* synthesis syn_preserve = 1 */; wire [WARPS-1:0] lth_n;      // DUAL = 0: lth[w]: w >= last_issue; hm: w >= iss_first (after the last warp: none, and then all are looked at). (timing: no compare)
+    reg [WARPS-1:0] lth, hm /* synthesis syn_preserve = 1 */; wire [WARPS-1:0] lth_n; wire [7:0] pk_oh, pk_hb; wire [3:0] pk_h2; wire pk_any;      // DUAL = 0: lth[w]: w >= last_issue; hm: w >= iss_first (after the last warp: none, and then all are looked at). (timing: no compare)
     // DUAL: iss_ao: the warp whose instruction goes down READ, EXEC, WB; iss_fo: the one whose instruction goes to the FP unit (issue_f, issue_fw); iss_oh: both.
     // Each register file and the constants have one set of read ports: ib_xa, ib_xf: an instruction that needs the other side's
     reg [WARPS-1:0] iss_ao, iss_fo, fhi, ra, rf; reg issue_f; reg [WB-1:0] issue_fw, last_f; reg dprio, clash; reg [1:0] xm;      // xm: 1: this cycle is for one that is not the FP unit's and needs the F file or a constant, 2: for an FP instruction that reads integers
@@ -621,12 +621,31 @@ module core_pipe_wide #(
         end else begin
             issue_fire = |iss_rdy;
             iss_hi = iss_rdy & hm; for (int w = 0; w < WARPS; w = w + 1) begin fhi[w] = iss_hi[w] && !(|(iss_hi & ((WARPS'(1) << w) - 1'b1))); rf[w] = iss_rdy[w] && !(|(iss_rdy & ((WARPS'(1) << w) - 1'b1))); end
-            iss_oh = (|iss_hi) ? fhi : rf; iss_ao = iss_oh;      // (the lowest of each found side by side, no carry chain: timing)
+            iss_oh = WARPS == 8 ? WARPS'(pk_oh) : (|iss_hi) ? fhi : rf; iss_ao = iss_oh;      // (the lowest of each found side by side, no carry chain: timing)
         end
         issue_w = '0;
         for (int w = 0; w < WARPS; w = w + 1) begin if (iss_ao[w]) issue_w = issue_w | WB'(w); if (iss_fo[w]) issue_fw = issue_fw | WB'(w); end
     end
     always @(posedge clk) rcp_hist <= (rst_q || !RCS) ? 4'd0 : {rcp_hist[2:0], (issue_fire || issue_f) && iss_rcp};
+    // the first ready warp from hm on, else the first ready one (DUAL = 0, 8 warps): LUTs named as such, three one after the other (timing: synthesis makes five or six of it)
+    for (genvar w = 0; w < 8 && WARPS == 8 && DUAL == 0; w = w + 1) begin : pk
+        wire hi, lo, nh, r0, r1;       // hi: ready and in hm; nh: a warp below is that; lo: ready, not in hm, no ready one below
+        lut4n #(.INIT(16'h8888)) l_hi (.f(hi), .i({2'b00, hm[w], iss_rdy[w]}));
+        lut4n #(.INIT(16'hFFFE)) l_nh (.f(nh), .i({w % 2 == 1 && pk_hb[w - w % 2], w > 5 && pk_h2[2], w > 3 && pk_h2[1], w > 1 && pk_h2[0]}));
+        lut4n #(.INIT(16'hFFFE)) l_r0 (.f(r0), .i({w > 3 && iss_rdy[3], w > 2 && iss_rdy[2], w > 1 && iss_rdy[1], w > 0 && iss_rdy[0]}));
+        lut4n #(.INIT(16'hFFFE)) l_r1 (.f(r1), .i({1'b0, w > 6 && iss_rdy[6], w > 5 && iss_rdy[5], w > 4 && iss_rdy[4]}));
+        lut4n #(.INIT(16'h0002)) l_lo (.f(lo), .i({r1, r0, hm[w], iss_rdy[w]}));
+        lut4n #(.INIT(16'h2F22)) l_oh (.f(pk_oh[w]), .i({lo, pk_any, nh, hi}));
+        assign pk_hb[w] = hi;
+    end
+    for (genvar i = 0; i < 4 && WARPS == 8 && DUAL == 0; i = i + 1) begin : pk2
+        lut4n #(.INIT(16'hF888)) l_h2 (.f(pk_h2[i]), .i({hm[2*i+1], iss_rdy[2*i+1], hm[2*i], iss_rdy[2*i]}));
+    end
+    if (WARPS == 8 && DUAL == 0) begin : pka lut4n #(.INIT(16'hFFFE)) l_any (.f(pk_any), .i(pk_h2)); end
+    else begin : pkn assign pk_any = 1'b0; assign pk_h2 = '0; assign pk_hb = '0; assign pk_oh = '0; end
+`ifdef SB_SIM
+    always @(posedge clk) if (!rst_q && DUAL == 0 && iss_oh != ((|(iss_rdy & hm)) ? (iss_rdy & hm) & (~(iss_rdy & hm) + 1'b1) : iss_rdy & (~iss_rdy + 1'b1))) $display("SB_ERROR t=%0t the picked warp %b of %b, %b", $time, iss_oh, iss_rdy, hm);
+`endif
     // lth, hm: what they will be (timing: hm = (ISSP && !r_mode_q) ? lth : lth << 1 stood before the picking)
     for (genvar w = 0; w < WARPS; w = w + 1) begin : lt assign lth_n[w] = rst_q ? w == WARPS - 1 : issue_fire ? |(iss_ao & (WARPS'(2) << w) - 1'b1) : lth[w]; end
     always @(posedge clk) begin lth <= lth_n; hm <= (ISSP && !r_mode) ? lth_n : WARPS'({lth_n, 1'b0}); end
@@ -704,18 +723,15 @@ module core_pipe_wide #(
         for (genvar w = 0; w < WARPS; w = w + 1) begin : on
             wire [RB-1:0] f1 = fs(ibuf[w]), f2 = ft(ibuf[w]); wire [RB:0] g1 = {ib_sf[w], f1}, g2 = {ib_tf[w], f2}; assign m1[w] = g1[b]; assign m2[w] = g2[b];
         end
-`ifndef VERILATOR
         if (WARPS == 8 && DUAL == 0) begin : k
             wire [3:0] p1, p2;
             for (genvar i = 0; i < 4; i = i + 1) begin : pr
-                LUT4 #(.INIT(16'hF888)) a1 (.F(p1[i]), .I0(iss_oh[2*i]), .I1(m1[2*i]), .I2(iss_oh[2*i+1]), .I3(m1[2*i+1]));
-                LUT4 #(.INIT(16'hF888)) a2 (.F(p2[i]), .I0(iss_oh[2*i]), .I1(m2[2*i]), .I2(iss_oh[2*i+1]), .I3(m2[2*i+1]));
+                lut4n #(.INIT(16'hF888)) a1 (.f(p1[i]), .i({m1[2*i+1], iss_oh[2*i+1], m1[2*i], iss_oh[2*i]}));
+                lut4n #(.INIT(16'hF888)) a2 (.f(p2[i]), .i({m2[2*i+1], iss_oh[2*i+1], m2[2*i], iss_oh[2*i]}));
             end
-            LUT4 #(.INIT(16'hFFFE)) o1 (.F(rqs1[b]), .I0(p1[0]), .I1(p1[1]), .I2(p1[2]), .I3(p1[3]));
-            LUT4 #(.INIT(16'hFFFE)) o2 (.F(rqs2[b]), .I0(p2[0]), .I1(p2[1]), .I2(p2[2]), .I3(p2[3]));
-        end else
-`endif
-        begin : g assign rqs1[b] = |(iss_oh & m1); assign rqs2[b] = |(iss_oh & m2); end
+            lut4n #(.INIT(16'hFFFE)) o1 (.f(rqs1[b]), .i(p1));
+            lut4n #(.INIT(16'hFFFE)) o2 (.f(rqs2[b]), .i(p2));
+        end else begin : g assign rqs1[b] = |(iss_oh & m1); assign rqs2[b] = |(iss_oh & m2); end
     end
     for (genvar q = 0; q < (T + 1) / 2; q = q + 1) begin : rqc
         reg [WB+RB:0] r1 /* synthesis syn_preserve = 1 */, r2 /* synthesis syn_preserve = 1 */;
