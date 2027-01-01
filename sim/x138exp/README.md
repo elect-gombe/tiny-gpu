@@ -324,3 +324,28 @@ The data are random and no pixels are drawn: these are not times of a picture. T
 The desktop's 2D program, wait fields only: window -1.8 %, glass -2.4 %, page -2.0 %, random rectangles -2.0 to -2.1 %.
 
 **A mistake found by that comparison:** circuits with `LEAN` = 1 (`DSP1`; all for the board) have no MULHU, but the driver used it for whole numbers divided by a number (`n % 5` gave 5, not 0). Products of 16-bit halves instead: 0 wrong.
+
+## Four words a load or store, pixels put together, other shapes, RGBA (2027-01-01, simulated only)
+
+Source: 138k-fast80 as of a3eb00f and later, one bank, 16 lanes, memory as at 80 MHz. Cycles of three frames of the figure; 160's base runs the LD2 / ST2 programs too.
+
+| | 245 | 90 | 160 |
+|---|---|---|---|
+| now (LD2, ST2) | 1,248,528 | 1,213,392 | 1,403,616 |
+| program only: the setup's record stored by more ST2 | -2.3 % | -2.8 % | -2.3 % |
+| LD4, ST4 (`four-words/quad_core.py`) | -7.8 % | -8.8 % | -7.2 % |
+| and pixels put together (`pixel-merging/qmerge.py` 4, `qmirror.py`) | -14.6 % | -13.1 % | -15.9 % |
+
+Pictures: 90 and 160 the same; 245 differs in one pixel, known from before (two triangles at the same depth). A moved window -1.3 %, a terrain -1.1 % (from the pixels only; their programs are as they were).
+
+**LD4 / ST4.** LD4 is LD with ins[17:16], ST4 is ST with ins[27:26]; register and address (16 bytes) are multiples of four. A row of the data cache already holds four words, so its memories and its port to DDR3 stay as they are. The registers take four cycles instead of one; an ST4 waits in the LSU until its last word has come.
+The two low address bits of an ST4 (halfwords) say which words are left alone: 1: word 3; 2: word 2; 3: words 0 and 3. The setup's record needs this: its words 3, 6, 20 and 23 are put there once, before all frames, and must not be written. LD4 in the vertices alone: -1.3 %; most of the gain is the setup, 29 -> 12 store lines.
+ins[26] is the sixth bit of a register in a core with 64 registers: with those another bit is needed. Not tried: LD4 / ST4 from the compiler, two banks.
+
+**Pixels put together.** Behind the early depth test a quad has only 2.3 to 2.7 pixels. Quads of one triangle that leave each other room share four lanes; every pixel then needs its own x, y. Not simulated with anti-aliasing nor with several passes a tile.
+
+**Other shapes** (`pixel-merging/emit.py`, offline, lanes used against 2x2, frames 245 / 90 / 160, window): 1x2 across -23 / -20 / -22 %, -1 %; 1 pixel -44 / -34 / -40 %, -2 %; 4x2 +55 / +38 / +46 %, +2 %; 4x4 more than twice. 1x2 needs 8 sets of constants a warp instead of 4, 1 pixel 16; putting quads together (-31 / -23 / -29 % offline, mirrored) keeps 4.
+
+**An integer and an FP instruction side by side** (`dual_count.py`, `dual_print.py`). A warp of the other kind was ready in 29 % of the cycles in vertices and setup, 52 to 68 % in drawing, 44 % in the window. But in drawing FP instructions are only 24 to 25 % of the cycles and the rest 55 to 59 %, so at most about a quarter of the drawing goes, and in the window (3 % FP, 95 % others) nothing. Vertices and setup wait for the LSU.
+
+**RGBA 8888 in the tiles** (`blend_wide.sv`, estimated). Colour memories 8 -> 16 block RAMs. Blending a bank, LUT + ALU by yosys without DSP: 521 now, 793 for RGB 888, 1054 for RGBA with today's 5-bit weight, 1605 with an 8-bit one; four banks. A 640x480 picture written out: 614 -> 1229 KB.
