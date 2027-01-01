@@ -16,4 +16,6 @@ Rules:
 - LD2 writes its two registers one after the other. A program waits for it as for a load; the wait covers both registers. ST2 reads rt + 1 a cycle after rt, and no instruction issues in between.
 - `FALL`: the FP unit still takes the lowest 6 bits of an F register for 0. All other instructions see them: a comparison or FSAT of a loaded F register may give other low bits than without `FALL`.
 
+In simulation (`SB_SIM`) the core prints `PAIR NOTE` for a pair in the shared or the vertex memory and for one at 8 n + 4, with the instruction's number, and the count at the end. The 8 n + 4 is of the program's address, before the region's base.
+
 How it is made: a row of the data cache's four block RAMs is read together, so the second word is there already. It goes to the lanes through one register (`dm_q2`), the choice of it is made once. For a store the cache says which lane is next (`dm_sl`), the core gives that lane's second word (`dm_w2`), and the block RAM beside the first one is written in the same cycle.

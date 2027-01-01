@@ -1269,6 +1269,17 @@ module core_pipe_wide #(
             end else begin : np2l assign r_prq = '0, r_ph = '0; end
 `ifdef SB_SIM
             always @(posedge clk) if (P2L != 0 && !rst_q && q_v && q_pr && q_ld && q_rd[0]) $display("SB_ERROR t=%0t LD2: an odd register", $time);
+            // pairs that do not do what a program most likely wants (docs/pair-memory-ops.md): counted, the first ones shown. The address is the program's, before the region's base
+            integer pm = 0, pa = 0; always @(posedge clk) if (!rst_q && s2_m && s2_pr) begin : pw
+                logic m, o; m = 1'b0; o = 1'b0;
+                for (int l = 0; l < T; l = l + 1) if (s2_en[l]) begin
+                    if (!(DATA_MEM_ADDR_BITS > 18 && (s2_a[l][DATA_MEM_ADDR_BITS-1] || s2_a[l][(DATA_MEM_ADDR_BITS > 22) ? 22 : 0])) && (s2_a[l][17:16] == 2'd2 || s2_a[l][17:15] == 3'd1 || (!s2_ld && s2_a[l][17:15] == 3'd7))) m = 1'b1; else if (s2_a[l][1]) o = 1'b1;
+                end
+                if (m && pm < 4) $display("PAIR NOTE t=%0t pc %0d: %s in the shared or the vertex memory", $time, s2_pc, s2_ld ? "LD2" : "ST2");
+                if (o && pa < 4) $display("PAIR NOTE t=%0t pc %0d: %s at 8 n + 4", $time, s2_pc, s2_ld ? "LD2" : "ST2");
+                pm = pm + 32'(m); pa = pa + 32'(o);
+            end
+            final if (pm != 0 || pa != 0) $display("PAIR NOTE: %0d pairs in the shared or the vertex memory, %0d at 8 n + 4", pm, pa);
             always @(posedge clk) if (!rst_q && ((s2_m && pn == 2'd2 && !tkp) || eu[fe] || (s2_m && fen == fe) || (q_v && !eu[q_e]))) $display("SB_ERROR t=%0t LSU: P or the rows are full", $time);
             integer np = 0, nw = 0, nh = 0, nb = 0, nt = 0; always @(posedge clk) if (!rst_q) begin np = np + 32'(q_park); nw = nw + 32'(q_w8 && !q_park); nh = nh + 32'(q_w8 && !q_park && !q_rdy && pn != 0); nb = nb + 32'(q_free && !srdy && pn != 0 && pblk); nt = nt + 32'(q_park && q_ld && q_any); end
             final $display("NB core: put aside %0d (in two parts %0d), waited in Q %0d (another behind it %0d), order kept %0d cycles", np, nt, nw, nh, nb);
