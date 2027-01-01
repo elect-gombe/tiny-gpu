@@ -339,10 +339,21 @@ Source: 138k-fast80 as of a3eb00f and later, one bank, 16 lanes, memory as at 80
 Pictures: 90 and 160 the same; 245 differs in one pixel, known from before (two triangles at the same depth). A moved window -1.3 %, a terrain -1.1 % (from the pixels only; their programs are as they were).
 
 **LD4 / ST4.** LD4 is LD with ins[17:16], ST4 is ST with ins[27:26]; register and address (16 bytes) are multiples of four. A row of the data cache already holds four words, so its memories and its port to DDR3 stay as they are. The registers take four cycles instead of one; an ST4 waits in the LSU until its last word has come.
-The two low address bits of an ST4 (halfwords) say which words are left alone: 1: word 3; 2: word 2; 3: words 0 and 3. The setup's record needs this: its words 3, 6, 20 and 23 are put there once, before all frames, and must not be written. LD4 in the vertices alone: -1.3 %; most of the gain is the setup, 29 -> 12 store lines.
-ins[26] is the sixth bit of a register in a core with 64 registers: with those another bit is needed. Not tried: LD4 / ST4 from the compiler.
+Bits 25 and 4 of an ST4 say which words are left alone: 1: word 3; 2: word 2; 3: words 0 and 3 (the program text of `quad_scene.py` has them in the address' two low bits and moves them). The address has to be a multiple of 16 bytes. The setup's record needs this: its words 3, 6, 20 and 23 are put there once, before all frames, and must not be written. LD4 in the vertices alone: -1.3 %; most of the gain is the setup, 29 -> 12 store lines.
+Bits 25 and 26 are the sixth bits of registers in a core with 64 of them: with those other bits are needed. Not tried: LD4 / ST4 from the compiler.
 
-Size, from Gowin's synthesis with the settings of f82 (PXG=4, one bank): LUT 68,042 -> 70,374 (+2,332: core +2,014, data cache +275), FF 45,365 -> 46,542 (+1,177), LUT-RAM 1,363 -> 1,619, block RAMs and ALU as before. Not placed or routed, so its clock is unknown. No new pipeline stage; the registers take four cycles, an ST4 two more in the LSU.
+Size, from Gowin's synthesis with the settings of f82 (PXG=4, one bank), and LUT levels counted in its netlist (`netlist_levels.py`; not placed or routed, so its clock is unknown):
+
+| | f82 | first form | now |
+|---|---|---|---|
+| LUT | 68,042 | +2,332 | +1,909 |
+| FF | 45,365 | +1,177 | +1,183 |
+| LUT-RAM | 1,363 | +256 | +257 |
+| groups of registers behind the choice of the next warp that got a level deeper | | 73 of 79 | 1 of 76 |
+
+Block RAMs as before, no new pipeline stage. The first form stopped the choice of the next warp by a comparison (a level in the longest paths) and picked a load's words by a chooser before the registers; now the stop comes from a register and the words move down. Most of what is left: +736 LUT to gather three more words of 16 lanes for the cache, +1,026 to hold and move a load's words. A level or two deeper still: the marks of stored words (3 -> 5), the read register's number (8 -> 9), the unit's pair flag (8 -> 9).
+
+`quad_random.py`, random LD4 / ST4 among LD2, ST2, LD, ST, LDR, STR, in branches and during misses: one bank 8 seeds, 577,440 results, two banks 4 seeds, 288,120 results, 0 wrong. A circuit that does not know bits 25 and 4 gets 6,656 of 72,840 wrong. The tests of LD2 / ST2: 0 wrong.
 
 With two banks (`two_banks_port.py`, then the same `quad_core.py`), against one bank with LD2 / ST2:
 
@@ -353,7 +364,7 @@ With two banks (`two_banks_port.py`, then the same `quad_core.py`), against one 
 | two banks, LD4 / ST4 | -10.7 % | -11.8 % | -9.9 % |
 
 **Pixels put together.** Behind the early depth test a quad has only 2.3 to 2.7 pixels. Quads of one triangle that leave each other room share four lanes; every pixel then needs its own x, y. Anti-aliasing works on the finished picture at scan-out, so this does not reach it.
-**It breaks programs that look at their neighbours** (`fwidth`, `dFdx`, `dFdy`): a neighbouring lane may now hold a pixel of elsewhere. A desktop of several passes a tile, whose picture colours pixels by `fwidth`, came out with 31 to 42 other pixels; with that one instruction taken out of its program it was the same everywhere, passes and blending included. So the circuit needs a bit per program that turns this off, set by the compiler. Smaller warps alone (`fewer_quads.py`) change nothing. Six more scenes (textures, knots, waves, random triangles) were the same.
+**It breaks programs that look at their neighbours** (`fwidth`, `dFdx`, `dFdy`): a neighbouring lane may now hold a pixel of elsewhere. A desktop of several passes a tile, whose picture colours pixels by `fwidth`, came out with 31 to 42 other pixels; with that one instruction taken out of its program it was the same everywhere, passes and blending included. So the circuit needs a bit per program that turns this off, set by the compiler. Smaller warps alone (`fewer_quads.py`) change nothing. As written for simulation it is far too large: synthesis on f82 (4 back, not mirrored; `for_size.py`) gives +17,235 LUT, +3,876 FF, +6 block RAMs, about 15,500 of the LUTs and some 40 levels in the queue that looks for room and moves its entries; what follows it (each pixel's own place, conversion, ROP) is about 2,000. A queue that keeps a pixel's place in the tile (10 bits) instead of 54 bits and works in stages might come to 2,500-3,500 LUT in all: a guess, not measured. The mirrored form crashed the synthesis. Six more scenes (textures, knots, waves, random triangles) were the same.
 
 **Other shapes** (`pixel-merging/emit.py`, offline, lanes used against 2x2, frames 245 / 90 / 160, window): 1x2 across -23 / -20 / -22 %, -1 %; 1 pixel -44 / -34 / -40 %, -2 %; 4x2 +55 / +38 / +46 %, +2 %; 4x4 more than twice. 1x2 needs 8 sets of constants a warp instead of 4, 1 pixel 16; putting quads together (-31 / -23 / -29 % offline, mirrored) keeps 4.
 

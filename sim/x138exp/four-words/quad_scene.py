@@ -37,7 +37,9 @@ def words(f):
         y,hb=(y,0) if y.endswith(':') else hi6(y); p=y.split()[0]; mm=p in('MIN16','MAX16') and y.split()[-1][0]=='F'; assert not(p in('MIN16','MAX16') and '#' in y),y; two=p[:3] in('LD2','ST2','LD4','ST4'); o.append(y.replace(p,p[:2]+p[3:],1) if two else y)
         if not y.endswith(':'): pr.append(hb|({'LD2':1<<17,'ST2':1<<27,'LD4':3<<16,'ST4':3<<26}[p[:3]] if two else 32 if mm else 0))
     w=[w for s,w in k138.words('\n'.join(o)) if not s.endswith(':')]; assert len(w)==len(pr) and None not in w
-    return [x>>k&0xFFFFFFFF for x in sbann.annotate([a|b for a,b in zip(w,pr)],True) for k in(0,32)]
+    def st4(x):      # (an ST4 in the text says in its address' two low bits which words stay; the instruction has them in bits 25 and 4)
+        return x&~(3<<32)|(x>>33&1)<<25|(x>>32&1)<<4 if x>>28&15==6 and x>>7&31==k138.OP['ST'] and x>>26&3==3 else x
+    return [x>>k&0xFFFFFFFF for x in map(st4,sbann.annotate([a|b for a,b in zip(w,pr)],True)) for k in(0,32)]
 if __name__=='__main__':
     a,b,fr,lay=sys.argv[1:5]; N=10464; NQ=14336
     for f in fr.split():
