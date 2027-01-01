@@ -576,7 +576,7 @@ module raster_x #(
     reg pl_e;        // QMG: 0: a cycle in which nothing is written: the second quads' places are converted
     wire pl_wr = pl_busy && (!PF1 || pl_k >= 3'd2 || (pl_n[2] && !pl_c)) && (QMG == 0 || pl_e);
     always @(posedge clk) begin pl_c <= PF1 && !reset && pl_busy && !pl_n[2]; pl_m <= pl_n[1:0]; end
-    wire pl_end = pl_wr && (pl_k == pl_last) && preload_ok;
+    wire pl_end = pl_wr && (PF1 ? pl_k == pl_last : pl_k[1]) && preload_ok;      // (G < 8: steps 0, 1, 2 while pl_busy)
     assign wt_we = pl_end && !reset && mode;
     // (free_any, free_w: from the cycle before; only a warp's taking makes it less free, and none is free in the cycle after one: timing)
     reg free_any, free_c; reg [WB-1:0] free_w, free_cw;
@@ -646,24 +646,47 @@ module raster_x #(
 `endif
     end else begin : nmg assign mt = qt, mg_any = 1'b0, mg_near = 1'b0, mg_w = 3'd0, mg_in = 2'd0; for (genvar p = 0; p < 2; p = p + 1) begin : o assign mi[p] = qi_d[p], mx[p] = '0; end end
     reg q_last; always @(posedge clk) q_last <= band_fin && !tri_busy && !wp_v && !wf_any && !zq_v && !scanning && qt == 2'b00 && !mg_any;      // (a cycle late: timing)
-    wire accept = qf_any && free_any && (!pl_busy || pl_end) && (full || q_age >= 5'(NQ) || q_last);
+    // A warp is taken when there are quads, a warp is free, and there are G of them, or the oldest has waited, or no more come. All but the last is known a cycle before, as if none
+    // were taken in that cycle: after one is taken none is free for a cycle, so it does not count then (timing: preload_ok comes late, and accept goes to all the places)
+    wire [3:0] qn_n /* synthesis syn_keep = 1 */, qn_a /* synthesis syn_keep = 1 */;      // qn of the next cycle when none is taken, when one is
+    wire [4:0] age_n = (!qf_any || (QMG != 0 ? |mt : quad_take)) ? 5'd0 : (&q_age) ? q_age : q_age + 5'd1;
+    reg rd_r, rq_r; always @(posedge clk) begin rd_r <= free_c && !accept && !reset && (qn_n >= 4'(G) || (qn_n != 4'd0 && age_n >= 5'(NQ))); rq_r <= free_c && !accept && !reset && qn_n != 4'd0; end
+    wire pl_go /* synthesis syn_keep = 1 */; assign pl_go = !pl_busy || pl_end;
+    wire accept /* synthesis syn_keep = 1 */; assign accept = (rd_r || (rq_r && q_last)) && pl_go;
+`ifdef SB_SIM
+    wire acc_s = qf_any && free_any && (!pl_busy || (pl_wr && pl_k == pl_last && preload_ok)) && (full || q_age >= 5'(NQ) || q_last);
+    always @(posedge clk) if (!reset && mode && acc_s !== accept) $display("SB_ERROR t=%0t a warp taken: %b, not %b", $time, accept, acc_s);
+`endif
     always @(posedge clk) begin free_any <= free_c && !accept && !reset; free_w <= free_cw; end
     wire [3:0] q_tk = full ? 4'(G) : qn;
-    wire [3:0] q_base = accept ? qn - q_tk : qn;
     // (the places worked out for both answers of accept, which comes late: timing)
-    wire [3:0] qb_n = qn, qb_a = full ? qn - 4'(G) : 4'd0, qb1_n = qb_n + 4'(mt[0]), qb1_a = qb_a + 4'(mt[0]);
+    // (as one register a place, ohr: qn == q. ps0, ps1: where the first and the second new quad go; pwe: the places that are written)
+    assign qn_n = qn + 4'(mt[0]) + 4'(mt[1]), qn_a = (full ? qn - 4'(G) : 4'd0) + 4'(mt[0]) + 4'(mt[1]);
+    reg [G+QX:0] ohr /* synthesis syn_preserve = 1 */; wire [G+QX:0] ohs; wire [G+QX-1:0] ps0, ps1, pwe;
+    for (genvar q = 0; q <= G + QX; q = q + 1) begin : ohg
+        if (q == 0) begin : z assign ohs[q] = !full || ohr[G]; end else if (q <= QX) begin : a assign ohs[q] = ohr[q+G]; end else begin : n assign ohs[q] = 1'b0; end
+        always @(posedge clk) ohr[q] <= reset ? q == 0 : accept ? qn_a == 4'(q) : qn_n == 4'(q);
+        if (q < G + QX) begin : p
+            wire n0 = mt[0] && ohr[q], a0 = mt[0] && ohs[q], n1, a1;
+            if (q == 0) begin : f assign n1 = mt[1] && !mt[0] && ohr[q], a1 = mt[1] && !mt[0] && ohs[q]; end
+            else begin : f assign n1 = mt[1] && (mt[0] ? ohr[q-1] : ohr[q]), a1 = mt[1] && (mt[0] ? ohs[q-1] : ohs[q]); end
+            wire cn /* synthesis syn_keep = 1 */, ca /* synthesis syn_keep = 1 */; assign cn = n0 || n1, ca = a0 || a1 || q < QX;
+            assign ps0[q] = accept ? a0 : n0, ps1[q] = accept ? a1 : n1, pwe[q] = accept ? ca : cn;
+        end
+    end
+`ifdef SB_SIM
+    always @(posedge clk) if (!reset && mode) for (int q = 0; q <= G + QX; q = q + 1) if (ohr[q] !== (qn == 4'(q))) $display("SB_ERROR t=%0t ohr %b, qn %0d", $time, ohr, qn);
+`endif
     wire [SLB-1:0] qh_slot = qh[0][QE-33 -: SLB];
     assign z_room = 5'(QMG != 0 ? qo : qn) + 5'(zq_v2[0]) + 5'(zq_v2[1]) + 5'(qt[0]) + 5'(qt[1]) + 5'd2 <= 5'(G + QX);
     always @(posedge clk) begin
         if (reset) begin qn <= '0; q_age <= '0; end
         else begin
-            qn <= q_base + 4'(mt[0]) + 4'(mt[1]);
-            q_age <= (!qf_any || accept || (QMG != 0 ? |mt : quad_take)) ? 5'd0 : (&q_age) ? q_age : q_age + 5'd1;
+            qn <= accept ? qn_a : qn_n;
+            q_age <= accept ? 5'd0 : age_n;
         end
         for (int q = 0; q < G + QX; q = q + 1) begin
-            if (mt[1] && (accept ? qb1_a == 4'(q) : qb1_n == 4'(q))) qh_r[q*QE +: QE] <= mi[1];
-            else if (mt[0] && (accept ? qb_a == 4'(q) : qb_n == 4'(q))) qh_r[q*QE +: QE] <= mi[0];
-            else if (accept && q < QX) qh_r[q*QE +: QE] <= qh_r[((q + G) % (G + QX))*QE +: QE];
+            if (pwe[q]) qh_r[q*QE +: QE] <= ps1[q] ? mi[1] : (ps0[q] || q >= QX) ? mi[0] : qh_r[((q + G) % (G + QX))*QE +: QE];
         end
     end
     // QMG: the same for what the second quads bring; then, for the warp that is filled (b_), and a place for each warp
@@ -676,9 +699,7 @@ module raster_x #(
         reg [(G+QX)*MB-1:0] qm_r; reg [G*MB-1:0] bm; reg two; assign b_two = two; wire [G-1:0] any;
         always @(posedge clk) begin
             for (int q = 0; q < G + QX; q = q + 1) begin
-                if (mt[1] && (accept ? qb1_a == 4'(q) : qb1_n == 4'(q))) qm_r[q*MB +: MB] <= mx[1];
-                else if (mt[0] && (accept ? qb_a == 4'(q) : qb_n == 4'(q))) qm_r[q*MB +: MB] <= mx[0];
-                else if (accept && q < QX) qm_r[q*MB +: MB] <= qm_r[((q + G) % (G + QX))*MB +: MB];
+                if (pwe[q]) qm_r[q*MB +: MB] <= ps1[q] ? mx[1] : (ps0[q] || q >= QX) ? mx[0] : qm_r[((q + G) % (G + QX))*MB +: MB];
             end
             if (accept) begin bm <= qm_r[G*MB-1:0]; two <= |any; end
         end
