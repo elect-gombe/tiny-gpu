@@ -942,8 +942,8 @@ static void tg_stop(void *p)
 {
 	struct tg_device *tg = p;
 
-	hrtimer_cancel(&tg->timer);
 	destroy_workqueue(tg->queue);
+	hrtimer_cancel(&tg->timer);			/* (after the last job: each one starts it) */
 	while (tg->lost_n) {
 		struct drm_gem_object *o = tg->lost[--tg->lost_n];
 
@@ -1069,6 +1069,7 @@ static void tg_remove(struct platform_device *pdev)
 
 	drm_dev_unplug(&tg->drm);
 	drm_atomic_helper_shutdown(&tg->drm);
+	flush_workqueue(tg->queue);			/* (while the interrupt is still there) */
 }
 
 static const struct of_device_id tg_match[] = { { .compatible = "tinygpu,console138k" }, { .compatible = "tinygpu,console138k-wide" }, { } };
