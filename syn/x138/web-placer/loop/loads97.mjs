@@ -1,0 +1,10 @@
+// loads97.mjs DATA PLACE|- IN.json OUT.json|- [STRENGTH] : what Gowin's wires take more than the page's rule, by their number of loads (measured with detours.py), put over the margins of IN; with a placement: the speed with all that
+import fs from 'fs'; const A='file:///C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(new URL(A+u));return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import(A+'core.js'),[dn,pl,inp,out,K="1"]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),{cnet,np0,cfix,cmore}=d.a,M=new Map();
+const RULE=[[3,0,1],[7,.7,14],[15,1.2,14],[31,1.7,14],[63,2.2,14],[127,2.3,14],[1e9,3.3,14]]; // 97 of 100 wires stay below this (detours.py over six runs of f80-f82, 2027-01-02)
+for(let j=0;j<cnet.length;j++){const n=cnet[j];if(n<0||cfix[j]>=0)continue;const f=np0[n+1]-np0[n]-1,[,ns,l]=RULE.find(r=>f<=r[0]);if(ns)M.set(j,[j,ns*K,l]);}
+const nm=fs.readFileSync(new URL(A+'data/'+dn+'/names.txt'),'utf8').split('\n');const general=M.size;if(inp!=='-')for(const[j,ns,l]of JSON.parse(fs.readFileSync(inp))){const g=M.get(j);if(!g||ns/Math.max(1,l)>g[1]/g[2]||ns>g[1])M.set(j,g?[j,Math.max(ns,g[1]),Math.min(l,g[2])]:[j,ns,l]);}
+for(let j=0;j<cnet.length;j++)if(/_pll$|^(pll|vpll)$/.test(nm[d.a.cb[j]])){M.set(j,[j,-20,1]);}   // the reset of a PLL after power-up is no path of the running chip, but as the worst one it hid every gain
+if(pl!=='-')for(const f of pl.split(',')){const b=fs.readFileSync(A.slice(8)+'results/'+f+'.place'),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length)),a=d.sta.run(pos,12.5),x=[a.mhz.toFixed(1),a.late];for(const[j,ns,l]of M.values()){cmore[j]=ns;d.d0[j]=l;}const q=d.sta.run(pos,12.5);console.log(f,'plain',...x,'| with the loads',q.mhz.toFixed(1),'worst',q.worst.toFixed(2),'late',q.late,'total',q.total.toFixed(0));for(const j of M.keys()){cmore[j]=0;}}
+if(out&&out!=='-'){fs.writeFileSync(out,JSON.stringify([...M.values()]));console.log('wires by loads',general,'in all',M.size);}

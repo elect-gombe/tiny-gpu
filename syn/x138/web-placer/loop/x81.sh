@@ -1,0 +1,1 @@
+. ./u77.sh; declare -a K=("${U[@]}" 'big\.mem/l2\.xwq_.*>.=0.5' 'big\.mem/xs_s.>.=0.3' 'cache/b1\.c/hf\[\d\]\.h.*>.=0.4' 'rqs\[\d\]\.k\..*>rqc=0.4' 'ilane\[\d+\]\.a32.*>.*ilane\[\d+\]\.a32=0.1' 'shlsu\.r_ld.>.=0.4')

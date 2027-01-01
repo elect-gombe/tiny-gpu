@@ -1,0 +1,9 @@
+# take.sh NEW SHORT OLD OLDSHORT PLACE : a new netlist (fast/pnr/NEWd) is taken in, the placement PLACE of circuit OLD carried over by connections -> data/NEWm, results/NEWm0.place, results/more-NEW.json, netlist folders SHORT_r, SHORT80_r, SHORT75_r, SHORT70_r
+cd "$(dirname "$0")"; A=/c/fpga/gpu-place; B=C:${A#/c}; N=/c/fpga/bin/node.exe; P=/c/fpga/bin/python.exe; n=$1 s=$2 o=$3 t=$4 L=$5
+F=../pnrk/${n}d; for i in $(seq 1 1000); do if [ -s $F/net.vg ] && [ -s $F/x.sdc ]; then a=$(stat -c %s $F/net.vg); [ $(( $(date +%s) - $(stat -c %Y $F/net.vg) )) -gt 60 ] || sleep 30; [ "$a" = "$(stat -c %s $F/net.vg)" ] && tail -c 400 $F/net.vg | grep -q endmodule && break; fi; sleep 10; done
+md5sum $F/net.vg; date +%T; echo "from $L"
+SDCST=sdnew/x138_sd.cst SLOW=900 bash k_take80d.sh ${n}d ${s}_r $s ${o}m $L ddr_f10.ok | tail -n 2
+bash prep.sh ${n}m ${s}_r ${o}m ../../results/$L.place "$n one core of 16 threads, DMA, SD" 2>&1 | grep -E "carried by|placed|two cells|worst|rror|after" | cut -c1-200
+cp $A/data/${n}m/start.place $A/results/${n}m0.0.place; $N sitefix.mjs ${n}m $B/results/${n}m0.0.place $B/results/${n}m0.place | grep broken; $N crowd.mjs ${n}m $B/results/${n}m0.place | tail -n 1; echo "pins $(grep -n "^rvo_" $A/data/${n}m/names.txt | tr '\n' ' ')"
+for m in 80:16 75:15 70:14; do d=../eco/rt/$s${m%:*}_r; mkdir -p $d; sed "s/\(gc.cpu_pll .MDIV_SEL=\)[0-9]*;/\1${m#*:};/" ../eco/rt/${s}_r/net.vg > $d/net.vg; cp ../eco/rt/${s}_r/run.tcl $d/; cp ../eco/rt/ow80_r/x.sdc $d/; echo "$d $(grep -c "cpu_pll .MDIV_SEL=${m#*:};" $d/net.vg)"; done; diff <(grep -v '^report\|multicycle' ../eco/rt/${s}80_r/x.sdc | tr -d '\r' | grep .) <(grep -v ^report $F/x.sdc | tr -d '\r' | grep .) && echo "clocks as theirs"
+. ./extras.sh; $N margin.mjs ${n}m $B/results/${n}m0.place empty.json $B/results/more-$n.json "${M[@]}" | tail -n 30 | cut -c1-120; date +%T; echo TAKEN

@@ -1,0 +1,3 @@
+# verdict.sh RUN TASKOUT BOARD : everything needed to say yes or no about a routed run at 80 MHz
+cd "$(dirname "$0")"; P=/c/fpga/bin/python.exe; bash judge.sh $1 12.5 2>&1 | cut -c1-240 | sed -n '/-- all pairs/,$p'; bash judge.sh $1 12.5 2>&1 | cut -c1-200 | sed -n '/-- cpu at 12.5/,/-- all pairs/p' | grep "^  " | head -n 14; sed -n '/=== groups/,$p' $2 | cut -c1-330; grep -hE "refused|left to Gowin|UserCode|controller's lines|rules broken" $2
+$P -X utf8 badwire.py gw/$1/net.vg gw/$1/prj/impl/pnr/net.tr 0.5 2>&1 | head -n 14 | cut -c1-200; grep -E "  \S+ +hold" gw/$1/prj/impl/pnr/net.tr | tr -s ' ' | tr '\n' ';'; echo; grep -E "Logic Register as FF" gw/$1/prj/impl/pnr/net.rpt.txt; cat /c/fpga/gpu-place/results/$3/*.md5
