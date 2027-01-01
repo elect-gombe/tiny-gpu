@@ -1599,7 +1599,12 @@ module core_pipe_wide #(
 `ifdef TG_BIG
     // (what the instruction says is decoded in READ, a copy for every four lanes: the constants come late from their memory; timing)
     reg [15:0] cst_q, csh_q; reg [TG-1:0] kcl /* synthesis syn_preserve = 1 */, kch /* synthesis syn_preserve = 1 */, kck /* synthesis syn_preserve = 1 */, kcu /* synthesis syn_preserve = 1 */;
-    wire s1_lc = RASTER && s1_ins[31:28] == OP_NOP && s1_ins[11:8] == SUB_LDC, s1_lk = is_i32(s1_ins) && s1_ins[11:7] == I_LDK, s1_cs = s1_ins[31:28] == OP_CONST;
+    wire s1_lcd = RASTER && s1_ins[31:28] == OP_NOP && s1_ins[11:8] == SUB_LDC, s1_lkd = is_i32(s1_ins) && s1_ins[11:7] == I_LDK, s1_cs = s1_ins[31:28] == OP_CONST;
+    reg s1_lcq /* synthesis syn_preserve = 1 */, s1_lkq /* synthesis syn_preserve = 1 */; always @(posedge clk) if (issue_fire) begin s1_lcq <= |(iss_ao & ib_ldc); s1_lkq <= |(iss_ao & ib_ldk & ~ib_ldc); end
+    wire s1_lc = (CKR != 0) ? s1_lcq : s1_lcd, s1_lk = (CKR != 0) ? s1_lkq : s1_lkd;      // (said at issue: s1_ins lies far from the constants; timing)
+`ifdef SB_SIM
+    always @(posedge clk) if (!rst_q && s1_valid && (s1_lc != s1_lcd || s1_lk != s1_lkd)) $display("SB_ERROR t=%0t constants: the kind said at issue", $time);
+`endif
     always @(posedge clk) begin
         cst_q <= s1_ins[15:0] & {16{s1_cs && !(FR && s1_ins[22])}}; csh_q <= s1_ins[15:0] & {16{s1_cs && s1_ins[22]}};
         kcl <= {TG{s1_lc && !s1_ins[13]}}; kch <= {TG{s1_lc && s1_ins[13]}}; kck <= {TG{s1_lk}}; kcu <= {TG{(s1_lc && s1_ins[12]) || s1_lk}};
@@ -2236,7 +2241,8 @@ module core_pipe_wide #(
     localparam IB = $clog2(ICACHE_LINES);
     localparam IBP = ICK ? IB - 1 : IB;       // address bits in the index (ICK: ic_ctx is the top one)
     localparam TB = PB - IBP;
-    function automatic [IB-1:0] icx(input [PB-1:0] p); icx = ICK ? IB'({ic_ctx, p[IBP-1:0]}) : p[IB-1:0]; endfunction
+    reg icc; always @(posedge clk) icc <= ic_ctx;      // (it changes only in reset or while the warps are held, cycles before anybody fetches; the host's register lies far away: timing)
+    function automatic [IB-1:0] icx(input [PB-1:0] p); icx = ICK ? IB'({icc, p[IBP-1:0]}) : p[IB-1:0]; endfunction
     localparam TBL = (TB > 0) ? TB : 1, TBW = TBL + (ICK ? 4 : 0); function automatic [TBW-1:0] ict(input [PB-1:0] p); ict = TBW'({ic_id, TBL'(p >> IBP)}); endfunction
     //      // tag bits stored (256 lines: a constant 0, always equal)
 
