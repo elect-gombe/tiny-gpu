@@ -1,0 +1,3 @@
+# copies.sh IN.vg DATA PLACE NEW PREFIX NS : copies for the tight loads of busy nets, IN.vg -> ../pnrk/NEWd/net.vg, and the proof that folding them back gives IN
+cd "$(dirname "$0")"; B=C:/fpga/gpu-place/results; N=/c/fpga/bin/node.exe; P=/c/fpga/bin/python.exe
+O=../pnrk/$4d; mkdir -p $O; cp "$(dirname $1)/x.sdc" $O/; $N widegroups.mjs $2 $B/$3.place 12.5 $6 10 12 wg_$4.json && $P -X utf8 clockcone.py $1 cone_$4.json | head -n 1 && $P -X utf8 clone.py $1 wg_$4.json $O/net.vg cone_$4.json $5 | grep -v "^kinds" | cut -c1-300 && $P -X utf8 uncopy.py $1 $O/net.vg $5; md5sum $O/net.vg; touch -d "2 minutes ago" $O/net.vg
