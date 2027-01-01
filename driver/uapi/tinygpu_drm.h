@@ -169,6 +169,8 @@ struct drm_tinygpu_info {
 #define TINYGPU_INFO_COPY	0x40	/* CMD_COPY: COPY and FILL */
 #define TINYGPU_INFO_MERGE	0x80	/* .. and MERGE, SWAP */
 #define TINYGPU_INFO_HALF	0x100	/* .. and HALF, UPPER, SPLIT */
+#define TINYGPU_INFO_LD2	0x200	/* LD2: two words of the same 8 bytes at once. A circuit without it does an LD */
+#define TINYGPU_INFO_ST2	0x400	/* ST2 */
 
 #define DRM_IOCTL_TINYGPU_GEM_CREATE	DRM_IOWR(DRM_COMMAND_BASE + DRM_TINYGPU_GEM_CREATE, struct drm_tinygpu_gem_create)
 #define DRM_IOCTL_TINYGPU_GEM_MMAP	DRM_IOWR(DRM_COMMAND_BASE + DRM_TINYGPU_GEM_MMAP, struct drm_tinygpu_gem_mmap)

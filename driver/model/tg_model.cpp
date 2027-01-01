@@ -26,19 +26,19 @@ template <class A, class B> static inline A as(B b) { A a; static_assert(sizeof 
 
 // ---- the core's numbers
 static inline u32 flush(u32 b) { return b & 0x7F800000 ? b : b & 0x80000000; }
-static inline double num(u32 b) { return (double)as<float>(flush(b)); }
+static inline double num(u32 b) { return (double)as<float>(flush(b & 0xFFFFFFC0)); }
 static inline u32 once(double x)						// to 18 bits, to the nearest, even at a tie; no subnormal numbers
 {
 	u64 b = as<u64>(x); b = (b + 0x3FFFFFFFFull + (b >> 35 & 1)) & ~0x7FFFFFFFFull;
 	return flush(as<u32>((float)as<double>(b)));
 }
 static inline u32 cut(u32 b) { return b & 0xFFFFFFC0; }
-static inline u32 to_i16(u32 b) { float f = as<float>(b); f = f == f ? f : 0; f = f < 32767.f ? f : 32767.f; f = f > -32768.f ? f : -32768.f; return (u32)(int)f & 0xFFFF; }
+static inline u32 to_i16(u32 b) { b = cut(b); float f = as<float>(b); f = f == f ? f : 0; f = f < 32767.f ? f : 32767.f; f = f > -32768.f ? f : -32768.f; return (u32)(int)f & 0xFFFF; }
 static inline u32 to_field(u32 b, u32 k)				// FMAI, FMULI, FCVTI with a field: a pixel's bits there, cut to what fits
 {
 	static const struct { int top, at; } t[7] = { {}, { 31, 0 }, { 63, 5 }, { 31, 11 }, { 255, 0 }, { 255, 8 }, { 65535, 0 } };
 	if (!k) return to_i16(b);
-	float f = as<float>(b); f = f > 0 ? f : 0; return (u32)(f < (float)t[k].top ? (int)f : t[k].top) << t[k].at;
+	float f = as<float>(cut(b)); f = f > 0 ? f : 0; return (u32)(f < (float)t[k].top ? (int)f : t[k].top) << t[k].at;
 }
 static inline u32 from_field(u32 v, u32 k) { return !k ? v & 0xFFFF : k == 1 ? v & 31 : k == 2 ? v >> 5 & 63 : k == 3 ? v >> 11 & 31 : v >> 8 * (k - 4) & 255; }
 // a pixel of 4 bytes at once
@@ -59,7 +59,7 @@ static u32 frcp(u32 x)								// src/frcp.sv: a table and one step of Newton's
 // ---- programs
 enum Op : uint8_t { ADD, SUB, AND, OR, XOR, SHL, SHR, MUL, MULHU, CEQ, CLT, CLTU, CMOV, MOV, FEQ, FLT_, FLE, LD, ST, LDK, BNZ, BZ, JOIN, FSAT,
 	FADD, FSUB, FMUL, FRCP, FCVTU, FCVTS, FCVTI, FMULI, FMA, FMAC, FMAI, EMIT, TEX, TEXL, TEXLF, SHADE, SETF, LERP8, PK565, UP565, MIN16, MAX16, BR, EXIT, VOTE, BRALL, BAD };
-struct Ins { Op op; uint8_t d, s, t; bool fd, fs, ft, im; u32 n; uint16_t l, j; };
+struct Ins { Op op; uint8_t d, s, t; bool fd, fs, ft, im, two; u32 n; uint16_t l, j; };	// two: LD2, ST2
 static Ins decode(u64 w)
 {
 	u32 lo = (u32)w, n = w >> 32, c = lo >> 28; Ins i = {}; i.d = lo >> 23 & 31; i.s = lo >> 18 & 31; i.t = lo >> 13 & 31; i.op = BAD; i.n = n;
@@ -82,10 +82,11 @@ static Ins decode(u64 w)
 	else if (c == 6) {
 		u32 o = lo >> 7 & 31; i.op = o <= FSAT ? (Op)o : BAD; i.im = lo >> 12 & 1; i.fs = lo >> 6 & 1; i.ft = lo >> 5 & 1; i.fd = lo >> 4 & 1; i.l = n & 1023; i.j = n >> 16 & 1023;
 	}
-	// TGM_HAS: which of the newer instructions the circuit has (1: FSAT and fields, 2: SETF .. UP565; not set: all). One that it lacks is a mistake here, as it would be there
-	static const int has = getenv("TGM_HAS") ? atoi(getenv("TGM_HAS")) : 3;
+	// TGM_HAS: which of the newer instructions the circuit has (1: FSAT and fields, 2: SETF .. UP565, 4: LD2, 8: ST2; 32: MULHU, which no circuit for the board has; not set: 15). One that it lacks is a mistake here, as it would be there
+	static const int has = getenv("TGM_HAS") ? atoi(getenv("TGM_HAS")) : 15;
+	if ((i.op == LD && i.im && lo >> 17 & 1) || (i.op == ST && lo >> 27 & 1)) { i.two = true; if (!(has & (i.op == LD ? 4 : 8)) || ((i.op == LD ? i.d : i.t) & 1)) i.op = BAD; }
 	bool field = i.op == FSAT || (i.l && (i.op == FMAI || i.op == FMULI || i.op == FCVTI || i.op == FCVTU));
-	if ((!(has & 1) && field) || (!(has & 2) && i.op >= SETF && i.op <= UP565)) i.op = BAD;
+	if ((!(has & 1) && field) || (!(has & 2) && i.op >= SETF && i.op <= UP565) || (!(has & 32) && i.op == MULHU)) i.op = BAD;
 	return i;
 }
 struct Prog { std::vector<Ins> i; };
@@ -127,6 +128,8 @@ struct tgm {
 	void launch(u32 at); void pass(); void records(u32 to, u32 n);
 };
 
+// 16 in TGM_HAS: F registers keep all 32 bits (the circuit's FALL); the FP unit takes the lowest 6 for 0 all the same
+static const bool keeps = getenv("TGM_HAS") && atoi(getenv("TGM_HAS")) & 16; static const u32 LOW = keeps ? ~0u : 0xFFFFFFC0;
 struct alignas(64) Vec { u32 v[L]; };
 struct Warp {
 	tgm *g; const Prog *p; const u32 *uni, *rb; u32 slots = 0, step = 1;	/* of this launch; from one lane to the next */ alignas(64) Vec R[32], F[32], T[28]; Vec col, dep, f8 = {}; u32 am; bool out; u64 count = 0;
@@ -172,13 +175,24 @@ struct Warp {
 			switch (i.op) {
 			E(ADD, S + U) E(SUB, S - U) E(AND, S & U) E(OR, S | U) E(XOR, S ^ U) E(SHL, S << (U & 31)) E(SHR, S >> (U & 31)) E(MUL, S * U) E(MULHU, (u32)((u64)S * U >> 32))
 			E(CEQ, S == U) E(CLT, (int32_t)S < (int32_t)U) E(CLTU, S < U) E(FEQ, order(S) == order(U)) E(FLT_, order(S) < order(U)) E(FLE, order(S) <= order(U)) E(MOV, U)
-			case CMOV: { Vec &d = i.fd ? F[i.d] : R[i.d]; u32 k = i.fd ? 0xFFFFFFC0 : ~0u; LANES { u32 q = m.v[l] & (0u - (S & 1)); d.v[l] = (d.v[l] & ~q) | (U & k & q); } continue; }
+			case CMOV: { Vec &d = i.fd ? F[i.d] : R[i.d]; u32 k = i.fd ? LOW : ~0u; LANES { u32 q = m.v[l] & (0u - (S & 1)); d.v[l] = (d.v[l] & ~q) | (U & k & q); } continue; }
 			case LDK: r = C(i.im ? i.n : 0); break;
 			case LD: LANES r.v[l] = 0;
+				if (i.two) {					// both words of 8 bytes, the one at the address first
+					Vec *d = i.fd ? F + i.d : R + i.d; u32 k = i.fd ? LOW : ~0u, at[L];
+					for (u32 a = am; a; a &= a - 1) { int l = __builtin_ctz(a); if (shared(S + i.n) || vertex(S + i.n) || !where(S + i.n, at[l])) { g->fail("instruction %u: LD2 at %08x", pc - 1, S + i.n); return; } }
+					for (u32 a = am; a; a &= a - 1) { int l = __builtin_ctz(a); d[0].v[l] = g->m[at[l]] & k; d[1].v[l] = g->m[at[l] ^ 1] & k; }
+					continue;
+				}
 				if (int l0 = __builtin_ctz(am | 1u << (L - 1)); shared(s.v[l0] + i.n)) { pattern(s, i.n, pc - 1, false); for (u32 a = am; a; a &= a - 1) { int l = __builtin_ctz(a); if (shared(S + i.n)) r.v[l] = g->sm[(S + i.n) >> 1 & 32767]; else g->fail("instruction %u: a load of two memories (%08x)", pc - 1, S + i.n); } break; }
 				for (u32 a = am; a; a &= a - 1) { int l = __builtin_ctz(a); u32 w; if (vertex(S + i.n)) r.v[l] = g->vm[(S + i.n) & 8191] | 0x5A5A0000; else if (where(S + i.n, w)) r.v[l] = g->m[w]; else g->fail("instruction %u reads at %08x", pc - 1, S + i.n); }
 				break;
-			case ST: if (int l0 = __builtin_ctz(am | 1u << (L - 1)); shared(s.v[l0] + i.n)) {
+			case ST: if (i.two) {
+					const Vec *v = i.ft ? F + i.t : R + i.t;
+					for (u32 a = am; a; a &= a - 1) { int l = __builtin_ctz(a); u32 w; if (shared(S + i.n) || vertex(S + i.n) || !where(S + i.n, w)) { g->fail("instruction %u: ST2 at %08x", pc - 1, S + i.n); return; } g->m[w] = v[0].v[l]; g->m[w ^ 1] = v[1].v[l]; }
+					continue;
+				}
+				if (int l0 = __builtin_ctz(am | 1u << (L - 1)); shared(s.v[l0] + i.n)) {
 					pattern(s, i.n, pc - 1, true);
 					for (u32 a = am; a; a &= a - 1) {
 						int l = __builtin_ctz(a); u32 q = S + i.n, v = i.ft ? F[i.t].v[l] : R[i.t].v[l]; u32 &w = g->sm[q >> 1 & 32767];
@@ -235,7 +249,7 @@ struct Warp {
 			default: g->fail("instruction %u is unknown: %08x", pc - 1, 0); return;
 			}
 			if (i.op == LDK && i.im && i.n >= 48) { g->fail("instruction %u: no constant %u", pc - 1, i.n); return; }
-			if (i.fd) { Vec &d = F[i.d]; u32 k = c ? 0xFFFFFFC0 : ~0u; LANES d.v[l] = (d.v[l] & ~m.v[l]) | (r.v[l] & k & m.v[l]); }
+			if (i.fd) { Vec &d = F[i.d]; u32 k = c ? LOW : ~0u; LANES d.v[l] = (d.v[l] & ~m.v[l]) | (r.v[l] & k & m.v[l]); }
 			else { Vec &d = R[i.d]; LANES d.v[l] = (d.v[l] & ~m.v[l]) | (r.v[l] & m.v[l]); }
 #undef E
 #undef S

@@ -17,6 +17,8 @@ struct tg_bo { u32 handle, size; void *map; };
 #define TG_MORE_COPY	4u	/* TINYGPU_CMD_COPY: COPY and FILL */
 #define TG_MORE_MERGE	8u	/* .. MERGE and SWAP */
 #define TG_MORE_HALF	16u	/* .. HALF and UPPER */
+#define TG_MORE_LD2	32u	/* LD2: two words from the same 8 bytes of the memory, into registers 2 n and 2 n + 1. A circuit without it takes it for LD */
+#define TG_MORE_ST2	64u	/* ST2 */
 struct tg_winsys {
 	int (*create)(struct tg_winsys *, u32 size, u32 flags, struct tg_bo *);		/* mapped too */
 	void (*destroy)(struct tg_winsys *, struct tg_bo *);

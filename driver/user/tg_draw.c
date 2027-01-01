@@ -419,6 +419,8 @@ static int numbers(struct tg_ctx *c, const struct tg_shader *fs, const struct vt
 			n[q[0] + i] = n[q[0] + i] * f + (q[3] ? a * n[3 + i] : i ? 0 : a);
 	}
 	if (nf) {									/* (mostly the same as the last triangle's) */
+		if (nf & 1)
+			far[nf++] = 0;							/* (each triangle's at a multiple of 8 bytes: LD2) */
 		if (c->nfar < nf || memcmp(c->far + c->nfar - nf, far, 4 * nf)) {
 			while (c->nfar + nf > c->mfar)
 				if (!(c->far = realloc(c->far, 4 * (c->mfar = 2 * c->mfar + 1024))))
@@ -836,7 +838,7 @@ static int passes(struct tg_ctx *c)
 	for (u32 k = 0; k < c->nps; k++) {
 		u32 n = c->ps[k].n + (c->ps[k].restore || !c->ps[k].n), b = c->ps[k].fs->numbers > 12; at = ROUND(at + n * (128 << b) + ROUND(n * (4 << b), 256), 256);
 	}
-	u32 fa = at; at += 4 * c->nfar;
+	u32 fa = at = ROUND(at, 8); at += 4 * c->nfar;
 	if (t->size < at) {
 		c->ws->finish(c->ws); drop(c, t); r = c->ws->create(c->ws, at * 3 / 2, 0, t);
 		if (r)

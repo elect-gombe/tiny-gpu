@@ -4,6 +4,7 @@ import ctypes, os, random, sys
 import numpy as np
 H = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [os.path.join(H, "../../tools/shc")]
 import k138, sim32
+os.environ.setdefault("TGM_HAS", "47")                 # (MULHU too)
 U = np.uint32; g = ctypes.CDLL(os.path.abspath(sys.argv[1])); N = int(sys.argv[2]) if len(sys.argv) > 2 else 200; rnd = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
 g.tgm_new.restype = ctypes.c_void_p; g.tgm_error.restype = ctypes.c_char_p
 for f in ("tgm_wr", "tgm_error"): getattr(g, f).argtypes = [ctypes.c_void_p] + [ctypes.c_uint32] * (2 if f == "tgm_wr" else 0)

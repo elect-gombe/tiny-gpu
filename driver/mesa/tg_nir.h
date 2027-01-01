@@ -21,7 +21,7 @@ struct tg_key {
 /* where a stage's constant memory has what (behind the core's own things: driver/user/tg_draw.c) */
 enum { TG_C_VBO = 160, TG_C_TEX = 192, TG_C_UBO = 256, TG_C_DATA = 148, TG_C_DEST = 152, TG_C_BLEND = 4096, TG_C_FAR = 4096 + 64 };
 /* the shader in NIR (not changed) -> a file for tg_shader_load(), malloc()ed; NULL: why says what the GPU's compiler does not know */
-extern int tg_more;                 /* what this circuit can do beyond the first ones. 1: FSAT, and FMAI, FMULI, FCVT, FCVTU with a field of a pixel (older ones take FSAT for a branch and hang) */
+extern int tg_more;                 /* what this circuit can do beyond the first ones. 1: FSAT, and FMAI, FMULI, FCVT, FCVTU with a field of a pixel (older ones take FSAT for a branch and hang). 4: LD2, 8: ST2: two words with one instruction */
 uint32_t *tg_compile(const struct nir_shader *nir, const struct tg_key *key, size_t *bytes, char *why, size_t why_n, int *instructions);
 /* what a vertex shader's outputs are that it only hands on: to[4 * location + component]: 0: something worked out; 1 + 4 * attribute + component; 255: the same number for all vertices */
 void tg_handed_on(const struct nir_shader *nir, uint8_t to[256]);

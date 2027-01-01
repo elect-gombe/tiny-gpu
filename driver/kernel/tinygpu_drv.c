@@ -156,11 +156,13 @@ struct tg_job {
 
 #ifdef TG_FAKE						/* driver/test/linux: no GPU, but something that answers like one */
 #include "../test/linux/fake_gpu.h"
+static u32 tg_marks(struct tg_device *tg) { return 0; }
 #else
 #define TG_BASE_OK(b)	((b) == 0)			/* the GPU's address 0 is the DDR3's */
 /* (writel: what the CPU stored before gets to the memory first) */
 static void tg_writel(struct tg_device *tg, u32 word, u32 val) { writel(val, tg->io + 4 * word); }
 static u32 tg_readl(struct tg_device *tg) { return readl(tg->io); }
+static u32 tg_marks(struct tg_device *tg) { return readl(tg->io + 0x61c); }
 #endif
 
 static void tg_wr(void *p, u32 word, u32 val)
@@ -762,6 +764,7 @@ static int tg_ioctl_info(struct drm_device *drm, void *data, struct drm_file *fi
 	*(struct drm_tinygpu_info *)data = (struct drm_tinygpu_info){ .memory = to_tg(drm)->pool, .threads = TG_THREADS, .width = fixed_size ? TG_WIDTH : TG_MAX_PICTURE, .height = fixed_size ? TG_HEIGHT : TG_MAX_PICTURE, .stride = TG_STRIDE,
 		.features = TINYGPU_INFO_STAYS | (to_tg(drm)->caps & TG_CAP_ONCHIP ? TINYGPU_INFO_DMA | TINYGPU_INFO_SHORT_RECORDS : 0) | (to_tg(drm)->caps & TG_CAP_ONE_LIST && READ_ONCE(one_list) ? TINYGPU_INFO_ONE_LIST : 0) |
 			(to_tg(drm)->caps & TG_CAP_FIELDS ? TINYGPU_INFO_FIELDS : 0) | (to_tg(drm)->caps & TG_CAP_PIXELS ? TINYGPU_INFO_PIXELS : 0) |
+			(to_tg(drm)->caps & TG_CAP_LD2 ? TINYGPU_INFO_LD2 : 0) | (to_tg(drm)->caps & TG_CAP_ST2 ? TINYGPU_INFO_ST2 : 0) |
 			(dma & TG_CAP_COPY ? TINYGPU_INFO_COPY : 0) | (dma & TG_CAP_MERGE ? TINYGPU_INFO_MERGE : 0) | (dma & TG_CAP_HALF ? TINYGPU_INFO_HALF : 0) };
 	return 0;
 }
@@ -962,7 +965,7 @@ static int tg_ask(struct tg_device *tg)
 {
 	struct drm_gem_vram_object *g; u32 st = tg_readl(tg); int ret;
 
-	tg->caps = TG_CAPS(st); tg->pass_irq = st & TG_ST_PASS_IRQ;
+	tg->caps = TG_CAPS(st) | TG_CAPS_MARKS(tg_marks(tg)); tg->pass_irq = st & TG_ST_PASS_IRQ;
 	g = drm_gem_vram_create(&tg->drm, PAGE_SIZE, 0);
 	if (IS_ERR(g))
 		return PTR_ERR(g);

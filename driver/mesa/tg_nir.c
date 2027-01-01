@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* NIR -> tiny-gpu's machine code. Scalar: every thread has 29 integer registers (R) and 32 of 18-bit floats (F); branches name the place where their threads meet again (BNZ / BZ .. JOIN).
- * What the hardware has no instruction for (roots, sine, 32-bit conversions, textures, blending) is made of others here. The instructions' wait fields stay 0: "wait for all", right but slow. */
+ * What the hardware has no instruction for (roots, sine, 32-bit conversions, textures, blending) is made of others here. What an instruction waits for: common/tg_waits.h. */
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -10,6 +10,7 @@
 #include "nir_builder.h"
 #include "nir_schedule.h"
 #include "tg_nir.h"
+#include "../common/tg_waits.h"
 
 enum { ADD, SUB, AND, OR, XOR, SHL, SHR, MUL, MULHU, CEQ, CLT, CLTU, CMOV, MOV, FEQ, FLT, FLE, LD, ST, LDK, BNZ, BZ, JOIN, FSAT, NORMAL = 32, LABEL, BR };
 enum { R, F };
@@ -28,8 +29,8 @@ enum { R, F };
 #define MAX16 0x0B00u
 enum { MAXI = 6000, MAXV = 6000 };
 
-struct ins { uint8_t kind; bool rw; int d, s, t, lab, join; uint64_t w; };   /* rw: d is read too */
-struct vreg { uint8_t file; int8_t fixed; int16_t color; };
+struct ins { uint8_t kind, al; bool rw; int d, s, t, lab, join; uint64_t w; };   /* rw: d is read too; al: LD, ST: what is in s is a multiple of 8 bytes (2: and 4 more), so two of them may go together */
+struct vreg { uint8_t file; int8_t fixed; int16_t color, pair; };      /* pair: the value that comes from, or goes to, the other half of the same 8 bytes: best in the register beside it */
 struct form { uint32_t w[8]; int n; };
 struct loop { int brk, cont; };
 struct cc {
@@ -39,7 +40,7 @@ struct cc {
    struct { uint32_t x; int v; uint8_t file; } kc[64]; int nk;      /* the numbers that a block has in registers */
    struct form slot[16]; int nslot, ubo_slot[4]; uint32_t words[64]; int nwords; bool pixel_y;
    uint32_t in[72 * 4]; int nin, number; struct { int loc, comp, reg, n, kind; } var[64]; int nvar; struct { int loc, comp; } far[64]; int nfar, far_at; bool any_far; int far_min, tight, nv0; uint32_t outw[64 * 3]; int nout;
-   int o[4], kill, w, color; bool has_color, uses_ubo_mem;
+   int o[4], kill, w, color; bool has_color, uses_ubo_mem, pairs;
 };
 #define NO(...) do { snprintf(c->why, c->why_n, __VA_ARGS__); longjmp(c->out, 1); } while (0)
 
@@ -47,7 +48,7 @@ int tg_more;
 #define FIELD(k) ((uint64_t)(k) << 32)                     /* of a pixel, to and from a float (tg_more & 1). 1, 2, 3: blue, green, red of 5, 6, 5 bits; to an integer 4, 5: byte 0, 1; from one 4 .. 7: byte 0 .. 3 */
 
 /* ---- instructions */
-static int reg(struct cc *c, int file) { if (c->nv == MAXV) NO("too many values"); c->v[c->nv] = (struct vreg){ file, -1, -1 }; return c->nv++; }
+static int reg(struct cc *c, int file) { if (c->nv == MAXV) NO("too many values"); c->v[c->nv] = (struct vreg){ file, -1, -1, -1 }; return c->nv++; }
 static int fixed(struct cc *c, int file, int no) { int r = reg(c, file); c->v[r].fixed = no; return r; }
 static struct ins *put(struct cc *c, int kind, uint64_t w, int d, int s, int t)
 {
@@ -240,12 +241,13 @@ static void ubo(struct cc *c, nir_intrinsic_instr *i)
 {
    int d = dst(c, &i->def); if (!nir_src_is_const(i->src[0]) || nir_src_as_uint(i->src[0]) > 3 || i->def.bit_size != 32) NO("a buffer of constants that is not known");
    uint32_t b = nir_src_as_uint(i->src[0]), at = nir_src_is_const(i->src[1]) ? nir_src_as_uint(i->src[1]) : 0; int base = -1;
+   int al = nir_src_is_const(i->src[1]) ? 1 : nir_intrinsic_align_mul(i) % 8 ? 0 : nir_intrinsic_align_offset(i) % 8 == 4 ? 2 : nir_intrinsic_align_offset(i) % 8 ? 0 : 1;
 
    for (int j = 0; j < i->def.num_components; j++) {
       if (!(nir_def_components_read(&i->def) >> j & 1)) continue;
       if (nir_src_is_const(i->src[1]) && !c->uses_ubo_mem) { opi(c, LDK, d + j, -1, slot(c, 3, 4u, TG_C_UBO + 4 * b, at + 4 * j)); continue; }
       if (base < 0) { base = ldk(c, R, slot_half(c, TG_C_UBO + 4 * b)); if (!nir_src_is_const(i->src[1])) base = op2(c, ADD, reg(c, R), base, opi(c, AND, reg(c, R), opi(c, SHR, reg(c, R), val(c, i->src[1].ssa, 0, R), 1), 0x7FFF)); }   /* (a buffer has up to 64 KB. A number that is nonsense must not lead out of the memory: there the circuit may wait for ever) */
-      put(c, NORMAL, word(LD, true, (at + 4 * j) / 2), d + j, base, -1);
+      put(c, NORMAL, word(LD, true, (at + 4 * j) / 2), d + j, base, -1)->al = al;
    }
 }
 
@@ -358,7 +360,7 @@ static int again(struct cc *c, nir_instr *p, int comp, int file)
    if (i->intrinsic == nir_intrinsic_load_ubo && nir_src_is_const(i->src[0]) && nir_src_is_const(i->src[1]) && !c->uses_ubo_mem && nir_src_as_uint(i->src[0]) < 4) return ldk(c, file, slot(c, 3, 4u, TG_C_UBO + 4 * nir_src_as_uint(i->src[0]), nir_src_as_uint(i->src[1]) + 4 * comp));
    int o = i->intrinsic == nir_intrinsic_load_interpolated_input; if (!c->any_far || (!o && i->intrinsic != nir_intrinsic_load_input) || !nir_src_is_const(i->src[o])) return -1;
    int l = nir_intrinsic_io_semantics(i).location + nir_src_as_uint(i->src[o]), q = nir_intrinsic_component(i) + comp, d; if (!is_flat(c, l, q, in_kind(i))) return -1;
-   d = far(c, l, q); o = reg(c, file); put(c, NORMAL, word(LD, true, 2 * d), o, far_base(c), -1); d = o; return d;
+   d = far(c, l, q); o = reg(c, file); int at = far_base(c); put(c, NORMAL, word(LD, true, 2 * d), o, at, -1)->al = 1; d = o; return d;
 }
 static void intrinsic(struct cc *c, nir_intrinsic_instr *i)
 {
@@ -376,7 +378,7 @@ static void intrinsic(struct cc *c, nir_intrinsic_instr *i)
 
       if (!vs) {
          for (int j = 0; j < i->def.num_components; j++) if (used >> j & 1) {
-            if (c->any_far && is_flat(c, l, q + j, in_kind(i))) { int e = far(c, l, q + j); put(c, NORMAL, word(LD, true, 2 * e), d + j, far_base(c), -1); }
+            if (c->any_far && is_flat(c, l, q + j, in_kind(i))) { int e = far(c, l, q + j); int at = far_base(c); put(c, NORMAL, word(LD, true, 2 * e), d + j, at, -1)->al = 1; }
             else op2(c, MOV, d + j, -1, varying(c, l, q + j, in_kind(i)));
          }
          break;
@@ -387,7 +389,7 @@ static void intrinsic(struct cc *c, nir_intrinsic_instr *i)
       for (int j = 0; j < i->def.num_components; j++) {
          int e = q + j; if (!(used >> j & 1)) continue;
          if (kind == 5) { int x = fp(c, FMUL, reg(c, F), tg_more & 1 ? fp(c, FCVTU | FIELD(4 + e), reg(c, F), t, -1) : fp(c, FCVTU, reg(c, F), opi(c, AND, reg(c, R), opi(c, SHR, reg(c, R), t, 8 * e), 255), -1), KF(c, 1 / 255.f)); op2(c, MOV, d + j, -1, x); }
-         else if (e < kind) put(c, NORMAL, word(LD, true, (c->k->attr[at].at + 4 * e) / 2), d + j, a, -1);
+         else if (e < kind) put(c, NORMAL, word(LD, true, (c->k->attr[at].at + 4 * e) / 2), d + j, a, -1)->al = c->k->attr[at].stride % 8 == 0;
          else op2(c, MOV, d + j, -1, K(c, c->file[i->def.index], e == 3 ? 0x3F800000 : 0));
       }
       break; }
@@ -407,7 +409,7 @@ static void intrinsic(struct cc *c, nir_intrinsic_instr *i)
          int o = -1; uint32_t id = l == VARYING_SLOT_POS ? 0x100 : l; if (l == VARYING_SLOT_CLIP_DIST0 || l == VARYING_SLOT_CLIP_DIST1) NO("clip distances");
          for (int e = 0; e < c->nout; e++) if (c->outw[3 * e] == id && c->outw[3 * e + 1] == q + j) o = e;
          if (o < 0) { if (c->nout == 64) NO("more than 64 numbers a vertex"); o = c->nout++; c->outw[3 * o] = id; c->outw[3 * o + 1] = q + j; c->outw[3 * o + 2] = o; }
-         int f = c->file[i->src[0].ssa->index]; put(c, NORMAL, word(ST, false, 2 * o), -1, c->var[1].reg, val(c, i->src[0].ssa, j, nir_src_is_const(i->src[0]) ? R : f));
+         int f = c->file[i->src[0].ssa->index]; bool even = nir_src_is_const(i->src[0]) && !(nir_src_comp_as_uint(i->src[0], j) & 63); int x = val(c, i->src[0].ssa, j, !nir_src_is_const(i->src[0]) ? f : even && tg_more & 8 ? F : R);      /* (a number like 1.0 with the floats: it may go together with one of them) */ put(c, NORMAL, word(ST, false, 2 * o), -1, c->var[1].reg, x)->al = 1;
       }
       break; }
    case nir_intrinsic_ddx: case nir_intrinsic_ddy: {       /* of an input: derivatives() leaves only those. Its plane's step, and what the division by w does to it */
@@ -534,6 +536,50 @@ static void finish(struct cc *c, int z, int rest, int end)
    put(c, NORMAL, 0x1210, -1, rgb, dep);
 }
 
+/* ---- two words with one instruction (tg_more & 4: LD2, & 8: ST2): the other half of the same 8 bytes comes next to the first, where nothing is in the way. Then fuse() makes one of the two if they
+ * got registers 2 n and 2 n + 1, in either order. A shader reads nothing that a shader wrote: loads and stores pass each other */
+static bool is_mem(const struct ins *i, int op) { return i->kind == NORMAL && i->al && (i->w >> 28 & 15) == 6 && (i->w >> 7 & 31) == (unsigned)op; }
+static uint32_t half_of(const struct ins *i) { return (uint32_t)(i->w >> 32) + (i->al == 2 ? 2 : 0); }
+static bool other_half(const struct ins *a, const struct ins *b) { return a->s == b->s && a->al == b->al && (half_of(a) ^ half_of(b)) == 2; }
+static bool uses(const struct ins *i, int v) { return i->s == v || i->t == v || i->d == v; }
+static void pairs(struct cc *c)
+{
+   for (int op = LD; op <= ST; op++) for (int k = 0; k < c->n && tg_more >> (op == ST ? 3 : 2) & 1; k++) {
+      struct ins a = c->i[k]; if (!is_mem(&a, op)) continue;
+      for (int j = k + 1; j < c->n; j++) {
+         struct ins b = c->i[j]; if (b.kind != NORMAL || b.d == a.s || (b.w >> 28 == 6 && (b.w >> 7 & 31) == JOIN)) break;
+         int va = op == LD ? a.d : a.t, vb = op == LD ? b.d : b.t; bool way = true;
+         if (is_mem(&b, op) && other_half(&a, &b) && va != vb && c->v[va].file == c->v[vb].file && a.d != a.s) {
+            for (int q = k + 1; q < j && way; q++) way = op == LD ? !uses(&c->i[q], vb) : c->i[q].d != va;
+            if (way && op == LD) { memmove(c->i + k + 2, c->i + k + 1, sizeof a * (j - k - 1)); c->i[k + 1] = b; c->v[va].pair = vb; c->v[vb].pair = va; k++; }
+            if (way && op == ST && j == k + 1) { if (c->v[va].pair < 0 && c->v[vb].pair < 0) c->v[va].pair = vb, c->v[vb].pair = va; k++; }
+            else if (way && op == ST) { memmove(c->i + k, c->i + k + 1, sizeof a * (j - k - 1)); c->i[j - 1] = a; k--; }      /* (another one has come to this place; these two are met again) */
+            break;
+         }
+         if (op == ST && b.kind == NORMAL && b.d == a.t) break;
+         if (op == ST && (b.w & 0xF0000F80) == (a.w & 0xF0000F80) && b.s == a.s && b.w >> 32 == a.w >> 32) break;      /* (written twice) */
+      }
+   }
+}
+static void fuse(struct cc *c)
+{
+   int m = 0;
+   for (int k = 0; k < c->n; k++) {
+      struct ins a = c->i[k], *b = &c->i[k + 1]; c->i[m++] = a; if (k + 1 == c->n) break;
+      for (int op = LD; op <= ST; op++) {
+         if (!is_mem(&a, op) || !is_mem(b, op) || !(tg_more >> (op == ST ? 3 : 2) & 1)) continue;
+         int va = op == LD ? a.d : a.t, vb = op == LD ? b->d : b->t;
+         if (c->v[a.s].color != c->v[b->s].color || a.al != b->al || (half_of(&a) ^ half_of(b)) != 2 || c->v[va].file != c->v[vb].file || (c->v[va].color ^ c->v[vb].color) != 1 || (op == LD && c->v[va].file == R && c->v[va].color == c->v[a.s].color)) continue;
+         c->i[m - 1] = c->v[va].color & 1 ? *b : a; c->i[m - 1].w |= op == LD ? 1u << 17 : 1u << 27; k++; break;
+      }
+   }
+   if (getenv("TINYGPU_LIVE")) {
+      int n[4] = { 0 }, al = 0; for (int k = 0; k < m; k++) { const struct ins *i = &c->i[k]; if (i->kind != NORMAL || (i->w >> 28 & 15) != 6) continue; int o = i->w >> 7 & 31; if (o == LD) n[i->w >> 17 & 1]++; if (o == ST) n[2 + (i->w >> 27 & 1)]++; al += (o == LD || o == ST) && i->al && !(i->w >> (o == LD ? 17 : 27) & 1); }
+      fprintf(stderr, "pairs: LD %d, LD2 %d, ST %d, ST2 %d; %d alone at 8 bytes\n", n[0], n[1], n[2], n[3], al);
+   }
+   c->n = m;
+}
+
 /* ---- registers */
 #define BIT(m, i) ((m)[(i) >> 6] >> ((i) & 63) & 1)
 #define SETB(m, i) ((m)[(i) >> 6] |= 1ull << ((i) & 63))
@@ -623,13 +669,31 @@ static bool colour(struct cc *c, int room)
    }
    int *mate = malloc(sizeof(int) * c->nv); memset(mate, -1, sizeof(int) * c->nv);
    for (int k = 0; k < m; k++) { struct ins *i = &c->i[k]; if (i->kind == NORMAL && i->w >> 28 == 6 && (i->w >> 7 & 31) == MOV && !(i->w >> 12 & 1) && c->v[i->d].file == c->v[i->t].file) { mate[i->d] = i->t; if (mate[i->t] < 0) mate[i->t] = i->d; } }
+   int16_t *col0 = malloc(sizeof *col0 * c->nv); for (int k = 0; k < c->nv; k++) col0[k] = c->v[k].color;
+#define BUSY(k, b) do { b = c->v[k].file == R ? 7ull << 29 : 0; for (int q = 0; q < nw; q++) for (uint64_t x = adj[(size_t)(k) * nw + q]; x; x &= x - 1) { int o = c->v[64 * q + __builtin_ctzll(x)].color; if (o >= 0) b |= 1ull << o; } } while (0)
+   const int sp0 = sp; int two = c->pairs ? 2 : 0;          /* 2: a pair gets its registers at once; if that leaves another one without: 1: one after the other; 0: as if there were none */
+   for (;; two--, ok = true, sp = sp0) {
    while (sp > 0 && ok) {
-      int k = stack[--sp], pick = -1; uint64_t busy = c->v[k].file == R ? 7ull << 29 : 0;
+      int k = stack[--sp], pick = -1, o2 = two ? c->v[k].pair : -1; if (c->v[k].color >= 0) continue;
+      if (o2 >= 0 && c->v[o2].fixed < 0 && o2 != k) {
+         uint64_t b1, b2; BUSY(k, b1); BUSY(o2, b2); const int n2 = c->v[o2].color, m2 = mate[k] >= 0 ? c->v[mate[k]].color : -1;
+         if (n2 >= 0) { if (!(b1 >> (n2 ^ 1) & 1)) pick = n2 ^ 1; }
+         else {
+            const uint64_t ev = 0x55555555ull, f = ~b1 & ((~b2 >> 1 & ev) | (~b2 << 1 & ~ev)) & 0xFFFFFFFFull;      /* free here, the one beside it there */
+            if (f) { pick = m2 >= 0 && f >> m2 & 1 ? m2 : __builtin_ctzll(f); if (two > 1) c->v[o2].color = pick ^ 1; }
+         }
+         if (pick >= 0) { c->v[k].color = pick; continue; }
+      }
+      uint64_t busy = c->v[k].file == R ? 7ull << 29 : 0;
       for (int q = 0; q < nw; q++) for (uint64_t x = adj[(size_t)k * nw + q]; x; x &= x - 1) { int o = c->v[64 * q + __builtin_ctzll(x)].color; if (o >= 0) busy |= 1ull << o; }
       if (mate[k] >= 0 && c->v[mate[k]].color >= 0 && !(busy >> c->v[mate[k]].color & 1)) pick = c->v[mate[k]].color;
       for (int r = 0; r < 32 && pick < 0; r++) if (!(busy >> r & 1)) pick = r;
       ok = pick >= 0; c->v[k].color = pick;
    }
+      if (ok || !two) break;
+      for (int k = 0; k < c->nv; k++) c->v[k].color = col0[k];
+   }
+   free(col0);
    for (int k = m = 0; k < c->n; k++) {                   /* (moves to where it is) */
       struct ins i = c->i[k]; if (ok && i.kind == NORMAL && i.w >> 28 == 6 && (i.w >> 7 & 31) == MOV && !(i.w >> 12 & 1) && c->v[i.d].file == c->v[i.t].file && c->v[i.d].color == c->v[i.t].color) continue;
       c->i[m++] = i;
@@ -819,7 +883,7 @@ static void scan(struct cc *c)
    int other = c->s->info.stage == MESA_SHADER_VERTEX ? 2 + util_bitcount(vb) : 4 * util_bitcount(tex) + c->k->blend + dyn; c->uses_ubo_mem = n + other > 16;
 }
 
-static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int tight, size_t *bytes, char *why, size_t why_n, int *instructions)
+static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int tight, bool two, size_t *bytes, char *why, size_t why_n, int *instructions)
 {
    struct cc *c = calloc(1, sizeof *c); nir_shader *s = nir_shader_clone(NULL, nir); uint32_t *volatile out = NULL; bool vs = s->info.stage == MESA_SHADER_VERTEX; static const nir_lower_tex_options tl = { .lower_txp = ~0u, .lower_rect = true };
 
@@ -842,19 +906,21 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int ti
       int lanes = opi(c, AND, reg(c, R), fixed(c, R, 30), 0xffff), id = op2(c, ADD, reg(c, R), op2(c, MUL, reg(c, R), fixed(c, R, 29), lanes), fixed(c, R, 31)), base = ldk(c, R, slot(c, 5, 5u, 2u, 2u, 1u, F_SHR)), first = ldk(c, R, slot(c, 2, 5u, 0u));
       c->var[0].reg = op2(c, ADD, reg(c, R), id, first); c->var[1].reg = op2(c, ADD, reg(c, R), base, opi(c, MUL, reg(c, R), id, 0)); c->nout = 4; for (uint32_t j = 0; j < 4; j++) { uint32_t o[3] = { 0x100, j, j }; memcpy(c->outw + 3 * j, o, sizeof o); }
       int at = c->n - 2; while (!((c->i[at].w >> 7 & 31) == MUL && c->i[at].w >> 28 == 6)) at--;           /* (its size is known at the end) */
-      c->nk = 0; list(c, &nir_start_block(c->f)->cf_node, NULL); c->i[at].w = word(MUL, true, 2 * c->nout); put(c, NORMAL, 0xF0000000u, -1, -1, -1);
+      c->nk = 0; list(c, &nir_start_block(c->f)->cf_node, NULL); const int rec = tg_more & 12 ? (c->nout + 1) & ~1 : c->nout; c->i[at].w = word(MUL, true, 2 * rec); c->number = rec;      /* (whole 8 bytes) */ put(c, NORMAL, 0xF0000000u, -1, -1, -1);
    } else {
       c->number = key->blend ? 10 : 7; c->kill = reg(c, R); int rest = c->nlab++, end = c->nlab++, z = fmak(c, FMAC, reg(c, F), fixed(c, F, 0), -1, 1); z = fmak(c, FMAI, reg(c, R), fixed(c, F, 1), z, 2);
       if (key->blend) branch(c, BNZ, cmp(c, FLT, ldk(c, F, 6), KF(c, 0)), rest, end);
       for (int j = 0; j < 4; j++) { c->o[j] = reg(c, F); opi(c, MOV, c->o[j], -1, j == 3 ? 0x3F800000 : 0); } opi(c, MOV, c->kill, -1, 0); c->w = fp(c, FRCP, reg(c, F), plane(c, 3), -1); inputs(c);
       list(c, &nir_start_block(c->f)->cf_node, NULL); c->nk = 0; finish(c, z, rest, end);
    }
+   c->pairs = two; if (two) pairs(c);
    for (int k = 0, room = 30; !colour(c, 0); k++, room -= 3) {
       if (!tight || k == 2) NO("not enough registers");    /* (first try another order: compile()'s caller) */
       c->nv0 = c->nv; for (int v = 0; v < c->nv; v++) if (c->v[v].fixed < 0) c->v[v].color = -1;
       colour(c, room); for (int v = 0; v < c->nv; v++) if (c->v[v].fixed < 0) c->v[v].color = -1;
    }
 
+   if (two) fuse(c);
    int *lab = malloc(sizeof(int) * (c->nlab + 1)), n = 0; for (int k = 0; k < c->n; k++) if (c->i[k].kind == LABEL) lab[c->i[k].lab] = n; else n++;
    if (getenv("TINYGPU_LIVE")) fprintf(stderr, "try %d: %d instr\n", tight, n);
    if (n > 1024) { free(lab); NO("%d instructions", n); }
@@ -863,7 +929,7 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int ti
    for (uint32_t j = 0; j < 4 && !vs; j++) desc[nd++] = 1 << 16 | j, desc[nd++] = TG_C_TEX + 16 * j;
    if (!vs && key->blend) for (uint32_t j = 0; j < 4; j++) { uint32_t *q = c->in + 4 * c->nin++; q[0] = ~0u; q[1] = TG_C_BLEND + 4 * j; q[2] = 3; q[3] = 6 + j; }
    uint32_t cnt[9] = { 2 * n, 0, 4 * c->nin, vs ? 3 * c->nout : 0, c->nslot, 0, vs ? 0 : 4, nd, nf }, tot = 15; for (int j = 0; j < 9; j++) tot += cnt[j];
-   out = malloc(4 * tot); uint32_t *q = out, h[6] = { 0x48534754, 1, (vs ? 0 : 1) | (uint32_t)c->pixel_y << 8, vs ? 4 * c->nout : 0, 0, vs ? 0 : c->number }; memcpy(q, h, 24); memcpy(q + 6, cnt, 36); q += 15;
+   out = malloc(4 * tot); uint32_t *q = out, h[6] = { 0x48534754, 1, (vs ? 0 : 1) | (uint32_t)c->pixel_y << 8, vs ? 4 * c->number : 0, 0, vs ? 0 : c->number }; memcpy(q, h, 24); memcpy(q + 6, cnt, 36); q += 15;
    for (int k = 0, pc = 0; k < c->n; k++) {
       struct ins *i = &c->i[k]; uint64_t w = i->w; if (i->kind == LABEL) continue;
 #define NO_OF(x) ((x) < 0 ? 0u : (uint32_t)c->v[x].color)
@@ -875,6 +941,7 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int ti
       }
       *q++ = (uint32_t)w; *q++ = w >> 32; pc++;
    }
+   if (!getenv("TINYGPU_WAIT_ALL")) tg_waits(q - 2 * n, n);
    memcpy(q, c->in, 16 * c->nin); q += 4 * c->nin; if (vs) { memcpy(q, c->outw, 12 * c->nout); q += 3 * c->nout; } memcpy(q, sl, 4 * c->nslot); q += c->nslot; if (!vs) { memcpy(q, scaled, 16); q += 4; } memcpy(q, desc, 4 * nd); q += nd; memcpy(q, form, 4 * nf);
    *bytes = 4 * tot; if (instructions) *instructions = n; free(lab);
 end:
@@ -883,7 +950,8 @@ end:
 uint32_t *tg_compile(const nir_shader *nir, const struct tg_key *key, size_t *bytes, char *why, size_t why_n, int *instructions)
 {
    uint32_t *q = NULL; int n0 = why_n;                     /* fast; short and in an order that needs few registers; what can be read again not kept; no numbers kept; in the order that needs fewest */
-   for (int k = 0; k < 5 && !q; k++) { q = compile(nir, key, k, bytes, why, n0, instructions); if (!q && (!n0 || (!strstr(why, "registers") && !strstr(why, "instructions")))) break; }
+   const int two = tg_more & 12 ? 2 : 1;                   /* (each first with pairs of loads and stores, which may need a register more) */
+   for (int k = 0; k < 5 * two && !q; k++) { q = compile(nir, key, k / two, two == 2 && !(k & 1), bytes, why, n0, instructions); if (!q && (!n0 || (!strstr(why, "registers") && !strstr(why, "instructions")))) break; }
    return q;
 }
 
