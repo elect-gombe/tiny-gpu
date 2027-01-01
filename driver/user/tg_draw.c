@@ -74,7 +74,7 @@ struct tg_shader *tg_shader_load(struct tg_ctx *c, const void *file, size_t byte
 			goto bad;
 		(&s->prog)[k].w = f + at; (&s->prog)[k].n = f[6 + k]; at += f[6 + k];
 	}
-	if (s->numbers > MAXN || s->slot.n > 16 || !s->prog.n)
+	if (s->numbers > MAXN || s->slot.n > 16 || !s->prog.n || s->prog.n > (c->ws->more & TG_MORE_LONG ? 2048 : 1024))	/* (two words an instruction) */
 		goto bad;
 	s->data_at = ROUND(4 * s->prog.n, 32);
 	if (c->ws->create(c->ws, s->data_at + 4 * s->data.n + 32, TINYGPU_BO_PROGRAM, &s->code))

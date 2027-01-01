@@ -923,7 +923,7 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int ti
    if (two) fuse(c);
    int *lab = malloc(sizeof(int) * (c->nlab + 1)), n = 0; for (int k = 0; k < c->n; k++) if (c->i[k].kind == LABEL) lab[c->i[k].lab] = n; else n++;
    if (getenv("TINYGPU_LIVE")) fprintf(stderr, "try %d: %d instr\n", tight, n);
-   if (n > 1024) { free(lab); NO("%d instructions", n); }
+   if (n > (tg_more & 16 ? 1024 : 512)) { free(lab); NO("%d instructions", n); }
    uint32_t form[256], sl[16], nf = 0, scaled[4] = { 0, 0x477FFF00, 0, 0 }, desc[16], nd = 0; if (!vs) { scaled[2] = nf; form[nf++] = 2; form[nf++] = 0xC7000000; form[nf++] = 0x100; }
    for (int j = 0; j < c->nslot; j++) { sl[j] = nf; for (int q = 0; q < c->slot[j].n; q++) form[nf++] = c->slot[j].w[q]; form[nf++] = 0x100; }
    for (uint32_t j = 0; j < 4 && !vs; j++) desc[nd++] = 1 << 16 | j, desc[nd++] = TG_C_TEX + 16 * j;

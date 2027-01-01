@@ -19,6 +19,7 @@ struct tg_bo { u32 handle, size; void *map; };
 #define TG_MORE_HALF	16u	/* .. HALF and UPPER */
 #define TG_MORE_LD2	32u	/* LD2: two words from the same 8 bytes of the memory, into registers 2 n and 2 n + 1. A circuit without it takes it for LD */
 #define TG_MORE_ST2	64u	/* ST2 */
+#define TG_MORE_LONG	256u	/* programs of up to 1024 instructions. Without it 512: older circuits read instruction 512 + n as n, and may never end */
 #define TG_MORE_NEIGHBOURS 128u	/* PASS_NEIGHBOURS: the kernel's driver knows it (an older one refuses the job) */
 struct tg_winsys {
 	int (*create)(struct tg_winsys *, u32 size, u32 flags, struct tg_bo *);		/* mapped too */

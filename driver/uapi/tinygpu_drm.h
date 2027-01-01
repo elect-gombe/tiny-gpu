@@ -175,6 +175,7 @@ struct drm_tinygpu_info {
 #define TINYGPU_INFO_ST2	0x400	/* ST2 */
 #define TINYGPU_INFO_NEIGHBOURS	0x800	/* (the driver, not the circuit) PASS_NEIGHBOURS is allowed */
 #define TINYGPU_INFO_LD4	0x1000	/* LD4 and ST4: four words of the same 16 bytes */
+#define TINYGPU_INFO_LONG	0x2000	/* programs of up to 1024 instructions. A circuit without it reads instruction 512 + n as n, and may never end: 512 at most */
 
 #define DRM_IOCTL_TINYGPU_GEM_CREATE	DRM_IOWR(DRM_COMMAND_BASE + DRM_TINYGPU_GEM_CREATE, struct drm_tinygpu_gem_create)
 #define DRM_IOCTL_TINYGPU_GEM_MMAP	DRM_IOWR(DRM_COMMAND_BASE + DRM_TINYGPU_GEM_MMAP, struct drm_tinygpu_gem_mmap)

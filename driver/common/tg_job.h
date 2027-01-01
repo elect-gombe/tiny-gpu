@@ -51,8 +51,9 @@ struct tg_count { u32 launches, ops, words, copies; };	/* what tg_build() will n
 #define TG_CAP_LD2	1024u		/* LD2, ST2: two words with one instruction */
 #define TG_CAP_ST2	2048u
 #define TG_CAP_LD4	4096u		/* LD4, ST4 */
+#define TG_CAP_LONG	8192u		/* programs of more than 512 instructions run right */
 #define TG_CAPS(status)	((((status) >> 20 & 15) ? TG_CAP_ONE_LIST | TG_CAP_ONCHIP : 0u) | ((status) >> 29 & 1 ? TG_CAP_FIELDS | TG_CAP_ANY : 0u) | ((status) >> 30 & 1 ? TG_CAP_PIXELS : 0u))	/* (all circuits with passes in lists have the other things too) */
-#define TG_CAPS_MARKS(marks)	(((marks) >> 21 & 1 ? TG_CAP_LD2 : 0u) | ((marks) >> 22 & 1 ? TG_CAP_ST2 : 0u) | ((marks) >> 25 & 1 ? TG_CAP_LD4 : 0u))	/* the word at byte 0x61c, not the status: there bits 23:20 are the version of the lists. Older circuits have 0 here */
+#define TG_CAPS_MARKS(marks)	(((marks) >> 21 & 1 ? TG_CAP_LD2 : 0u) | ((marks) >> 22 & 1 ? TG_CAP_ST2 : 0u) | ((marks) >> 25 & 1 ? TG_CAP_LD4 : 0u) | ((marks) >> 27 & 1 ? TG_CAP_LONG : 0u))	/* the word at byte 0x61c, not the status: there bits 23:20 are the version of the lists. Older circuits have 0 here */
 
 /* Is the job allowed? cmds and relocs are the driver's own copies; only the sizes in bo[] are looked at.
  * 0 or -EINVAL; *err: the word of the commands (or the relocation) that is wrong. */

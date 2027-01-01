@@ -59,7 +59,7 @@ static void start(void)
       const char *e = getenv("TINYGPU"), *d = getenv("TINYGPU_DEBUG"); int fd; debug = d ? atoi(d) : 0; whole = !!getenv("TINYGPU_WHOLE");      /* (all of the picture each time, to compare) */
       if (e && !strcmp(e, "model")) ws = tg_winsys_model();
       else if (e && !strcmp(e, "drm") && (fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC)) >= 0) ws = tg_winsys_drm(fd);
-      mode = !ws ? 0 : e[0] == 'm' ? 1 : 2; if (ws) tg_more = (ws->more & 3) | (ws->more & TG_MORE_LD2 ? 4 : 0) | (ws->more & TG_MORE_ST2 ? 8 : 0);
+      mode = !ws ? 0 : e[0] == 'm' ? 1 : 2; if (ws) tg_more = (ws->more & 3) | (ws->more & TG_MORE_LD2 ? 4 : 0) | (ws->more & TG_MORE_ST2 ? 8 : 0) | (ws->more & TG_MORE_LONG ? 16 : 0);
       const char *c = getenv("TINYGPU_COPY"); if (ws && c && !atoi(c)) ws->more &= ~(TG_MORE_COPY | TG_MORE_MERGE | TG_MORE_HALF); dma = ws && ws->more & TG_MORE_COPY && ws->more & TG_MORE_MERGE; half = dma && ws->more & TG_MORE_HALF; pad = getenv("TINYGPU_PAD") && atoi(getenv("TINYGPU_PAD")); if (debug && ws) atexit(pixels);
    }
    pthread_mutex_unlock(&mx);
