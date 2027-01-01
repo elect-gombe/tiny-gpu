@@ -72,3 +72,47 @@ Linux's MMD; lists cut to 127, 128, 129, 161, 4,095 and 14,333 pairs. A first ve
 
 Size: about 440 LUTs and adder cells and 200 flip-flops for NT, 60 and 20 for SP (yosys, the added parts alone, so only an estimate); no block RAM, no DSP.
 Not synthesized with Gowin, not routed, not on the board.
+
+## On the newest source (small cache of four banks, BK = 4, NT in it): where it waits now, and three experiments (2027-01-01, simulated only)
+
+**The rows of notes again, without a comparison behind the notes' answer (list_rows.py).** Which chunks of a row count and whether it is the last row is worked out a cycle before,
+in registers; nothing is compared with `wtri` or `wn` any more after the notes' answer. 245 1,180,542 -> 1,171,262 (-0.8 %), 160 1,330,248 -> 1,325,698 (-0.3 %), 90 1,142,390 -> 1,137,753 (-0.4 %), window the same.
+
+**What the one load/store unit does (lsu_wait.py), 245, cycles:**
+
+| | instructions | answers | before the first answer | between answers | lines missing, queue of misses full | the rest |
+|---|---|---|---|---|---|---|
+| vertices, loads | 15,980 | 46,520 | 87,538 | 9,277 | 28,263 | 29,394 |
+| setup, loads | 11,613 | 81,746 | 81,064 | 9,982 | 25,622 | 24,595 |
+| setup, stores | 16,444 | 61,110 | 84,967 | 39,104 | 9,079 | 10,837 |
+
+With four banks the misses are no longer the biggest wait: it is the start of every memory instruction (4 to 5 cycles each), because the lanes of the next one are chosen only when it has moved into Q.
+
+**The next instruction's lanes chosen ahead (early_choice.py EC).** While Q only waits for answers the cache chooses the first lanes of the op behind it. EC = 1: two cycles less a start; EC = 2: they go on to the RAMs in the cycle in which Q changes: three.
+A model for simulation: it looks into the core by name, and it has not been looked at for timing (EC = 2 puts `q_free` in front of the RAMs' addresses).
+
+| picture | with list_rows | EC = 1 | EC = 2 |
+|---|---|---|---|
+| 245 | 1,171,262 | 1,130,746 (-3.5 %) | 1,123,560 (-4.1 %) |
+| 160 | 1,325,698 | 1,290,118 (-2.7 %) | 1,273,945 (-3.9 %) |
+| 90 | 1,137,753 | 1,094,589 (-3.8 %) | 1,084,434 (-4.7 %) |
+| window | 461,947 | 461,122 (-0.2 %) | 460,680 (-0.3 %) |
+| knot (base without list_rows) | 236,489 | 233,840 (-1.1 %) | 236,188 (-0.1 %) |
+| terrain (base without list_rows) | 247,173 | 252,890 (**+2.3 %**) | 238,048 (-3.7 %) |
+
+Same hits and pictures everywhere, but for one pixel in 245 with EC = 1. Lists cut to 127, 128, 129, 161, 4,095 and 14,333 pairs are right too (EC = 2 with list_rows).
+
+Other knobs, 245: 4 places for ops put aside instead of 2: 0.0 %; that and 8 misses instead of 4: -2.4 % (window -0.7 %); 4 victim lines besides: nothing more. `PD = 1` (the bank from a register): +4.0 %.
+
+**Two 16-bit numbers in a word (half_loads.py): what it could save.** The programs leave the second word of a pair out and spend one ALU instruction instead. Timing only: the picture is wrong, so only the time of the changed stage is used, and the setup was measured with the right vertices.
+Packed: the bones' turns (not their shifts), x and y of a place, the texture's slopes. A vertex loads 20 words instead of 29, a textured pair of triangles stores 4 fewer.
+
+| cycles | 245 | 90 | 245 with EC = 2 | 90 with EC = 2 |
+|---|---|---|---|---|
+| vertices | 221,692 -> 202,421 | 220,385 -> 203,180 | 210,743 -> 195,052 | 210,768 -> 199,578 |
+| setup | 423,811 -> 413,190 | 456,914 -> 442,834 | 390,605 -> 378,201 | 417,989 -> 405,387 |
+| together, of the picture | -2.6 % | -2.7 % | -2.5 % | -2.2 % |
+| vertices, two whole words a load (bound) | 179,266 | 178,554 | 177,106 | 177,555 |
+
+Not looked at: precision, the size of the instruction, and the record's new form, which the drawing side would have to read. Two whole words a load (two registers written) needs no new form of the data and loses no precision;
+its bound is -3.0 to -3.7 % of the picture from the vertices alone. The second word is free in this bound, so the real gain is smaller.
