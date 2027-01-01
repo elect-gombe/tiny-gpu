@@ -341,13 +341,18 @@ module dcache_dp #(
     // ---- 3: the answer
     reg [1:0] o3; reg [CH-1:0] s3; localparam RL = (RW > 0) ? RW : 1; reg [RL-1:0] r3 [1:0];     // (r3: the bank of the port's word)
     always @(posedge clk) begin r3[0] <= RL'(a2[0][RL:1]); r3[1] <= RL'(a2[1][RL:1]); end
-    wire [31:0] qp [1:0]; assign qp[0] = q[0][(RW == 0) ? '0 : r3[0]]; assign qp[1] = q[1][(RW == 0) ? '0 : r3[1]];
+    // (port 0's again for every four bits of the word, and for q2 by itself: one net to all of them ran the length of the block RAMs' column; timing)
+    wire [31:0] qp [1:0], qo; for (g = 0; g < 8; g = g + 1) begin : r3c
+        reg [RL-1:0] a /* synthesis syn_preserve = 1 */, b /* synthesis syn_preserve = 1 */; always @(posedge clk) begin a <= RL'(a2[0][RL:1]); b <= RL'(a2[0][RL:1]) ^ RL'(1); end
+        wire [31:0] qa = q[0][(RW == 0) ? '0 : a], qb = q[0][(RW == 0) ? '0 : b]; assign qp[0][4*g +: 4] = qa[4*g +: 4], qo[4*g +: 4] = qb[4*g +: 4];
+    end
+    assign qp[1] = q[1][(RW == 0) ? '0 : r3[1]];
     wire [15:0] qh [1:0]; for (g = 0; g < 2; g = g + 1) begin : hf wire [15:0] h /* synthesis syn_keep=1 */; assign h = o3[g] ? qp[g][31:16] : qp[g][15:0]; assign qh[g] = h; end    // (the half word asked for, once a port)
     for (g = 0; g < CH; g = g + 1) begin : an
         assign rd[g] = s3[g] ? qh[1] : qh[0]; assign rd_hi[g] = s3[g] ? qp[1][31:16] : qp[0][31:16];
     end
     // the word beside it: the block RAMs of a row are read together, so it is there; through a register before it goes to the lanes (timing)
-    if (P2L != 0) begin : two reg [31:0] r; always @(posedge clk) r <= q[0][r3[0] ^ RL'(1)]; assign q2 = r; end else begin : ntwo assign q2 = '0; end
+    if (P2L != 0) begin : two reg [31:0] r; always @(posedge clk) r <= qo; assign q2 = r; end else begin : ntwo assign q2 = '0; end
 `ifdef SB_SIM
     initial if ((P2L != 0 || P2S != 0) && (NR != 1 || RW == 0)) begin $display("ERROR dcache_dp: P2L needs NR = 1, RW > 0"); $finish; end
 `endif

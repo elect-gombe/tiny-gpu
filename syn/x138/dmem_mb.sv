@@ -133,26 +133,36 @@ module dmem_mb #(
     wire [SRB-1:0] s_r = {srow(k_m, s_s[SLW-1:0]), s_a[4:3]};
     // ---- the vertex memory's lanes: NB of them a cycle, two a bank, the lowest first
     reg [TB-1:0] vt; reg [NB-1:0] v_v0, v_v1; reg [LB-1:0] v_c0 [0:NB-1], v_c1 [0:NB-1];
-    wire [BT-1:0] v_any; wire [17:0] v_a [NB-1:0]; wire [NB-1:0] v_act, v_rd; wire [15:0] v_d [NB-1:0]; wire [LB-1:0] vbank [NB-1:0]; wire [RV:0] vrow [NB-1:0];
+    wire [BT-1:0] v_any; wire [17:0] v_a [NB-1:0]; wire [NB-1:0] v_act, v_rd;
+    wire [CH-1:0] v_on /* synthesis syn_keep = 1 */; wire [LB-1:0] v_bk [CH-1:0] /* synthesis syn_keep = 1 */;      // a lane wants it, which bank
+    for (g = 0; g < CH; g = g + 1) begin : von assign v_on[g] = pre[g] && !ansd[g] && pre[CH+g] && !(CH >= 24 && sq_v); assign v_bk[g] = a[g][16] ? a[g][1 +: LB] : a[g][3 +: LB]; end wire [15:0] v_d [NB-1:0]; wire [LB-1:0] vbank [NB-1:0]; wire [RV:0] vrow [NB-1:0];
     generate for (g = 0; g < BT; g = g + 1) begin : vb assign v_any[g] = |(act[g*NB +: NB] & is_v[g*NB +: NB]); end
     for (g = 0; g < NB; g = g + 1) begin : vl
         wire [17:0] va = a[vt * NB + g];
-        assign v_act[g] = act[vt * NB + g] && is_v[vt * NB + g] && !(CH >= 24 && sq_v); assign v_rd[g] = rv[vt * NB + g]; assign v_d[g] = wd[vt * NB + g];
-        assign vbank[g] = va[16] ? va[1 +: LB] : va[3 +: LB];          // (va[16]: the y table)
+        assign v_act[g] = v_on[vt * NB + g]; assign v_rd[g] = rv[vt * NB + g]; assign v_d[g] = wd[vt * NB + g];
+        assign vbank[g] = v_bk[vt * NB + g];                           // (va[16]: the y table)
         assign vrow[g] = va[16] ? {1'b1, RV'({va[9:1+LB], va[0]})} : {1'b0, RV'({va[12:3+LB], va[2:0]})};
     end endgenerate
     reg [NB-1:0] v_g;
     always @(*) begin
-        vt = '0; v_g = '0; gv = '0;
+        vt = '0;
         for (int b = BT - 1; b >= 0; b = b - 1) if (v_any[b]) vt = TB'(b);
+    end
+    // who gets which bank, worked out for every beat, and the beat chosen last (timing: one after the other it was the slowest way in here)
+    reg [NB-1:0] vg_ [BT-1:0], v0_ [BT-1:0], v1_ [BT-1:0]; reg [LB-1:0] c0_ [BT-1:0][NB-1:0], c1_ [BT-1:0][NB-1:0];
+    for (g = 0; g < BT; g = g + 1) begin : vch always @(*) begin
+        vg_[g] = '0;
         for (int b = 0; b < NB; b = b + 1) begin
-            v_v0[b] = 1'b0; v_c0[b] = '0; v_v1[b] = 1'b0; v_c1[b] = '0;
-            for (int c = 0; c < NB; c = c + 1) if (v_act[c] && vbank[c] == LB'(b) && !y_blk[b]) begin
-                if (!v_v0[b]) begin v_v0[b] = 1'b1; v_c0[b] = LB'(c); v_g[c] = 1'b1; end
-                else if (VP > 1 && !v_v1[b]) begin v_v1[b] = 1'b1; v_c1[b] = LB'(c); v_g[c] = 1'b1; end
+            v0_[g][b] = 1'b0; c0_[g][b] = '0; v1_[g][b] = 1'b0; c1_[g][b] = '0;
+            for (int c = 0; c < NB; c = c + 1) if (v_on[g * NB + c] && v_bk[g * NB + c] == LB'(b) && !y_blk[b]) begin
+                if (!v0_[g][b]) begin v0_[g][b] = 1'b1; c0_[g][b] = LB'(c); vg_[g][c] = 1'b1; end
+                else if (VP > 1 && !v1_[g][b]) begin v1_[g][b] = 1'b1; c1_[g][b] = LB'(c); vg_[g][c] = 1'b1; end
             end
         end
-        for (int c = 0; c < CH; c = c + 1) gv[c] = v_g[c % NB] && vt == TB'(c / NB);
+    end end
+    always @(*) begin
+        v_g = vg_[vt]; v_v0 = v0_[vt]; v_v1 = v1_[vt]; for (int b = 0; b < NB; b = b + 1) begin v_c0[b] = c0_[vt][b]; v_c1[b] = c1_[vt][b]; end
+        for (int c = 0; c < CH; c = c + 1) gv[c] = vg_[c / NB][c % NB] && vt == TB'(c / NB);
     end
     // VQ: chosen in one cycle, served in the next, as in the shared memory (timing). (The y table's write-out has RAMs of its own then: VD)
     localparam VQ = VD;
