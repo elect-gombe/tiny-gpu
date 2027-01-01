@@ -1157,13 +1157,22 @@ module core_pipe_wide #(
             reg [NS-1:0] sl_v, sl_r, sl_two, sl_f, sl_ld, sl_pr; reg [WB-1:0] sl_w [NS-1:0]; reg [RB-1:0] sl_rd [NS-1:0]; reg [T-1:0] sl_en [NS-1:0]; reg [EB-1:0] sl_e [NS-1:0]; wire [NS-1:0] sl_b;      // sl_r: its lines are there
             // Q
             reg [EB-1:0] q_e; reg [T-1:0] q_ms, q_ten; reg [NB-1:0] q_id; reg q_sp, q_rp, q_w8, q_any; reg r_lq, r_ll; reg [T-1:0] r_nq; assign q_mis = q_ms, q_rep = q_rp, r_l = r_lq, r_nm = r_nq;      // lanes that wait, those of the op; q_w8: nobody of it asks; q_any: some are answered
-            reg [SB_-1:0] srr, sri, sfi; always @(*) begin      // the places are looked at in turn
-                sri = '0; sfi = '0;
+            // the places are looked at in turn, a cycle ahead: srdy: one goes on next, sri: which, sle: its row (for every four lanes). Chosen in the same cycle it was 3 levels and two long ways before the table's address (timing)
+            reg [SB_-1:0] srr, sri, sfi, si0, si1; reg srdy; wire [NS-1:0] sc0 = sl_v & ~sl_b, sc1 = sc0 & ~(NS'(1) << sri);      // (what sl_r has next; 0: nobody goes on now, 1: sri does)
+            wire [SB_-1:0] sr1 = (sri == SB_'(NS - 1)) ? '0 : sri + 1'b1, sin = tks ? si1 : si0; always @(*) begin
+                si0 = '0; si1 = '0; sfi = '0;
                 for (int s = NS - 1; s >= 0; s = s - 1) begin
-                    if (sl_r[(32'(srr) + s) % NS]) sri = SB_'((32'(srr) + s) % NS);
+                    if (sc0[(32'(srr) + s) % NS]) si0 = SB_'((32'(srr) + s) % NS);
+                    if (sc1[(32'(sr1) + s) % NS]) si1 = SB_'((32'(sr1) + s) % NS);
                     if (!sl_v[s]) sfi = SB_'(s);
                 end
             end
+            wire tks = q_free && srdy, srn = !rst_q && (tks ? |sc1 : |sc0); always @(posedge clk) begin srdy <= srn; sri <= sin; end
+            wire [(T+3)/4-1:0] srq; wire [EB-1:0] sle [(T+3)/4-1:0];
+            for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : srqc reg v /* synthesis syn_preserve = 1 */; reg [EB-1:0] e /* synthesis syn_preserve = 1 */; always @(posedge clk) begin v <= srn; e <= sl_e[sin]; end assign srq[q] = v, sle[q] = e; end
+`ifdef SB_SIM
+            always @(posedge clk) if (!rst_q && srdy && !(sl_v[sri] && sl_r[sri] && sle[0] == sl_e[sri])) $display("SB_ERROR t=%0t LSU: the place that goes on", $time);
+`endif
             reg hv; reg [5:0] hl, pf_h [1:0], s2_h; assign dm_hv = hv, dm_h = hl; always @(*) begin s2_h = '0; for (int i = T - 1; i >= 0; i = i - 1) if (s2_en[i]) s2_h = 6'(i); end
             always @(posedge clk) begin hv <= !rst_q && q_free && !srdy && p_go; if (q_free) hl <= pf_h[ph]; if (s2_m) pf_h[pt] <= s2_h; end
             // dm_nx: the op at P's head, a cycle old: {it is there, a store, more than one lane, its last lane, its first, the first's address}; before it the same op's second lane, if it loads another word: {it is known, there is one, the lane}
@@ -1172,7 +1181,7 @@ module core_pipe_wide #(
             wire [DATA_MEM_ADDR_BITS-1:0] na4 [(T+3)/4-1:0]; for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : nag assign na4[q] = nx_a[4*q + 32'(pf_h[ph][1:0])]; end
             wire [T-1:0] nmc; for (gl = 0; gl < T; gl = gl + 1) begin : nme wire e; eq_l #(.N(DATA_MEM_ADDR_BITS)) q (.a(nx_a[gl]), .b(na), .y(e)); assign nmc[gl] = pf_en[ph][gl] && !e; end
             always @(*) begin n2c = '0; for (int i = T - 1; i >= 0; i = i - 1) if (nm[i]) n2c = 6'(i); end
-            wire srdy = |sl_r, sfree = !(&sl_v);
+            wire sfree = !(&sl_v);
             always @(posedge clk) begin
                 if (s2_m) pf_l[pt] <= s2_l;
                 nav <= !rst_q && !srdy && p_go && !q_free; nmv <= nav && !srdy && p_go && !q_free; nm <= nmc; n2v <= nmv && !srdy && p_go && !q_free && pf_ld[ph]; n2d <= |nm; n2l <= n2c; naw <= !pf_ld[ph]; nad <= pf_l[ph] != pf_h[ph]; nal <= pf_l[ph]; nah <= pf_h[ph]; na <= na4[pf_h[ph][5:2]];
@@ -1191,11 +1200,11 @@ module core_pipe_wide #(
             assign nx_v = srdy || p_go, nx_ld = srdy ? sl_ld[sri] : h_ld, nx_en = srdy ? sl_en[sri] : pf_en[ph];
             // (the lines each place waits for: all rows change in one cycle, so a register for each, no array: Gowin)
             for (genvar s = 0; s < NS; s = s + 1) begin : sid reg [NB-1:0] v; assign sl_b[s] = |(v & dm_busy); always @(posedge clk) v <= ((q_park && spi == SB_'(s)) ? q_id : v) & dm_busy; end
-            wire tks = q_free && srdy, tkp = q_free && !srdy && p_go;
+            wire tkp = q_free && !srdy && p_go;
             // addresses and data
             reg [NE-1:0] eu; reg [EB-1:0] fe, fen; always @(*) begin fen = '0; for (int i = NE - 1; i >= 0; i = i - 1) if (!eu[i] && fe != EB'(i)) fen = EB'(i); end
             wire [EB-1:0] re = srdy ? sl_e[sri] : pf_e[ph];
-            wire [EB-1:0] req [(T+3)/4-1:0]; for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : reqc assign req[q] = srdy ? sl_e[sri] : pf_e[phq[q]]; end
+            wire [EB-1:0] req [(T+3)/4-1:0]; for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : reqc assign req[q] = srq[q] ? sle[q] : pf_e[phq[q]]; end
             for (gl = 0; gl < T; gl = gl + 1) begin : tb
                 (* ram_style = "distributed" *) reg [DATA_MEM_ADDR_BITS+2*D-1:0] tab [0:NE-1]; wire [DATA_MEM_ADDR_BITS+2*D-1:0] o = tab[req[gl / 4]]; assign nx_a[gl] = o[DATA_MEM_ADDR_BITS-1:0];
                 always @(posedge clk) tab[fe] <= {s2_rt_hi[gl], s2_rt[gl], s2_a[gl]};       // (all the time: row fe is free, and with s2_m it is the op's)
@@ -1229,7 +1238,7 @@ module core_pipe_wide #(
                     if (q_park && spi == SB_'(s)) begin sl_v[s] <= 1'b1; sl_r[s] <= 1'b0; sl_two[s] <= q_two; sl_f[s] <= q_f; sl_ld[s] <= q_ld; sl_pr[s] <= q_pr; end
                 end
                 if (q_park) begin sl_w[spi] <= q_w; sl_rd[spi] <= q_rd; sl_en[spi] <= q_ms; sl_e[spi] <= q_e; end       // (one write port)
-                if (tks) srr <= (sri == SB_'(NS - 1)) ? '0 : sri + 1'b1;
+                if (tks) srr <= sr1;
                 // P
                 pn <= pn + 2'(s2_m) - 2'(tkp); if (tkp) begin ph <= !ph; phq <= {((T+3)/4){!ph}}; end
                 if (s2_m) begin pt <= !pt; pf_w[pt] <= s2_w; pf_rd[pt] <= fd(s2_ins); pf_two[pt] <= s2_two; pf_f[pt] <= FR && s2_ins[4]; pf_ld[pt] <= s2_ld; pf_pr[pt] <= s2_pr; pf_en[pt] <= s2_en; pf_e[pt] <= fe; end
