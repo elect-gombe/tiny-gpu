@@ -19,6 +19,7 @@ module band_host_system #(
     parameter NB = 0,              // misses of the data cache under way while others go on (0: everything waits for the line; dcache_dp.sv)
     parameter NV = 2,              // NB: its changed lines that wait to be written back
     parameter P2L = 0,             // NB, BK = 1: the core has LD2, two words a load (core_pipe_wide.sv)
+    parameter AHD = 2,             // the data cache looks at the next op (core_pipe_wide.sv)
     parameter P2S = 0,             // the same: ST2
     parameter FALL = 0,            // F registers keep all 32 bits
     parameter NS = 2,              // NB: memory ops of the core that wait for their lines beside the others (core_pipe_wide.sv)
@@ -231,7 +232,7 @@ module band_host_system #(
     end
     wire [2:0] sm_out;       // (gpu SMH = SLW + 3 would hold back a warp 513 slots ahead: 8 warps work on 512 of the 1,024 slots at a time, so none gets that far; about 150 LUT. Two cores: 256 of 512, and launches of four rounds: a warp two rounds ahead did stop all, so there it is on)
     wire [DCH-1:0] dm_rm; wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, dm_mb; wire dm_rm_sp, dm_hv; wire [5:0] dm_h; wire [AW+21:0] dm_nx; wire [31:0] dm_q2, dm_w2; wire [DCH-1:0] dm_sl; wire dm_p2;      // (NB: the data cache to the core: come again)
-    dmem_mb #(.P2L(P2L), .P2S(P2S), .BK(BK), .DNB(NB), .DNV(NV), .MA(MA), .SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[4] ? 3 : RH[1] ? 1 : 2), .VLB(RH[4] ? 3 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.dm_q2(dm_q2), .dm_sl(dm_sl), .dm_w2(dm_w2), .dm_p2(dm_p2), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb), .clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || ps_go || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
+    dmem_mb #(.AHD(AHD), .P2L(P2L), .P2S(P2S), .BK(BK), .DNB(NB), .DNV(NV), .MA(MA), .SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[4] ? 3 : RH[1] ? 1 : 2), .VLB(RH[4] ? 3 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.dm_q2(dm_q2), .dm_sl(dm_sl), .dm_w2(dm_w2), .dm_p2(dm_p2), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb), .clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || ps_go || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
         .flush(g_done && !done_d), .busy(dm_busy), .idle_l(dm_idle), .nx_new(nx_new), .nx_pr(nx_rec), .nx_md(nx_md), .nx_h(nx_h), .k_rec4(k_rec4), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .pre(d_pre), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
@@ -303,7 +304,7 @@ module band_host_system #(
         .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),
         .frame_start(frame_start), .fb_rdata(fb_d));
 
-    gpu #(.FALL(FALL), .P2L(P2L), .P2S(P2S), .NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
+    gpu #(.AHD(AHD), .FALL(FALL), .P2L(P2L), .P2S(P2S), .NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
         .NUM_CORES(1), .XM(1), .CORES(CORES), .CORE(CORE), .CWARPS(CWARPS), .BLK(BLK), .THREADS_PER_BLOCK(T), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(PAIRED != 0 ? SLW + 3 : 0), .SMF(PAIRED), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(1024), .ICK(1), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),

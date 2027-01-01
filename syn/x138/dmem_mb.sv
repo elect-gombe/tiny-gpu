@@ -30,6 +30,7 @@ module dmem_mb #(
     parameter NR = 2,           // the data cache's
     parameter BK = 1,             // banks of the data cache with an address each: 1 or 4 (dcache_bk in dcache_dp.sv)
     parameter P2L = 0,             // the data cache gives two words (dm_q2)
+    parameter AHD = 2,
     parameter P2S = 0,             // it stores two (dm_p2, dm_w2)
     parameter DNB = 0, parameter DNV = 2,        // the data cache's NB and NV (dcache_dp.sv)
     parameter SREC = 0          // 2, 3: shorter records (band_ctl.sv). The last store's bits 3:2 (word 12's bits 19:18) are the record's kind; NS records of a cycle go out with
@@ -249,7 +250,7 @@ module dmem_mb #(
     // ---- the cache for the rest
     wire [15:0] c_rd [CH-1:0], c_rh [CH-1:0]; wire c_busy, c_lbusy;
     wire [CH-1:0] c_rv = rv & ~is_s & ~is_v, c_wv = wv & ~rv & ~is_s & ~is_v;
-    dcache_sel #(.P2L(P2L), .P2S(P2S), .BK(BK), .NB(DNB), .NV(DNV), .MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.q2(dm_q2), .sl(dm_sl), .w2i(dm_w2), .p2(dm_p2), .hv(dm_hv), .h(dm_h), .nx(dm_nx), .rm(dm_rm), .rm_id(dm_rm_id), .rm_sp(dm_rm_sp), .mbusy(dm_busy), .clk(clk), .reset(rst_q), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
+    dcache_sel #(.AHD(AHD), .P2L(P2L), .P2S(P2S), .BK(BK), .NB(DNB), .NV(DNV), .MA(MA), .NR(NR), .RW(CRW), .CH(CH), .IX(IX), .AW(AW)) cache (.q2(dm_q2), .sl(dm_sl), .w2i(dm_w2), .p2(dm_p2), .hv(dm_hv), .h(dm_h), .nx(dm_nx), .rm(dm_rm), .rm_id(dm_rm_id), .rm_sp(dm_rm_sp), .mbusy(dm_busy), .clk(clk), .reset(rst_q), .inv(inv), .flush(flush), .busy(c_busy), .lbusy(c_lbusy),
         .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(c_rv), .ra(ra), .rr(c_rr), .rd(c_rd), .rd_hi(c_rh),
         .wv(c_wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(c_wr), .m_nb(m_nb),
         .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done));

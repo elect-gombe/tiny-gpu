@@ -26,6 +26,7 @@ module dcache_dp #(
     parameter WNR = 1,          // 1: a store that misses does not read the line
     parameter NB = 0,           // misses under way at a time (1, 2, 4, 8; NR = 1, WNR = 1, RW = 2). Hits go on meanwhile, a lane that misses is told to come again (rm). 0: everything waits for the line
     parameter P2L = 0,          // 1 (one bank; NR = 1, RW = 2): q2: the other word of the 8 bytes at each answer's address, a cycle after the answer
+    parameter AHD = 2,          // what nx has: 2: all, 1: no second lane, 0: nothing
     parameter P2S = 0,          // the same: p2: the stores of this op are of two words, w2i: the second one of lane sl; it goes to the other word of the 8 bytes
     parameter NV = 2            // NB: changed lines that wait to be written back (1, 2, 4)
 ) (
@@ -52,7 +53,7 @@ module dcache_dp #(
     reg [1:0] sv, sw, se; reg sr, sn; reg [CH-1:0] so [1:0]; reg [AW-1:0] sa [1:0][1:0];      // sr: the older one, sn: the next to fill
     wire w1 = sw[sr]; reg e1; always @(*) begin e1 = 1'b0; for (int c = 0; c < CH; c = c + 1) e1 = e1 | (ww[c] & so[sr][c]); end
     // esp: the older place holds the first lane of the op behind the one in Q (nx); it goes on with hv. If one of Q's own comes first (kv), it is dropped. Of a store the last lane (el) follows in the next cycle
-    wire nav, naw, nad; wire [5:0] nal, nah; wire [AW-1:0] nxa; wire n2v, n2d; wire [4:0] n2l; assign {n2v, n2d, n2l, nav, naw, nad, nal, nah, nxa} = nx;
+    wire nav, naw, nad; wire [5:0] nal, nah; wire [AW-1:0] nxa; wire n2v, n2d; wire [4:0] n2l; assign {n2v, n2d, n2l, nav, naw, nad, nal, nah, nxa} = (AHD == 0) ? '0 : nx & {{7{AHD > 1}}, {(AW+15){1'b1}}};
     reg esp, edn; reg [5:0] el; reg [CH-1:0] elx; wire esh = esp && !hv, dir2 = hv && esp && edn && !kv, kill = esh && kv; wire v1 = sv[sr] && !esh;
     wire nfl = (AW > 18) && (nxa[AW-1] || nxa[(AW > 22) ? 22 : 0]), nsv = !nfl && (nxa[17:16] == 2'd2 || nxa[17:15] == 3'd1 || (naw && nxa[17:15] == 3'd7));      // (the shared, the vertex memory)
     wire sfl = NB != 0 && nav && !nsv && !esp && !hv && !kv && sv == 2'b00; wire [AW-1:0] a1 [1:0]; assign a1[0] = sa[sr][0], a1[1] = sa[sr][1]; 
@@ -679,6 +680,7 @@ module dcache_sel #(
     parameter WNR = 1,          // 1: a store that misses does not read the line
     parameter NB = 0,           // misses under way at a time (1, 2, 4, 8; NR = 1, WNR = 1, RW = 2). Hits go on meanwhile, a lane that misses is told to come again (rm). 0: everything waits for the line
     parameter P2L = 0,          // 1 (one bank; NR = 1, RW = 2): q2: the other word of the 8 bytes at each answer's address, a cycle after the answer
+    parameter AHD = 2,          // what nx has: 2: all, 1: no second lane, 0: nothing
     parameter P2S = 0,          // the same: p2: the stores of this op are of two words, w2i: the second one of lane sl; it goes to the other word of the 8 bytes
     parameter NV = 2            // NB: changed lines that wait to be written back (1, 2, 4)
 ) (
@@ -700,7 +702,7 @@ module dcache_sel #(
         assign st = c.st;
 `endif
     end else begin : b1
-        dcache_dp #(.P2L(P2L), .P2S(P2S), .MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.q2(q2), .sl(sl), .w2i(w2i), .p2(p2), .hv(hv), .h(h), .nx(nx), .clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
+        dcache_dp #(.AHD(AHD), .P2L(P2L), .P2S(P2S), .MA(MA), .AW(AW), .CH(CH), .IX(IX), .RW(RW), .LW(LW), .NR(NR), .WNR(WNR), .NB(NB), .NV(NV)) c (.q2(q2), .sl(sl), .w2i(w2i), .p2(p2), .hv(hv), .h(h), .nx(nx), .clk(clk), .reset(reset), .inv(inv), .flush(flush), .busy(busy), .lbusy(lbusy), .base(base), .base1(base1), .base2(base2), .base3(base3), .rv(rv), .ra(ra), .rr(rr), .rd(rd), .rd_hi(rd_hi), .wv(wv), .wa(wa), .wd(wd), .ww(ww), .wd_hi(wd_hi), .wr(wr), .m_req(m_req), .m_we(m_we), .m_addr(m_addr), .m_nb(m_nb), .m_ack(m_ack), .m_wr_next(m_wr_next), .m_wdata(m_wdata), .m_wskip(m_wskip), .m_rd_valid(m_rd_valid), .m_rdata(m_rdata), .m_done(m_done), .rm(rm), .rm_id(rm_id), .rm_sp(rm_sp), .mbusy(mbusy));
 `ifdef VERILATOR
         assign st = c.st;
 `endif

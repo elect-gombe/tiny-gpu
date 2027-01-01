@@ -123,6 +123,7 @@ module core_pipe_wide #(
     parameter NB = 0,              // TG_BIG, SHLSU, RF2X = 2, !MEMQ, FPRF, WRD, SB = 2: the data cache goes on during NB misses (dcache_dp.sv): a lane whose line is on its way is told so (dm_rm);
     parameter NS = 2,              //    NS: an op that only waits for lines goes aside into one of NS places, and others go on
     parameter P2L = 0,             // NB, one bank of data cache: 1: LD2 rd, [rs + #k] (LD with ins[17]): two words, rd (even) and rd + 1, from an address of 8 bytes in the data cache. They are written one after the other
+    parameter AHD = 2,             // NB, one bank: the op at the head of P is looked at ahead: 2: its first lane and the next one that wants another word, 1: the first lane, 0: no
     parameter P2S = 0,             // the same: 1: ST2 [rs + #k], rt (ST with ins[27]): two words, rt (even) and rt + 1. rt + 1 is read a cycle after rt: no instruction issues in between
     parameter FALL = 0,            // RF2X = 2, F26: 1: F registers keep all 32 bits (loads, LDC.F, MOV.F, the preload), and MIN16, MAX16 may have one as rt (ins[5]). The FP unit still takes the lowest 6 for 0
     parameter SB = 0               // 1: scoreboard: a warp keeps issuing while earlier instructions are
@@ -1157,7 +1158,7 @@ module core_pipe_wide #(
             reg hv; reg [5:0] hl, pf_h [1:0], s2_h; assign dm_hv = hv, dm_h = hl; always @(*) begin s2_h = '0; for (int i = T - 1; i >= 0; i = i - 1) if (s2_en[i]) s2_h = 6'(i); end
             always @(posedge clk) begin hv <= !rst_q && q_free && !srdy && p_go; if (q_free) hl <= pf_h[ph]; if (s2_m) pf_h[pt] <= s2_h; end
             // dm_nx: the op at P's head, a cycle old: {it is there, a store, more than one lane, its last lane, its first, the first's address}; before it the same op's second lane, if it loads another word: {it is known, there is one, the lane}
-            reg nav, naw, nad; reg [5:0] nah, nal, s2_l, pf_l [1:0]; reg [DATA_MEM_ADDR_BITS-1:0] na; reg nmv, n2v, n2d; reg [T-1:0] nm; reg [5:0] n2l, n2c; assign dm_nx = {n2v, n2d, n2l[4:0], nav, naw, nad, nal, nah, na};
+            reg nav, naw, nad; reg [5:0] nah, nal, s2_l, pf_l [1:0]; reg [DATA_MEM_ADDR_BITS-1:0] na; reg nmv, n2v, n2d; reg [T-1:0] nm; reg [5:0] n2l, n2c; assign dm_nx = (AHD == 0) ? '0 : {(AHD > 1) ? {n2v, n2d, n2l[4:0]} : 7'd0, nav, naw, nad, nal, nah, na};
             always @(*) begin s2_l = '0; for (int i = 0; i < T; i = i + 1) if (s2_en[i]) s2_l = 6'(i); end
             wire [DATA_MEM_ADDR_BITS-1:0] na4 [(T+3)/4-1:0]; for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : nag assign na4[q] = nx_a[4*q + 32'(pf_h[ph][1:0])]; end
             wire [T-1:0] nmc; for (gl = 0; gl < T; gl = gl + 1) begin : nme wire e; eq_l #(.N(DATA_MEM_ADDR_BITS)) q (.a(nx_a[gl]), .b(na), .y(e)); assign nmc[gl] = pf_en[ph][gl] && !e; end
