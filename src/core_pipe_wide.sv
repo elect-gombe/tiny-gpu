@@ -2785,7 +2785,8 @@ module core_pipe_wide #(
             // nbuf, as long as nothing valid is in it, takes whatever the cache shows (nbuf_valid says whether it was the right word)
             if (IFW) begin : nfw always @(posedge clk) if (!nbuf_valid[gw]) begin nbuf[gw] <= ic_wd; nbd[gw] <= ic_dc; end end
             if (IFW) begin : ifw      // (a gate each for the word's halves and for what is decoded of it: one for all had a hundred loads; timing)
-                wire [2:0] ce /* synthesis syn_keep = 1 */; for (genvar h = 0; h < 3; h = h + 1) begin : h3 assign ce[h] = iss_oh[gw] || ib_fr; end
+                // (the second and the third ask once more for what is in fr already: three alike became one)
+                wire fr /* synthesis syn_keep = 1 */ = ib_fr; wire [2:0] ce /* synthesis syn_keep = 1 */; assign ce = {iss_oh[gw] || fr || ib_old[gw], iss_oh[gw] || fr || !ibuf_valid[gw], iss_oh[gw] || fr};
                 wire [IW-1:0] ibw = ib_nx ? nbuf[gw] : ic_wd;
                 always @(posedge clk) begin if (ce[0]) ibuf[gw][IW/2-1:0] <= ibw[IW/2-1:0]; if (ce[1]) ibuf[gw][IW-1:IW/2] <= ibw[IW-1:IW/2]; if (ce[2]) ibd[gw] <= ib_nx ? nbd[gw] : ic_dc; end
             end
