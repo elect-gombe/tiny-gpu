@@ -109,7 +109,7 @@ diff -urN a/backend/drm/drm.c b/backend/drm/drm.c
  	wlr_output_finish(output);
  
  	dealloc_crtc(conn);
-@@ -2006,6 +2065,70 @@
+@@ -2006,6 +2065,72 @@
  	return 1000000000000LL / mhz;
  }
  
@@ -139,8 +139,10 @@ diff -urN a/backend/drm/drm.c b/backend/drm/drm.c
 +	if (!conn->ahead.on) {
 +		// Too late for the refresh that followed its commit
 +		bool late = shown_ns - conn->ahead.committed_ns > mhz_to_nsec(conn->refresh);
-+		conn->ahead.late = late ? conn->ahead.late + 1 : 0;
-+		if (conn->ahead.late >= 2) {
++		// (two that come close together: one in about a dozen is enough)
++		conn->ahead.late = late ? conn->ahead.late + 16 :
++			conn->ahead.late > 0 ? conn->ahead.late - 1 : 0;
++		if (conn->ahead.late >= 20) {
 +			conn->ahead.on = true;
 +			conn->ahead.calm = 0;
 +		}
@@ -152,7 +154,7 @@ diff -urN a/backend/drm/drm.c b/backend/drm/drm.c
 +		(conn->ahead.state.committed & WLR_OUTPUT_STATE_BUFFER) == 0 ||
 +		buffer_is_ready(conn->ahead.state.buffer);
 +	conn->ahead.calm = calm ? conn->ahead.calm + 1 : 0;
-+	if (conn->ahead.calm >= 4) {
++	if (conn->ahead.calm >= 120) {
 +		conn->ahead.on = false;
 +		conn->ahead.late = 0;
 +	}
@@ -180,7 +182,7 @@ diff -urN a/backend/drm/drm.c b/backend/drm/drm.c
  static void handle_page_flip(int fd, unsigned seq,
  		unsigned tv_sec, unsigned tv_usec, unsigned crtc_id, void *data) {
  	struct wlr_drm_page_flip *page_flip = data;
-@@ -2069,7 +2192,7 @@
+@@ -2069,7 +2194,7 @@
  	struct wlr_output_event_present present_event = {
  		/* The DRM backend guarantees that the presentation event will be for
  		 * the last submitted frame. */
@@ -189,7 +191,7 @@ diff -urN a/backend/drm/drm.c b/backend/drm/drm.c
  		.presented = drm->session->active,
  		.when = {
  			.tv_sec = tv_sec,
-@@ -2079,9 +2202,10 @@
+@@ -2079,9 +2204,10 @@
  		.refresh = mhz_to_nsec(conn->refresh),
  		.flags = present_flags,
  	};
@@ -219,7 +221,7 @@ diff -urN a/include/backend/drm/drm.h b/include/backend/drm/drm.h
 +		struct wlr_output_state state; // if waits
 +		uint32_t seq, state_seq; // of the pending page-flip, of state
 +		int64_t committed_ns;
-+		int late, calm; // pictures one behind the other
++		int late, calm; // late: 16 for each late picture, one less for each in time; calm: pictures one behind the other
 +		struct wl_event_source *idle;
 +	} ahead;
 +
