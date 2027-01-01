@@ -220,3 +220,16 @@ Pictures the same but for the known pixel in 245. Old programs (245, 160, 90, wi
 Together with LD2, ST2 and the new programs (less waiting for memory, so the units count more): pixel 4 and float to int 8 +0.2 / +0.3 % (160: +0.2 %), all FP at 8 +3.1 / +3.5 %, all integer at 8 +3.0 % (245), one reciprocal unit +0.4 % (245). Differences below 0.5 % are within what a small shift in timing does to the order of the warps.
 
 One FRCP serves 16 vertices, and there is one a vertex, 1.8 a triangle, none a pixel in these programs: even a single unit for all lanes would be busy about 5 % of the time.
+
+**The pixel unit under real overlays.** The desktop's own 2D program with LERP8, PK565 and UP565 (one picture each, 80 MHz, against a painter on the CPU: every pixel of the picture right; the MMD frames above already use MOD565 / HADD565). Cycles with 16, 8 and 4 units:
+
+| | 16 | 8 | 4 |
+|---|---|---|---|
+| a window moves, one bank | 419,952 | 419,520 (-0.1 %) | 422,256 (+0.5 %) |
+| the same, every rectangle half transparent (alpha 200), one bank | 964,416 | 963,696 (-0.1 %) | 973,776 (+1.0 %) |
+| a window moves, four banks | 358,176 | 357,888 (-0.1 %) | 358,896 (+0.2 %) |
+| half transparent, four banks | 948,864 | 949,728 (+0.1 %) | 959,088 (+1.1 %) |
+| a browser's page in a window, one bank | 586,848 | | 587,136 (0.0 %) |
+| random overlays, two seeds, one bank | 387,744 | 388,320 (+0.1 %) | 388,896 (+0.3 %) |
+
+So 4 units cost about 1 % at the worst, 8 nothing that can be seen.
