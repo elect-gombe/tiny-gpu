@@ -29,3 +29,15 @@ MMD frames 245 / 160 / 90, new drawing program, non-blocking cache with 4 turned
 - **Only the visible pairs, packed 16 to a warp** (`setup_two_passes.py`, `setup_two_passes_scene.py`; the list is made beforehand, as an instruction that numbers them would): heavy parts 814 -> 470 warps, but the setup takes 448,259 instead of 400,861 cycles (245): frame +4.1 / +3.6 / +4.9 %. Each visible pair with a texture reads and writes about 42 words, and that is what it costs. So no such instruction.
 - **Memory ops that overlap** (`nb_lap.py` then `nb_lapc.py`, after nb_core.py): the op behind takes what the cache has for lanes that are done with the first. Two stores of one warp too, three ops on their way: -2.4 / -2.3 / -2.5 %. The op behind must not keep one that was put aside from coming back: its lines stay locked, the miss queue is full and the frame gets 33-41 % longer (seen in the first two forms, with and without fetching of its own).
 - 8 misses and 4 places for ops put aside: -2.9 %; with the overlap -4.5 %; with 4 victim lines too -5.8 % (245 only).
+
+## A second, narrow instruction a cycle: the most it could bring (2027-01-01, simulated only)
+
+`narrow_pairs.py` counts on a run with one instruction a cycle (4 cache banks, new drawing program). Each narrow instruction can save at most the one cycle in which it goes today, and only if another warp can go in the same cycle (`iss_rdy`, its unit is free too). Nothing was built, so these are upper bounds, in % of the frame:
+
+| the second instruction may be | MMD 245 | 160 | 90 | window |
+|---|---|---|---|---|
+| a branch, a join or the end | 4.3 | 4.9 | 3.8 | 11.3 |
+| also a constant into a register | 10.0 | 11.0 | 10.4 | 27.3 |
+| the same, drawing only | 6.0 | 7.5 | 6.2 | 27.3 |
+
+The kernels wait for memory: 2 to 3 % fewer instructions in the setup gave nothing, so the last line is nearer to the truth for MMD. `DUAL` of core_pipe_wide.sv (an FP instruction beside another one) is not for today's form: it is written for RF2X = 1 and switches the pixel instructions off.
