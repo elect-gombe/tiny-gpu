@@ -578,7 +578,7 @@ module core_pipe_wide #(
     reg [WB-1:0] issue_w;
     reg [WARPS-1:0] iss_hi;            // the ready warps from iss_first on
 `ifdef TG_BIG
-    reg [WARPS-1:0] lth; wire [WARPS-1:0] hm = (ISSP && !r_mode_q) ? lth : WARPS'({lth, 1'b0});      // DUAL = 0: lth[w]: w >= last_issue; hm: w >= iss_first (after the last warp: none, and then all are looked at). (timing: no compare)
+    reg [WARPS-1:0] lth, hm /* synthesis syn_preserve = 1 */; wire [WARPS-1:0] lth_n;      // DUAL = 0: lth[w]: w >= last_issue; hm: w >= iss_first (after the last warp: none, and then all are looked at). (timing: no compare)
     // DUAL: iss_ao: the warp whose instruction goes down READ, EXEC, WB; iss_fo: the one whose instruction goes to the FP unit (issue_f, issue_fw); iss_oh: both.
     // Each register file and the constants have one set of read ports: ib_xa, ib_xf: an instruction that needs the other side's
     reg [WARPS-1:0] iss_ao, iss_fo, fhi, ra, rf; reg issue_f; reg [WB-1:0] issue_fw, last_f; reg dprio, clash; reg [1:0] xm;      // xm: 1: this cycle is for one that is not the FP unit's and needs the F file or a constant, 2: for an FP instruction that reads integers
@@ -627,6 +627,12 @@ module core_pipe_wide #(
         for (int w = 0; w < WARPS; w = w + 1) begin if (iss_ao[w]) issue_w = issue_w | WB'(w); if (iss_fo[w]) issue_fw = issue_fw | WB'(w); end
     end
     always @(posedge clk) rcp_hist <= (rst_q || !RCS) ? 4'd0 : {rcp_hist[2:0], (issue_fire || issue_f) && iss_rcp};
+    // lth, hm: what they will be (timing: hm = (ISSP && !r_mode_q) ? lth : lth << 1 stood before the picking)
+    for (genvar w = 0; w < WARPS; w = w + 1) begin : lt assign lth_n[w] = rst_q ? w == WARPS - 1 : issue_fire ? |(iss_ao & (WARPS'(2) << w) - 1'b1) : lth[w]; end
+    always @(posedge clk) begin lth <= lth_n; hm <= (ISSP && !r_mode) ? lth_n : WARPS'({lth_n, 1'b0}); end
+`ifdef SB_SIM
+    always @(posedge clk) if (!rst_q && hm != ((ISSP && !r_mode_q) ? lth : WARPS'({lth, 1'b0}))) $display("SB_ERROR t=%0t hm %b", $time, hm);
+`endif
     // (issue_w again, for what it chooses among the warps: one net to all of it was slow. 0..3: a quarter of the instruction each, 4: the rest.
     //  Gowin's synthesis makes one of equal logic whatever syn_keep says; LUTs named as such stay)
     for (genvar q = 0; q < 5; q = q + 1) begin : iwc
@@ -1682,9 +1688,6 @@ module core_pipe_wide #(
     always @(posedge clk) begin
         if (rst_q) begin
             last_issue <= WARPS - 1;
-`ifdef TG_BIG
-            lth <= WARPS'(1) << (WARPS - 1);
-`endif
             rsv_i <= '0; rsv_f <= '0;
             fp_hist <= '0;
             mul_hist <= '0;
@@ -1721,7 +1724,6 @@ module core_pipe_wide #(
             if (issue_fire) begin
                 last_issue <= issue_w;
 `ifdef TG_BIG
-                for (int w = 0; w < WARPS; w = w + 1) lth[w] <= |(iss_ao & (WARPS'(2) << w) - 1'b1);
                 s1_w <= issue_w; s1_wi <= issue_w; s1_ws <= issue_w;
                 s1_ins <= ibn;
 `else
