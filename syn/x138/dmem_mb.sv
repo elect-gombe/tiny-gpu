@@ -191,11 +191,11 @@ module dmem_mb #(
 `ifdef SB_SIM
     always @(posedge clk) if (VQ && !rst_q) for (int b = 0; b < NB; b = b + 1) if (y_use[b] && ((vq_v0[b] && vq_w[vq_c0[b]][RV]) || (vq_v1[b] && vq_w[vq_c1[b]][RV]))) $display("ERROR dmem_mb: the y table is written while it goes out");
 `endif
-    reg [CH-1:0] q_s, q_v; reg [NB-1:0] q_p; reg [LB-1:0] q_b [NB-1:0]; reg [2:0] q_k; reg q_m; reg [CH-1:0] q_r;
+    reg [CH-1:0] q_s, q_v; reg [NB-1:0] q_p; reg [LB-1:0] q_b [NB-1:0]; reg [CH-1:0] q_r;
     wire [CH-1:0] c_rr, c_wr;
     always @(posedge clk) begin
         ansd <= rst_q ? '0 : (gs | sq_g | gv | vq_g);
-        q_r <= rv; q_s <= sq_g; q_v <= VQ ? vq_g : gv; q_k <= s_k; q_m <= k_m;
+        q_r <= rv; q_s <= sq_g; q_v <= VQ ? vq_g : gv;
         for (int c = 0; c < NB; c = c + 1) begin
             q_b[c] <= VQ ? vq_b[c] : vbank[c]; q_p[c] <= VP > 1 && (VQ ? !(vq_v0[vq_b[c]] && vq_c0[vq_b[c]] == LB'(c)) : !(v_v0[vbank[c]] && v_c0[vbank[c]] == LB'(c)));
         end
@@ -286,8 +286,10 @@ module dmem_mb #(
     wire [15:0] s_q [NS-1:0], s_qh [NS-1:0], v_q [NB-1:0]; wire [15:0] sr_o [NS-1:0] /* synthesis syn_keep = 1 */, sr_w [NS-1:0] /* synthesis syn_keep = 1 */;
     generate for (g = 0; g < NS; g = g + 1) begin : an
         localparam G0 = g ^ (1 << (LS - 1)), G1 = g ^ 1;
-        assign sr_o[g] = q_k[1] ? sa_q[g][63:48] : sa_q[g][31:16]; assign sr_w[g] = q_k[0] ? sr_o[g] : q_k[1] ? sa_q[g][47:32] : sa_q[g][15:0];      // (the word first, then the bank: fewer wires)
-        assign s_q[g] = q_k[2] ? (q_m ? sr_w[G0] : sr_w[G1]) : sr_w[g]; assign s_qh[g] = q_k[2] ? (q_m ? sr_o[G0] : sr_o[G1]) : sr_o[g];
+        // (which word: a register of its own in every bank, and for what goes out to every lane; one for all had 256 loads and the wire went round; timing)
+        reg [1:0] k /* synthesis syn_preserve = 1 */; reg ko /* synthesis syn_preserve = 1 */, mo /* synthesis syn_preserve = 1 */; always @(posedge clk) begin k <= s_k[1:0]; ko <= s_k[2]; mo <= k_m; end
+        assign sr_o[g] = k[1] ? sa_q[g][63:48] : sa_q[g][31:16]; assign sr_w[g] = k[0] ? sr_o[g] : k[1] ? sa_q[g][47:32] : sa_q[g][15:0];      // (the word first, then the bank: fewer wires)
+        assign s_q[g] = ko ? (mo ? sr_w[G0] : sr_w[G1]) : sr_w[g]; assign s_qh[g] = ko ? (mo ? sr_o[G0] : sr_o[G1]) : sr_o[g];
     end
     wire [15:0] sv_q [NS-1:0]; reg q_sb; always @(posedge clk) q_sb <= sq_v;
     for (g = 0; g < NS; g = g + 1) begin : ansv wire [15:0] h /* synthesis syn_keep=1 */; assign h = q_sb ? s_q[g] : v_q[g % NB]; assign sv_q[g] = h; end

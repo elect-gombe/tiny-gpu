@@ -994,7 +994,7 @@ module core_pipe_wide #(
         // is answered again.
         localparam RG = (T + 3) / 4; localparam EVF = EVENF && WRD && FR, PQ = (RF2X == 2) && !MEMQ;
         reg [1:0] mu_cnt; localparam QED = UW;
-        reg p_v, p_two, p_ld, q_v, q_two, q_ld, r_v;
+        reg p_v, p_two, p_ld, q_v, q_two, q_ld, r_v; reg q_ldm /* synthesis syn_preserve = 1 */;      // (q_ldm: q_ld again, for the request to the memory alone; timing)
         reg [WB-1:0] p_w, q_w, mu_w;                        // mu_w: R's warp
         reg [RB-1:0] p_rd, q_rd, r_rd; reg r_two, r_ld;        // data register, two words, a load
         reg p_f, q_f, r_f;                                     // FPRF: the register is in F
@@ -1113,7 +1113,7 @@ module core_pipe_wide #(
                     q_v <= p_v || (s2_m && !PQ); qv2 <= {T{p_v || (s2_m && !PQ)}};
                     q_w <= (p_v || PQ) ? p_w : s2_w; q_rd <= (p_v || PQ) ? p_rd : fd(s2_ins);
                     q_two <= (p_v || PQ) ? p_two : s2_two; q_f <= (p_v || PQ) ? p_f : (FR && s2_ins[4]);
-                    q_ld <= (p_v || PQ) ? p_ld : s2_ld;
+                    q_ld <= (p_v || PQ) ? p_ld : s2_ld; q_ldm <= (p_v || PQ) ? p_ld : s2_ld;
                     q_en <= (p_v || PQ) ? p_en : s2_en; q_done <= ~((p_v || PQ) ? p_en : s2_en);
                     q_ph <= '0; q_again <= '0;
                 end
@@ -1128,7 +1128,7 @@ module core_pipe_wide #(
                     q_v <= p_v || (!STQ && s2_m);
                     q_w <= pq ? p_w : s2_w; q_rd <= pq ? p_rd : fd(s2_ins);
                     q_two <= pq ? p_two : s2_two; q_f <= pq ? p_f : (FR && s2_ins[4]);
-                    q_ld <= pq ? p_ld : s2_ld;
+                    q_ld <= pq ? p_ld : s2_ld; q_ldm <= pq ? p_ld : s2_ld;
                     q_en <= pq ? p_en : s2_en; q_done <= ~(pq ? p_en : s2_en);
                     q_ph <= '0; q_again <= '0;
                     for (int l = 0; l < T; l = l + 1) begin
@@ -1230,7 +1230,7 @@ module core_pipe_wide #(
                 q_w8 <= w8n; q_any <= |(q_done & q_ten);
                 if (q_rdy) begin q_en <= q_ms; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; end
                 if (q_free) begin
-                    q_v <= nx_v; qv2 <= {T{nx_v}}; q_rp <= srdy; q_ld <= nx_ld; q_en <= nx_en; q_done <= ~nx_en; q_ten <= nx_en; q_ms <= '0; q_id <= '0; q_sp <= 1'b0;
+                    q_v <= nx_v; qv2 <= {T{nx_v}}; q_rp <= srdy; q_ld <= nx_ld; q_ldm <= nx_ld; q_en <= nx_en; q_done <= ~nx_en; q_ten <= nx_en; q_ms <= '0; q_id <= '0; q_sp <= 1'b0;
                     q_w <= srdy ? sl_w[sri] : h_w; q_rd <= srdy ? sl_rd[sri] : pf_rd[ph]; q_two <= srdy ? sl_two[sri] : pf_two[ph]; q_f <= srdy ? sl_f[sri] : pf_f[ph]; q_pr <= srdy ? sl_pr[sri] : pf_pr[ph]; q_e <= re;
                 end
                 // the places
@@ -1325,8 +1325,8 @@ module core_pipe_wide #(
         for (gl = 0; gl < NL; gl = gl + 1) begin : port
             if (gl < T) begin : used
                 wire [DATA_MEM_ADDR_BITS-1:0] a = (MEMQ && !q_v) ? s2_a[gl] : q_addr[gl];
-                assign data_mem_read_valid[gl] = PQ ? q_rq[gl] && q_ld : (q_v && q_en[gl] && q_ld) || (s2_mem && s2_en[gl] && s2_ld);
-                assign data_mem_write_valid[gl] = PQ ? q_rq[gl] && !q_ld : (q_v && q_en[gl] && !q_ld) || (s2_mem && s2_en[gl] && !s2_ld);
+                assign data_mem_read_valid[gl] = PQ ? q_rq[gl] && q_ldm : (q_v && q_en[gl] && q_ld) || (s2_mem && s2_en[gl] && s2_ld);
+                assign data_mem_write_valid[gl] = PQ ? q_rq[gl] && !q_ldm : (q_v && q_en[gl] && !q_ld) || (s2_mem && s2_en[gl] && !s2_ld);
 `ifdef SB_SIM
                 always @(posedge clk) if (!rst_q && PQ && q_rq[gl] != (q_v && q_en[gl])) $display("SB_ERROR t=%0t LSU: q_rq", $time);
 `endif
