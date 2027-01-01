@@ -1,0 +1,67 @@
+Wayland clients get shared buffers of the tinygpu kernel driver, too (apply to
+Mesa together with softpipe.patch).
+
+--- a/src/egl/drivers/dri2/platform_wayland.c
++++ b/src/egl/drivers/dri2/platform_wayland.c
+@@ -2801,6 +2801,12 @@
+       goto cleanup;
+    }
+ 
++   /* tiny-gpu is driven by softpipe, on buffers of the kernel driver */
++   if (!strcmp(dri2_dpy->driver_name, "tinygpu")) {
++      free(dri2_dpy->driver_name);
++      dri2_dpy->driver_name = strdup("kms_swrast");
++   }
++
+    dri2_detect_swrast_kopper(disp);
+ 
+    dri2_dpy->loader_funcs = dri2_dpy->kopper ? &kopper_loader_funcs
+--- a/src/gallium/winsys/sw/kms-dri/kms_dri_sw_winsys.c
++++ b/src/gallium/winsys/sw/kms-dri/kms_dri_sw_winsys.c
+@@ -97,6 +97,7 @@
+    struct sw_winsys base;
+ 
+    int fd;
++   bool own_fd;
+    struct list_head bo_list;
+ };
+ 
+@@ -192,7 +193,8 @@
+    memset(&create_req, 0, sizeof(create_req));
+    create_req.bpp = util_format_get_blocksizebits(format);
+    create_req.width = width;
+-   create_req.height = height;
++   /* tiny-gpu draws whole tiles of 32 lines */
++   create_req.height = align(height, 32);
+    ret = drmIoctl(kms_sw->fd, DRM_IOCTL_MODE_CREATE_DUMB, &create_req);
+    if (ret) {
+       fprintf(stderr, "KMS: DRM_IOCTL_MODE_CREATE_DUMB failed: %s\n", strerror(errno));
+@@ -567,6 +569,8 @@
+ static void
+ kms_destroy_sw_winsys(struct sw_winsys *winsys)
+ {
++   if (kms_sw_winsys(winsys)->own_fd)
++      close(kms_sw_winsys(winsys)->fd);
+    FREE(winsys);
+ }
+ 
+@@ -580,6 +584,19 @@
+       return NULL;
+ 
+    ws->fd = fd;
++   /* Dumb buffers can not be made on a render node: use the card's own node */
++   if (drmGetNodeTypeFromFd(fd) == DRM_NODE_RENDER) {
++      char *name = drmGetPrimaryDeviceNameFromFd(fd);
++      int card = name ? open(name, O_RDWR | O_CLOEXEC) : -1;
++
++      free(name);
++      if (card >= 0) {
++         if (drmIsMaster(card))
++            drmDropMaster(card);
++         ws->fd = card;
++         ws->own_fd = true;
++      }
++   }
+    list_inithead(&ws->bo_list);
+ 
+    ws->base.destroy = kms_destroy_sw_winsys;

@@ -4,10 +4,12 @@
  * 5 a desktop: windows with round corners and a shadow, each first drawn into a picture with alpha (its values too are compared: DIR/a<k>.ppm), then laid over each other,
  * 6 what Weston does in its first frame: a strip with alpha on a cleared picture, then polygons without an area that have a texture of their own; read after each step,
  * 7 pictures bigger than the screen, 1024 x 1024 with alpha, 643 x 483 with and 1200 x 700 without: turned triangles over the seams of their parts, a scissor, drawn on after a read; their values are compared (.b<k>), then they are shown small,
- * 8 the same with 4096 x 4096, first of all a small scissor on the cleared picture */
+ * 8 the same with 4096 x 4096, first of all a small scissor on the cleared picture,
+ * 9 as GTK draws (OpenGL ES 3): rectangles by instances, their corners from gl_VertexID; whole numbers as inputs; flat colours that are the last corner's, by triangles, strips and fans, with and without indices,
+ * 10 frames with round corners as in GTK: more flat inputs than a triangle has room for, fwidth() of the place, of a product and in perspective */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GLES2/gl2.h>
+#include <GLES3/gl3.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +32,7 @@ static void texture(GLenum filter, GLenum wrap)
 int main(int argc, char **argv)
 {
 	int scene = argc > 1 ? atoi(argv[1]) : 0; EGLDisplay d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, 0); EGLint n; EGLConfig c[64]; EGLContext x; int ok = 0;
-	EGLint ca[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 8, EGL_DEPTH_SIZE, 16, EGL_NONE }, xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE }, pa[] = { EGL_WIDTH, W, EGL_HEIGHT, H, EGL_NONE };
+	EGLint ca[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 8, EGL_DEPTH_SIZE, 16, EGL_NONE }, xa[] = { EGL_CONTEXT_CLIENT_VERSION, argc > 1 && atoi(argv[1]) >= 9 ? 3 : 2, EGL_NONE }, pa[] = { EGL_WIDTH, W, EGL_HEIGHT, H, EGL_NONE };
 	if (!eglInitialize(d, 0, 0) || !eglBindAPI(EGL_OPENGL_ES_API) || !eglChooseConfig(d, ca, c, 64, &n) || !n) exit((printf("EGL %x\n", eglGetError()), 1));
 	for (int k = 0; k < n && !ok; k++) { EGLint a; eglGetConfigAttrib(d, c[k], EGL_ALPHA_SIZE, &a); if (!a) c[0] = c[k], ok = 1; }		/* (no alpha in the frame) */
 	x = eglCreateContext(d, c[0], 0, xa); EGLSurface s = eglCreatePbufferSurface(d, c[0], pa); if (!eglMakeCurrent(d, s, s, x)) exit((printf("EGL %x\n", eglGetError()), 1));
@@ -75,6 +77,25 @@ int main(int argc, char **argv)
 		}
 		glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, W, H); glUseProgram(lay); glUniformMatrix4fv(glGetUniformLocation(lay, "m"), 1, 0, I); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 		for (int k = 0; k < N; k++) { float x = -1 + 2 * (8 + 50 * k) / 640.f, y = 1 - 2 * (210 + 35 * k + (k & 1) * 20) / 480.f; glBindTexture(GL_TEXTURE_2D, t[k % 3]); quad(x, y, x + 512 / 640.f, y + 400 / 480.f); }
+	} else if (scene == 9) {
+		struct { float r[4]; unsigned char c[4]; unsigned kind; } in[60]; for (int k = 0; k < 60; k++) { in[k].r[0] = -.95f + .19f * (k % 10); in[k].r[1] = .85f - .17f * (k / 10); in[k].r[2] = .17f; in[k].r[3] = .15f; in[k].c[0] = 4 * k; in[k].c[1] = 255 - 3 * k; in[k].c[2] = k * 37; in[k].c[3] = k % 3 ? 255 : 128; in[k].kind = k % 4; }
+		GLuint b, p = prog("#version 300 es\nprecision highp float; layout(location = 0) in vec4 r; layout(location = 1) in vec4 c; layout(location = 2) in uint kind; layout(location = 3) in vec4 two; flat out vec4 fc; flat out uint fk; out vec2 uv; void main() { vec2 q = vec2(gl_VertexID & 1, (gl_VertexID == 2 || gl_VertexID >= 4) ? 1 : 0);"
+			" if (gl_VertexID == 3) q = vec2(1.0, 0.0); if (gl_VertexID == 4) q = vec2(0.0, 1.0); uv = q; gl_Position = vec4(r.xy + q * r.zw + vec2(0.0, 0.004 * float(gl_InstanceID % 5)), 0.0, 1.0); fc = vec4(c.rgb * two.x, c.a); fk = kind; }",
+			"#version 300 es\nprecision highp float; flat in vec4 fc; flat in uint fk; in vec2 uv; out vec4 o; void main() { float a = fk == 0u ? 1.0 : fk == 1u ? step(0.3, uv.x) : fk == 2u ? step(length(uv - 0.5), 0.5) : uv.y; o = vec4(fc.rgb, fc.a) * a; }");
+		static const float two[] = { 1, 0, 0, 0, .6f, 0, 0, 0 }; glUseProgram(p); glGenBuffers(1, &b); glBindBuffer(GL_ARRAY_BUFFER, b); glBufferData(GL_ARRAY_BUFFER, sizeof in, in, GL_STATIC_DRAW); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof *in, 0); glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof *in, (void *)16);
+		glVertexAttribIPointer(2, 1, GL_UNSIGNED_INT, sizeof *in, (void *)20); glBindBuffer(GL_ARRAY_BUFFER, 0); glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 0, two); for (int k = 0; k < 4; k++) glEnableVertexAttribArray(k), glVertexAttribDivisor(k, k == 3 ? 30 : 1);
+		glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 60); for (int k = 0; k < 4; k++) glVertexAttribDivisor(k, 0), glDisableVertexAttribArray(k);
+		GLuint l = prog("#version 300 es\nprecision highp float; layout(location = 0) in vec2 pos; layout(location = 1) in vec3 col; uniform vec2 d; flat out vec3 c; void main() { gl_Position = vec4(pos * 0.28 + d, 0.0, 1.0); c = col; }", "#version 300 es\nprecision highp float; flat in vec3 c; out vec4 o; void main() { o = vec4(c, 1.0); }");
+		static const float v[] = { -1, -1, -1, 1, 0, -1, 0, 1, 1, -1, 1, 1 }, f[] = { 0, 0, 1, 0, .7f, .7f, 0, 1, -.7f, .7f, -1, 0 }, c[] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1 }; static const unsigned short x[] = { 5, 4, 3, 2, 1, 0 }; glUseProgram(l); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, c); glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glDisable(GL_BLEND);
+		for (int k = 0; k < 6; k++) { int m = k % 3 == 0 ? GL_TRIANGLES : k % 3 == 1 ? GL_TRIANGLE_STRIP : GL_TRIANGLE_FAN; glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, k % 3 == 2 ? f : v); glUniform2f(glGetUniformLocation(l, "d"), -.65f + .65f * (k % 3), -.35f - .4f * (k / 3)); if (k < 3) glDrawArrays(m, 0, 6); else glDrawElements(m, 6, GL_UNSIGNED_SHORT, x); }
+	} else if (scene == 10) {
+		GLuint p = prog("#version 300 es\nprecision highp float; uniform vec4 at, b[4]; uniform float tilt; out vec2 pos; out vec3 mixed; flat out vec4 o, i, ro, ri, ca, cb; void main() { vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1); pos = at.xy + q * at.zw; mixed = vec3(q, q.x * 2.0);"
+			" vec4 g = vec4(at.xy + 4.0, at.xy + at.zw - 4.0); o = g; i = g + vec4(b[0].x, b[0].y, -b[0].z, -b[0].w); ro = b[1]; ri = max(b[1] - b[0], 0.0); ca = b[2]; cb = b[3]; float w = 1.0 + tilt * q.x; gl_Position = vec4((pos / vec2(320.0, -240.0) + vec2(-1.0, 1.0)) * w, 0.0, w); }",
+			"#version 300 es\nprecision highp float; in vec2 pos; in vec3 mixed; flat in vec4 o, i, ro, ri, ca, cb; uniform float grid; out vec4 c; float d(vec4 r, vec4 k, vec2 p) { vec2 m = 0.5 * (r.xy + r.zw), h = 0.5 * (r.zw - r.xy), q = p - m; float a = q.x < 0.0 ? (q.y < 0.0 ? k.x : k.w) : (q.y < 0.0 ? k.y : k.z); q = abs(q) - h + a; return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - a; }"
+			" void main() { vec2 f = fwidth(pos); float s = max(f.x, f.y), a = clamp(0.5 - d(o, ro, pos) / s, 0.0, 1.0), e = clamp(0.5 - d(i, ri, pos) / s, 0.0, 1.0); vec4 k = mix(ca, cb, e); if (grid > 0.0) { vec2 g = mixed.xy * mixed.z * grid, v = abs(fract(g) - 0.5) / fwidth(g); k.rgb = mix(k.rgb, vec3(1.0), clamp(1.0 - min(v.x, v.y), 0.0, 1.0)); } c = vec4(k.rgb, 1.0) * k.a * a; }");
+		static const float r[5][22] = { { 10, 10, 200, 120, 2, 2, 2, 2, 12, 12, 12, 12, .8f, .3f, .2f, 1, 1, 1, .9f, 1, 0, 0 }, { 230, 10, 180, 120, 1, 6, 12, 3, 30, 8, 0, 20, .2f, .5f, .9f, 1, .1f, .1f, .2f, .5f, 0, 0 }, { 430, 10, 200, 120, 1, 1, 1, 1, 40, 40, 40, 40, 1, 1, 1, .6f, 0, .4f, .2f, .8f, 6, 0 },
+			{ 10, 150, 300, 300, 8, 8, 8, 8, 60, 60, 60, 60, 1, .8f, .2f, 1, .1f, .2f, .5f, 1, 7, 0 }, { 330, 150, 300, 300, 8, 8, 8, 8, 60, 60, 60, 60, 1, .8f, .2f, 1, .1f, .2f, .5f, 1, 7, 1.5f } };
+		glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); for (int k = 0; k < 5; k++) { glUniform4fv(glGetUniformLocation(p, "at"), 1, r[k]); glUniform4fv(glGetUniformLocation(p, "b"), 4, r[k] + 4); glUniform1f(glGetUniformLocation(p, "grid"), r[k][20]); glUniform1f(glGetUniformLocation(p, "tilt"), r[k][21]); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
 	} else if (scene == 6) {
 		static unsigned char q[32][640][4], one[4] = { 255, 255, 255, 255 }; GLuint t[2], p = prog(VT, "precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, uv); }"); glUniformMatrix4fv(glGetUniformLocation(p, "m"), 1, 0, I);
 		for (int y = 0; y < 32; y++) for (int k = 0; k < 640; k++) { int a = k % 40 < 20 ? 170 : 255; q[y][k][0] = k * a / 640; q[y][k][1] = 90 * a / 255; q[y][k][2] = y * 8 * a / 255; q[y][k][3] = a; }

@@ -1,7 +1,7 @@
 diff -ru a/src/gallium/drivers/softpipe/meson.build b/src/gallium/drivers/softpipe/meson.build
 --- a/src/gallium/drivers/softpipe/meson.build
 +++ b/src/gallium/drivers/softpipe/meson.build
-@@ -56,18 +56,32 @@
+@@ -56,18 +56,33 @@
    'sp_texture.h',
    'sp_tile_cache.c',
    'sp_tile_cache.h',
@@ -9,6 +9,7 @@ diff -ru a/src/gallium/drivers/softpipe/meson.build b/src/gallium/drivers/softpi
 +  'tinygpu/mesa/tg_nir.c',
 +  'tinygpu/mesa/ws_model.c',
 +  'tinygpu/user/tg_draw.c',
++  'tinygpu/user/tg_2d.c',
 +  'tinygpu/user/ws_drm.c',
 +  'tinygpu/common/tg_job.c',
 +)
@@ -56,12 +57,50 @@ diff -ru a/src/gallium/drivers/softpipe/sp_clear.c b/src/gallium/drivers/softpip
  #if 0
     softpipe_update_derived(softpipe, MESA_PRIM_TRIANGLES); /* not needed?? */
  #endif
-@@ -92,4 +94,5 @@
+@@ -78,18 +80,23 @@
+ 
+    if (zs_buffers &&
+        util_format_is_depth_and_stencil(zsbuf->texture->format) &&
+-       zs_buffers != PIPE_CLEAR_DEPTHSTENCIL) {
++       zs_buffers != PIPE_CLEAR_DEPTHSTENCIL &&
++       !tg_pipe_whole_clear(softpipe, zs_buffers, &stencil)) {
+       /* Clearing only depth or stencil in a combined depth-stencil buffer. */
+       util_clear_depth_stencil(pipe, zsbuf, zs_buffers, depth, stencil,
+                                0, 0, pipe_surface_width(zsbuf),
+                                pipe_surface_height(zsbuf));
++      if (zs_buffers == PIPE_CLEAR_STENCIL)
++         tg_pipe_stencil_is(softpipe, stencil);
+    }
+    else if (zs_buffers) {
+       static const union pipe_color_union zero;
+ 
+       cv = util_pack64_z_stencil(zsbuf->format, depth, stencil);
+       sp_tile_cache_clear(softpipe->zsbuf_cache, &zero, cv);
++      tg_pipe_stencil_is(softpipe, stencil);
     }
  
     softpipe->dirty_render_cache = true;
 +   tg_pipe_after_clear(softpipe, buffers, false, color, depth);
  }
+diff -ru a/src/gallium/drivers/softpipe/sp_compute.c b/src/gallium/drivers/softpipe/sp_compute.c
+--- a/src/gallium/drivers/softpipe/sp_compute.c
++++ b/src/gallium/drivers/softpipe/sp_compute.c
+@@ -32,6 +32,7 @@
+ #include "sp_texture.h"
+ #include "sp_tex_sample.h"
+ #include "sp_tex_tile_cache.h"
++#include "tinygpu/mesa/tg_pipe.h"
+ 
+ static void
+ cs_prepare(const struct sp_compute_shader *cs,
+@@ -175,6 +176,7 @@
+    uint32_t grid_size[3] = {0};
+    void *local_mem = NULL;
+ 
++   tg_pipe_cpu_all(softpipe);
+    softpipe_update_compute_samplers(softpipe);
+    bwidth = cs->info.properties[TGSI_PROPERTY_CS_FIXED_BLOCK_WIDTH];
+    bheight = cs->info.properties[TGSI_PROPERTY_CS_FIXED_BLOCK_HEIGHT];
 diff -ru a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
 --- a/src/gallium/drivers/softpipe/sp_context.c
 +++ b/src/gallium/drivers/softpipe/sp_context.c
@@ -110,7 +149,7 @@ diff -ru a/src/gallium/drivers/softpipe/sp_draw_arrays.c b/src/gallium/drivers/s
 +   if (!indirect && tg_pipe_draw(sp, info, &draws[0]))
 +      return;
 +   if (indirect)
-+      tg_pipe_sync(sp);
++      tg_pipe_cpu_all(sp);
 +
     sp->reduced_api_prim = u_reduced_prim(info->mode);
  
@@ -134,6 +173,36 @@ diff -ru a/src/gallium/drivers/softpipe/sp_flush.c b/src/gallium/drivers/softpip
     draw_flush(softpipe->draw);
  
     if (flags & SP_FLUSH_TEXTURE_CACHE) {
+diff -ru a/src/gallium/drivers/softpipe/sp_image.c b/src/gallium/drivers/softpipe/sp_image.c
+--- a/src/gallium/drivers/softpipe/sp_image.c
++++ b/src/gallium/drivers/softpipe/sp_image.c
+@@ -231,7 +231,7 @@
+                        params->format, &width, &height, &depth))
+       return;
+ 
+-   stride = util_format_get_stride(params->format, width);
++   stride = spr->base.target == PIPE_BUFFER ? util_format_get_stride(params->format, width) : spr->stride[iview->u.tex.level];
+ 
+    for (j = 0; j < TGSI_QUAD_SIZE; j++) {
+       int s_coord, t_coord, r_coord;
+@@ -317,7 +317,7 @@
+                        pformat, &width, &height, &depth))
+       return;
+ 
+-   stride = util_format_get_stride(pformat, width);
++   stride = spr->base.target == PIPE_BUFFER ? util_format_get_stride(pformat, width) : spr->stride[iview->u.tex.level];
+ 
+    for (j = 0; j < TGSI_QUAD_SIZE; j++) {
+       int s_coord, t_coord, r_coord;
+@@ -646,7 +646,7 @@
+                        params->format, &width, &height, &depth))
+       goto fail_write_all_zero;
+ 
+-   stride = util_format_get_stride(spr->base.format, width);
++   stride = spr->base.target == PIPE_BUFFER ? util_format_get_stride(spr->base.format, width) : spr->stride[iview->u.tex.level];
+ 
+    for (j = 0; j < TGSI_QUAD_SIZE; j++) {
+       int s_coord, t_coord, r_coord;
 diff -ru a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpipe/sp_screen.c
 --- a/src/gallium/drivers/softpipe/sp_screen.c
 +++ b/src/gallium/drivers/softpipe/sp_screen.c
@@ -145,7 +214,7 @@ diff -ru a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpi
  
  static const struct debug_named_value sp_debug_options[] = {
     {"vs",        SP_DBG_VS,         "dump vertex shader assembly to stderr"},
-@@ -71,7 +72,8 @@
+@@ -71,10 +72,11 @@
  static const char *
  softpipe_get_name(struct pipe_screen *screen)
  {
@@ -154,7 +223,20 @@ diff -ru a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpi
 +   return gpu ? gpu : "softpipe";
  }
  
- static const nir_shader_compiler_options sp_compiler_options = {
+-static const nir_shader_compiler_options sp_compiler_options = {
++static nir_shader_compiler_options sp_compiler_options = {
+    .fdot_replicates = true,
+    .float_mul_add32 =
+       nir_float_muladd_support_has_fmad |
+@@ -462,6 +464,8 @@
+    screen->base.flush_frontbuffer = softpipe_flush_frontbuffer;
+    screen->use_llvm = sp_debug & SP_DBG_USE_LLVM;
+ 
++   if (getenv("TINYGPU"))                                 /* (it has 1024 instructions: tinygpu/mesa/tg_nir.c decides about loops) */
++      sp_compiler_options.max_unroll_iterations = 1;
+    for (unsigned i = 0; i <= MESA_SHADER_COMPUTE; i++)
+       screen->base.nir_options[i] = &sp_compiler_options;
+ 
 diff -ru a/src/gallium/drivers/softpipe/sp_state.h b/src/gallium/drivers/softpipe/sp_state.h
 --- a/src/gallium/drivers/softpipe/sp_state.h
 +++ b/src/gallium/drivers/softpipe/sp_state.h
@@ -176,6 +258,31 @@ diff -ru a/src/gallium/drivers/softpipe/sp_state.h b/src/gallium/drivers/softpip
  };
  
  /** Subclass of pipe_shader_state */
+diff -ru a/src/gallium/drivers/softpipe/sp_state_image.c b/src/gallium/drivers/softpipe/sp_state_image.c
+--- a/src/gallium/drivers/softpipe/sp_state_image.c
++++ b/src/gallium/drivers/softpipe/sp_state_image.c
+@@ -25,6 +25,8 @@
+ #include "sp_state.h"
+ #include "sp_image.h"
+ #include "sp_buffer.h"
++#include "sp_texture.h"
++#include "tinygpu/mesa/tg_pipe.h"
+ 
+ static void softpipe_set_shader_images(struct pipe_context *pipe,
+                                        mesa_shader_stage shader,
+@@ -41,7 +43,12 @@
+    /* set the new images */
+    for (i = 0; i < num; i++) {
+       int idx = start + i;
++      struct pipe_resource *was = softpipe->tgsi.image[shader]->sp_iview[idx].resource;
+ 
++      if (was)      /* a shader may have written to it, or will */
++         tg_pipe_wrote(softpipe_resource(was), 0, NULL);
++      if (images && images[i].resource)
++         tg_pipe_wrote(softpipe_resource(images[i].resource), 0, NULL);
+       if (images) {
+          pipe_resource_reference(&softpipe->tgsi.image[shader]->sp_iview[idx].resource, images[i].resource);
+          softpipe->tgsi.image[shader]->sp_iview[idx] = images[i];
 diff -ru a/src/gallium/drivers/softpipe/sp_state_shader.c b/src/gallium/drivers/softpipe/sp_state_shader.c
 --- a/src/gallium/drivers/softpipe/sp_state_shader.c
 +++ b/src/gallium/drivers/softpipe/sp_state_shader.c
@@ -187,16 +294,18 @@ diff -ru a/src/gallium/drivers/softpipe/sp_state_shader.c b/src/gallium/drivers/
  
  
  /**
-@@ -154,6 +155,8 @@
+@@ -154,6 +155,10 @@
     struct softpipe_context *softpipe = softpipe_context(pipe);
     struct sp_fragment_shader *state = CALLOC_STRUCT(sp_fragment_shader);
  
 +   if (templ->type == PIPE_SHADER_IR_NIR)
 +      state->nir = tg_pipe_keep(templ->ir.nir);
++   else
++      state->nir = tg_pipe_keep_tokens(templ->tokens, pipe->screen);
     softpipe_create_shader_state(pipe, &state->shader, templ,
                                  sp_debug & SP_DBG_FS);
  
-@@ -222,6 +225,7 @@
+@@ -222,6 +227,7 @@
     }
  
     draw_delete_fragment_shader(softpipe->draw, state->draw_shader);
@@ -204,16 +313,18 @@ diff -ru a/src/gallium/drivers/softpipe/sp_state_shader.c b/src/gallium/drivers/
  
     tgsi_free_tokens(state->shader.tokens);
     FREE(state);
-@@ -239,6 +243,8 @@
+@@ -239,6 +245,10 @@
     if (!state)
        goto fail;
  
 +   if (templ->type == PIPE_SHADER_IR_NIR)
 +      state->nir = tg_pipe_keep(templ->ir.nir);
++   else
++      state->nir = tg_pipe_keep_tokens(templ->tokens, pipe->screen);
     softpipe_create_shader_state(pipe, &state->shader, templ,
                                  sp_debug & SP_DBG_VS);
     if (!state->shader.tokens)
-@@ -284,6 +290,7 @@
+@@ -284,6 +294,7 @@
     struct sp_vertex_shader *state = (struct sp_vertex_shader *) vs;
  
     draw_delete_vertex_shader(softpipe->draw, state->draw_data);
@@ -242,6 +353,154 @@ diff -ru a/src/gallium/drivers/softpipe/sp_state_surface.c b/src/gallium/drivers
     draw_flush(sp->draw);
  
     for (i = 0; i < PIPE_MAX_COLOR_BUFS; i++) {
+diff -ru a/src/gallium/drivers/softpipe/sp_surface.c b/src/gallium/drivers/softpipe/sp_surface.c
+--- a/src/gallium/drivers/softpipe/sp_surface.c
++++ b/src/gallium/drivers/softpipe/sp_surface.c
+@@ -31,6 +31,7 @@
+ #include "sp_surface.h"
+ #include "sp_query.h"
+ #include "sp_tile_cache.h"
++#include "tinygpu/mesa/tg_pipe.h"
+ 
+ static void sp_blit(struct pipe_context *pipe,
+                     const struct pipe_blit_info *info)
+@@ -145,10 +146,22 @@
+ }
+ 
+ 
++static void
++softpipe_resource_copy_region(struct pipe_context *pipe,
++                              struct pipe_resource *dst, unsigned dst_level,
++                              unsigned dstx, unsigned dsty, unsigned dstz,
++                              struct pipe_resource *src, unsigned src_level,
++                              const struct pipe_box *src_box)
++{
++   if (!tg_pipe_copy(softpipe_context(pipe), dst, dst_level, dstx, dsty, dstz, src, src_level, src_box))
++      util_resource_copy_region(pipe, dst, dst_level, dstx, dsty, dstz, src, src_level, src_box);
++}
++
++
+ void
+ sp_init_surface_functions(struct softpipe_context *sp)
+ {
+-   sp->pipe.resource_copy_region = util_resource_copy_region;
++   sp->pipe.resource_copy_region = softpipe_resource_copy_region;
+    sp->pipe.clear_render_target = softpipe_clear_render_target;
+    sp->pipe.clear_depth_stencil = softpipe_clear_depth_stencil;
+    sp->pipe.blit = sp_blit;
+diff -ru a/src/gallium/drivers/softpipe/sp_tex_tile_cache.c b/src/gallium/drivers/softpipe/sp_tex_tile_cache.c
+--- a/src/gallium/drivers/softpipe/sp_tex_tile_cache.c
++++ b/src/gallium/drivers/softpipe/sp_tex_tile_cache.c
+@@ -43,11 +43,13 @@
+ 
+    
+ 
++/* what last_tile is before there is any */
++static const struct softpipe_tex_cached_tile no_tile = { .addr.bits.invalid = 1 };
++
+ struct softpipe_tex_tile_cache *
+ sp_create_tex_tile_cache( struct pipe_context *pipe )
+ {
+    struct softpipe_tex_tile_cache *tc;
+-   uint pos;
+ 
+    /* make sure max texture size works */
+    assert((TEX_TILE_SIZE << TEX_Y_BITS) >= (1 << (SP_MAX_TEXTURE_2D_LEVELS-1)));
+@@ -55,10 +57,7 @@
+    tc = CALLOC_STRUCT( softpipe_tex_tile_cache );
+    if (tc) {
+       tc->pipe = pipe;
+-      for (pos = 0; pos < ARRAY_SIZE(tc->entries); pos++) {
+-         tc->entries[pos].addr.bits.invalid = 1;
+-      }
+-      tc->last_tile = &tc->entries[0]; /* any tile */
++      tc->last_tile = &no_tile;
+    }
+    return tc;
+ }
+@@ -68,11 +67,6 @@
+ sp_destroy_tex_tile_cache(struct softpipe_tex_tile_cache *tc)
+ {
+    if (tc) {
+-      uint pos;
+-
+-      for (pos = 0; pos < ARRAY_SIZE(tc->entries); pos++) {
+-         /*assert(tc->entries[pos].x < 0);*/
+-      }
+       if (tc->transfer) {
+          tc->pipe->texture_unmap(tc->pipe, tc->transfer);
+       }
+@@ -80,6 +74,7 @@
+          tc->pipe->texture_unmap(tc->pipe, tc->tex_trans);
+       }
+ 
++      FREE( tc->entries );
+       FREE( tc );
+    }
+ }
+@@ -97,7 +92,7 @@
+    assert(tc);
+    assert(tc->texture);
+ 
+-   for (i = 0; i < ARRAY_SIZE(tc->entries); i++) {
++   for (i = 0; tc->entries && i < NUM_TEX_TILE_ENTRIES; i++) {
+       tc->entries[i].addr.bits.invalid = 1;
+    }
+ }
+@@ -147,7 +142,7 @@
+ 
+       /* mark as entries as invalid/empty */
+       /* XXX we should try to avoid this when the teximage hasn't changed */
+-      for (i = 0; i < ARRAY_SIZE(tc->entries); i++) {
++      for (i = 0; tc->entries && i < NUM_TEX_TILE_ENTRIES; i++) {
+          tc->entries[i].addr.bits.invalid = 1;
+       }
+ 
+@@ -169,7 +164,7 @@
+ 
+    if (tc->texture) {
+       /* caching a texture, mark all entries as empty */
+-      for (pos = 0; pos < ARRAY_SIZE(tc->entries); pos++) {
++      for (pos = 0; tc->entries && pos < NUM_TEX_TILE_ENTRIES; pos++) {
+          tc->entries[pos].addr.bits.invalid = 1;
+       }
+       tc->tex_z = -1;
+@@ -206,6 +201,14 @@
+ {
+    struct softpipe_tex_cached_tile *tile;
+ 
++   if (!tc->entries) {
++      tc->entries = CALLOC(NUM_TEX_TILE_ENTRIES, sizeof *tc->entries);
++      if (!tc->entries)
++         return &no_tile;
++      for (unsigned pos = 0; pos < NUM_TEX_TILE_ENTRIES; pos++)
++         tc->entries[pos].addr.bits.invalid = 1;
++   }
++
+    tile = tc->entries + tex_cache_pos( addr );
+ 
+    if (addr.value != tile->addr.value) {
+diff -ru a/src/gallium/drivers/softpipe/sp_tex_tile_cache.h b/src/gallium/drivers/softpipe/sp_tex_tile_cache.h
+--- a/src/gallium/drivers/softpipe/sp_tex_tile_cache.h
++++ b/src/gallium/drivers/softpipe/sp_tex_tile_cache.h
+@@ -88,7 +88,7 @@
+    struct pipe_resource *texture;  /**< if caching a texture */
+    unsigned timestamp;
+ 
+-   struct softpipe_tex_cached_tile entries[NUM_TEX_TILE_ENTRIES];
++   struct softpipe_tex_cached_tile *entries;    /**< NUM_TEX_TILE_ENTRIES, made when the first one is asked for (256 KB; the GPU driver hardly ever does) */
+ 
+    struct pipe_transfer *tex_trans;
+    void *tex_trans_map;
+@@ -100,7 +100,7 @@
+    unsigned swizzle_a;
+    enum pipe_format format;
+ 
+-   struct softpipe_tex_cached_tile *last_tile;  /**< most recently retrieved tile */
++   const struct softpipe_tex_cached_tile *last_tile;  /**< most recently retrieved tile */
+ };
+ 
+ 
 diff -ru a/src/gallium/drivers/softpipe/sp_texture.c b/src/gallium/drivers/softpipe/sp_texture.c
 --- a/src/gallium/drivers/softpipe/sp_texture.c
 +++ b/src/gallium/drivers/softpipe/sp_texture.c
@@ -253,23 +512,199 @@ diff -ru a/src/gallium/drivers/softpipe/sp_texture.c b/src/gallium/drivers/softp
  
  
  /**
-@@ -202,6 +203,8 @@
+@@ -62,6 +63,7 @@
+    unsigned height = pt->height0;
+    unsigned depth = pt->depth0;
+    uint64_t buffer_size = 0;
++   const unsigned pitch = allocate ? tg_pipe_pitch(spr) : 0;      /* tiny-gpu: the DMA likes rows at round addresses */
+ 
+    for (level = 0; level <= pt->last_level; level++) {
+       unsigned slices, nblocksy;
+@@ -77,6 +79,10 @@
+          slices = pt->array_size;
+ 
+       spr->stride[level] = util_format_get_stride(pt->format, width);
++      if (pitch) {
++         spr->stride[level] = align(spr->stride[level], pitch);
++         buffer_size = align64(buffer_size, 64);
++      }
+ 
+       spr->level_offset[level] = buffer_size;
+ 
+@@ -99,6 +105,8 @@
+       return false;
+ 
+    if (allocate) {
++      if (tg_pipe_memory(spr, buffer_size))
++         return true;
+       spr->data = align_malloc(buffer_size, 64);
+       return spr->data != NULL;
+    }
+@@ -202,12 +210,15 @@
     struct softpipe_screen *screen = softpipe_screen(pscreen);
     struct softpipe_resource *spr = softpipe_resource(pt);
  
 +   if (spr->tg)
 +      tg_pipe_drop_tex(spr->tg);
++   tg_pipe_drop_shared(spr->tg_shared);
     if (spr->dt) {
        /* display target */
        struct sw_winsys *winsys = screen->winsys;
+       winsys->displaytarget_destroy(winsys, spr->dt);
+    }
+-   else if (!spr->userBuffer) {
++   else if (!tg_pipe_free(spr) && !spr->userBuffer) {
+       /* regular texture */
+       align_free(spr->data);
+    }
+@@ -374,18 +385,27 @@
+    /* resources backed by display target treated specially:
+     */
+    if (spr->dt) {
++      if (!(usage & PIPE_MAP_UNSYNCHRONIZED))      /* (the tile caches: tg_pipe.c waits before the CPU draws) */
++         tg_pipe_wait(softpipe_context(pipe), spr);
+       map = winsys->displaytarget_map(winsys, spr->dt, usage);
+    }
+    else {
++      tg_pipe_cpu(softpipe_context(pipe), spr, level, usage, box);
+       map = spr->data;
++      spr->tg_maps++;
+    }
+ 
+    if (!map) {
++      if (!spr->dt)
++         spr->tg_maps--;
+       pipe_resource_reference(&pt->resource, NULL);
+       FREE(spt);
+       return NULL;
+    }
+ 
++   if ((usage & (PIPE_MAP_WRITE | PIPE_MAP_UNSYNCHRONIZED)) == PIPE_MAP_WRITE)
++      spr->tg_stencil = -1;
++
+    *transfer = pt;
+    return map + spt->offset;
+ }
+@@ -408,10 +428,12 @@
+       struct sw_winsys *winsys = softpipe_screen(pipe->screen)->winsys;
+       winsys->displaytarget_unmap(winsys, spr->dt);
+    }
++   else
++      spr->tg_maps--;
+ 
+    if (transfer->usage & PIPE_MAP_WRITE) {
+       /* Mark the texture as dirty to expire the tile caches. */
+-      spr->timestamp++;
++      tg_pipe_wrote(spr, transfer->level, &transfer->box);
+    }
+ 
+    pipe_resource_reference(&transfer->resource, NULL);
 diff -ru a/src/gallium/drivers/softpipe/sp_texture.h b/src/gallium/drivers/softpipe/sp_texture.h
 --- a/src/gallium/drivers/softpipe/sp_texture.h
 +++ b/src/gallium/drivers/softpipe/sp_texture.h
-@@ -66,6 +66,7 @@
+@@ -66,6 +66,12 @@
     bool userBuffer;
  
     unsigned timestamp;
 +   struct tg_tex *tg;     /**< its copies for tiny-gpu */
++   struct tg_shared *tg_shared;   /**< tiny-gpu's hold on dt */
++   int tg_stencil;        /**< the stencil of all its pixels, or -1: not known */
++   int tg_ever[4];        /**< level 0: the box that was ever written, x0 y0 x1 y1 */
++   struct tg_mem *tg_mem; /**< tiny-gpu: data is a buffer in its memory */
++   int tg_maps;           /**< .. and so many pointers to it are in use */
  };
  
+ 
+diff -ru a/src/gallium/drivers/softpipe/sp_tile_cache.c b/src/gallium/drivers/softpipe/sp_tile_cache.c
+--- a/src/gallium/drivers/softpipe/sp_tile_cache.c
++++ b/src/gallium/drivers/softpipe/sp_tile_cache.c
+@@ -35,8 +35,13 @@
+ #include "util/u_inlines.h"
+ #include "util/format/u_format.h"
+ #include "util/u_memory.h"
++#include "util/u_pack_color.h"
++#include "util/u_surface.h"
+ #include "util/u_tile.h"
+ #include "sp_tile_cache.h"
++#include "sp_context.h"
++#include "sp_texture.h"
++#include "tinygpu/mesa/tg_pipe.h"
+ 
+ static struct softpipe_cached_tile *
+ sp_alloc_tile(struct softpipe_tile_cache *tc);
+@@ -175,6 +180,8 @@
+          return;
+ 
+       for (i = 0; i < tc->num_maps; i++) {
++         if (!tc->wrote && softpipe_resource(tc->surface.texture)->tg_mem)      /* only the GPU drew: it has said where */
++            tc->transfer[i]->usage &= ~PIPE_MAP_WRITE;
+          pipe->texture_unmap(pipe, tc->transfer[i]);
+          tc->transfer[i] = NULL;
+          tc->transfer_map[i] = NULL;
+@@ -188,6 +195,7 @@
+    }
+ 
+    tc->surface = *ps;
++   tc->wrote = false;
+ 
+    if (ps->texture) {
+       tc->num_maps = ps->last_layer - ps->first_layer + 1;
+@@ -337,6 +345,31 @@
+ 
+    assert(pt->resource);
+ 
++   if (!tc->depth_stencil && !util_format_is_pure_integer(tc->surface.format) &&
++       util_format_description(tc->surface.format)->layout == UTIL_FORMAT_LAYOUT_PLAIN) {
++      /* one pixel is converted, the others are copies of it */
++      union util_color uc;
++      uint tiles = 0, all = 0;
++      for (y = 0; y < h; y += TILE_SIZE)
++         for (x = 0; x < w; x += TILE_SIZE, all++)
++            tiles += !!is_clear_flag_set(tc->clear_flags, tile_address(x, y, layer), tc->clear_flags_size);
++      if (!tiles)
++         return;
++      util_format_write_4(tc->surface.format, tc->clear_color.f, 16, &uc, 16, 0, 0, 1, 1);
++      if (tg_pipe_clears(softpipe_context(tc->pipe), pt, tiles == all && util_format_get_blocksize(tc->surface.format) == 4 ? uc.ui : NULL))
++         return;
++      tc->wrote = true;
++      for (y = 0; y < h; y += TILE_SIZE)
++         for (x = 0; x < w; x += TILE_SIZE)
++            if (is_clear_flag_set(tc->clear_flags, tile_address(x, y, layer), tc->clear_flags_size))
++               util_fill_rect(tc->transfer_map[layer], tc->surface.format, pt->stride, x, y,
++                              MIN2(TILE_SIZE, w - x), MIN2(TILE_SIZE, h - y), &uc);
++      return;
++   }
++
++   tg_pipe_clears(softpipe_context(tc->pipe), pt, NULL);
++   tc->wrote = true;
++
+    /* clear the scratch tile to the clear value */
+    if (tc->depth_stencil) {
+       clear_tile(tc->tile, pt->resource->format, tc->clear_val);
+@@ -378,6 +411,7 @@
+ {
+    int layer = tc->tile_addrs[pos].bits.layer;
+    if (!tc->tile_addrs[pos].bits.invalid) {
++      tc->wrote = true;
+       if (tc->depth_stencil) {
+          pipe_put_tile_raw(tc->transfer[layer], tc->transfer_map[layer],
+                            tc->tile_addrs[pos].bits.x * TILE_SIZE,
+@@ -492,6 +526,7 @@
+       layer = tc->tile_addrs[pos].bits.layer;
+       if (tc->tile_addrs[pos].bits.invalid == 0) {
+          /* put dirty tile back in framebuffer */
++         tc->wrote = true;
+          if (tc->depth_stencil) {
+             pipe_put_tile_raw(tc->transfer[layer], tc->transfer_map[layer],
+                               tc->tile_addrs[pos].bits.x * TILE_SIZE,
+diff -ru a/src/gallium/drivers/softpipe/sp_tile_cache.h b/src/gallium/drivers/softpipe/sp_tile_cache.h
+--- a/src/gallium/drivers/softpipe/sp_tile_cache.h
++++ b/src/gallium/drivers/softpipe/sp_tile_cache.h
+@@ -94,6 +94,7 @@
+    union pipe_color_union clear_color; /**< for color bufs */
+    uint64_t clear_val;        /**< for z+stencil */
+    bool depth_stencil; /**< Is the surface a depth/stencil format? */
++   bool wrote;         /**< something went to the maps */
+ 
+    struct softpipe_cached_tile *tile;  /**< scratch tile for clears */
  
