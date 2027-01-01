@@ -1,0 +1,164 @@
+Skia on RISC-V without vector instructions: fills, text masks and blends of
+32-bit pixels with plain integer code in place of emulated vectors. Same
+pixels (compared for all values of the formulas).
+
+--- a/Source/ThirdParty/skia/src/base/SkVx.h
++++ b/Source/ThirdParty/skia/src/base/SkVx.h
+@@ -30,6 +30,14 @@
+ #include <type_traits>
+ #include <utility>           // std::index_sequence
+ 
++// The lanes of a vector lie at addresses their type may have. A machine that cannot read across words and has no
++// vectors needs to know that: otherwise each load and store becomes a call of memcpy().
++#if defined(__riscv) && !defined(__riscv_vector)
++    #define SKVX_LANES(T, ptr) __builtin_assume_aligned(ptr, alignof(T))
++#else
++    #define SKVX_LANES(T, ptr) ptr
++#endif
++
+ // Users may disable SIMD with SKNX_NO_SIMD, which may be set via compiler flags.
+ // The gn build has no option which sets SKNX_NO_SIMD.
+ // Use SKVX_USE_SIMD internally to avoid confusing double negation.
+@@ -112,11 +120,11 @@
+     SKVX_ALWAYS_INLINE T& operator[](int i)       { return i<N/2 ? this->lo[i] : this->hi[i-N/2]; }
+ 
+     SKVX_ALWAYS_INLINE static Vec Load(const void* ptr) {
+-        return sk_unaligned_load<Vec>(ptr);
++        return sk_unaligned_load<Vec>(SKVX_LANES(T, ptr));
+     }
+     SKVX_ALWAYS_INLINE void store(void* ptr) const {
+         // Note: Calling sk_unaligned_store produces slightly worse code here, for some reason
+-        memcpy(ptr, this, sizeof(Vec));
++        memcpy(SKVX_LANES(T, ptr), this, sizeof(Vec));
+     }
+ 
+     Vec<N/2,T> lo, hi;
+@@ -148,10 +156,10 @@
+     SKVX_ALWAYS_INLINE T& operator[](int i)       { return i<2 ? this->lo[i] : this->hi[i-2]; }
+ 
+     SKVX_ALWAYS_INLINE static Vec Load(const void* ptr) {
+-        return sk_unaligned_load<Vec>(ptr);
++        return sk_unaligned_load<Vec>(SKVX_LANES(T, ptr));
+     }
+     SKVX_ALWAYS_INLINE void store(void* ptr) const {
+-        memcpy(ptr, this, sizeof(Vec));
++        memcpy(SKVX_LANES(T, ptr), this, sizeof(Vec));
+     }
+ 
+     SKVX_ALWAYS_INLINE Vec<2,T>& xy() { return lo; }
+@@ -196,10 +204,10 @@
+     SKVX_ALWAYS_INLINE T& operator[](int i)       { return i<1 ? this->lo[i] : this->hi[i-1]; }
+ 
+     SKVX_ALWAYS_INLINE static Vec Load(const void* ptr) {
+-        return sk_unaligned_load<Vec>(ptr);
++        return sk_unaligned_load<Vec>(SKVX_LANES(T, ptr));
+     }
+     SKVX_ALWAYS_INLINE void store(void* ptr) const {
+-        memcpy(ptr, this, sizeof(Vec));
++        memcpy(SKVX_LANES(T, ptr), this, sizeof(Vec));
+     }
+ 
+     SKVX_ALWAYS_INLINE T& x() { return lo.val; }
+@@ -230,10 +238,10 @@
+     SKVX_ALWAYS_INLINE T& operator[](int i)       { assert(i == 0); return val; }
+ 
+     SKVX_ALWAYS_INLINE static Vec Load(const void* ptr) {
+-        return sk_unaligned_load<Vec>(ptr);
++        return sk_unaligned_load<Vec>(SKVX_LANES(T, ptr));
+     }
+     SKVX_ALWAYS_INLINE void store(void* ptr) const {
+-        memcpy(ptr, this, sizeof(Vec));
++        memcpy(SKVX_LANES(T, ptr), this, sizeof(Vec));
+     }
+ };
+ 
+--- a/Source/ThirdParty/skia/src/opts/SkBlitMask_opts.h
++++ b/Source/ThirdParty/skia/src/opts/SkBlitMask_opts.h
+@@ -353,6 +353,51 @@
+         } while (--height != 0);
+     }
+ 
++#elif defined(__riscv) && !defined(__riscv_vector)
++    // Two channels at a time in one register. Most pixels of a letter's mask are 0 or 255. The results are those of
++    // the portable code below, bit for bit.
++    static inline uint32_t mul_d32(uint32_t c, uint32_t scale) {  // each channel * scale >> 8, scale <= 256
++        return (((c & 0xFF00FF) * scale >> 8) & 0xFF00FF) | (((c >> 8) & 0xFF00FF) * scale & 0xFF00FF00);
++    }
++
++    static void blit_mask_d32_a8_general(SkPMColor* dst, size_t dstRB,
++                                         const SkAlpha* mask, size_t maskRB,
++                                         SkColor color, int w, int h) {
++        const uint32_t s = SkPreMultiplyColor(color);
++        for (; h --> 0; dst += dstRB / sizeof(*dst), mask += maskRB) {
++            for (int x = 0; x < w; x++) {
++                if (const uint32_t aa = mask[x]) {
++                    const uint32_t left = mul_d32(s, aa + 1);
++                    dst[x] = left + mul_d32(dst[x], 256 - SkGetPackedA32(left));
++                }
++            }
++        }
++    }
++
++    static void blit_mask_d32_a8_opaque(SkPMColor* dst, size_t dstRB,
++                                        const SkAlpha* mask, size_t maskRB,
++                                        SkColor color, int w, int h) {
++        const uint32_t s = SkPreMultiplyColor(color);
++        for (; h --> 0; dst += dstRB / sizeof(*dst), mask += maskRB) {
++            for (int x = 0; x < w; x++) {
++                if (const uint32_t aa = mask[x]) {
++                    dst[x] = aa == 255 ? s : mul_d32(s, aa + 1) + mul_d32(dst[x], 256 - aa);
++                }
++            }
++        }
++    }
++
++    static void blit_mask_d32_a8_black(SkPMColor* dst, size_t dstRB,
++                                       const SkAlpha* mask, size_t maskRB,
++                                       int w, int h) {
++        for (; h --> 0; dst += dstRB / sizeof(*dst), mask += maskRB) {
++            for (int x = 0; x < w; x++) {
++                if (const uint32_t aa = mask[x]) {
++                    dst[x] = (aa << SK_A32_SHIFT) + mul_d32(dst[x], 256 - aa);
++                }
++            }
++        }
++    }
+ #else
+     static void blit_mask_d32_a8_general(SkPMColor* dst, size_t dstRB,
+                                          const SkAlpha* mask, size_t maskRB,
+--- a/Source/ThirdParty/skia/src/opts/SkBlitRow_opts.h
++++ b/Source/ThirdParty/skia/src/opts/SkBlitRow_opts.h
+@@ -241,6 +241,14 @@
+ // Blend constant color over count dst pixels
+ /*not static*/
+ inline void blit_row_color32(SkPMColor* dst, int count, SkPMColor color) {
++#if defined(__riscv) && !defined(__riscv_vector)  // (the same sum, two channels at a time)
++    const uint32_t keep = 256 - SkGetPackedA32(color);
++    for (; count > 0; --count, ++dst) {
++        const uint32_t d = *dst;
++        *dst = color + ((((d & 0xFF00FF) * keep >> 8) & 0xFF00FF) | (((d >> 8) & 0xFF00FF) * keep & 0xFF00FF00));
++    }
++    return;
++#endif
+     constexpr int N = 4;  // 8, 16 also reasonable choices
+     using U32 = skvx::Vec<  N, uint32_t>;
+     using U16 = skvx::Vec<4*N, uint16_t>;
+--- a/Source/ThirdParty/skia/src/opts/SkMemset_opts.h
++++ b/Source/ThirdParty/skia/src/opts/SkMemset_opts.h
+@@ -15,6 +15,16 @@
+ 
+     template <typename T>
+     static void memsetT(T buffer[], T value, int count) {
++    #if defined(__riscv) && !defined(__riscv_vector)  // (no vectors: plain stores)
++        for (; count >= 8; count -= 8, buffer += 8) {
++            buffer[0] = value; buffer[1] = value; buffer[2] = value; buffer[3] = value;
++            buffer[4] = value; buffer[5] = value; buffer[6] = value; buffer[7] = value;
++        }
++        while (count-- > 0) {
++            *buffer++ = value;
++        }
++        return;
++    #endif
+     #if defined(SK_CPU_SSE_LEVEL) && SK_CPU_SSE_LEVEL >= SK_CPU_SSE_LEVEL_AVX
+         static constexpr int VecSize = 32 / sizeof(T);
+     #else

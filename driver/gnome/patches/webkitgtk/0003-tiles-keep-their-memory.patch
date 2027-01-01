@@ -1,0 +1,115 @@
+Tiles: a few blocks of memory stay for the next tile, opaque tiles are not
+cleared before they are painted, tiles a little outside stay when the page
+scrolls on, and the nearest missing tiles come first (the wrong list was
+cleared, so all of them were made at once).
+
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedTileBuffer.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedTileBuffer.cpp
+@@ -48,6 +48,8 @@
+ #include <skia/gpu/ganesh/gl/GrGLDirectContext.h>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+ #include <wtf/MainThread.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/Vector.h>
+ 
+ #if USE(LIBEPOXY)
+ #include <epoxy/gl.h>
+@@ -114,6 +116,48 @@
+     });
+ }
+ 
++// Tiles of one size come and go all the time. To get new pages from the kernel and to clear them costs as much
++// as to fill them several times on a slow memory, so a few blocks stay for the next tile. Their contents are left as they are:
++// painting either covers the whole tile (opaque contents) or clears it first.
++static constexpr size_t maxSpareTileMemory = 3;
++static Lock spareTileMemoryLock;
++static Vector<MallocSpan<unsigned char>, maxSpareTileMemory>& spareTileMemory() WTF_REQUIRES_LOCK(spareTileMemoryLock)
++{
++    static NeverDestroyed<Vector<MallocSpan<unsigned char>, maxSpareTileMemory>> spare;
++    return spare;
++}
++
++static MallocSpan<unsigned char> takeTileMemory(size_t size)
++{
++    {
++        Locker locker { spareTileMemoryLock };
++        auto& spare = spareTileMemory();
++        for (size_t i = spare.size(); i--;) {
++            if (spare[i].sizeInBytes() == size) {
++                auto memory = WTF::move(spare[i]);
++                spare.removeAt(i);
++                return memory;
++            }
++        }
++    }
++    return MallocSpan<unsigned char>::tryZeroedMalloc(size);
++}
++
++static void giveTileMemory(MallocSpan<unsigned char>&& memory)
++{
++    static constexpr size_t smallestWorthKeeping = 64 * KB;
++    if (memory.sizeInBytes() < smallestWorthKeeping)
++        return;
++    MallocSpan<unsigned char> oldest;
++    Locker locker { spareTileMemoryLock };
++    auto& spare = spareTileMemory();
++    if (spare.size() == maxSpareTileMemory) {
++        oldest = WTF::move(spare[0]);
++        spare.removeAt(0);
++    }
++    spare.append(WTF::move(memory));
++}
++
+ Ref<CoordinatedTileBuffer> CoordinatedUnacceleratedTileBuffer::create(const IntSize& size, Flags flags)
+ {
+     return adoptRef(*new CoordinatedUnacceleratedTileBuffer(size, flags));
+@@ -124,7 +168,7 @@
+     , m_size(size)
+ {
+     const auto checkedArea = size.area() * 4;
+-    m_data = MallocSpan<unsigned char>::tryZeroedMalloc(checkedArea);
++    m_data = takeTileMemory(checkedArea);
+ 
+     {
+         Locker locker { s_layersMemoryUsageLock };
+@@ -135,6 +179,8 @@
+ 
+ CoordinatedUnacceleratedTileBuffer::~CoordinatedUnacceleratedTileBuffer()
+ {
++    giveTileMemory(WTF::move(m_data));
++
+     const auto checkedArea = m_size.area().value() * 4;
+     {
+         Locker locker { s_layersMemoryUsageLock };
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp
+@@ -321,7 +321,7 @@
+             return;
+ 
+         if (distance < shortestDistance) {
+-            tilesToCreate.clear();
++            tilePositionsToCreate.clear();
+             shortestDistance = distance;
+         }
+         tilePositionsToCreate.append(position);
+@@ -480,7 +480,7 @@
+     // The keep rect is an inflated version of the cover rect, inflated in tile dimensions.
+     keepRect.unite(coverRect);
+     keepRect.inflateX(m_tileSize.width() / 2);
+-    keepRect.inflateY(m_tileSize.height() / 2);
++    keepRect.inflateY(m_coverAreaMultiplier > 1 ? std::max(m_tileSize.height() / 2, 2 * m_visibleRect.height()) : m_tileSize.height() / 2); // To scroll back costs nothing then.
+     keepRect.intersect(m_contentsRect);
+ 
+     ASSERT(coverRect.isEmpty() || keepRect.contains(coverRect));
+--- a/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
+@@ -132,8 +132,8 @@
+     if (auto* canvas = buffer->canvas()) {
+         WTFBeginSignpost(canvas, PaintTile, "Skia/%s, dirty region %ix%i+%i+%i", buffer->isBackedByOpenGL() ? "GPU" : "CPU", dirtyRect.x(), dirtyRect.y(), dirtyRect.width(), dirtyRect.height());
+         canvas->save();
+-        canvas->clear(SkColors::kTransparent);
+ 
++        // (no clear() here: paintIntoGraphicsContext() does it where the contents are not opaque)
+         GraphicsContextSkia context(*canvas, renderingMode, RenderingPurpose::LayerBacking);
+         paintIntoGraphicsContext(layer, context, dirtyRect, contentsOpaque, contentsScale);
+ 

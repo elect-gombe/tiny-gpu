@@ -206,7 +206,16 @@ diff -ru a/src/gallium/drivers/softpipe/sp_image.c b/src/gallium/drivers/softpip
 diff -ru a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpipe/sp_screen.c
 --- a/src/gallium/drivers/softpipe/sp_screen.c
 +++ b/src/gallium/drivers/softpipe/sp_screen.c
-@@ -47,6 +47,7 @@
+@@ -32,6 +32,8 @@
+ #include "util/format/u_format.h"
+ #include "util/format/u_format_s3tc.h"
+ #include "util/u_screen.h"
++#include "util/disk_cache.h"
++#include "util/hex.h"
+ #include "util/u_video.h"
+ #include "util/os_misc.h"
+ #include "util/os_time.h"
+@@ -47,6 +49,7 @@
  #include "sp_context.h"
  #include "sp_fence.h"
  #include "sp_public.h"
@@ -214,7 +223,7 @@ diff -ru a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpi
  
  static const struct debug_named_value sp_debug_options[] = {
     {"vs",        SP_DBG_VS,         "dump vertex shader assembly to stderr"},
-@@ -71,10 +72,11 @@
+@@ -71,10 +74,11 @@
  static const char *
  softpipe_get_name(struct pipe_screen *screen)
  {
@@ -228,7 +237,45 @@ diff -ru a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpi
     .fdot_replicates = true,
     .float_mul_add32 =
        nir_float_muladd_support_has_fmad |
-@@ -462,6 +464,8 @@
+@@ -398,6 +402,7 @@
+ static void
+ softpipe_destroy_screen( struct pipe_screen *screen )
+ {
++   disk_cache_destroy(softpipe_screen(screen)->disk_cache);
+    FREE(screen);
+ }
+ 
+@@ -437,6 +442,29 @@
+  * Create a new pipe_screen object
+  * Note: we're not presently subclassing pipe_screen (no softpipe_screen).
+  */
++/* Translated programs stay on disk: a slow processor needs half a second for each one it has to translate. */
++static struct disk_cache *
++softpipe_get_disk_cache(struct pipe_screen *screen)
++{
++   return softpipe_screen(screen)->disk_cache;
++}
++
++static void
++softpipe_init_disk_cache(struct softpipe_screen *screen)
++{
++   blake3_hasher ctx;
++   unsigned char hash[BLAKE3_KEY_LEN];
++   char id[BLAKE3_HEX_LEN];
++
++   _mesa_blake3_init(&ctx);
++   if (!disk_cache_get_function_identifier(softpipe_init_disk_cache, &ctx))
++      return;
++   _mesa_blake3_final(&ctx, hash);
++   mesa_bytes_to_hex(id, hash, BLAKE3_KEY_LEN);
++   screen->disk_cache = disk_cache_create("softpipe", id, sp_compiler_options.max_unroll_iterations);      /* (the one option that changes) */
++   screen->base.get_disk_shader_cache = softpipe_get_disk_cache;
++}
++
+ struct pipe_screen *
+ softpipe_create_screen(struct sw_winsys *winsys)
+ {
+@@ -462,6 +490,8 @@
     screen->base.flush_frontbuffer = softpipe_flush_frontbuffer;
     screen->use_llvm = sp_debug & SP_DBG_USE_LLVM;
  
@@ -237,6 +284,25 @@ diff -ru a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpi
     for (unsigned i = 0; i <= MESA_SHADER_COMPUTE; i++)
        screen->base.nir_options[i] = &sp_compiler_options;
  
+@@ -471,6 +501,7 @@
+    softpipe_init_shader_caps(screen);
+    softpipe_init_compute_caps(screen);
+    softpipe_init_screen_caps(screen);
++   softpipe_init_disk_cache(screen);
+ 
+    return &screen->base;
+ }
+diff -ru a/src/gallium/drivers/softpipe/sp_screen.h b/src/gallium/drivers/softpipe/sp_screen.h
+--- a/src/gallium/drivers/softpipe/sp_screen.h
++++ b/src/gallium/drivers/softpipe/sp_screen.h
+@@ -47,6 +47,7 @@
+     */
+    unsigned timestamp;
+    bool use_llvm;
++   struct disk_cache *disk_cache;
+ };
+ 
+ static inline struct softpipe_screen *
 diff -ru a/src/gallium/drivers/softpipe/sp_state.h b/src/gallium/drivers/softpipe/sp_state.h
 --- a/src/gallium/drivers/softpipe/sp_state.h
 +++ b/src/gallium/drivers/softpipe/sp_state.h

@@ -1,0 +1,38 @@
+WEBKIT_PLAIN_SMALL_TEXT=1 (off by default): small text without kerning and
+ligatures, which needs no HarfBuzz. The places of letters change a little.
+
+--- a/Source/WebCore/platform/graphics/FontCascade.h
++++ b/Source/WebCore/platform/graphics/FontCascade.h
+@@ -355,8 +355,14 @@
+ 
+     bool computeUseBackslashAsYenSymbol() const;
+ 
++    // WEBKIT_PLAIN_SMALL_TEXT=1: text below 20 pixels whose page does not ask for more gets no kerning and no ligatures.
++    // It needs no HarfBuzz then, neither for the layout nor for each time it is painted.
++    static bool plainSmallText();
++
+     bool advancedTextRenderingMode() const
+     {
++        if (m_fontDescription.textRenderingMode() == TextRenderingMode::Auto && m_fontDescription.computedSize() < 20 && plainSmallText())
++            return false;
+         return m_fontDescription.textRenderingMode() != TextRenderingMode::OptimizeSpeed;
+     }
+ 
+--- a/Source/WebCore/platform/graphics/FontCascade.cpp
++++ b/Source/WebCore/platform/graphics/FontCascade.cpp
+@@ -658,6 +658,15 @@
+     s_codePath = p;
+ }
+ 
++bool FontCascade::plainSmallText()
++{
++    static const bool plain = [] {
++        const char* value = getenv("WEBKIT_PLAIN_SMALL_TEXT");
++        return value && *value == '1';
++    }();
++    return plain;
++}
++
+ FontCascade::CodePath FontCascade::codePath()
+ {
+     return s_codePath;

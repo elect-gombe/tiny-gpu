@@ -1,0 +1,83 @@
+The page goes on scrolling while the main thread paints a new tile: the layer's
+lock and the lock for hit tests are not held meanwhile. Smooth scrolling stops
+at whole pixels (a copy in place of a resampling shader).
+WEBKIT_COMPOSITOR_NICE=-10 puts the compositor before the painting.
+
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
+@@ -143,7 +143,8 @@
+     if (!rootScrollingNode)
+         return nullptr;
+ 
+-    Locker layerLocker { m_layerHitTestMutex };
++    // m_layerHitTestMutex is not taken: the main thread holds it while it paints tiles too, and wheel events would wait
++    // for that. Each layer is read under its own lock; in the middle of a commit a layer may be seen in its old state.
+ 
+     auto rootContentsLayer = static_cast<ScrollingTreeFrameScrollingNodeCoordinated*>(rootScrollingNode)->rootContentsLayer();
+     Vector<Ref<CoordinatedPlatformLayer>> layersAtPoint;
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
+@@ -859,7 +859,15 @@
+ #elif USE(SKIA)
+     auto& paintingEngine = m_client->paintingEngine();
+     ASSERT(!paintingEngine.useThreadedRendering());
+-    return paintingEngine.paint(*m_owner, dirtyRect, m_contentsOpaque, m_contentsScale);
++    // This takes long. What it reads is changed by this thread only, so the lock is given back meanwhile:
++    // the compositor and the scrolling thread can go on moving the tiles that exist.
++    ASSERT(isMainThread());
++    const bool contentsOpaque = m_contentsOpaque;
++    const float contentsScale = m_contentsScale;
++    m_lock.unlock();
++    Ref buffer = paintingEngine.paint(*m_owner, dirtyRect, contentsOpaque, contentsScale);
++    m_lock.lock();
++    return buffer;
+ #endif
+ }
+ 
+--- a/Source/WebCore/platform/ScrollAnimationSmooth.cpp
++++ b/Source/WebCore/platform/ScrollAnimationSmooth.cpp
+@@ -127,10 +127,13 @@
+     double fractionComplete = (currentTime - m_startTime) / m_duration;
+     double progress = m_timingFunction->transformProgress(fractionComplete, m_duration.value());
+ 
++    // Whole pixels on the way: text stays sharp, and a layer that is only moved can be copied instead of being resampled.
+     m_currentOffset = {
+-        linearInterpolation(progress, m_startOffset.x(), m_destinationOffset.x()),
+-        linearInterpolation(progress, m_startOffset.y(), m_destinationOffset.y()),
++        std::round(linearInterpolation(progress, m_startOffset.x(), m_destinationOffset.x())),
++        std::round(linearInterpolation(progress, m_startOffset.y(), m_destinationOffset.y())),
+     };
++    if (currentTime == endTime)
++        m_currentOffset = m_destinationOffset;
+ 
+     return currentTime < endTime;
+ }
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+@@ -41,6 +41,11 @@
+ #include <wtf/SetForScope.h>
+ #include <wtf/SystemTracing.h>
+ #include <wtf/TZoneMallocInlines.h>
++#include <wtf/text/StringToIntegerConversion.h>
++
++#if OS(LINUX)
++#include <sys/resource.h>
++#endif
+ 
+ #if USE(GLIB_EVENT_LOOP)
+ #include <wtf/glib/RunLoopSourcePriority.h>
+@@ -88,6 +93,14 @@
+     m_surface->didCreateCompositingRunLoop(m_workQueue->runLoop());
+ 
+     m_workQueue->dispatchSync([this] {
++#if OS(LINUX)
++        // With a single processor the painting of tiles slows down every picture while scrolling:
++        // WEBKIT_COMPOSITOR_NICE gives this thread another priority (-20 to 19; below 0 only with the right to do so).
++        if (const char* niceEnv = getenv("WEBKIT_COMPOSITOR_NICE")) {
++            if (auto value = parseInteger<int>(StringView::fromLatin1(niceEnv)))
++                setpriority(PRIO_PROCESS, 0, *value);
++        }
++#endif
+         // GLNativeWindowType depends on the EGL implementation: reinterpret_cast works
+         // for pointers (only if they are 64-bit wide and not for other cases), and static_cast for
+         // numeric types (and when needed they get extended to 64-bit) but not for pointers. Using

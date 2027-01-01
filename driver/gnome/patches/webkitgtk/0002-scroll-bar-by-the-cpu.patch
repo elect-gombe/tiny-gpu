@@ -1,10 +1,24 @@
 The scroll bar of the scrolling thread was drawn with OpenGL: several passes
 and a wait for the GPU for each scrolled picture. It is a strip of 21 pixels:
-the CPU paints it and hands it over as a texture. Same pixels.
+the CPU paints it and hands it over as a picture. The scrolling thread runs in
+real time and made its own OpenGL context with a second Skia at the first
+scroll: the whole board stood still for 0.7 s. It needs none now.
 
 --- a/Source/WebCore/page/scrolling/coordinated/ScrollerCoordinated.cpp
 +++ b/Source/WebCore/page/scrolling/coordinated/ScrollerCoordinated.cpp
-@@ -41,10 +41,8 @@
+@@ -31,20 +31,19 @@
+ #if USE(COORDINATED_GRAPHICS_ASYNC_SCROLLBAR)
+ #include "BitmapTexturePool.h"
+ #include "CoordinatedPlatformLayer.h"
+-#include "CoordinatedPlatformLayerBufferRGB.h"
++#include "CoordinatedPlatformLayerBufferNativeImage.h"
+ #include "FontRenderOptions.h"
+ #include "GLContext.h"
+ #include "GLFence.h"
+ #include "GraphicsContextSkia.h"
+ #include "PlatformDisplay.h"
++#include "NativeImage.h"
+ #include "ScrollerImpAdwaita.h"
  WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
  #include <skia/core/SkColorSpace.h>
  #include <skia/core/SkImage.h>
@@ -17,30 +31,37 @@ the CPU paints it and hands it over as a texture. Same pixels.
  WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
  #include <wtf/TZoneMallocInlines.h>
  
-@@ -133,19 +131,14 @@
-     if (!glContext)
-         return;
+@@ -128,24 +127,12 @@
+     state.thumbPosition = (values.visibleSize - state.thumbLength) * values.value;
+     state.frameRect = rect;
  
+-    auto& display = PlatformDisplay::sharedDisplay();
+-    auto* glContext = display.skiaGLContext();
+-    if (!glContext)
+-        return;
+-
 -    auto* grContext = display.skiaGrContext();
 -    RELEASE_ASSERT(grContext);
-     GLContext::ScopedGLContextCurrent scopedCurrent(*glContext);
- 
-     Ref texture = BitmapTexturePool::singleton().acquireTexture(state.frameRect.size(), { BitmapTexture::Flags::SupportsAlpha });
- 
+-    GLContext::ScopedGLContextCurrent scopedCurrent(*glContext);
+-
+-    Ref texture = BitmapTexturePool::singleton().acquireTexture(state.frameRect.size(), { BitmapTexture::Flags::SupportsAlpha });
+-
 -    GrGLTextureInfo externalTexture;
 -    externalTexture.fTarget = GL_TEXTURE_2D;
 -    externalTexture.fID = texture->id();
 -    externalTexture.fFormat = GL_RGBA8;
 -    auto backendTexture = GrBackendTextures::MakeGL(state.frameRect.size().width(), state.frameRect.size().height(), skgpu::Mipmapped::kNo, externalTexture);
 +    // A small picture of a few rectangles: the CPU paints it faster than a list of OpenGL draws can be made for it.
++    // No OpenGL here at all: this is mostly the scrolling thread, which runs in real time. Its first use of a context
++    // would make one, with a second Skia for it, while every other program waits. The compositor makes the texture.
      SkSurfaceProps properties = FontRenderOptions::singleton().createSurfaceProps();
 -    auto surface = SkSurfaces::WrapBackendTexture(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, 0, kRGBA_8888_SkColorType, SkColorSpace::MakeSRGB(), &properties);
-+    auto info = SkImageInfo::Make(state.frameRect.width(), state.frameRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
++    auto info = SkImageInfo::Make(state.frameRect.width(), state.frameRect.height(), kBGRA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
 +    auto surface = SkSurfaces::Raster(info, &properties);
      if (!surface)
          return;
  
-@@ -155,10 +148,13 @@
+@@ -155,14 +142,15 @@
  
      canvas->clear(SK_ColorTRANSPARENT);
  
@@ -49,10 +70,14 @@ the CPU paints it and hands it over as a texture. Same pixels.
      scrollerImp->paint(context, state.frameRect, state);
  
 -    grContext->flushAndSubmit(surface.get(), GLFence::isSupported(display.glDisplay()) ? GrSyncCpu::kNo : GrSyncCpu::kYes);
-+    SkPixmap pixels;
-+    if (!surface->peekPixels(&pixels))
-+        return;
-+    texture->updateContents(pixels.addr(), state.frameRect, IntPoint::zero(), pixels.rowBytes(), PixelFormat::RGBA8);
-     auto buffer = CoordinatedPlatformLayerBufferRGB::create(WTF::move(texture), { TextureMapperFlags::ShouldBlend }, GLFence::create(display.glDisplay()));
-     if (!buffer)
+-    auto buffer = CoordinatedPlatformLayerBufferRGB::create(WTF::move(texture), { TextureMapperFlags::ShouldBlend }, GLFence::create(display.glDisplay()));
+-    if (!buffer)
++    auto image = NativeImage::create(surface->makeImageSnapshot());
++    if (!image)
          return;
+ 
++    auto buffer = CoordinatedPlatformLayerBufferNativeImage::create(image.releaseNonNull(), nullptr);
++
+     Locker layerLocker { hostLayer->lock() };
+     hostLayer->setContentsRect(state.frameRect);
+     hostLayer->setContentsClippingRect(FloatRoundedRect(state.frameRect));
