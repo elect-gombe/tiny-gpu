@@ -1,0 +1,5 @@
+// pathof.mjs DATA PLACE MORE.json NS FROM TO : the worst path whose ends match, step by step, in the page's model
+import fs from 'fs'; const A='file:///C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(new URL(A+u));return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import(A+'core.js'),[dn,pl,mj,ns,f,t]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(new URL(A+'data/'+dn+'/names.txt'),'utf8').split('\n'),b=fs.readFileSync(pl),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length));for(const[j,g,l]of JSON.parse(fs.readFileSync(mj))){d.a.cmore[j]=g;d.d0[j]=l;}
+const r=d.sta.run(pos,+ns),F=new RegExp(f),T=new RegExp(t);for(const e of r.ends.slice(0,20000)){const p=d.sta.path(e);if(F.test(nm[p.hops[0].cell])&&T.test(nm[p.hops.at(-1).cell])){console.log('slack',p.slack.toFixed(3));for(const h of p.hops)console.log('  R'+(pos[h.cell]>>11)+'C'+(pos[h.cell]>>3&255)+'.'+(pos[h.cell]&7),'wire',h.wire.toFixed(2),nm[h.cell].slice(-46));break;}}
