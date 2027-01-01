@@ -1,0 +1,9 @@
+// realmore.mjs DATA PLACE REAL.json OUT.json : the difference between Gowin's real delay and the page's rule for every listed wire, slower AND faster (realwires.py), so the page's times of this routed placement are Gowin's; [wire, ns, length]
+import fs from 'fs'; const A='file:///C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(new URL(A+u));return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import(A+'core.js'),[dn,pl,rf,out]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(new URL(A+'data/'+dn+'/names.txt'),'utf8').split('\n'),b=fs.readFileSync(pl),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length)),{ca,cb,cnet,cfix,cmore}=d.a,ix=new Map(nm.map((n,i)=>[n,i])),K=new Map,M=[];
+for(let j=0;j<ca.length;j++)if(cnet[j]>=0){const k=ca[j]*2**20+cb[j];K.has(k)?K.get(k).push(j):K.set(k,[j]);}
+const a=d.sta.run(pos,12.5);for(const[p,q,t]of JSON.parse(fs.readFileSync(rf))){const g=K.get((ix.get(p)??-1)*2**20+(ix.get(q)??-1));if(!g)continue;for(const j of g){if(cfix[j]>=0)continue;const l=Math.abs((pos[ca[j]]>>11)-(pos[cb[j]]>>11))+Math.abs((pos[ca[j]]>>3&255)-(pos[cb[j]]>>3&255)),v=t-d.sta.delay(j,pos,0);if(Math.abs(v)>.01)M.push([j,+v.toFixed(3),Math.max(1,l)]);}}
+for(const[j,v,l]of M){cmore[j]=v;d.d0[j]=l;}const e=d.sta.run(pos,12.5);console.log('wires',M.length,'page',a.mhz.toFixed(1),'-> with the real wires',e.mhz.toFixed(2),'worst',e.worst.toFixed(3),'late',e.late,'total',e.total.toFixed(1));
+const S=(i)=>nm[i].replace(/\d+/g,'#').slice(-38),G=new Map;for(const x of e.ends.slice(0,3000)){const p=d.sta.path(x),k=S(p.hops[0].cell)+' -> '+S(p.hops.at(-1).cell);if(!G.has(k))G.set(k,[p.slack,0]);G.get(k)[1]++;}for(const[k,v]of[...G].sort((a,b)=>a[1][0]-b[1][0]).slice(0,10))console.log('  ',v[0].toFixed(3),'x'+v[1],k);
+fs.writeFileSync(out,JSON.stringify(M));
