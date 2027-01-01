@@ -39,7 +39,8 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     // rh: tm and rk in one; hw: tm, and the line does not go out (timing: the answer's first gates). hw may miss a line for a cycle (gpr: one could go out): then the CPU waits, and nothing is written
     reg [N-1:0] rk, rh, hw; wire rdq = |rh;
     wire [7:0] sbn = 8'((hsize == 3'd0 ? 8'h01 : hsize == 3'd1 ? 8'h03 : hsize == 3'd2 ? 8'h0f : 8'hff) << haddr[2:0]);
-    reg wbusy; reg [LN-1:0] wl; reg wk;                       // a line goes out
+    reg wbusy; reg [LN-1:0] wl; reg wk, wn;                    // a line goes out; wn: m_wr_next of the cycle before, which counts in wk only now (wke), and the word goes out whether it is asked for or not (timing: it comes late and from far away)
+    wire wke = wk ^ wn;
     reg [N-1:0] wbl;                                           // {wbusy, wl}, a bit a line
     // ---- a line from the second level: into line xl, beat xb now, xn: the second one
     reg xs, xb, xn; reg [3:0] xbq /* synthesis syn_preserve = 1 */; reg [LN-1:0] xl; wire [127:0] xq; wire lok, lhit, p1sq, p1same, wfin, wcopy;      // (lok: it was looked for, lhit: and is there; p1same: its place may change in this cycle; wcopy, wfin: a line that went out goes in there too, is done)
@@ -50,7 +51,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     // ---- the bytes: two banks of 64 bits (even and odd double words), read by the CPU and by the way out
     reg [LN-1:0] ff [0:3]; reg [1:0] fw, fr; reg [2:0] fc; reg fb;      // whose fetches are under way, in order; the beat that comes
     wire [LN-1:0] fl = m_rd_valid ? ff[fr] : xl; wire fk = m_rd_valid ? fb : xb;
-    wire [LN:0] ia = fv ? {fl, fk} : {hl, d_b[1]}, oa = {wl, wk};
+    wire [LN:0] ia = fv ? {fl, fk} : {hl, d_b[1]}, oa = {wl, wke};
     wire [15:0] fwe = {16{fv}} & ~mk[fl][16*fk +: 16];        // (what the CPU wrote is newer)
     wire [127:0] cq, oq;
     for (genvar b = 0; b < 16; b = b + 1) begin : by
@@ -177,9 +178,8 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
         if (g_f) begin ff[fw] <= gl; fw <= fw + 1'b1; fp[gl] <= 1'b1; end
         fc <= fc + 3'(g_f) - 3'(fend);
         if (m_rd_valid) begin fb <= !fb; if (fb) begin fr <= fr + 1'b1; fp[fl] <= 1'b0; end end
-        if (g_out) begin wbusy <= 1'b1; wl <= ci; wbl <= bitn(ci); wk <= 1'b0; end
-        if (m_wr_next) begin m_wdata <= oq; wk <= !wk; end
-        if (wcopy) wk <= !wk;
+        if (g_out) begin wbusy <= 1'b1; wl <= ci; wbl <= bitn(ci); end
+        m_wdata <= oq; wn <= m_wr_next && !g_out; wk <= !g_out && (wke ^ wcopy);
         if (wfin) begin wbusy <= 1'b0; wbl <= '0; dt[wl] <= 1'b0; end
         // forget
         if (sync) begin strm <= '0; pf <= '0; for (int i = 0; i < N; i = i + 1) if (v[i] && !dt[i] && !fp[i] && !(g_f && gl == LN'(i))) v[i] <= 1'b0; end
@@ -228,7 +228,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
         assign lok = !up_ || (src && !p1same && !late && !(|bw && bi == di)), lhit = up_ && |h; reg lw; always @(posedge clk) lw <= h[1];
         // whose words come: the reads under way, in their order; dead: its place is another line's by now
         reg [L2:0] sl [3:0]; reg [3:0] dead; reg [1:0] si, so; reg cv, cd; reg [L2:0] cs;           // cv: the line that went out is to go in, at cs
-        assign wcopy = cv && !m_rd_valid, wfin = wcopy && wk;
+        assign wcopy = cv && !m_rd_valid, wfin = wcopy && wke;
         wire [3:0] slp; for (genvar i = 0; i < 4; i = i + 1) begin : sp assign slp[i] = sl[i][L2-1:0] == pi; end wire csp = cs[L2-1:0] == pi;      // (the place apart from the way, which comes late: timing)
 `ifdef SB_SIM
         always @(posedge clk) if (!reset && p1 && (bsm != (bi == pi) || (xs && hsm != (xi == pi)))) begin $display("FAIL second level: compared ahead"); $finish; end
@@ -240,7 +240,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
             if (p1 && p1o && p1w) begin cv <= 1'b1; cs <= {way, pi}; cd <= !up_; end
             else begin if (wfin) cv <= 1'b0; if (p1 && p1o && csp && cs[L2] == way) cd <= 1'b1; end
             if (m_rd_valid && fb) so <= so + 1'b1;
-            dv <= (m_rd_valid ? !dead[so] : wcopy && !cd) && !reset; dh <= (m_rd_valid ? fb : wk) ? 2'b10 : 2'b01; da <= m_rd_valid ? sl[so] : cs; dd <= m_rd_valid ? m_rdata : oq;
+            dv <= (m_rd_valid ? !dead[so] : wcopy && !cd) && !reset; dh <= (m_rd_valid ? fb : wke) ? 2'b10 : 2'b01; da <= m_rd_valid ? sl[so] : cs; dd <= m_rd_valid ? m_rdata : oq;
             if (xgo) begin xw <= lw; xwq <= {4{lw}}; xi <= di; end
             if (reset) begin si <= '0; so <= '0; cv <= 1'b0; end
         end

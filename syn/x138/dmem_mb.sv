@@ -84,7 +84,7 @@ module dmem_mb #(
     wire [NB-1:0] y_use;                        // vertex banks the y table's write-out reads now
     wire [NB-1:0] y_blk;                        // ... or may read in this cycle: no lane is let in there (does not ask the memory port whether it takes a beat: timing)
     wire [CH-1:0] act, is_s, is_v;
-    reg [SLW:0] in_d, in_lk;
+    reg [SLW:0] in_d, in_lk, kil;      // (kil: k_p - in_lk, kept beside them: timing)
     // a load of a slot that nothing fills (a wild address: a launch without a list has none) was never answered, and the GPU stood still. Now, after 2^GVB cycles in which
     // nobody got an answer and no row came in, the ring looks turned by half (in_lk, in_d otherwise) until they have one: whatever lies there
     localparam GVB = 14;
@@ -92,7 +92,7 @@ module dmem_mb #(
     always @(posedge clk) begin
         gu_w <= |(s_any & ~s_ok); gu_a <= rst_q || (|ansd) || in_p[SLW:0] != in_d;
         gup <= gu_a || !(gu_w || (&gup)) ? '0 : (&gup) ? gup : gup + 1'b1;
-        in_lk <= {in_p[SLW] ^ (&gup), in_p[SLW-1:0]};
+        in_lk <= {in_p[SLW] ^ (&gup), in_p[SLW-1:0]}; kil <= ((l_go && !rst_q) ? nx_p[SLW:0] : rst_q ? '0 : k_p[SLW:0]) - {in_p[SLW] ^ (&gup), in_p[SLW-1:0]};
     end
 `ifdef SB_SIM
     always @(posedge clk) if (!rst_q && (&gup) && !gu_a) $display("SB_NOTE t=%0t dmem: a load of a slot that nothing fills", $time);
@@ -115,7 +115,10 @@ module dmem_mb #(
     generate for (g = 0; g < BS; g = g + 1) begin : sb
         assign s_any[g] = |(act[g*NS +: NS] & is_s[g*NS +: NS]);
         assign s_sl[g] = a[g*NS][5 +: SLW + 1] + k_p[SLW:0];           // the kernel's slot j is the ring's k_p + j
-        wire [SLW:0] rel = (s_sl[g] | (k_m ? (SLW+1)'(2 * NS - 1) : (SLW+1)'(NS - 1))) - in_lk;      // the last slot these lanes use
+        wire [SLW:0] rel = (a[g*NS][5 +: SLW + 1] | (k_m ? (SLW+1)'(2 * NS - 1) : (SLW+1)'(NS - 1))) + kil;      // the last slot these lanes use (k_p is a multiple of 2 * NS)
+`ifdef SB_SIM
+        always @(posedge clk) if (!rst_q && s_any[g] && rel !== (SLW+1)'((s_sl[g] | (k_m ? (SLW+1)'(2 * NS - 1) : (SLW+1)'(NS - 1))) - in_lk)) $display("SB_ERROR t=%0t dmem kil, k_p %0d", $time, k_p);
+`endif
         assign s_ok[g] = s_any[g] && ((!rv[g*NS] && !k_md[1]) || rel[SLW]);
     end endgenerate
     always @(*) begin
