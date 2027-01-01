@@ -296,6 +296,21 @@ Size of what stands round the multipliers, a lane, yosys (`mulshare/lane_size.sv
 
 Tests (without a circuit): the old ones with the switch at 0 and at 3, and test_pairs.py, random programs whose two addresses are the same memory in some threads and not in others: 160 programs, 1,429 LD2, 1,420 ST2, 0 wrong. `wide` of test.py does not run on this branch (sim/sched.py lacks `cost`), with and without this change.
 
+**Those programs on the simulated circuit.** tools/shc/test_system.py runs compiled programs on the whole 138K circuit with its caches (tb.v; core of 138k-fast80 at 7e942cb, which reports pairs in the chip's own memories; one bank, `PXG` = 4, 80 MHz timing) and compares every word of the first 8 MB with sim32.py. 48 jobs (3 seeds, switch at 0 and at 3) and 24 more of random programs (12 seeds, 16 programs each): 0 words differ, no pair in the shared or the vertex memory. Cycles of the launches with pairs, against the same without:
+
+| launches | with pairs |
+|---|---:|
+| knot_vs, knot_setup | -13.0 % |
+| terrain_vs, terrain_setup | -11.2 to -21.8 % |
+| waves_vs | -2.1 % |
+| model_vs, model_setup | -9.7 to -12.6 % |
+| dragon_vs, model_setup | -3.6 to -6.6 % |
+| toon_vs_dance, 240 vertices | -16.8 to -18.8 % |
+| toon_light_vs_dance, 240 vertices | -21.3 to -23.5 % |
+| random programs of test_pairs.py | -9.0 to -13.7 % |
+
+The data are random and no pixels are drawn: these are not times of a picture. Two things of toon.cpp had to be changed for this circuit (the test does it): its vertex memory keeps 16 bits at a place, toon.cpp stores 32, so the vertices go to the SDRAM; and a slot of the shared memory is given back by a store to half word 25, not by the 32-bit one to 24. Without the second the launch never ends, with and without pairs. A pair at 8 n + 4 is no mistake here: the compiler makes it when the even register belongs to the second word.
+
 **The same in the Mesa driver, and wait fields.** (The driver is not on this branch.) Its programs had wait fields of 0, "wait for everything". With sbann.py's rule in the driver, and then LD2 and ST2, on the simulated circuit (one bank, `PXG` = 4, 80 MHz timing), cycles of all launches of a picture, every word of the memory compared with the driver's model, 0 wrong:
 
 | picture | before | wait fields | LD2, ST2 alone | both |
