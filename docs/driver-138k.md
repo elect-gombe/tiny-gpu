@@ -99,7 +99,7 @@ Mesa 26.3 の CPU 描画 (softpipe) に GPU を足した形です。GPU で描�
 | `tg_pipe.c` | OpenGL の状態を `tg_draw.h` の呼び出しにする。GPU で描けない理由を数える |
 | `ws_model.c` | GPU の代わりに `driver/model` を使う口 |
 | `softpipe.patch`, `install.sh` | Mesa への変更 (16 ファイル) と入れ方 |
-| `tri.c`, `texbox.c`, `check_circuit.py` | 試験 |
+| `tri.c`, `texbox.c`, `divt.c` (数での割り算と余り), `check_circuit.py` | 試験 |
 
 使い方: `install.sh MESAのフォルダ` の後で Mesa を組み立て、`TINYGPU=model` を付けてアプリを動かします。`TINYGPU_DEBUG=1` で、GPU と CPU が描いた数と理由が出ます。`TINYGPU=drm` (カーネルドライバ経由) は書いてありますが、**まだ試していません**。
 

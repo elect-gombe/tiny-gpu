@@ -213,7 +213,6 @@ static void alu(struct cc *c, nir_alu_instr *a)
    case nir_op_iadd: I2(ADD); break;
    case nir_op_isub: I2(SUB); break;
    case nir_op_imul: I2(MUL); break;
-   case nir_op_umul_high: I2(MULHU); break;
    case nir_op_iand: I2(AND); break;
    case nir_op_ior: I2(OR); break;
    case nir_op_ixor: I2(XOR); break;
@@ -652,7 +651,7 @@ static bool lower_filter(const nir_instr *i, const void *data)
    (void)data; if (i->type != nir_instr_type_alu) return false;
    nir_alu_instr *a = nir_instr_as_alu((nir_instr *)i);
    switch (a->op) {
-   case nir_op_fsqrt: case nir_op_frsq: case nir_op_ffloor: case nir_op_ftrunc: case nir_op_fround_even: case nir_op_fsin: case nir_op_fcos: case nir_op_fexp2: case nir_op_flog2: case nir_op_ishr: case nir_op_imul_high: return true;
+   case nir_op_fsqrt: case nir_op_frsq: case nir_op_ffloor: case nir_op_ftrunc: case nir_op_fround_even: case nir_op_fsin: case nir_op_fcos: case nir_op_fexp2: case nir_op_flog2: case nir_op_ishr: case nir_op_imul_high: case nir_op_umul_high: return true;
    case nir_op_i2f32: case nir_op_u2f32: return a->src[0].src.ssa->bit_size == 32;
    case nir_op_f2i32: case nir_op_f2u32: return true;
    default: return false;
@@ -682,6 +681,9 @@ static nir_def *lower(nir_builder *b, nir_instr *i, void *data)
       nir_def *s = nir_fmul(b, nir_fadd_imm(b, m, -1), nir_frcp(b, nir_fadd_imm(b, m, 1))), *q = nir_fmul(b, s, s); y = nir_fadd_imm(b, nir_fmul_imm(b, q, .4121985831), .5770779164); y = nir_fadd_imm(b, nir_fmul(b, y, q), .9617966939); y = nir_fadd_imm(b, nir_fmul(b, y, q), 2.8853900818);
       return nir_bcsel(b, nir_flt(b, nir_imm_float(b, 0), x), nir_fadd(b, nir_fmul(b, y, s), nir_i2f32(b, nir_i2i16(b, e))), nir_imm_float(b, -INFINITY)); }
    case nir_op_ishr: { nir_def *n = nir_ssa_for_alu_src(b, a, 1); t = nir_imm_int(b, 0x80000000); return nir_isub(b, nir_ushr(b, nir_ixor(b, x, t), n), nir_ushr(b, t, n)); }
+   case nir_op_umul_high: {                               /* (the circuits have no MULHU: core_pipe_wide.sv, DSP1. Divisions and remainders by a number are made of it) */
+      nir_def *z = nir_ssa_for_alu_src(b, a, 1), *xl = nir_iand_imm(b, x, 0xffff), *xh = nir_ushr_imm(b, x, 16), *zl = nir_iand_imm(b, z, 0xffff), *zh = nir_ushr_imm(b, z, 16);
+      t = nir_iadd(b, nir_imul(b, xh, zl), nir_ushr_imm(b, nir_imul(b, xl, zl), 16)); y = nir_iadd(b, nir_imul(b, xl, zh), nir_iand_imm(b, t, 0xffff)); return nir_iadd(b, nir_iadd(b, nir_imul(b, xh, zh), nir_ushr_imm(b, t, 16)), nir_ushr_imm(b, y, 16)); }
    case nir_op_imul_high: { nir_def *z = nir_ssa_for_alu_src(b, a, 1); t = nir_umul_high(b, x, z); t = nir_isub(b, t, nir_imul(b, nir_ushr_imm(b, x, 31), z)); return nir_isub(b, t, nir_imul(b, nir_ushr_imm(b, z, 31), x)); }
    case nir_op_i2f32: case nir_op_u2f32: t = nir_ushr_imm(b, x, 16); t = a->op == nir_op_i2f32 ? nir_i2f32(b, nir_u2u16(b, t)) : nir_u2f32(b, nir_u2u16(b, t)); return nir_fadd(b, nir_fmul_imm(b, t, 65536), nir_u2f32(b, nir_u2u16(b, x)));
    default: {                                             /* f2i32, f2u32: the digits, shifted to their place */
@@ -762,7 +764,7 @@ static void soon(nir_shader *s)
 static const nir_shader_compiler_options opts = {
    .lower_fdiv = true, .lower_flrp32 = true, .lower_flrp16 = true, .lower_fpow = true, .lower_fmod = true, .lower_ffract = true, .lower_fceil = true, .lower_fsign = true, .lower_isign = true, .lower_fdph = true, .lower_bitfield_extract = true, .lower_bitfield_insert = true,
    .lower_pack_unorm_4x8 = true, .lower_pack_unorm_2x16 = true, .lower_unpack_unorm_4x8 = true, .lower_unpack_unorm_2x16 = true, .lower_pack_snorm_4x8 = true, .lower_unpack_snorm_4x8 = true, .lower_extract_byte = true, .lower_extract_word = true, .lower_insert_byte = true, .lower_insert_word = true,
-   .lower_uadd_carry = true, .lower_usub_borrow = true, .has_fsub = true, .has_isub = true, .lower_to_scalar = true, .lower_uniforms_to_ubo = true, .max_unroll_iterations = 8, .float_mul_add32 = nir_float_muladd_support_has_fmad | nir_float_muladd_support_has_ffma | nir_float_muladd_support_prefers_split,
+   .lower_uadd_sat = true, .lower_uadd_carry = true, .lower_usub_borrow = true, .has_fsub = true, .has_isub = true, .lower_to_scalar = true, .lower_uniforms_to_ubo = true, .max_unroll_iterations = 8, .float_mul_add32 = nir_float_muladd_support_has_fmad | nir_float_muladd_support_has_ffma | nir_float_muladd_support_prefers_split,
 };
 static int type_size(const struct glsl_type *t, bool bindless) { (void)bindless; return glsl_count_attribute_slots(t, false); }
 static unsigned type_size_u(const struct glsl_type *t, bool bindless) { return type_size(t, bindless); }
