@@ -1642,14 +1642,18 @@ module core_pipe_wide #(
     reg [TG-1:0] s1_xr /* synthesis syn_preserve = 1 */, s1_xt /* synthesis syn_preserve = 1 */, s1_imq /* synthesis syn_preserve = 1 */, s1_tsq /* synthesis syn_preserve = 1 */, s1_ssq /* synthesis syn_preserve = 1 */;      // (s1_imq, s1_tsq, s1_ssq: s1_im, s1_ts, s1_ss)
     always @(posedge clk) if (issue_fire) begin s1_xr <= {TG{|(iss_oh & ib_xr)}}; s1_xt <= {TG{|(iss_oh & ib_xt)}}; s1_ssq <= {TG{|(iss_oh & ~ib_xr)}}; s1_imq <= {TG{|(iss_oh & ib_im)}}; s1_tsq <= {TG{|(iss_oh & ~ib_im & ~ib_xt)}}; end
     // R30's upper half (I32): the number of the warp's first thread among all the core's, for memory of a thread's own
-    wire [15:0] s1_wt = (16'(s1_ws)) * 16'(T);
+    // (s1_bid: R29, the warp's block, chosen among the warps at the issue. s1_ssq, s1_tsq say that the register is R29, R30 or R31, its two low bits which one: timing)
+    wire [15:0] s1_wt = (16'(s1_ws)) * 16'(T); reg [D-1:0] s1_bid; always @(posedge clk) if (issue_fire) s1_bid <= D'(block_id[iwc[4].w]);
     wire [31:0] s1_aq [TG-1:0]; for (genvar q = 0; q < TG; q = q + 1) begin : s1ag
-        wire [31:0] x /* synthesis syn_keep = 1 */; assign x = {s1_wt & {16{s1_ssq[q] && fs(s1_ins) == RB'(30)}}, special(s1_ws, 0, fs(s1_ins)) & {16{s1_ssq[q]}}}; assign s1_aq[q] = x;
+        wire [31:0] x /* synthesis syn_keep = 1 */; assign s1_aq[q] = x; wire [RB-1:0] r = fs(s1_ins);
+        assign x = {s1_wt & {16{s1_ssq[q] && r[1:0] == 2'd2}}, (s1_bid & {D{s1_ssq[q] && r[1:0] == 2'd1}}) | (D'(T) & {D{s1_ssq[q] && r[1:0] == 2'd2}})};
     end
     wire [31:0] s1_bq [TG-1:0]; for (genvar q = 0; q < TG; q = q + 1) begin : s1bg
-        wire [31:0] x /* synthesis syn_keep = 1 */; assign x = (imm(s1_ins) & {32{s1_imq[q]}}) | {s1_wt & {16{s1_tsq[q] && ft(s1_ins) == RB'(30)}}, special(s1_ws, 0, ft(s1_ins)) & {16{s1_tsq[q]}}}; assign s1_bq[q] = x;
+        wire [31:0] x /* synthesis syn_keep = 1 */; assign s1_bq[q] = x; wire [RB-1:0] r = ft(s1_ins);
+        assign x = (imm(s1_ins) & {32{s1_imq[q]}}) | {s1_wt & {16{s1_tsq[q] && r[1:0] == 2'd2}}, (s1_bid & {D{s1_tsq[q] && r[1:0] == 2'd1}}) | (D'(T) & {D{s1_tsq[q] && r[1:0] == 2'd2}})};
     end
 `ifdef SB_SIM
+    always @(posedge clk) if (!rst_q && s1_valid && ((s1_ss && !spr(fs(s1_ins))) || s1_bid != D'(block_id[s1_w]))) $display("SB_ERROR t=%0t s1_bid", $time);
     always @(posedge clk) if (!rst_q && s1_valid && (s1_imq != {TG{s1_im}} || s1_tsq != {TG{s1_ts}} || s1_ssq != {TG{s1_ss}})) $display("SB_ERROR t=%0t s1_imq, s1_tsq", $time);
 `endif
     generate for (gl = 0; gl < T; gl = gl + 1) begin : ilane
@@ -1886,8 +1890,8 @@ module core_pipe_wide #(
                     s2_rt_hi[l] <= f_rt[l][31:16];
                     if (I32 != 0) begin
 `ifdef TG_BIG
-                        {s2_rs_hi[l], s2_rs[l]} <= (UW ? {i_rs_hi[l], i_rs[l]} & {32{s1_xr[l / 4]}} : (f_rs[l] & {32{s_f(s1_ins)}}) | ({i_rs_hi[l], i_rs[l]} & {32{s1_si}})) | s1_aq[l / 4] | (32'(l) & {32{s1_ssq[l / 4] && fs(s1_ins) == RB'(31)}});
-                        {s2_rt_hi[l], s2_rt[l]} <= (UW ? {i_rt_hi[l], i_rt[l]} & {32{s1_xt[l / 4]}} : (f_rt[l] & {32{t_f(s1_ins) && !s1_im}}) | ({i_rt_hi[l], i_rt[l]} & {32{s1_ti}})) | s1_bq[l / 4] | (32'(l) & {32{s1_tsq[l / 4] && ft(s1_ins) == RB'(31)}});
+                        {s2_rs_hi[l], s2_rs[l]} <= (UW ? {i_rs_hi[l], i_rs[l]} & {32{s1_xr[l / 4]}} : (f_rs[l] & {32{s_f(s1_ins)}}) | ({i_rs_hi[l], i_rs[l]} & {32{s1_si}})) | s1_aq[l / 4] | (32'(l) & {32{s1_ssq[l / 4] && (&(2'(fs(s1_ins))))}});
+                        {s2_rt_hi[l], s2_rt[l]} <= (UW ? {i_rt_hi[l], i_rt[l]} & {32{s1_xt[l / 4]}} : (f_rt[l] & {32{t_f(s1_ins) && !s1_im}}) | ({i_rt_hi[l], i_rt[l]} & {32{s1_ti}})) | s1_bq[l / 4] | (32'(l) & {32{s1_tsq[l / 4] && (&(2'(ft(s1_ins))))}});
                     end
                 end else begin
                     s2_rs[l] <= (spr(fs(s1_ins))) ? special(s1_ws, l, fs(s1_ins)) : rf_rs[(FR ? 0 : s1_w * T) + l];

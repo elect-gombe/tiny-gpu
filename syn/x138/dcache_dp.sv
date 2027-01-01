@@ -233,9 +233,13 @@ module dcache_dp #(
     reg [2*B-1:0] maq, mby, mbq, mqd; reg mbv, wcl, mqe; reg [RI-1:0] wca, mqa;      // (mqe, mqa, mqd: the write of the cycle before)
     wire [RK-1:0] mo = (RW > 0) ? a2[0][RK:1] : '0;
     wire mwe = sdo || wcl || (st == S_CLR && cf);
-    wire [RI-1:0] mwa = sdo ? a2[0][IX+LW:RW+1] : wcl ? wca : {li, k[LW-1:RW]};
+    // (where and what: the same whether the lane's store goes on or not, only mwe asks that, which waits for the tags' compare: timing. sdo and wcl are never there together)
+    wire [RI-1:0] mwa = wcl ? wca : (st == S_CLR) ? {li, k[LW-1:RW]} : a2[0][IX+LW:RW+1];
     wire mh = mqe && mqa == a2[0][IX+LW:RW+1];      // (compared after n2 has become a2: timing)
-    wire [2*B-1:0] mwd = sdo ? (mh ? mqd : mbv ? mby : maq) | ((2*B)'(we) << {mo, 1'b0}) | (dbl ? (2*B)'(4'hf) << {mo[RK-1:1], 2'b00} : '0) : '0;
+    wire [2*B-1:0] mwd = !(wcl || st == S_CLR) ? (mh ? mqd : mbv ? mby : maq) | ((2*B)'({e2 || a2[0][0], e2 || !a2[0][0]}) << {mo, 1'b0}) | (dbl ? (2*B)'(4'hf) << {mo[RK-1:1], 2'b00} : '0) : '0;
+`ifdef SB_SIM
+    always @(posedge clk) if (!rst_q && sdo && (wcl || st == S_CLR)) $display("SB_ERROR t=%0t dcache: a store while the masks are cleared", $time);
+`endif
     always @(posedge clk) begin
         if (mwe) mka[mwa] <= mwd; if (ld2) maq <= mka[n2[0][IX+LW:RW+1]];
         mqe <= mwe; mqa <= mwa; mqd <= mwd; mbv <= !ld2 && (mh || mbv); if (mh) mby <= mqd;
