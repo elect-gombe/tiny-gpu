@@ -1,0 +1,19 @@
+# LD2 and ST2: two words with one memory instruction (138K)
+
+For the data cache with one bank (`NB` > 0, `BK` = 1, `CRW` = 2). Three parameters of `top_ddr.sv`, all 0 as they come (the circuit is then the same as without them):
+
+| parameter | what the core gets | 0xF800061C |
+|---|---|---|
+| `P2L` | LD2 rd, [rs + #k]: LD with ins[17] set; rd and rd + 1 | bit 21 |
+| `P2S` | ST2 [rs + #k], rt: ST with ins[27] set; rt and rt + 1 | bit 22 |
+| `FALL` | F registers keep all 32 bits (LD, LDC.F, MOV.F, the preload); MIN16 and MAX16 may have one as rt (ins[5]) | bit 23 |
+
+Rules:
+
+- rd and rt are even. Integer and F registers are both allowed.
+- The address is one of the data cache (SDRAM) and a multiple of 8 bytes (4 half words). At 8 n + 4 the first register belongs to the word at the address and the second one to the other word of the same 8 bytes, at 8 n, not to the next word. Nothing crosses 8 bytes.
+- In the shared and the vertex memory the first register is as with LD and ST. LD2's second register then holds anything, ST2 leaves the second word as it was.
+- LD2 writes its two registers one after the other. A program waits for it as for a load; the wait covers both registers. ST2 reads rt + 1 a cycle after rt, and no instruction issues in between.
+- `FALL`: the FP unit still takes the lowest 6 bits of an F register for 0. All other instructions see them: a comparison or FSAT of a loaded F register may give other low bits than without `FALL`.
+
+How it is made: a row of the data cache's four block RAMs is read together, so the second word is there already. It goes to the lanes through one register (`dm_q2`), the choice of it is made once. For a store the cache says which lane is next (`dm_sl`), the core gives that lane's second word (`dm_w2`), and the block RAM beside the first one is written in the same cycle.

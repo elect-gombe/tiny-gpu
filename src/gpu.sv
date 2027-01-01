@@ -67,6 +67,8 @@ module gpu #(
     parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
     parameter HASCMP = 1,                    // 0: no FCMP
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
+    parameter P2L = 0, parameter P2S = 0,    // core_pipe_wide: LD2, ST2
+    parameter FALL = 0,                      // core_pipe_wide: F registers of 32 bits
     parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
     parameter WQ = 8,                        // raster_x: quads the walker looks at in a cycle
     parameter BLD = 0,                       // raster_x: see-through triangles
@@ -113,6 +115,7 @@ module gpu #(
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [DATA_MEM_NUM_CHANNELS-1:0],
     output wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_wide,                            // WRD
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [DATA_MEM_NUM_CHANNELS-1:0],
+    input wire [31:0] dm_q2, input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_sl, output wire [31:0] dm_w2, output wire dm_p2,      // P2L, P2S
     input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy, output wire dm_hv, output wire [5:0] dm_h, output wire [DATA_MEM_ADDR_BITS+21:0] dm_nx,      // NB: dcache_dp.sv
     output wire [3*DATA_MEM_NUM_CHANNELS-1:0] data_mem_pre,                                  // core_pipe_wide.sv (one core)
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address_q [DATA_MEM_NUM_CHANNELS-1:0],   // WIDE + MEMQ: from a register, good from a read's second cycle on
@@ -536,7 +539,7 @@ module gpu #(
 
             if (PIPELINE && WIDE) begin : wide
                 core_pipe_wide #(
-                    .NB(NB), .NS(NS),
+                    .NB(NB), .NS(NS), .P2L(P2L), .P2S(P2S), .FALL(FALL),
                     .ICACHE(ICACHE),
                     .FP_LANES(FP_LANES),
                     .FP32(FP32),
@@ -583,7 +586,7 @@ module gpu #(
                     .data_mem_read_ready(core_lsu_read_ready),
                     .data_mem_read_data(core_lsu_read_data),
                     .data_mem_read_data_hi(core_rd_hi),
-                    .dm_rm(THREADS_PER_BLOCK'(dm_rm)), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_busy), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx),
+                    .dm_rm(THREADS_PER_BLOCK'(dm_rm)), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_busy), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_q2(dm_q2), .dm_sl(THREADS_PER_BLOCK'(dm_sl)), .dm_w2(dm_w2), .dm_p2(dm_p2),
                     .data_mem_read_address_q(core_ra_q), .data_mem_pre(core_pre), .data_mem_write_wide(core_ww), .data_mem_write_data_hi(core_wd_hi),
                     .data_mem_write_valid(core_lsu_write_valid),
                     .data_mem_write_address(core_lsu_write_address),

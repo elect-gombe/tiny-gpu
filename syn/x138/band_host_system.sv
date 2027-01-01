@@ -18,6 +18,9 @@ module band_host_system #(
     parameter BK = 1,             // banks of the data cache (dmem_mb.sv)
     parameter NB = 0,              // misses of the data cache under way while others go on (0: everything waits for the line; dcache_dp.sv)
     parameter NV = 2,              // NB: its changed lines that wait to be written back
+    parameter P2L = 0,             // NB, BK = 1: the core has LD2, two words a load (core_pipe_wide.sv)
+    parameter P2S = 0,             // the same: ST2
+    parameter FALL = 0,            // F registers keep all 32 bits
     parameter NS = 2,              // NB: memory ops of the core that wait for their lines beside the others (core_pipe_wide.sv)
     parameter WARPS_PER_CORE = 4,
     parameter FP_LANES = 2,
@@ -160,7 +163,7 @@ module band_host_system #(
         reg pw; wire pq = !busy && !hm_busy && !reg_pend && !cpu_we && x_b == 4'd0; wire pe = pw && pq; always @(posedge clk) pw <= !rst_h && !l_busy && (busy || (pw && !pq));
         reg utx; wire txd2;                         // the line by the program's bits, and by the chip's own UART2
         if (MCU == 2) begin : chip                  // the chip's own RISC-V: it runs by itself, not waiting for the host
-            ae350_cpu #(.CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG), .L2(CPU_BIG ? CPU_L2 : 0), .USB(USB), .DMA(CPU_BIG ? DMA : 0)) cpu (.t_req(t_req), .t_we(t_we), .t_addr(t_addr), .t_nb(t_nb), .t_wdata(t_wdata), .t_wskip(t_wskip), .t_ack(t_ack), .t_wr_next(t_wr_next), .t_wdone(t_wdone), .t_rd_valid(t_rd_valid), .t_rdata(t_rdata), .ck(ck), .crst(crst), .sh_o(sh_o), .sh_i(sh_i), .clk48(clk48), .us_o(us_o), .us_i(us_i), .sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .pe(pe), .clk(clk), .clk2(clk2), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
+            ae350_cpu #(.P2L(P2L), .P2S(P2S), .FALL(FALL), .CPU_ROM(CPU_ROM), .RSTW(CPU_RSTW), .BIG(CPU_BIG), .L2(CPU_BIG ? CPU_L2 : 0), .USB(USB), .DMA(CPU_BIG ? DMA : 0)) cpu (.t_req(t_req), .t_we(t_we), .t_addr(t_addr), .t_nb(t_nb), .t_wdata(t_wdata), .t_wskip(t_wskip), .t_ack(t_ack), .t_wr_next(t_wr_next), .t_wdone(t_wdone), .t_rd_valid(t_rd_valid), .t_rdata(t_rdata), .ck(ck), .crst(crst), .sh_o(sh_o), .sh_i(sh_i), .clk48(clk48), .us_o(us_o), .us_i(us_i), .sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .pe(pe), .clk(clk), .clk2(clk2), .core_clk(core_clk), .reset(rst_h), .io_we(io_we), .io_re(io_re), .io_a(io_a), .io_d(cpu_d), .io_q(io_q), .io_ready(io_ready),
                 .m_req(cp_req), .m_we(cp_we), .m_addr(cp_a21), .m_ack(cp_ack), .m_wr_next(cp_wn), .m_wdata(cp_wd), .m_rd_valid(cp_rv), .m_rdata(s_rdata[2]), .m_done(cp_done),
                 .b_req(b_req), .b_we(b_we), .b_addr(b_addr), .b_wdata(b_wdata), .b_ack(b_ack), .b_wr_next(b_wr_next), .b_wdone(b_wdone), .b_rd_valid(b_rd_valid), .b_rdata(b_rdata),
                 .rxd(uart_rx), .txd(txd2), .fl_sck(fl_sck), .fl_mosi(fl_mosi), .fl_cs(fl_cs), .fl_miso(fl_miso), .sd_o(sd_o), .sd_i(sd_i), .ev({field, st_b[5]}));
@@ -227,8 +230,8 @@ module band_host_system #(
         assign x_req[W] = dw_req[s]; assign x_addr[MA*W +: MA] = dw_addr[s]; assign x_nb[6*W +: 6] = dw_nb[s]; assign x_wdata[128*W +: 128] = dw_data[s];
     end
     wire [2:0] sm_out;       // (gpu SMH = SLW + 3 would hold back a warp 513 slots ahead: 8 warps work on 512 of the 1,024 slots at a time, so none gets that far; about 150 LUT. Two cores: 256 of 512, and launches of four rounds: a warp two rounds ahead did stop all, so there it is on)
-    wire [DCH-1:0] dm_rm; wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, dm_mb; wire dm_rm_sp, dm_hv; wire [5:0] dm_h; wire [AW+21:0] dm_nx;      // (NB: the data cache to the core: come again)
-    dmem_mb #(.BK(BK), .DNB(NB), .DNV(NV), .MA(MA), .SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[4] ? 3 : RH[1] ? 1 : 2), .VLB(RH[4] ? 3 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb), .clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || ps_go || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
+    wire [DCH-1:0] dm_rm; wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, dm_mb; wire dm_rm_sp, dm_hv; wire [5:0] dm_h; wire [AW+21:0] dm_nx; wire [31:0] dm_q2, dm_w2; wire [DCH-1:0] dm_sl; wire dm_p2;      // (NB: the data cache to the core: come again)
+    dmem_mb #(.P2L(P2L), .P2S(P2S), .BK(BK), .DNB(NB), .DNV(NV), .MA(MA), .SREC(SREC), .NR(RH[0] ? 1 : 2), .SLS(RH[4] ? 3 : RH[1] ? 1 : 2), .VLB(RH[4] ? 3 : 2), .VP(RH[2] ? 1 : 2), .VD(RH[3]), .CRW(CRW), .IX(IX), .AW(AW), .CH(DCH), .SLW(SLW), .PAIRS(PAIRS)) dmem (.dm_q2(dm_q2), .dm_sl(dm_sl), .dm_w2(dm_w2), .dm_p2(dm_p2), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb), .clk(clk), .reset(rst_m), .inv((ctl_start && !start_d && l_first) || ps_go || (PAIRED != 0 && g_done && !done_d)),       // (PAIRED: the other core's results are read from the memory)
         .flush(g_done && !done_d), .busy(dm_busy), .idle_l(dm_idle), .nx_new(nx_new), .nx_pr(nx_rec), .nx_md(nx_md), .nx_h(nx_h), .k_rec4(k_rec4), .nx_ent(nx_ent), .nx_b1(nx_b1), .nx_take(nx_take), .l_go(l_go), .l_ok(l_ok), .l_ybusy(l_ybusy), .n_ent(n_ent), .base(dbase), .base1(dbase1), .base2(dbase2), .base3(dbase3),
         .rv(d_rvalid), .ra(d_raddr), .raq(d_raddr_q), .pre(d_pre), .rr(d_rready), .rd(d_rdata), .rd_hi(d_rdata_hi),
         .wv(d_wvalid), .wa(d_waddr), .wd(d_wdata), .wr(d_wready), .sm_out(sm_out), .ww(d_wwide), .wd_hi(d_wdata_hi),
@@ -300,14 +303,14 @@ module band_host_system #(
         .pclk(pclk), .preset(preset), .fb_x(fb_x), .fb_y(fb_y), .row_start(row_start),
         .frame_start(frame_start), .fb_rdata(fb_d));
 
-    gpu #(.NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
+    gpu #(.FALL(FALL), .P2L(P2L), .P2S(P2S), .NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
         .NUM_CORES(1), .XM(1), .CORES(CORES), .CORE(CORE), .CWARPS(CWARPS), .BLK(BLK), .THREADS_PER_BLOCK(T), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(PAIRED != 0 ? SLW + 3 : 0), .SMF(PAIRED), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
         .ICACHE_LINES(1024), .ICK(1), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .TILE(TILE), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
     ) gpu_instance (
-        .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb),
+        .dm_q2(dm_q2), .dm_sl(dm_sl), .dm_w2(dm_w2), .dm_p2(dm_p2), .dm_hv(dm_hv), .dm_h(dm_h), .dm_nx(dm_nx), .dm_rm(dm_rm), .dm_rm_id(dm_rm_id), .dm_rm_sp(dm_rm_sp), .dm_busy(dm_mb),
         .split(l_split),
         .ic_id(ic_id), .grp(grp), .pt_we(pt_we), .pt_f(pt_f), .pt_i(pt_i), .pt_d(pt_d), .sw_req(sw_req), .sw_rdy(sw_rdy), .sw_p(sw_p), .sw_done(sw_done),
         .ic_keep(l_keep), .ic_ctx(pbase[2]),
