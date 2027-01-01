@@ -1,0 +1,9 @@
+// strays.mjs DATA PLACE NS SLACK N : tight cells standing away from what they are wired to: how many tiles of wire each tight wire would save at the middle of its partners
+import fs from 'fs'; const A='file:///C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(new URL(A+u));return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import(A+'core.js'),[dn,pl,ns,sl,n]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(new URL(A+'data/'+dn+'/names.txt'),'utf8').split('\n'),b=fs.readFileSync(pl),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length)),{ca,cb,cfix}=d.a;
+d.sta.run(pos,+ns);const W=new Map();for(let j=0;j<ca.length;j++){const s=d.sta.slack[j];if(!(s<+sl)||cfix[j]>=0)continue;for(const[x,y]of[[ca[j],cb[j]],[cb[j],ca[j]]]){let w=W.get(x);if(!w)W.set(x,w=[]);w.push([pos[y],s]);}}
+const med=a=>{a.sort((x,y)=>x-y);return[a[(a.length-1)>>1],a[a.length>>1]]},out=x=>(v,[lo,hi])=>v<lo?lo-v:v>hi?v-hi:0,L=[];
+for(const[i,w]of W){if(w.length<2)continue;const r=pos[i]>>11,q=pos[i]>>3&255,R=w.map(z=>z[0]>>11),C=w.map(z=>z[0]>>3&255),mr=med([...R]),mc=med([...C]);const now=R.reduce((s,v,k)=>s+Math.abs(v-r)+Math.abs(C[k]-q),0),then=R.reduce((s,v,k)=>s+Math.abs(v-mr[0])+Math.abs(C[k]-mc[0]),0);L.push([now-then,i,w.length,Math.min(...w.map(z=>z[1])),mr[0],mc[0]]);}
+L.sort((a,b)=>b[0]-a[0]);console.log('tight cells',L.length,'| tiles that could be saved',L.reduce((s,x)=>s+x[0],0),'| cells with 30 or more:',L.filter(x=>x[0]>=30).length);
+for(const[s,i,k,t,r,q]of L.slice(0,+n))console.log(String(s).padStart(4),'of',String(k).padStart(3),'wires slack',t.toFixed(2).padStart(5),`R${pos[i]>>11}C${pos[i]>>3&255}`.padEnd(8),'->',`R${r}C${q}`.padEnd(8),nm[i].slice(-62));
