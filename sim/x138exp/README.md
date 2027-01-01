@@ -203,3 +203,20 @@ The register file's free half does not help: the ports are the limit, so 2 more 
 | all three, 32 registers, "x, y + depth" | **1,200,784 (-11.1 %)** | **1,350,850 (-9.9 %)** | **1,164,232 (-12.0 %)** |
 
 Pictures the same but for the known pixel in 245. Old programs (245, 160, 90, window, terrain, knot, random mix): the same number of cycles and the same pictures, with the parameters at 0 and at 1. Random tests, 0 wrong: pair_random.py (24 seeds of about 91,000 results with both, 6 with LD2 alone, 4 with ST2 alone: same 8 bytes close together, during misses, some lanes only, LDR / STR between, second-word addresses), pair_random_onchip.py (9 seeds, shared and vertex memory), and the older tests of memory, FMULI / FCVT, 565 instructions. With `FALL` the test of FSAT finds other low 6 bits, as meant.
+
+**Fewer units, shared by the 16 lanes (shared_units.py, plusargs `+K_PX=4` ...: cycles a unit is taken by one instruction).** A timing model in simulation: results are still made at once, a warp may use them later. Sizes: a synthesis report of the one-bank circuit for what is there, yosys models for what sharing would save (choosers included). Nothing synthesized.
+
+| unit | now | shared | MMD 245 / 90 | window | other scenes | saves |
+|---|---|---|---|---|---|---|
+| pixel unit | 16 | 4 | -0.1 / -0.1 % | 0 | up to +1.2 % (pixel tests) | 1,700-2,000 LUT, 48 DSP |
+| float to int | 16 | 8 | +0.4 / +0.3 % | 0 | up to +1.6 % | 650 LUT |
+| **both of these** | | 4, 8 | +0.5 / +0.3 % | 0 | -0.5 to +1.6 % | about 2,400 LUT, 48 DSP |
+| float to int | 16 | 4 | +0.7 / 0.0 % | 0 | knot +22 %, terrain +18 % | 1,000 LUT |
+| reciprocal | 4 | 1 | -0.2 / -0.3 % | 0 | knot +1.1 % | 170 LUT, 6 DSP |
+| int multiply and shift | 16 | 8 | +0.4 / -0.1 % | +1.3 % | small | 460 LUT, 20 DSP |
+| all integer | 16 | 8 | +2.0 / +1.2 % | +19.8 % | | 1,100 LUT at most |
+| all FP | 16 | 8 | +1.0 / +1.3 % | 0 | knot +24 %, terrain +20 % | 4,450 LUT |
+
+Together with LD2, ST2 and the new programs (less waiting for memory, so the units count more): pixel 4 and float to int 8 +0.2 / +0.3 % (160: +0.2 %), all FP at 8 +3.1 / +3.5 %, all integer at 8 +3.0 % (245), one reciprocal unit +0.4 % (245). Differences below 0.5 % are within what a small shift in timing does to the order of the warps.
+
+One FRCP serves 16 vertices, and there is one a vertex, 1.8 a triangle, none a pixel in these programs: even a single unit for all lanes would be busy about 5 % of the time.
