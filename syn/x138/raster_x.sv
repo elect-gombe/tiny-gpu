@@ -576,7 +576,18 @@ module raster_x #(
     reg pl_e;        // QMG: 0: a cycle in which nothing is written: the second quads' places are converted
     wire pl_wr = pl_busy && (!PF1 || pl_k >= 3'd2 || (pl_n[2] && !pl_c)) && (QMG == 0 || pl_e);
     always @(posedge clk) begin pl_c <= PF1 && !reset && pl_busy && !pl_n[2]; pl_m <= pl_n[1:0]; end
-    wire pl_end = pl_wr && (PF1 ? pl_k == pl_last : pl_k[1]) && preload_ok;      // (G < 8: steps 0, 1, 2 while pl_busy)
+    (* syn_preserve = 1 *) reg rst_r; always @(posedge clk) rst_r <= reset;      // (see below, where the warps' state is cleared)
+    wire b_two;      // (QMG: the warp that is filled has a second quad somewhere)
+    // pl_la: this is the last step; pl_ib: no warp is being filled. Registers of their own, worked out with what makes the steps go (timing: they go to the taking of the next warp)
+    reg pl_la /* synthesis syn_preserve = 1 */, pl_ib /* synthesis syn_preserve = 1 */; wire accept /* synthesis syn_keep = 1 */;
+    wire pl_end = (PF1 ? pl_wr && pl_k == pl_last : pl_la) && preload_ok;      // (G < 8: steps 0, 1, 2 while pl_busy)
+    always @(posedge clk) begin
+        pl_la <= !(rst_r || !mode || sw_rdy) && pl_busy && !pl_end && !(pl_wr && preload_ok && b_two) && ((pl_wr && preload_ok) ? pl_k[1:0] == 2'd1 : pl_k[1]);      // (accept comes with pl_end while pl_busy)
+        pl_ib <= rst_r || !mode || sw_rdy || !(accept || (pl_busy && !pl_end));
+    end
+`ifdef SB_SIM
+    always @(posedge clk) if (!reset && mode && (pl_ib !== !pl_busy || (!PF1 && pl_la !== (pl_wr && pl_k == pl_last)))) $display("SB_ERROR t=%0t pl_ib %b, pl_la %b, not %b, %b", $time, pl_ib, pl_la, !pl_busy, pl_wr && pl_k == pl_last);
+`endif
     assign wt_we = pl_end && !reset && mode;
     // (free_any, free_w: from the cycle before; only a warp's taking makes it less free, and none is free in the cycle after one: timing)
     reg free_any, free_c; reg [WB-1:0] free_w, free_cw;
@@ -650,8 +661,8 @@ module raster_x #(
     // were taken in that cycle: after one is taken none is free for a cycle, so it does not count then (timing: preload_ok comes late, and accept goes to all the places)
     wire [3:0] qn_n /* synthesis syn_keep = 1 */, qn_a /* synthesis syn_keep = 1 */;      // qn of the next cycle when none is taken, when one is
     wire [4:0] age_n = (!qf_any || (QMG != 0 ? |mt : quad_take)) ? 5'd0 : (&q_age) ? q_age : q_age + 5'd1;
-    wire accept /* synthesis syn_keep = 1 */; reg rd_r, rq_r; always @(posedge clk) begin rd_r <= free_c && !accept && !reset && (qn_n >= 4'(G) || (qn_n != 4'd0 && age_n >= 5'(NQ))); rq_r <= free_c && !accept && !reset && qn_n != 4'd0; end
-    wire pl_go /* synthesis syn_keep = 1 */; assign pl_go = !pl_busy || pl_end;
+    reg rd_r, rq_r; always @(posedge clk) begin rd_r <= free_c && !accept && !reset && (qn_n >= 4'(G) || (qn_n != 4'd0 && age_n >= 5'(NQ))); rq_r <= free_c && !accept && !reset && qn_n != 4'd0; end
+    wire pl_go /* synthesis syn_keep = 1 */; assign pl_go = pl_ib || pl_end;
     assign accept = (rd_r || (rq_r && q_last)) && pl_go;
 `ifdef SB_SIM
     wire acc_s = qf_any && free_any && (!pl_busy || (pl_wr && pl_k == pl_last && preload_ok)) && (full || q_age >= 5'(NQ) || q_last);
@@ -690,7 +701,7 @@ module raster_x #(
         end
     end
     // QMG: the same for what the second quads bring; then, for the warp that is filled (b_), and a place for each warp
-    wire [MB-1:0] b_m [G-1:0], wt_m [G-1:0]; wire b_two;
+    wire [MB-1:0] b_m [G-1:0], wt_m [G-1:0];
     if (QMG != 0) begin : mgq
         reg [3:0] qo_r; assign qo = qo_r; always @(posedge clk) qo_r <= reset ? 4'd0 : (!accept ? qo_r : full ? qo_r - 4'(G) : 4'(mg_w)) + 4'(mg_in);
 `ifdef SB_SIM
@@ -791,7 +802,6 @@ module raster_x #(
     assign preload_fa = PF1 ? RNB'(pl_k[0]) : RNB'(pl_k[1]);
     wire pf_1 = pl_busy && (pl_k == 3'd0);
     // the warps' state is cleared while rst_r || !mode || sw_rdy. rst_r: reset a cycle later, from here (timing: reset comes from far away). It lasts two cycles at least, mode is 0 from its second one on
-    (* syn_preserve = 1 *) reg rst_r; always @(posedge clk) rst_r <= reset;
 `ifdef SB_SIM
     reg rst_r2; always @(posedge clk) begin rst_r2 <= rst_r; if (rst_r && !rst_r2 && !reset) $display("SB_ERROR t=%0t raster_x: a reset of one cycle", $time); end
 `endif
