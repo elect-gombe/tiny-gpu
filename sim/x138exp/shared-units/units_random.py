@@ -1,10 +1,18 @@
 # units_random.py OUTDIR SEED : a straight program of FP, conversions, pixel instructions and integers, close together, some of them in a part of the lanes; units_random.py A B : compare two runs' fb.hex
 import sys,os,random,struct
-if os.path.exists(sys.argv[2]):
-    a,b=[open(x+'/fb.hex').read().split() for x in sys.argv[1:3]]; n=sum(x!=y for x,y in zip(a,b)); print('half words',sum(x.lower()!='eeee' for x in a),'unlike',n+abs(len(a)-len(b))); sys.exit()
-sys.path.insert(0,os.environ['ASM']); import asm
 FBB=0x200000; ROW=512; NL=6; N=256
+if os.path.exists(sys.argv[2]) or not sys.argv[2].isdigit():
+    # (a run without a program leaves a picture, too: two of those are alike. So each must hold what the program writes: 28 words of 6 * 256 - 3 threads, a few halves of which may be EEEE by chance)
+    P=[x+'/fb.hex' for x in sys.argv[1:3]]; E=2*28*(NL*N-3)
+    for p in P:
+        if not os.path.exists(p): print('FAIL: no',p); sys.exit(1)
+    a,b=[open(p).read().lower().split() for p in P]; c=[sum(x!='eeee' for x in v) for v in (a,b)]; n=sum(x!=y for x,y in zip(a,b))+abs(len(a)-len(b))
+    if any(not E-20<=k<=E for k in c): print('FAIL: written',c,'not',E,': the program did not run (or not to its end)'); sys.exit(1)
+    print('half words',c[0],'unlike',n); sys.exit(n!=0)
+sys.path.insert(0,os.environ['ASM']); import asm      # (an asm.py that knows MOD565, LERP8, FMULI ..)
 d=sys.argv[1]; r=random.Random(int(sys.argv[2])); os.makedirs(d,exist_ok=True)
+for x in ('frame.hex','prog.hex','cmds.txt'):      # nothing old is left if what follows fails
+    if os.path.exists(d+'/'+x): os.remove(d+'/'+x)
 f2b=lambda x: struct.unpack('<I',struct.pack('<f',x))[0]
 def body(k,lab):
     F=lambda: 'F%d'%r.randrange(6); R=lambda: 'R%d'%r.randrange(8,16); s=''; i=0; sty=r.choice([0,1,2,3])
