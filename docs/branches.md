@@ -36,7 +36,6 @@ flowchart LR
 | `linux-ae350-mem` → `138k-fast80` | 回路のファイルなど 10 個以上で衝突する。`driver/` は衝突しない。回路は `138k-fast80` を正とするのがよい |
 | `spirv-20k` → `138k-fast80` | `src/core_pipe_wide.sv` の 1 個で衝突する |
 | `web-placer` → `138k-fast80` | `syn/gw2a/place` が両方で別々に足されていて衝突する |
-| `speed` → `138k-fast80` | 1 コミット (20K の実機で見つかった 3 つの不具合) がコミットとしては入っていない。`common` の統合の時に中身が入ったかは、ここでは調べていない |
 | `vulkan-shader-pixels` → `vulkan-shader` | 2 コミットが別 |
 
 ## ほかのブランチに全部入っているもの
@@ -51,6 +50,7 @@ flowchart LR
 | `docs-sd-dma`、`138k-sim-experiments` | `arch-docs` | なし |
 | `fix-138k-raster-ddr` | `138k-fast80` (同じ変更が別のコミットで入っている) | なし |
 | `tang-console-138k` | `common` | 18 |
+| `speed` | `138k-fast80` (最後の 1 コミット、20K の実機で見つかった不具合の修正は、書き方を変えて入っている) | 10、18 |
 | `feat/warps`、`feat/pipeline`、`feat/icache`、`feat/wide-regs`、`feat/fp`、`feat/raster`、`feat/perf`、`feat/perf2`、`feat/sdram`、`lut-reduce` | `138k-fast80` | 1〜9 |
 | `place-16t`、`place-16t-gpu`、`place-toolkits` | `web-placer` | 16、17 |
 
