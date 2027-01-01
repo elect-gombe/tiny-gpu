@@ -482,6 +482,8 @@ Source: 138k-fast80 51ac621 with `BRV` and the forms of `P4`; `P4` = 2, `BRV` = 
 | pixel program in another order (`draw-supply/mmd_ps_depth_early.s`) | 1,070,112 | 1,048,656 | 1,187,472 | |
 | and a shorter setup (`draw-supply/setup_shorter.py`, 416 -> 393 instructions) | 1,067,952 | 1,047,216 | 1,182,288 | |
 
+The pixel program's other order without `BRV` (the same simulator): 1,088,832 -> 1,085,376 (-0.3 %), 1,066,944 -> 1,058,016 (-0.8 %), 1,218,144 -> 1,208,352 (-0.8 %).
+
 Frame 245: drawing 37 % of the time, setup of the triangles 32 %, vertices 19 %, two small launches 6 %, idle 4 %. An instruction goes out in 55 % of the cycles of drawing, 77 % of the vertices', 71 % of the setup's. The load / store unit is taken 92 % of the setup and 86 % of the vertices: that is what they wait for, not the number of instructions, and why 23 instructions less bring 0.1 to 0.4 %.
 
 **The idle 4 % is the bench's, here and in the tables above**: twice 20,536 cycles in which `tb.v` sends about 25 register writes over the slow SPI. On the board a DMA list does that. And the names of the instruction classes that `frame_table.py` printed until now were wrong (LD / LDC, ST, TEX and so on stood at other classes); they are right from here on.
