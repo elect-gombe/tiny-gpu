@@ -68,6 +68,7 @@ module gpu #(
     parameter HASCMP = 1,                    // 0: no FCMP
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
     parameter P2L = 0, parameter P2S = 0, parameter AHD = 2,    // core_pipe_wide: LD2, ST2
+    parameter PXG = 1, parameter CVG = 1,    // core_pipe_wide: lanes that share a pixel unit, a converter
     parameter FALL = 0,                      // core_pipe_wide: F registers of 32 bits
     parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
     parameter WQ = 8,                        // raster_x: quads the walker looks at in a cycle
@@ -547,7 +548,7 @@ module gpu #(
                     .RASTER(RA),
 `ifdef TG_BIG
                     .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .SMF(SMF), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? 1 : TEXQ),
-                    .ICK(ICK), .DUAL(DUAL), .RCP1(LEAN), .DSP1(LEAN), .RF2X(RF2X), .I32(I32), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
+                    .ICK(ICK), .DUAL(DUAL), .PXG(PXG), .CVG(CVG), .RCP1(LEAN), .DSP1(LEAN), .RF2X(RF2X), .I32(I32), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
 `else
                     .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .SMF(SMF), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? (THREADS_PER_BLOCK > 8 ? 4 : 8) : TEXQ),
                     .ICK(ICK), .RF2X(RF2X), .CM2X(CM2X), .RCPX(RCPX), .I32(I32), .RCP1(RCP1), .STQ(STQ), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)

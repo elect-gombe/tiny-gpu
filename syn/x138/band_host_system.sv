@@ -21,6 +21,7 @@ module band_host_system #(
     parameter P2L = 0,             // NB, BK = 1: the core has LD2, two words a load (core_pipe_wide.sv)
     parameter AHD = 2,             // the data cache looks at the next op (core_pipe_wide.sv)
     parameter P2S = 0,             // the same: ST2
+    parameter PXG = 1, parameter CVG = 1,      // lanes that share a pixel unit (1, 2, 4), a converter to integers (1, 2)
     parameter FALL = 0,            // F registers keep all 32 bits
     parameter NS = 2,              // NB: memory ops of the core that wait for their lines beside the others (core_pipe_wide.sv)
     parameter WARPS_PER_CORE = 4,
@@ -307,7 +308,7 @@ module band_host_system #(
     gpu #(.AHD(AHD), .FALL(FALL), .P2L(P2L), .P2S(P2S), .NB(NB), .NS(NS), .MA(MA), .WQ(WQ), .BLD(BLD), .SREC(SREC),
         .NUM_CORES(1), .XM(1), .CORES(CORES), .CORE(CORE), .CWARPS(CWARPS), .BLK(BLK), .THREADS_PER_BLOCK(T), .WARPS_PER_CORE(WARPS_PER_CORE), .PIPELINE(1), .ICACHE(1), .WIDE(1),
         .FP_LANES(FP_LANES), .FP32(FP32), .HAS_DIV(HAS_DIV), .RCP(RCP), .CSCALE(0), .ATTR(ATTR), .SUBMIT(SUBMIT), .PAIRS(PAIRS), .TEXUP(0), .HALF(HALF), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(PAIRED != 0 ? SLW + 3 : 0), .SMF(PAIRED), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .RF_BRAM_RS(RF_BRAM_RS), .RF_BRAM_RT(RF_BRAM_RT), .RASTER(1), .LOGIC(LOGIC),
-        .ICACHE_LINES(1024), .ICK(1), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),
+        .ICACHE_LINES(1024), .ICK(1), .PXG(PXG), .CVG(CVG), .DUAL(DUAL), .LEAN(LEAN), .RF2X((LEAN != 0) ? 2 : 1), .I32(I32), .ICFILL(1), .PROGRAM_MEM_ADDR_BITS(10), .DATA_MEM_ADDR_BITS(AW), .DATA_MEM_DATA_BITS(16), .PROGRAM_MEM_DATA_BITS(IW), .RB(RB),
         .DATA_MEM_NUM_CHANNELS(DCH), .PROGRAM_MEM_NUM_CHANNELS(1), .DATA_MEM_BANKED(BANKED),
         .TEXC(1), .TILE(TILE), .BAND(1), .BHB(BHB), .PP(PP), .TCTS(TCTS), .TCWAYS(TCWAYS), .FB_W(FB_W), .FB_H(FB_H)
     ) gpu_instance (

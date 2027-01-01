@@ -530,14 +530,16 @@ endmodule
 
 // One lane of the PXU (core_pipe_wide.sv): four a * c + b * d + 128 of 12 bits, a DSP each, registers at their inputs, products and outputs.
 // The blend factor waits in LUT RAM, a word a warp; by: which bits of a it comes from. m[2:0]: 1 SETF, 2 LERP8, 3 PK565, 4 UP565, 5 MOD565, 6 HADD565; o: a cycle before y (bytes, 565)
-module px8 #(parameter WB = 3, parameter R = 0) (       // R: a register more, behind the factor's memory (mr: m a cycle later)
+module px8 #(parameter WB = 3, parameter R = 0, parameter LW = 0) (       // R: a register more, behind the factor's memory (mr: m a cycle later); LW (R): the factor is written from there
     input wire clk, input wire [3:0] m, input wire [3:0] mr, input wire [2:0] by, input wire [WB-1:0] w, input wire we, input wire [31:0] a_, input wire [31:0] b_,
     input wire [1:0] o, output reg [31:0] y
 );
     (* ram_style = "distributed" *) reg [8:0] fm [(1<<WB)-1:0];
-    wire [7:0] ab = a_[8*by[1:0] +: 8];
-    always @(posedge clk) if (we) fm[w] <= by[2] ? {1'b0, ab} + 9'(ab[7]) : a_[8:0];
-    wire [31:0] a, b; wire [8:0] f; wire [8:0] g = 9'd256 - f; wire [3:0] n;
+    wire [31:0] a, b; wire [31:0] aw; wire [2:0] byw; wire [WB-1:0] ww; wire wew; wire [7:0] ab = aw[8*byw[1:0] +: 8];
+    generate if (LW && R) begin : lw reg [2:0] y1; reg [WB-1:0] w1; reg e1; always @(posedge clk) begin y1 <= by; w1 <= w; e1 <= we; end assign aw = a, byw = y1, ww = w1, wew = e1; end
+    else begin : nlw assign aw = a_, byw = by, ww = w, wew = we; end endgenerate
+    always @(posedge clk) if (wew) fm[ww] <= byw[2] ? {1'b0, ab} + 9'(ab[7]) : aw[8:0];
+    wire [8:0] f; wire [8:0] g = 9'd256 - f; wire [3:0] n;
     generate if (R) begin : r1 reg [31:0] ar, br; reg [8:0] fr; always @(posedge clk) begin ar <= a_; br <= b_; fr <= fm[w]; end assign a = ar, b = br, f = fr, n = mr; end
     else begin : r0 assign a = a_, b = b_, f = fm[w], n = m; end endgenerate
     wire l = !n[2] && !n[0], u = n[2], s = n[3], mo = n[0], ha = n[1]; wire [11:0] c2;      // (mo, ha: where u) MOD565 a * (b + 1) >> 5, 6, 5; HADD565 a + b[12:8], [12:7], [12:8], held at the top
