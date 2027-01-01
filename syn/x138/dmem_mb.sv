@@ -165,7 +165,7 @@ module dmem_mb #(
         for (int b = 0; b < NB; b = b + 1) begin vq_c0[b] <= v_c0[b]; vq_c1[b] <= v_c1[b]; vq_b[b] <= vbank[b]; vq_w[b] <= vrow[b]; end
     end
 `ifdef SB_SIM
-    always @(posedge clk) if (VQ && !rst_q) for (int b = 0; b < NB; b = b + 1) if (y_use[b] && vq_v0[b] && vq_w[vq_c0[b]][RV]) $display("ERROR dmem_mb: the y table is written while it goes out");
+    always @(posedge clk) if (VQ && !rst_q) for (int b = 0; b < NB; b = b + 1) if (y_use[b] && ((vq_v0[b] && vq_w[vq_c0[b]][RV]) || (vq_v1[b] && vq_w[vq_c1[b]][RV]))) $display("ERROR dmem_mb: the y table is written while it goes out");
 `endif
     reg [CH-1:0] q_s, q_v; reg [NB-1:0] q_p; reg [LB-1:0] q_b [NB-1:0]; reg [2:0] q_k; reg q_m; reg [CH-1:0] q_r;
     wire [CH-1:0] c_rr, c_wr;
@@ -241,8 +241,10 @@ module dmem_mb #(
             wire w0 = vq_v0[g] && !vq_rd[c0], w1 = vq_v1[g] && !vq_rd[c1]; localparam YR = 10 - LB; wire [RV:0] r0 = vq_w[c0], r1 = vq_w[c1];
             wire [15:0] d0 = vq_d[c0], d1 = vq_d[c1];
             smb_ram #(.AB(RV)) r (.clk(clk), .wa(w0 && !r0[RV]), .a(r0[RV-1:0]), .da(d0), .qa(va_q[g]), .wb(w1 && !r1[RV]), .b(r1[RV-1:0]), .db(d1), .qb(vb_q[g]));
-            smb_ram #(.AB(YR)) y (.clk(clk), .wa(w0 && r0[RV]), .a(y_use[g] ? {yk[8:LB], 1'b0} : r0[YR-1:0]), .da(d0), .qa(ya_q[g]),
-                .wb(w1 && r1[RV]), .b(y_use[g] ? {yk[8:LB], 1'b1} : r1[YR-1:0]), .db(d1), .qb(yb_q[g]));
+            // the table's own RAM: the write-out's place whenever no lane is at the table, whether a beat goes or not (timing: y_use asks the memory's ports, far away)
+            wire l0 = vq_v0[g] && r0[RV], l1 = vq_v1[g] && r1[RV];
+            smb_ram #(.AB(YR)) y (.clk(clk), .wa(w0 && r0[RV]), .a(!l0 ? {yk[8:LB], 1'b0} : r0[YR-1:0]), .da(d0), .qa(ya_q[g]),
+                .wb(w1 && r1[RV]), .b(!l1 ? {yk[8:LB], 1'b1} : r1[YR-1:0]), .db(d1), .qb(yb_q[g]));
         end else begin : one
         assign ya_q[g] = va_q[g]; assign yb_q[g] = vb_q[g];
         smb_ram #(.AB(RV + 1)) r (.clk(clk), .wa(v_v0[g] && !v_rd[c0]), .a(y_use[g] ? {1'b1, RV'({yk[8:LB], 1'b0})} : vrow[c0]), .da(v_d[c0]), .qa(va_q[g]),
