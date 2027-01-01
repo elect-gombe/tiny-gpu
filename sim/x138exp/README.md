@@ -233,3 +233,20 @@ One FRCP serves 16 vertices, and there is one a vertex, 1.8 a triangle, none a p
 | random overlays, two seeds, one bank | 387,744 | 388,320 (+0.1 %) | 388,896 (+0.3 %) |
 
 So 4 units cost about 1 % at the worst, 8 nothing that can be seen.
+
+**A data cache of two banks in a form for synthesis (two-banks/two-banks.diff, on 138k-fast80 fc67c59; `BK` = 2; simulated, not synthesized).** Each bank is 8 bytes wide, so a pair of LD2 / ST2 lies in one. The stages are those of one bank, with two choosers and two hits; one miss machine for both. Bank = word bit 1 ^ word bit 5. Cycles at 80 MHz, LD2, ST2 and FALL on:
+
+| | one bank | two banks |
+|---|---|---|
+| 245, new programs | 1,200,784 | 1,118,826 (-6.8 %) |
+| 160, new programs | 1,350,850 | 1,273,231 (-5.7 %) |
+| 90, new programs | 1,164,232 | 1,085,420 (-6.8 %) |
+| 245, old programs | 1,351,253 | 1,226,448 (-9.2 %) |
+| window | 483,334 | 468,446 (-3.1 %) |
+| terrain | 260,502 | 244,029 (-6.3 %) |
+| knot | 242,209 | 233,966 (-3.4 %) |
+| random mix | 1,468,279 | 1,399,039 (-4.7 %) |
+
+Without the XOR the gain is about half (-3.1 / -3.3 % in 245 / 90). Pictures the same but for the known pixel in 245; random tests 0 wrong; with `BK` = 1 the cycles of fc67c59. Size by yosys: the cache 4,924 -> 7,645 LUTs, 805 -> 1,101 flip-flops, 20 -> 23 block RAMs, the core about 860 LUTs more, wires between them about 1,630 -> 1,726.
+
+**Condition:** the bank is chosen before the base is added. A base that cached addresses use must be a multiple of 256 bytes, otherwise the data are wrong without a sign (the simulation has a check). Addresses of the whole memory have no base and are free.
