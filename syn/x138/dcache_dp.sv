@@ -195,7 +195,9 @@ module dcache_dp #(
             if (twe && xe) bv <= 1'b1; else if (ld2) bv <= 1'b0;
             if (twe && (ld2 || !bv || ti == a2[g][LW+1 +: IX])) by <= twd;      // (not by xe, which comes late: without bv nobody looks at it)
         end
-        assign hit[g] = te[TW] && te[TW-1:0] == a2[g][MA -: TW] && !(te[TW+2] && !w2);
+        // (the one just written and the block RAM's compared side by side: the RAM's output comes late)
+        wire hb = by[TW] && by[TW-1:0] == a2[g][MA -: TW] && !(by[TW+2] && !w2), hq = tq[TW] && tq[TW-1:0] == a2[g][MA -: TW] && !(tq[TW+2] && !w2);
+        assign hit[g] = bv ? hb : hq;
         assign old_d[g] = te[TW+1] && te[TW]; assign old_p[g] = te[TW+2]; assign old_t[g] = te[TW-1:0];
     end endgenerate
     (* ram_style = "block", no_rw_check *) reg [TW+2:0] tags [0:(1<<IX)-1];     // the sweep's: read for the next cycle's li

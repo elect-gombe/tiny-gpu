@@ -1922,6 +1922,9 @@ module core_pipe_wide #(
         always @(posedge clk) begin
             v <= {v[2+FP_IREG:1], !rst_q && s2_fpv && is_px(s2_ins)}; m4 <= m3; m1 <= s2_ins[38:35]; b1 <= s2_ins[34:32]; w1 <= s2_w; m2 <= m1; m3 <= m2;
         end
+        for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : mc      // the kind for every four lanes (one for all had 600 loads)
+            reg [3:0] r1 /* synthesis syn_preserve = 1 */; reg [3:0] r2 /* synthesis syn_preserve = 1 */; always @(posedge clk) begin r1 <= s2_ins[38:35]; r2 <= r1; end
+        end
         for (genvar q = 0; q < KG; q = q + 1) begin : c
             reg z /* synthesis syn_preserve = 1 */; reg [1:0] o /* synthesis syn_preserve = 1 */;      // o: the result is bytes; 565
             always @(posedge clk) begin z <= !rst_q && ve; o <= {ve && (me == 3'd3 || me == 3'd5 || me == 3'd6), ve && (me == 3'd2 || me == 3'd4)}; end
@@ -1930,7 +1933,7 @@ module core_pipe_wide #(
         for (gl = 0; gl < T; gl = gl + 1) begin : l
             reg e; always @(posedge clk) e <= s2_ten[gl];      // (SETF: a lane that takes no part keeps its factor)
             reg [31:0] a, b; always @(posedge clk) begin a <= {s2_rs_hi[gl], s2_rs[gl]}; b <= {s2_rt_hi[gl], s2_rt[gl]}; end
-            px8 #(.WB(WB), .R(FP_IREG)) u (.clk(clk), .m(m1), .mr(m2), .by(b1), .w(w1), .we(v[1] && m1[2:0] == 3'd1 && e), .a_(a), .b_(b), .o(c[gl / 4].o), .y(px_q[gl]));
+            px8 #(.WB(WB), .R(FP_IREG)) u (.clk(clk), .m(mc[gl / 4].r1), .mr(mc[gl / 4].r2), .by(b1), .w(w1), .we(v[1] && m1[2:0] == 3'd1 && e), .a_(a), .b_(b), .o(c[gl / 4].o), .y(px_q[gl]));
         end
 `ifdef SB_SIM
         always @(posedge clk) if (!rst_q && px_z[0] && !(fp_done_r && fp_x)) $display("SB_ERROR t=%0t PXU: not with the FP unit's result", $time);
