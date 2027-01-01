@@ -39,7 +39,7 @@ module dcache_dp #(
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
     // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0 (mbusy: as it is in the next cycle, but for a miss that comes new). rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
     output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
-    input wire [AW+21:0] nx, output wire [((P4 != 0) ? 96 : 32)-1:0] q2, output wire [CH-1:0] sl, input wire [((P4 != 0) ? 96 : 32)-1:0] w2i, input wire [((P4 != 0) ? 4 : 1)-1:0] p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
+    input wire [AW+21:0] nx, output wire [((P4 % 2 != 0) ? 96 : 32)-1:0] q2, output wire [CH-1:0] sl, input wire [((P4 != 0) ? 96 : 32)-1:0] w2i, input wire [((P4 != 0) ? 4 : 1)-1:0] p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
 );
     // (each block has a register of its own for the reset, a cycle later: one for all of them was a net over the whole chip; timing)
     reg rst_q /* synthesis syn_preserve = 1 */; always @(posedge clk) rst_q <= reset;
@@ -366,7 +366,7 @@ module dcache_dp #(
         assign rd[g] = s3[g] ? qh[g < CH / 2 ? 1 : 3] : qh[g < CH / 2 ? 0 : 2]; assign rd_hi[g] = s3[g] ? qp[1][31:16] : qp[0][31:16];
     end
     // the word beside it: the block RAMs of a row are read together, so it is there; through a register before it goes to the lanes (timing)
-    if (P2L != 0 && P4 != 0) begin : two4 reg [95:0] r; always @(posedge clk) r <= {q[0][3], q[0][2], qo}; assign q2 = r; end      // (an LD4's address is a multiple of 16 bytes: words 2 and 3 need no choice)
+    if (P2L != 0 && P4 % 2 != 0) begin : two4 reg [95:0] r; always @(posedge clk) r <= {q[0][3], q[0][2], qo}; assign q2 = r; end      // (an LD4's address is a multiple of 16 bytes: words 2 and 3 need no choice)
     else if (P2L != 0) begin : two reg [31:0] r; always @(posedge clk) r <= qo; assign q2 = r; end else begin : ntwo assign q2 = '0; end
 `ifdef SB_SIM
     initial if ((P2L != 0 || P2S != 0) && (NR != 1 || RW == 0)) begin $display("ERROR dcache_dp: P2L needs NR = 1, RW > 0"); $finish; end
@@ -733,7 +733,7 @@ module dcache_sel #(
     input wire m_rd_valid, input wire [(32<<RW)-1:0] m_rdata, input wire m_done,
     // NB: rm: these lanes' line is on its way: they ask no more until bit rm_id (one of them is set) of mbusy is 0 (mbusy: as it is in the next cycle, but for a miss that comes new). rm_sp: their place is kept for somebody who has not come for his line yet: he goes first
     output wire [CH-1:0] rm, output wire [((NB > 0) ? NB : 1)-1:0] rm_id, output wire rm_sp, output wire [((NB > 0) ? NB : 1)-1:0] mbusy,
-    input wire [AW+21:0] nx, output wire [((P4 != 0) ? 96 : 32)-1:0] q2, output wire [CH-1:0] sl, input wire [((P4 != 0) ? 96 : 32)-1:0] w2i, input wire [((P4 != 0) ? 4 : 1)-1:0] p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
+    input wire [AW+21:0] nx, output wire [((P4 % 2 != 0) ? 96 : 32)-1:0] q2, output wire [CH-1:0] sl, input wire [((P4 != 0) ? 96 : 32)-1:0] w2i, input wire [((P4 != 0) ? 4 : 1)-1:0] p2, input wire hv, input wire [5:0] h          // the first lane of an op, in the first cycle it asks (it may want another memory)
 );
     wire [2:0] st;              // (for the benches)
     generate if (BK == 4) begin : b4

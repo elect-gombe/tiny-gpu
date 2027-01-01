@@ -67,7 +67,7 @@ module gpu #(
     parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
     parameter HASCMP = 1,                    // 0: no FCMP
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
-    parameter P2L = 0, parameter P2S = 0, parameter QMG = 0, parameter P4 = 0, parameter AHD = 2,    // core_pipe_wide: LD2, ST2
+    parameter P2L = 0, parameter P2S = 0, parameter BRV = 0, parameter QMG = 0, parameter P4 = 0, parameter AHD = 2,    // core_pipe_wide: LD2, ST2
     parameter PXG = 1, parameter CVG = 1,    // core_pipe_wide: lanes that share a pixel unit, a converter
     parameter FALL = 0,                      // core_pipe_wide: F registers of 32 bits
     parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
@@ -116,7 +116,7 @@ module gpu #(
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [DATA_MEM_NUM_CHANNELS-1:0],
     output wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_wide,                            // WRD
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [DATA_MEM_NUM_CHANNELS-1:0],
-    input wire [((P4 != 0) ? 96 : 32)-1:0] dm_q2, input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_sl, output wire [((P4 != 0) ? 96 : 32)-1:0] dm_w2, output wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,      // P2L, P2S
+    input wire [((P4 % 2 != 0) ? 96 : 32)-1:0] dm_q2, input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_sl, output wire [((P4 != 0) ? 96 : 32)-1:0] dm_w2, output wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,      // P2L, P2S
     input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy, output wire dm_hv, output wire [5:0] dm_h, output wire [DATA_MEM_ADDR_BITS+21:0] dm_nx,      // NB: dcache_dp.sv
     output wire [3*DATA_MEM_NUM_CHANNELS-1:0] data_mem_pre,                                  // core_pipe_wide.sv (one core)
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address_q [DATA_MEM_NUM_CHANNELS-1:0],   // WIDE + MEMQ: from a register, good from a read's second cycle on
@@ -540,7 +540,7 @@ module gpu #(
 
             if (PIPELINE && WIDE) begin : wide
                 core_pipe_wide #(
-                    .NB(NB), .NS(NS), .P2L(P2L), .P2S(P2S), .P4(P4), .AHD(AHD), .FALL(FALL),
+                    .NB(NB), .NS(NS), .P2L(P2L), .P2S(P2S), .BRV(BRV), .P4(P4), .AHD(AHD), .FALL(FALL),
                     .ICACHE(ICACHE),
                     .FP_LANES(FP_LANES),
                     .FP32(FP32),

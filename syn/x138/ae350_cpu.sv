@@ -2,7 +2,7 @@
 // Program: a block RAM at 0x80000000 (CPU_ROM, $readmemh). Data: 0x00000000 up, the GPU's memory (ae350_mem). Commands: the extended APB slave at 0xF8000000,
 // the same words as rv_pipe's at 0x80000000. core_clk: PLL_R[0]'s CLKOUT1 (MUG1031), up to 800 MHz; the buses run on clk. The other ties are LiteX's.
 // The program is to turn the caches off first (ae350/start.S) and to "fence" between writing memory and a command that reads it.
-module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW = 23, parameter BIG = 0, parameter L2 = 0, parameter USB = 0, parameter DMA = 0, parameter P2L = 0, parameter P2S = 0, parameter FALL = 0, parameter P4 = 0, parameter QMG = 0) (      // BIG: all of the DDR3 (1 GB) at 0, by a port of its own (ae350_ddr.sv), for the caches and an operating system; 0: the first 8 MB (ae350_mem.sv). L2 (with BIG): a second-level cache of 2^(L2 + 6) bytes (11: 128 KB), 0: none. USB: 1: a USB host (usb_lite.sv), 0: none. DMA (with BIG): 1: the shared DMA (tg_dma.sv) and the SD card's 4-bit unit (sd_host.sv), 0: none
+module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW = 23, parameter BIG = 0, parameter L2 = 0, parameter USB = 0, parameter DMA = 0, parameter P2L = 0, parameter P2S = 0, parameter FALL = 0, parameter P4 = 0, parameter QMG = 0, parameter BRV = 0) (      // BIG: all of the DDR3 (1 GB) at 0, by a port of its own (ae350_ddr.sv), for the caches and an operating system; 0: the first 8 MB (ae350_mem.sv). L2 (with BIG): a second-level cache of 2^(L2 + 6) bytes (11: 128 KB), 0: none. USB: 1: a USB host (usb_lite.sv), 0: none. DMA (with BIG): 1: the shared DMA (tg_dma.sv) and the SD card's 4-bit unit (sd_host.sv), 0: none
          // 2^RSTW cycles of reset (23: 0.17 s)
     input  wire        clk, core_clk, reset, clk2,                         // clk2: twice clk, an edge of it at each of clk's
     output wire        io_we, io_re, output wire [9:0] io_a, output wire [31:0] io_d, input wire [31:0] io_q, input wire io_ready,
@@ -56,7 +56,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
     wire xw = xo && pwq && !xb, xr = xo && !pwq && !xb && !xh; assign xdn = xo && (pwq ? !xb : xh);
     assign fl_cs = pin[2], fl_sck = fb ? fc[1] : pin[0], fl_mosi = fb ? sh[31] : pin[1], pready = ur || xdn || ar || tdn, prdata = us ? uq : tdn ? tq : xh ? xq : aq;
     always @(posedge clk) begin
-        xh <= xr; xq <= sd ? sq : pq[2] ? {5'd0, 1'(QMG != 0), 1'(P4 != 0), 1'b1, 1'(FALL != 0), 1'(P2S != 0), 1'(P2L != 0), 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
+        xh <= xr; xq <= sd ? sq : pq[2] ? {3'd0, 1'(P4 != 0), 1'(BRV != 0), 1'(QMG != 0), 1'(P4 % 2 != 0), 1'b1, 1'(FALL != 0), 1'(P2S != 0), 1'(P2L != 0), 1'b1, tmk, iph, 3'd0, tpd, pend} : sh; e0 <= ev; mi <= fl_miso;
         if (psel && penable && pwrite && !ua && !ta && paddr[10:2] == 9'h185) pin <= pwdata[2:0];
         if (xw && !sd && !pq[2]) begin sh <= dq; fc <= 8'h80; end else if (fb) begin fc <= fc + 1'b1; if (fc[1:0] == 2'd3) sh <= {sh[30:0], mi}; end      // (mi: the pin a cycle before SCK falls)
         pend <= (pend & ~({2{xw && !sd && pq[2] && !dq[31]}} & dq[1:0])) | {ev[1] ^ e0[1], (ev[0] && !e0[0]) || pe};
