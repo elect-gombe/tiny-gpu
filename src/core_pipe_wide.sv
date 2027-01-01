@@ -1037,8 +1037,8 @@ module core_pipe_wide #(
         wire q_free = !q_v || q_end || q_park;
 `ifdef TG_BIG
         wire [(T+3)/4-1:0] qtk /* synthesis syn_keep=1 */; for (gl = 0; gl < (T+3)/4; gl = gl + 1) begin : qtc assign qtk[gl] = !q_v || (&(q_done | q_last)); end     // (one for every four lanes' registers: 960 of them; timing)
-        reg [(T+1)/2-1:0] qv2 /* synthesis syn_preserve = 1 */;
-        wire [(T+1)/2-1:0] qt2 /* synthesis syn_keep=1 */; for (gl = 0; gl < (T+1)/2; gl = gl + 1) begin : qt2c assign qt2[gl] = !qv2[gl] || (&(q_done | q_last)) || q_park; end       // (PQ && EVF: one for every two lanes, each from a q_v of its own, or the synthesis makes one of them; and no reset in it; timing)
+        reg [T-1:0] qv2 /* synthesis syn_preserve = 1 */;
+        wire [T-1:0] qt2 /* synthesis syn_keep=1 */; for (gl = 0; gl < T; gl = gl + 1) begin : qt2c assign qt2[gl] = !qv2[gl] || (&(q_done | q_last)) || q_park; end       // (PQ && EVF: one for every lane, each from a q_v of its own, or the synthesis makes one of them; and no reset in it; timing)
         wire q_take = !q_v || (&(q_done | q_last));         // addresses and data: also while the result still waits for its write port (P keeps them, so again the same; timing)
 `else
         wire pq = STQ || p_v;                                  // Q is filled from P (STQ: always)
@@ -1054,7 +1054,7 @@ module core_pipe_wide #(
         for (gl = 0; gl < T; gl = gl + 1) begin : nxa assign nx_a[gl] = p_addr[gl]; end
         always @(posedge clk) begin
 `ifdef TG_BIG
-            if (PQ && EVF) for (int l = 0; l < T; l = l + 1) if (qt2[l / 2]) begin q_addr[l] <= p_addr[l]; q_wd[l] <= p_wd[l]; q_wd_hi[l] <= p_wd_hi[l]; end
+            if (PQ && EVF) for (int l = 0; l < T; l = l + 1) if (qt2[l]) begin q_addr[l] <= p_addr[l]; q_wd[l] <= p_wd[l]; q_wd_hi[l] <= p_wd_hi[l]; end
 `endif
             if (rst_q) begin
                 p_v <= 1'b0; q_v <= 1'b0;
@@ -1087,7 +1087,7 @@ module core_pipe_wide #(
                 end
                 if (q_free) begin
 `ifdef TG_BIG
-                    q_v <= p_v || (s2_m && !PQ); qv2 <= {((T+1)/2){p_v || (s2_m && !PQ)}};
+                    q_v <= p_v || (s2_m && !PQ); qv2 <= {T{p_v || (s2_m && !PQ)}};
                     q_w <= (p_v || PQ) ? p_w : s2_w; q_rd <= (p_v || PQ) ? p_rd : fd(s2_ins);
                     q_two <= (p_v || PQ) ? p_two : s2_two; q_f <= (p_v || PQ) ? p_f : (FR && s2_ins[4]);
                     q_ld <= (p_v || PQ) ? p_ld : s2_ld;
@@ -1128,7 +1128,8 @@ module core_pipe_wide #(
         end else begin : qn
             localparam SB_ = (NS > 1) ? $clog2(NS) : 1, NE = (NS > 4) ? 16 : 8, EB = $clog2(NE);      // rows of tab: NS places, one in Q, two in P, one that is filled in next, and one that became free a cycle ago
             // the order: P
-            reg [1:0] pn; reg ph, pt; reg [WB-1:0] pf_w [1:0]; reg [RB-1:0] pf_rd [1:0]; reg [T-1:0] pf_en [1:0]; reg [1:0] pf_two, pf_f, pf_ld; reg [EB-1:0] pf_e [1:0];
+            reg [1:0] pn; reg ph, pt; reg [(T+3)/4-1:0] phq /* synthesis syn_preserve = 1 */;     // phq: ph for every four lanes (timing)
+            reg [WB-1:0] pf_w [1:0]; reg [RB-1:0] pf_rd [1:0]; reg [T-1:0] pf_en [1:0]; reg [1:0] pf_two, pf_f, pf_ld; reg [EB-1:0] pf_e [1:0];
             // the places
             reg [NS-1:0] sl_v, sl_r, sl_two, sl_f, sl_ld; reg [WB-1:0] sl_w [NS-1:0]; reg [RB-1:0] sl_rd [NS-1:0]; reg [T-1:0] sl_en [NS-1:0]; reg [EB-1:0] sl_e [NS-1:0]; wire [NS-1:0] sl_b;      // sl_r: its lines are there
             // Q
@@ -1154,13 +1155,14 @@ module core_pipe_wide #(
             // addresses and data
             reg [NE-1:0] eu; reg [EB-1:0] fe, fen; always @(*) begin fen = '0; for (int i = NE - 1; i >= 0; i = i - 1) if (!eu[i] && fe != EB'(i)) fen = EB'(i); end
             wire [EB-1:0] re = srdy ? sl_e[sri] : pf_e[ph];
+            wire [EB-1:0] req [(T+3)/4-1:0]; for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : reqc assign req[q] = srdy ? sl_e[sri] : pf_e[phq[q]]; end
             for (gl = 0; gl < T; gl = gl + 1) begin : tb
-                (* ram_style = "distributed" *) reg [DATA_MEM_ADDR_BITS+2*D-1:0] tab [0:NE-1]; wire [DATA_MEM_ADDR_BITS+2*D-1:0] o = tab[re]; assign nx_a[gl] = o[DATA_MEM_ADDR_BITS-1:0];
+                (* ram_style = "distributed" *) reg [DATA_MEM_ADDR_BITS+2*D-1:0] tab [0:NE-1]; wire [DATA_MEM_ADDR_BITS+2*D-1:0] o = tab[req[gl / 4]]; assign nx_a[gl] = o[DATA_MEM_ADDR_BITS-1:0];
                 always @(posedge clk) tab[fe] <= {s2_rt_hi[gl], s2_rt[gl], s2_a[gl]};       // (all the time: row fe is free, and with s2_m it is the op's)
-                always @(posedge clk) if (qt2[gl / 2]) {q_wd_hi[gl], q_wd[gl], q_addr[gl]} <= o;
+                always @(posedge clk) if (qt2[gl]) {q_wd_hi[gl], q_wd[gl], q_addr[gl]} <= o;
             end
             always @(posedge clk) if (rst_q) begin
-                p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; pt <= 1'b0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
+                p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; phq <= '0; pt <= 1'b0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
             end else begin
                 mu_cnt <= mu_cnt + 2'(iss_mem) - 2'(q_ec);
                 // R
@@ -1176,7 +1178,7 @@ module core_pipe_wide #(
                 q_w8 <= q_v && (|q_ms) && (&(q_done | q_ms)) && !q_rdy && !q_park; q_any <= |(q_done & q_ten);
                 if (q_rdy) begin q_en <= q_ms; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; end
                 if (q_free) begin
-                    q_v <= nx_v; qv2 <= {((T+1)/2){nx_v}}; q_rp <= srdy; q_ld <= nx_ld; q_en <= nx_en; q_done <= ~nx_en; q_ten <= nx_en; q_ms <= '0; q_id <= '0; q_sp <= 1'b0;
+                    q_v <= nx_v; qv2 <= {T{nx_v}}; q_rp <= srdy; q_ld <= nx_ld; q_en <= nx_en; q_done <= ~nx_en; q_ten <= nx_en; q_ms <= '0; q_id <= '0; q_sp <= 1'b0;
                     q_w <= srdy ? sl_w[sri] : h_w; q_rd <= srdy ? sl_rd[sri] : pf_rd[ph]; q_two <= srdy ? sl_two[sri] : pf_two[ph]; q_f <= srdy ? sl_f[sri] : pf_f[ph]; q_e <= re;
                 end
                 // the places
@@ -1188,7 +1190,7 @@ module core_pipe_wide #(
                 if (q_park) begin sl_w[spi] <= q_w; sl_rd[spi] <= q_rd; sl_en[spi] <= q_ms; sl_e[spi] <= q_e; end       // (one write port)
                 if (tks) srr <= (sri == SB_'(NS - 1)) ? '0 : sri + 1'b1;
                 // P
-                pn <= pn + 2'(s2_m) - 2'(tkp); if (tkp) ph <= !ph;
+                pn <= pn + 2'(s2_m) - 2'(tkp); if (tkp) begin ph <= !ph; phq <= {((T+3)/4){!ph}}; end
                 if (s2_m) begin pt <= !pt; pf_w[pt] <= s2_w; pf_rd[pt] <= fd(s2_ins); pf_two[pt] <= s2_two; pf_f[pt] <= FR && s2_ins[4]; pf_ld[pt] <= s2_ld; pf_en[pt] <= s2_en; pf_e[pt] <= fe; end
                 // the rows
                 if (q_end) eu[q_e] <= 1'b0; if (s2_m) begin eu[fe] <= 1'b1; fe <= fen; end
@@ -2451,6 +2453,7 @@ module core_pipe_wide #(
         wire a_fl = !a_wb && a_lh && ml_f[mw];
         wire [TG-1:0] a_txq, a_lhq; for (genvar q = 0; q < TG; q = q + 1) begin : atq assign a_txq[q] = RASTER && (TEXC ? tr_v2[q] : tex_done) && !pl_g; assign a_lhq[q] = !xi_vq[q] && !a_txq[q] && a_ld; end
         wire [AB:0] a_wa = {wb_f2 || a_fl, a_wb ? {s3_w, s3_rd} : xi_v ? {xi_w, xi_rd} : a_tx ? {tex_w, tex_rd} : a_ld ? {mw, ml_rd[mw]} : {pl_w, preload_ra}};
+        wire [TG-1:0] a_fm; for (genvar q = 0; q < TG; q = q + 1) begin : afm assign a_fm[q] = s3_wq[q] ? s3_f : a_lhq[q] && ml_f[mw]; end      // (= a_wa[AB] where something is written: that was one net to all lanes: timing)
         wire [AB:0] b_wa = {!(fp_iw || (ld_i && !LDA)), b_fp ? {fp_done_w, fp_done_rd} : (pl_f || LDA) ? {pl_w, preload_fa} : {mw, ml_rd[mw]}};
         wire a_any = a_wb || xi_v || (tx_go && !spr(tex_rd)) || pl_go || (LDA && (ld_f || (ld_i && !spr(ml_rd[mw])))), b_any = b_fp || (!LDA && (ld_f || (ld_i && !spr(ml_rd[mw])))) || pl_f;
         wire a_all = !a_wb && !xi_v && !a_tx && !a_ld;
@@ -2465,6 +2468,7 @@ module core_pipe_wide #(
 `ifdef TINYGPU_STATS
         always @(posedge clk) begin
             if (!rst_q && UW && ((a_any && (|s3_wq) != a_wb) || (b_any && (|b_fq) != b_fp) || (s1_valid && !s1_l1 && (s1_xr[0] != (s_f(s1_ins) || !spr(fs(s1_ins))) || s1_xt[0] != (!s1_im && !s1_ts))))) $display("SB_ERROR t=%0t one file: a choice made ahead is wrong", $time);
+            if (!rst_q && UW && a_any && a_fm != {TG{a_wa[AB]}}) $display("SB_ERROR t=%0t one file: the low bits' mask %b, the file %b", $time, a_fm, a_wa[AB]);
             if (!rst_q && UW && a_any && b_any && a_wa == b_wa && (|((a_all ? {T{1'b1}} : a_am) & (pl_f ? {T{1'b1}} : b_am)))) $display("SB_ERROR t=%0t one file: both ports write register %0d", $time, a_wa);
         end
 `endif
@@ -2493,7 +2497,7 @@ module core_pipe_wide #(
                 rf_u2x #(.AB(AB), .SWAP(1)) rf (.clk(clk), .clk2(clk2), .mid(rf_mid[gl]),
                     .wei(a_any && (a_all || a_am[gl]) && !(s3_wq[gl / 4] ? s3_no[gl] : NB != 0 && a_lhq[gl / 4] && shlsu.r_nm[gl])), .wai(a_wa), .wai_q(a_wq[gl / 4]), .waf_q(b_wq[gl / 4]),
                     .wdi({s3_wq[gl / 4] ? s3_val_hi[gl] : (lsu_out_hi[gl] & {16{a_lhq[gl / 4] && (ml_f[mw] || shlsu.r_two)}}) | px_q[gl][31:16],
-                          (s3_wq[gl / 4] ? s3_val[gl] : xi_vq[gl / 4] ? xi_d[gl] : a_txq[gl / 4] ? tex_res[gl] : a_ld ? lsu_out[gl] : preload_d[gl]) & (a_wa[AB] ? FMSK : 16'hFFFF)}),
+                          (s3_wq[gl / 4] ? s3_val[gl] : xi_vq[gl / 4] ? xi_d[gl] : a_txq[gl / 4] ? tex_res[gl] : a_ld ? lsu_out[gl] : preload_d[gl]) & (a_fm[gl / 4] ? FMSK : 16'hFFFF)}),
                     .wef(b_any && (pl_f || b_am[gl])), .waf(b_wa),
                     .wdf((b_fq[gl / 4] ? fp_res[gl] : (pl_f || LDA) ? preload_fd[gl] : {lsu_out_hi[gl] & {16{ld_f || shlsu.r_two}}, lsu_out[gl]}) & {16'hFFFF, b_wa[AB] ? FMSK : 16'hFFFF}),
                     .ra1_early({iss_f1, iss_a1}), .ra2_early({iss_f2, iss_a2}), .ra1_q(rqu1[gl / 2]), .ra2_q(rqu2[gl / 2]), .rd1(uq1), .rd2(uq2));
