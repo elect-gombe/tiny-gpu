@@ -19,5 +19,5 @@ for d in sys.argv[1:]:
     row('warps running',lambda a:'%.2f'%(a[1]/a[0])); row('lanes an instruction',lambda a:'%.1f'%(sum(a[15:25])/max(1,sum(a[5:15])))); row('pixels an instruction (drawing)',lambda a:'%.1f'%(a[61]/max(1,sum(a[5:15]))))
     row('another warp ready too %',P(63))
     for i,n in((31,'LSU taken'),(32,'data cache answers'),(33,'shared memory'),(34,'vertex memory'),(36,'cache has misses'),(37,'triangle walk'),(38,'depth test'),(39,'texture cache has work'),(40,'texture answers'),(41,'ROP writes'),(42,'tile goes out'),(46,'DDR beats read'),(47,'DDR beats written'),(48,'DDR asked')): row(n+' %',P(i))
-    for i,n in enumerate(['LD/LDC','ST','TEX..','int','logic','mul','K6','K7','fp','branch']): row('  issued '+n+' %',P(4+i))
+    for i,n in enumerate(['FP add','FP mul','FP other','int, compare','logic, shift','LD / ST','TEX','EMIT, SHADE','branch','constants, moves']): row('  issued '+n+' %',P(4+i))
     row('warps filled',lambda a:a[59]); row('quads a warp',lambda a:'%.2f'%(a[60]/max(1,a[59]))); row('pixels a warp',lambda a:'%.1f'%(a[58]/max(1,a[59])))

@@ -471,3 +471,35 @@ Source: 138k-fast80 c92a559, `P4` = 1, CTRL bit 6 never set. Jobs as Mesa hands 
 | terrain, table moved by 8 KB / 16 KB | 86,496 / 88,512 | 85,056 / 86,640 |
 
 Mixing bits of the tag into the place (three ways) is no cure: figure -0.5 to -0.9 % with 8 misses and the best of them, but knot +1.4 % with the same one, window +0.8 %, and it would be a level more in front of the tags.
+
+## Where a frame's time goes with ST4, BRV, 8 misses and `QMG`; the programs again (2027-01-02, simulated, memory as at 80 MHz)
+
+Source: 138k-fast80 51ac621 with `BRV` and the forms of `P4`; `P4` = 2, `BRV` = 1, `NB` = 8, `NS` = 2, `QMG` = 3. Programs with LD2 / ST2 / ST4 and `BRV`. The pictures of all rows here are the same pixel for pixel unless it says so.
+
+| | frame 245 | frame 90 | frame 160 | window |
+|---|---:|---:|---:|---:|
+| start | 1,076,880 | 1,056,000 | 1,196,256 | 517,440 |
+| pixel program in another order (`draw-supply/mmd_ps_depth_early.s`) | 1,070,112 | 1,048,656 | 1,187,472 | |
+| and a shorter setup (`draw-supply/setup_shorter.py`, 416 -> 393 instructions) | 1,067,952 | 1,047,216 | 1,182,288 | |
+
+Frame 245: drawing 37 % of the time, setup of the triangles 32 %, vertices 19 %, two small launches 6 %, idle 4 %. An instruction goes out in 55 % of the cycles of drawing, 77 % of the vertices', 71 % of the setup's. The load / store unit is taken 92 % of the setup and 86 % of the vertices: that is what they wait for, not the number of instructions, and why 23 instructions less bring 0.1 to 0.4 %.
+
+**The idle 4 % is the bench's, here and in the tables above**: twice 20,536 cycles in which `tb.v` sends about 25 register writes over the slow SPI. On the board a DMA list does that. And the names of the instruction classes that `frame_table.py` printed until now were wrong (LD / LDC, ST, TEX and so on stood at other classes); they are right from here on.
+
+**Cycles of a memory operation** (`lsu_wait_one_bank.py`, `lsu_wait_print.py`, `draw-supply/first_answer.py`; frame 245): vertices, loads 20.2 (answers 6.0, before the first one 7.3), stores 21.1 (answers 16); setup, loads 31.1 (answers 12.2, before the first 8.3), stores 23.0 (answers 9.9, one lane a cycle; before the first 5.6, between 5.4). Without a miss, and with another operation just before it, the first answer comes after 2 cycles for about half of the loads and after 4 for most of the others. Counted that way the start is short; the two scripts do not begin to count at the same place, and the difference to the mean of 7 to 8 cycles above (misses, and what comes before the operation is in the queue) has not been taken apart.
+
+**What did not help or only a little** (`draw-supply/`):
+
+* `wof.py`, the tile's clear beside its write-out, and an empty tile that makes way: -0.4 / -0.6 / -0.1 % (245 / 90 / window). Not synthesized.
+* `nqa.py`, how long a quad waits for company: shorter and adaptive forms up to +1.6 %, twice as long -0.1 to -0.2 %; one pixel of equal depth changes in some. Left as it is.
+
+**The desktop's own 2D program with a vote** (`draw-supply/tg2d_votes.py` changes `driver/user/tg_2d.c` and `driver/common/tg_waits.h`): a warp whose pixels all belong to an opaque picture, texel on pixel, takes a short way without JOINs. `TG_FAST=2`: VOTE and BRALL, for today's circuits; `TG_FAST=3`: `BRV`. Cycles, without the DMA's copies:
+
+| | as it is | VOTE, BRALL | `BRV` |
+|---|---:|---:|---:|
+| a window moves | 416,496 | 406,272 (-2.5 %) | 398,496 (-4.3 %) |
+| a browser's page | 569,712 | 527,088 (-7.5 %) | 512,400 (-10.1 %) |
+| the window, every rectangle half transparent | 941,520 | 977,808 (+3.9 %) | 955,776 (+1.5 %) |
+| random, seeds 3 / 7 / 12 | 436,080 / 455,088 / 281,136 | 394,608 / 424,992 / 248,592 | 384,672 / 410,736 / 243,120 |
+
+Every pixel of the 8 pictures a column is right (random seeds 4 and 9 too), and so are 180 random pictures of the VOTE form on the C++ model; the model has no `BRV`. The test counts 16 pixels in row 1016, below the picture, in every column: the bench puts its own first program there. Where the circuit has the DMA's COPY the driver gives it opaque rectangles from 128 x 128 pixels on, so the board gains less than this; it was not measured there. A first try added two registers in a load's address: there is no such form, one of them is dropped without a word.

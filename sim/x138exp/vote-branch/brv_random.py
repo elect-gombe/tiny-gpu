@@ -1,9 +1,10 @@
 # brv_random.py OUTDIR SEED [PAIR] | brv_random.py OUTDIR check : BRV rs, L (to L if bit 15 of rs is set in every lane that runs) in programs made at random; PAIR: the same programs with CMP rs, R31 and BRp instead.
+# NL: launches, TH: threads of each, PB: where the first program is (hex words).
 # f: forwards over some instructions; c: several in a row, each the next one's target; b: backwards, a loop until a lane's number is not negative; z: between a CMP and the BRp that belongs to it (the flags stay as they are).
 # Each with all lanes or only some of them (between BNZ / BZ and JOIN; those that wait have bit 15 set or not), launches of 113 .. 127 threads (the last warp has lanes without a thread), rs from memory, or written 0 .. 3 instructions before
 import sys,os,random,json
 sys.path.insert(0,os.environ.get('TG_SIM','sim')); import asm
-FBB=0x200000; NL=24; M=0xFFFFFFFF; NR=39; NS=400
+FBB=0x200000; NL=int(os.environ.get('NL','24')); PB=int(os.environ.get('PB','100000'),16); TH=int(os.environ.get('TH','0')); M=0xFFFFFFFF; NR=39; NS=400
 d=sys.argv[1]; PAIR=len(sys.argv)>3
 def resw(s,t): return (s//2)*512+(s%2)*128+t
 def words(src):
@@ -83,9 +84,9 @@ def gen(r,b1,mem,res0,N):
 if sys.argv[2]!='check':
     os.makedirs(d,exist_ok=True); r=random.Random(int(sys.argv[2])); mem={FBB+i:0xEEEEEEEE for i in range(480*512)}; E=[]; at=0x140000; P0=None; tot={}; big=0
     for n in range(NL):
-        N=r.randrange(113,128); src,exp,note,cnt=gen(r,0x600000+n*0x10000,mem,len(E),N); W=words(src); assert len(W)<=2000,len(W); big=max(big,len(W)//2); E+=list(zip(exp,note))
-        for i,w in enumerate(W): mem[0x100000+n*0x1000+i]=w
-        for i,w in enumerate([int(n==NL-1),N,0x5F0000,0x600000+n*0x10000,0,0,0x100000+n*0x1000,0]): mem[at+8*n+i]=w
+        N=TH or r.randrange(113,128); src,exp,note,cnt=gen(r,0x600000+n*0x10000,mem,len(E),N); W=words(src); assert len(W)<=2000,len(W); big=max(big,len(W)//2); E+=list(zip(exp,note))
+        for i,w in enumerate(W): mem[PB+n*0x1000+i]=w
+        for i,w in enumerate([int(n==NL-1),N,0x5F0000,0x600000+n*0x10000,0,0,PB+n*0x1000,0]): mem[at+8*n+i]=w
         P0=P0 or W; open(d+f'/p{n}.s','w').write(src)
         for x in cnt: tot[x]=tot.get(x,0)+cnt[x]
     f=open(d+'/frame.hex','w'); q=None
