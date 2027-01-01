@@ -68,16 +68,18 @@ module tex_cache_w #(
             eq_l #(.N(8)) j (.a(m_t[m][13:6]), .b(tag_of(a[l])), .y(tg[l][m]));
         end
     end
-    reg mq_v; reg [MA-1:0] mq_a;       // a tile to ask for: its address is there first, the sum a cycle later (timing)
+    reg mq_v; reg [19:0] mq_m; wire [MA-1:0] mq_a = MA'({({7'd0, mq_m[19:13]} << (tw - 4'd3)) | {7'd0, mq_m[9:3]}, 5'd0});       // a tile to ask for: its texel is there first, its address and the sum a cycle later (timing)
+    wire [3:0] ask = miss & ~inm; wire [1:0] as /* synthesis syn_keep = 1 */ = {!ask[0] && !ask[1], !ask[0] && (ask[1] || !ask[2])};      // the first lane that asks (none: 3, al is 0 then)
+    always @(*) ma = as[1] ? (as[0] ? a[3] : a[2]) : (as[0] ? a[1] : a[0]);
     always @(*) begin
-        al = 1'b0; ma = a[0];
+        al = 1'b0;
         for (int l = 0; l < 4; l = l + 1) begin
             hit[l] = s_n[ai][l] && teq[l];
             miss[l] = s_n[ai][l] && !hit[l];
             inm[l] = |(mv & ts[l] & tg[l]); bar[l] = |(mv & ts[l]);
         end
         // (a tile that takes the place of one still on its way waits)
-        for (int l = 3; l >= 0; l = l - 1) if (miss[l] && !inm[l]) begin al = !bar[l]; ma = a[l]; end
+        for (int l = 3; l >= 0; l = l - 1) if (miss[l] && !inm[l]) al = !bar[l];
         if (mv[mw] || (m_req && !m_ack) || mq_v || al_q || !av || clearing || fdone) al = 1'b0;
     end
     genvar g, h;
@@ -116,10 +118,9 @@ module tex_cache_w #(
                 else if (!al && !fdone && mv != '0) sw[ai] <= 1'b1;       // (after a request of its own, or a tile that comes now: look again)
             end
             if (m_req && m_ack) m_req <= 1'b0;
-            mq_v <= al; if (mq_v) begin m_req <= 1'b1; m_addr <= tbase + mq_a; end
+            mq_v <= al; mq_m <= ma; if (mq_v) begin m_req <= 1'b1; m_addr <= tbase + mq_a; end
             if (al) begin
                 mv[mw] <= 1'b1; m_t[mw] <= {tag_of(ma), set_of(ma)}; mw <= mw + 1'b1;
-                mq_a <= MA'({({7'd0, ma[19:13]} << (tw - 4'd3)) | {7'd0, ma[9:3]}, 5'd0});
 `ifdef TINYGPU_STATS
                 n_fill <= n_fill + 1;
 `endif
