@@ -406,7 +406,7 @@ endmodule
 // to come again (rm).
 // > A line's words lie in four banks: bank = (word ^ word >> LW) % 4 of the memory address, so the words of a beat (128 bits) are all in different banks, and turned from line to line (RT): equal words
 //   of neighbouring lines are in different banks. Each bank: its block RAMs, a copy of the tags, a chooser of lanes, an address.
-// > Stages, a register between all of them: pt: each lane's bank; k: the first lane of each bank; p: its address (every lane that wants a word of p goes along; stores: only the chosen one);
+// > Stages, a register between all of them: pt: each lane's bank; k: a group of four lanes, its first lane of each bank; p: its address (the next lanes that load the same word go along; stores: only the chosen one);
 //   2: the tags; then the answer, or 3.
 // > Stage 2 answers who hits, and the stores to one line that is not changed yet (it is marked, or taken unread: stage 3 writes its tag). The others go on to stage 3 (from registers: timing), which takes
 //   one cycle whatever comes: one miss goes into the queue, the lanes that want that line or one that is on its way already are told to wait. Everybody else asks again by himself.
@@ -438,37 +438,42 @@ module dcache_bk #(
     end endgenerate
     always @(posedge clk) rq <= rst_q ? '0 : (rv | wv) & ~(rr | wr | rmr);        // (the address is the one of the cycle before: pq is right)
     wire [CH-1:0] ask = (rv | wv) & (PD ? rq : {CH{1'b1}}) & ~(m2 | m3 | rmr);      // (m3: the answered ones too)
-    // ---- the choice: each bank's first lane (by fours: which four, and which of each four). Not: who is chosen or in the place already, and who loads what the lane before it loads (a cycle old; it goes along)
+    // ---- the choice: each bank's first lane (of the first four lanes of which one asks). Not: who is chosen or in the place already, and who loads what the lane before it loads (a cycle old; it goes along)
     reg [CH-1:0] fol; wire [CH-1:0] fe; assign fe[0] = 1'b0; generate for (c = 1; c < CH; c = c + 1) begin : fo wire e; eq_l #(.N(AW-1)) q (.a(ra[c][AW-1:1]), .b(ra[c-1][AW-1:1]), .y(e)); assign fe[c] = e && rv[c] && rv[c-1]; end endgenerate
     always @(posedge clk) fol <= rst_q ? '0 : fe;
     wire [CH-1:0] kx; reg [CH-1:0] px; wire [CH-1:0] cnd = ask & ~(fol | kx | px);
     wire ldp = !pv || ld2, ldk = !kv || ldp;
-    wire [B-1:0] su; reg [FB-1:0] kf [B-1:0], pf [B-1:0]; reg [2*FG-1:0] ki [B-1:0], pi [B-1:0];
-    wire [AW-1:0] ka [B-1:0]; wire [33:0] pd [B-1:0]; reg [B-1:0] ku; reg [AW-1:0] pa [B-1:0];
-    generate for (b = 0; b < B; b = b + 1) begin : ch
-        wire [FG*4-1:0] q; for (c = 0; c < FG * 4; c = c + 1) begin : l if (c < CH) begin : y assign q[c] = cnd[c] && pt[c] == 2'(b); end else begin : n assign q[c] = 1'b0; end end
-        wire [FG-1:0] fa; wire [2*FG-1:0] i0; reg [FB-1:0] f0;
-        for (c = 0; c < FG; c = c + 1) begin : four assign fa[c] = |q[4*c +: 4]; assign i0[2*c +: 2] = {!q[4*c] && !q[4*c+1], !q[4*c] && (q[4*c+1] || !q[4*c+2])}; end
-        always @(*) begin f0 = '0; for (int f = FG - 1; f >= 0; f = f - 1) if (fa[f]) f0 = FB'(f); end
-        assign su[b] = |fa;
-        wire [AW-1:0] af [FG-1:0]; wire [33:0] df [FG-1:0];
-        for (c = 0; c < FG; c = c + 1) begin : c4
-            wire [1:0] i = ki[b][2*c +: 2], j = pi[b][2*c +: 2]; assign af[c] = ra[4*c + 32'(i)]; assign df[c] = {ww[4*c + 32'(j)], ra[4*c + 32'(j)][0], wd_hi[4*c + 32'(j)], wd[4*c + 32'(j)]};
-        end
-        assign ka[b] = af[kf[b]]; assign pd[b] = df[pf[b]];
+    // (one group of four lanes a cycle, the first that has somebody: so the banks share the first half of the muxes, and each lane's address and data go to one place only: wires. +1.7 % cycles in MMD)
+    wire [B-1:0] su; reg [FB-1:0] kf, pf; wire [FB-1:0] f0; reg [1:0] ki [B-1:0], pi [B-1:0]; reg [B-1:0] ku, pu; reg [AW-1:0] pa [B-1:0];
+    wire [AW-1:0] ka [B-1:0]; wire [33:0] pd [B-1:0]; wire [3:0] kl; wire [CH-1:0] mt; wire [B-1:0] mb;
+    wire [FG-1:0] fa; wire [FG*4-1:0] cw = (FG*4)'(cnd); reg [FB-1:0] f0_; always @(*) begin f0_ = '0; for (int f = FG - 1; f >= 0; f = f - 1) if (fa[f]) f0_ = FB'(f); end assign f0 = f0_;
+    wire [3:0] gc = cw[4 * 32'(f0) +: 4]; wire [1:0] gp [3:0]; wire [AW-1:0] gq [3:0]; wire [33:0] gd [3:0];
+    generate for (c = 0; c < FG; c = c + 1) begin : gr assign fa[c] = |cw[4*c +: 4]; end
+    for (c = 0; c < 4; c = c + 1) begin : ln
+        wire [1:0] p4 [FG-1:0]; wire [AW-1:0] a4 [FG-1:0]; wire [33:0] d4 [FG-1:0];
+        for (g = 0; g < FG; g = g + 1) begin : q if (4*g + c < CH) begin : y assign p4[g] = pt[4*g+c]; assign a4[g] = ra[4*g+c]; assign d4[g] = {ww[4*g+c], ra[4*g+c][0], wd_hi[4*g+c], wd[4*g+c]}; end else begin : n assign p4[g] = '0; assign a4[g] = '0; assign d4[g] = '0; end end
+        assign gp[c] = p4[f0]; assign gq[c] = a4[kf]; assign gd[c] = d4[pf];
+        wire [B-1:0] o; for (b = 0; b < B; b = b + 1) begin : k assign o[b] = ku[b] && ki[b] == 2'(c); end assign kl[c] = |o;
+    end
+    for (b = 0; b < B; b = b + 1) begin : ch
+        wire [3:0] q; for (c = 0; c < 4; c = c + 1) begin : l assign q[c] = gc[c] && gp[c] == 2'(b); end
+        assign su[b] = |q; assign ka[b] = gq[ki[b]]; assign pd[b] = gd[pi[b]];
         always @(posedge clk) begin
-            if (ldk) begin ku[b] <= su[b]; kf[b] <= f0; ki[b] <= i0; end
-            if (ldp) begin pa[b] <= ka[b]; pf[b] <= kf[b]; pi[b] <= ki[b]; end
+            if (ldk) begin ku[b] <= su[b]; ki[b] <= {!q[0] && !q[1], !q[0] && (q[1] || !q[2])}; end
+            if (ldp) begin pa[b] <= ka[b]; pi[b] <= ki[b]; end
         end
-    end endgenerate
-    generate for (c = 0; c < CH; c = c + 1) begin : kd wire [B-1:0] o; for (b = 0; b < B; b = b + 1) begin : q assign o[b] = ku[b] && kf[b] == FB'(c / 4) && ki[b][2*(c / 4) +: 2] == 2'(c % 4); end assign kx[c] = kv && (|o); end endgenerate
-    // ---- the place: the lanes that want its words (compared with what the lane asks for now: a lane that has been answered meanwhile and asks for something else is not meant any more)
-    wire [CH-1:0] mt; reg [B-1:0] pu; wire [B-1:0] me [CH-1:0], mb;
+    end
+    for (c = 0; c < CH; c = c + 1) begin : kd assign kx[c] = kv && kf == FB'(c / 4) && kl[c % 4]; end endgenerate
+    always @(posedge clk) begin if (ldk) kf <= f0; if (ldp) pf <= kf; end
+    // ---- the place: the chosen lanes, and who loads what the lane before it loads (fol: from the cycle before; the addresses of an op stand still since it was chosen)
     generate for (c = 0; c < CH; c = c + 1) begin : mat
-        wire [B-1:0] e; for (b = 0; b < B; b = b + 1) begin : q wire y; eq_l #(.N(AW-1)) z (.a(ra[c][AW-1:1]), .b(pa[b][AW-1:1]), .y(y)); assign e[b] = y && pu[b]; end assign me[c] = e & {B{ask[c] && (rv[c] || px[c])}};
-        assign mt[c] = ask[c] && (|e) && (rv[c] || px[c]);      // (the same address: the same bank)
+        wire l; if (c == 0) begin : f assign l = 1'b0; end else begin : n assign l = fol[c] && rv[c] && mt[c-1]; end assign mt[c] = ask[c] && (px[c] || l);
+`ifdef SB_SIM
+        always @(posedge clk) if (!rst_q && pv && ld2 && mt[c] && !(pu[pq[c]] && ra[c][AW-1:1] == pa[pq[c]][AW-1:1])) $display("SB_ERROR t=%0t dcache: lane %0d goes along with another's word", $time, c);
+        always @(posedge clk) if (!rst_q && pv && ld2 && px[c] && !ask[c]) $display("SB_ERROR t=%0t dcache: lane %0d was chosen and does not ask", $time, c);
+`endif
     end endgenerate
-    generate for (b = 0; b < B; b = b + 1) begin : mbk wire [CH-1:0] o; for (c = 0; c < CH; c = c + 1) begin : l assign o[c] = me[c][b]; end assign mb[b] = |o; end endgenerate
+    assign mb = pu;
     wire [MA:0] n2 [B-1:0]; reg [MA:1] a2 [B-1:0]; reg [33:0] d2 [B-1:0];
     generate for (b = 0; b < B; b = b + 1) begin : na
         wire [MA+1:0] x = (MA+2)'(pa[b]); wire f = (AW > 18) && (x[MA+1] || x[22]);
