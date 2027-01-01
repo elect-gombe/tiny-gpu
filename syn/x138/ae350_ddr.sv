@@ -85,13 +85,19 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
 `ifdef SB_SIM
     always @(posedge clk) if (!reset && pchk && (paq != pa || pa1 != pa + 1'b1 || (strm[ks] && !more))) begin $display("FAIL cpu cache: paq"); $finish; end
 `endif
-    reg [SW-1:0] sk; reg seq; always @(*) begin seq = 1'b0; sk = STR > 1 && vr == mrs ? nxt(vr) : vr; for (int i = STR - 1; i >= 0; i = i - 1) if (d_l == nx[i] || (strm[i] && d_l == pn[i])) begin seq = 1'b1; sk = SW'(i); end end
+    // en, ep: d_l == nx[i], d_l == pn[i], compared in the cycle before, with what goes into them now (timing). They are asked only when a line comes for a read (put): d_l is the same then since that cycle
+    reg [STR-1:0] en, ep; always @(posedge clk) for (int i = 0; i < STR; i = i + 1) begin
+        en[i] <= (lu && ls == SW'(i)) ? d_l == ll : d_l == nx[i]; ep[i] <= (pup && pks == SW'(i)) ? d_l == pa1 : d_l == pn[i]; end
+    reg [SW-1:0] sk; reg seq; always @(*) begin seq = 1'b0; sk = STR > 1 && vr == mrs ? nxt(vr) : vr; for (int i = STR - 1; i >= 0; i = i - 1) if (en[i] || (strm[i] && ep[i])) begin seq = 1'b1; sk = SW'(i); end end
     reg pok; wire miss = d_v && !hit, place_ok = pok;
     // pok: vi is a place that a line may take now. Worked out with vi in the cycle before (speed): what could spoil it since is a write to the line, or a fetch for the line the CPU waits for
 `ifdef SB_SIM
     always @(posedge clk) if (!reset && pok && !(vok && !(v[vi] && (dt[vi] || fp[vi] || pf[vi])))) begin $display("FAIL cpu cache: pok"); $finish; end
 `endif
     reg mq, lh; wire put = mq && place_ok && !sync && !xs && !p1sq; wire xgo = put && !d_w && lh;                // (mq: a miss of the cycle before, for speed; nothing took its place since)
+`ifdef SB_SIM
+    always @(posedge clk) if (!reset && put && !d_w) for (int i = 0; i < STR; i = i + 1) if (en[i] != (d_l == nx[i]) || (strm[i] && ep[i] != (d_l == pn[i]))) begin $display("FAIL cpu cache: en, ep"); $finish; end
+`endif
     wire old = &uc && (lu || (put && !d_w));                   // a place that was not read during 16 lines is not followed any longer: what was fetched for it may go
     // ---- requests, one at a time
     reg [TW-1:0] ma; assign m_addr = {ma, 3'd0};
