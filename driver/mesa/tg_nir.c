@@ -13,7 +13,7 @@
 #include "../common/tg_waits.h"
 
 enum { ADD, SUB, AND, OR, XOR, SHL, SHR, MUL, MULHU, CEQ, CLT, CLTU, CMOV, MOV, FEQ, FLT, FLE, LD, ST, LDK, BNZ, BZ, JOIN, FSAT, NORMAL = 32, LABEL, BR };
-enum { R, F };
+enum { R, F, ANY };
 #define FADD 0xA0001000u
 #define FSUB 0xB0001000u
 #define FMUL 0xC0001000u
@@ -30,17 +30,18 @@ enum { R, F };
 enum { MAXI = 6000, MAXV = 6000 };
 
 struct ins { uint8_t kind, al; bool rw; int d, s, t, lab, join; uint64_t w; };   /* rw: d is read too; al: LD, ST: what is in s is a multiple of 8 bytes (2: and 4 more), so two of them may go together */
-struct vreg { uint8_t file; int8_t fixed; int16_t color, pair; };      /* pair: the value that comes from, or goes to, the other half of the same 8 bytes: best in the register beside it */
+struct vreg { uint8_t file; bool many; int8_t fixed; int16_t color, pair; };      /* many: written in more than one place; pair: the value that comes from, or goes to, the other half of the same 8 bytes: best in the register beside it */
 struct form { uint32_t w[8]; int n; };
-struct loop { int brk, cont; };
+struct loop { int brk, cont; bool goes_on; };
 struct cc {
    nir_shader *s; nir_function_impl *f; const struct tg_key *k; jmp_buf out; char *why; size_t why_n;
    struct ins i[MAXI]; int n; struct vreg v[MAXV]; int nv, nlab;
-   int *def; uint8_t *file; int nd;                       /* a def's first register (one a component), its file */
-   struct { uint32_t x; int v; uint8_t file; } kc[64]; int nk;      /* the numbers that a block has in registers */
-   struct form slot[16]; int nslot, ubo_slot[4]; uint32_t words[64]; int nwords; bool pixel_y;
-   uint32_t in[72 * 4]; int nin, number; struct { int loc, comp, reg, n, kind; } var[64]; int nvar; struct { int loc, comp; } far[64]; int nfar, far_at; bool any_far; int tight, nv0; uint32_t outw[64 * 3]; int nout;
-   int o[4], kill, w, color; bool has_color, uses_ubo_mem, pairs;
+   int *def, *at; uint8_t *file; int nd;                  /* at[def + component]: 2 * its register, + 1: a truth value, kept the other way round; -1: made where it is used (lazy()), or nobody's. And a def's file */
+   int8_t *fuse; uint8_t *which;                          /* plan(): of a sum: the constant that one of its products has as a factor; 0: none; -1: a product that its sum makes. which: the product (bit 1), the factor in it (bit 0) */
+   struct { uint32_t x; int v; uint8_t kind; } kc[96]; int nk;    /* what is in a register already: for the code that comes after, up to where the threads meet again. kind: HAVE_K .. */
+   struct form slot[16]; int nslot, ubo_slot[4], room; uint32_t words[64]; int nwords; bool pixel_y;
+   uint32_t in[72 * 4]; int nin, number; struct { int loc, comp, n, kind; } var[64]; int nvar; struct { int loc, comp; } far[64]; int nfar, far_at; bool any_far; int tight, nv0; uint32_t outw[64 * 3]; int nout;
+   int o[4], kill, w, vid, vrec, color; bool has_color, plain_out, uses_ubo_mem, pairs;
 };
 #define NO(...) do { snprintf(c->why, c->why_n, __VA_ARGS__); longjmp(c->out, 1); } while (0)
 
@@ -48,7 +49,7 @@ int tg_more;
 #define FIELD(k) ((uint64_t)(k) << 32)                     /* of a pixel, to and from a float (tg_more & 1). 1, 2, 3: blue, green, red of 5, 6, 5 bits; to an integer 4, 5: byte 0, 1; from one 4 .. 7: byte 0 .. 3 */
 
 /* ---- instructions */
-static int reg(struct cc *c, int file) { if (c->nv == MAXV) NO("too many values"); c->v[c->nv] = (struct vreg){ file, -1, -1, -1 }; return c->nv++; }
+static int reg(struct cc *c, int file) { if (c->nv == MAXV) NO("too many values"); c->v[c->nv] = (struct vreg){ file, false, -1, -1, -1 }; return c->nv++; }
 static int fixed(struct cc *c, int file, int no) { int r = reg(c, file); c->v[r].fixed = no; return r; }
 static struct ins *put(struct cc *c, int kind, uint64_t w, int d, int s, int t)
 {
@@ -64,19 +65,20 @@ static int fmak(struct cc *c, uint64_t w, int d, int s, int t, int k) { put(c, N
 enum { SETF = 1, LERP8, PK565, UP565, SWAP = 64, BYTE = 4 };
 static int px4(struct cc *c, int op, int more, int d, int s, int t) { put(c, NORMAL, 0xE0001400u | (uint64_t)(op << 3 | more) << 32 | (op == SETF ? 31u << 23 : 0), d, s, t); return d; }   /* a pixel's 4 bytes at once (tg_more & 2) */
 static void cmov(struct cc *c, int d, int cond, int a) { put(c, NORMAL, word(CMOV, false, 0), d, cond, a)->rw = true; }
-static int ldk(struct cc *c, int file, int k) { return opi(c, LDK, reg(c, file), -1, k); }
+static void cmovi(struct cc *c, int d, int cond, uint32_t n) { put(c, NORMAL, word(CMOV, true, n), d, cond, -1)->rw = true; }
+/* what is there already. HAVE_K + file: a number; HAVE_C + file: a constant c[x]; HAVE_AS: the register x in the other file; HAVE_IN: input x of a pixel; HAVE_VB: a vertex' place in a buffer; HAVE_FAR: the flat inputs' place */
+enum { HAVE_K, HAVE_C = 2, HAVE_AS = 4, HAVE_IN, HAVE_VB, HAVE_FAR };
+static int have(const struct cc *c, int kind, uint32_t x) { for (int j = 0; j < c->nk; j++) if (c->kc[j].x == x && c->kc[j].kind == kind) return c->kc[j].v; return -1; }
+static int keep(struct cc *c, int kind, uint32_t x, int v) { if (c->nk < 96) { c->kc[c->nk].x = x; c->kc[c->nk].kind = kind; c->kc[c->nk++].v = v; } return v; }
+static int ldk(struct cc *c, int file, int k) { int r = c->tight > 1 ? -1 : have(c, HAVE_C + file, k); return r >= 0 ? r : keep(c, HAVE_C + file, k, opi(c, LDK, reg(c, file), -1, k)); }
 static int K(struct cc *c, int file, uint32_t x)
 {
    if (c->tight > 2) c->nk = 0;                            /* (no register is kept for a number) */
-   for (int j = 0; j < c->nk; j++)
-      if (c->kc[j].x == x && c->kc[j].file == file) return c->kc[j].v;
-   int r = opi(c, MOV, reg(c, file), -1, x);
-   if (c->nk < 64) { c->kc[c->nk].x = x; c->kc[c->nk].file = file; c->kc[c->nk++].v = r; }
-   return r;
+   int r = have(c, HAVE_K + file, x); return r >= 0 ? r : keep(c, HAVE_K + file, x, opi(c, MOV, reg(c, file), -1, x));
 }
 static int KF(struct cc *c, float f) { return K(c, F, fui(f)); }
-static void label(struct cc *c, int l) { put(c, LABEL, 0, -1, -1, -1)->lab = l; c->nk = 0; }
-static void branch(struct cc *c, int kind, int s, int l, int j) { struct ins *i = put(c, kind, 0, -1, s, -1); i->lab = l; i->join = j; c->nk = 0; }
+static void label(struct cc *c, int l) { put(c, LABEL, 0, -1, -1, -1)->lab = l; if (c->tight) c->nk = 0; }
+static void branch(struct cc *c, int kind, int s, int l, int j) { struct ins *i = put(c, kind, 0, -1, s, -1); i->lab = l; i->join = j; if (c->tight) c->nk = 0; }
 static void join(struct cc *c, int l) { label(c, l); put(c, JOIN, word(JOIN, true, 0), -1, -1, -1); }
 
 /* ---- c[16] ..: numbers that are the same for all threads, each a formula for the driver */
@@ -100,22 +102,32 @@ static int enc(int n) { return n < 16 ? n : n + 16; }
 static int numbers(struct cc *c, int n) { int r = c->number; if (r < 16 && r + n > 16) r = 16; if (r + n > 28) NO("too many inputs of a pixel shader"); c->number = r + n; return r; }
 static int plane(struct cc *c, int n) { int t = fmak(c, FMAC, reg(c, F), fixed(c, F, 0), -1, enc(n + 1)); return fmak(c, FMA, reg(c, F), fixed(c, F, 1), t, enc(n + 2)); }
 
-/* ---- values */
-static int as(struct cc *c, int r, int file) { return c->v[r].file == file ? r : op2(c, MOV, reg(c, file), -1, r); }
-static int again(struct cc *c, nir_instr *p, int comp, int file);
+/* ---- values. An integer instruction takes its operands from either file, one of floats from F only */
+static int as(struct cc *c, int r, int file)
+{
+   if (c->v[r].file == file || file == ANY) return r;
+   int q = c->v[r].many ? -1 : have(c, HAVE_AS, r); if (q >= 0) return q;
+   q = op2(c, MOV, reg(c, file), -1, r); return c->v[r].many ? q : keep(c, HAVE_AS, r, q);
+}
+static int lazy(struct cc *c, nir_instr *p, int comp, int file);
+static uint32_t number(nir_def *d, int comp) { nir_const_value v = nir_def_as_load_const(d)->value[comp]; return d->bit_size == 1 ? v.b : d->bit_size == 16 ? v.u16 : v.u32; }
+static int truth(struct cc *c, nir_def *d, int comp, bool *inv)       /* (1 bit: the register, and if it is the other way round) */
+{
+   *inv = false; if (nir_def_is_const(d)) return K(c, R, number(d, comp));
+   int x = c->at[c->def[d->index] + comp]; if (x < 0) NO("a value of nobody");
+   *inv = x & 1; return x >> 1;
+}
 static int val(struct cc *c, nir_def *d, int comp, int file)
 {
-   if (nir_def_is_const(d)) { nir_const_value v = nir_def_as_load_const(d)->value[comp]; uint32_t x = d->bit_size == 1 ? v.b : d->bit_size == 16 ? v.u16 : v.u32; return K(c, file, x); }
-   if (c->tight > 1) { int x = again(c, nir_def_instr(d), comp, file); if (x >= 0) return x; }
-   if (c->def[d->index] < 0) NO("a value of nobody");
-   return as(c, c->def[d->index] + comp, file);
+   if (nir_def_is_const(d)) { uint32_t x = number(d, comp); return K(c, file == ANY ? R : file, file == F ? x & ~63u : x); }
+   int x = c->at[c->def[d->index] + comp];
+   if (x < 0) { x = lazy(c, nir_def_instr(d), comp, file == ANY ? c->file[d->index] : file); if (x < 0) NO("a value of nobody"); return as(c, x, file); }
+   return x & 1 ? opi(c, XOR, reg(c, R), x >> 1, 1) : as(c, x >> 1, file);
 }
-static int dst(struct cc *c, nir_def *d)
-{
-   int n = d->num_components, r = c->nv;
-   for (int j = 0; j < n; j++) reg(c, c->file[d->index]);
-   return c->def[d->index] = r;
-}
+#define AT(j) c->at[c->def[a->def.index] + (j)]
+static int set(struct cc *c, nir_def *d, int j, int r) { c->at[c->def[d->index] + j] = 2 * r; return r; }
+static int dst(struct cc *c, nir_def *d, int j) { return set(c, d, j, reg(c, c->file[d->index])); }
+static bool dies(const struct cc *c, const nir_alu_src *s) { nir_def *d = s->src.ssa; return !nir_def_is_const(d) && list_is_singular(&d->uses) && c->at[c->def[d->index] + s->swizzle[0]] >= 0 && !c->v[c->at[c->def[d->index] + s->swizzle[0]] >> 1].many; }
 
 /* which file: F if it is only used as a float */
 static nir_alu_type want(const nir_src *s, const struct cc *c)
@@ -138,6 +150,7 @@ static nir_alu_type want(const nir_src *s, const struct cc *c)
    }
    return nir_type_int;
 }
+static bool copies(const nir_alu_instr *a) { return a->op == nir_op_mov || nir_op_is_vec(a->op) || a->op == nir_op_bcsel; }
 static void files(struct cc *c)
 {
    bool ch = true;
@@ -146,49 +159,157 @@ static void files(struct cc *c)
       nir_def *d = nir_instr_def(i);
       if (d && d->bit_size != 32) c->file[d->index] = R;
       if (d && i->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(i)->intrinsic == nir_intrinsic_decl_reg && nir_intrinsic_bit_size(nir_instr_as_intrinsic(i)) != 32) c->file[d->index] = R;
-      if (i->type != nir_instr_type_alu) continue;
-      nir_alu_instr *a = nir_instr_as_alu(i); nir_alu_type t = nir_alu_type_get_base_type(nir_op_infos[a->op].output_type);
-      if (!(a->op == nir_op_mov || nir_op_is_vec(a->op) || a->op == nir_op_bcsel) && t != nir_type_float) c->file[d->index] = R;
    }
    while (ch) {
       ch = false;
-      nir_foreach_block(b, c->f) nir_foreach_instr(i, b) {
+      nir_foreach_block_reverse(b, c->f) nir_foreach_instr_reverse(i, b) {
          nir_def *d = nir_instr_def(i); bool in = false;
          if (!d || c->file[d->index] == R) continue;
-         if (i->type == nir_instr_type_alu) { nir_alu_instr *a = nir_instr_as_alu(i); if (!(a->op == nir_op_mov || nir_op_is_vec(a->op) || a->op == nir_op_bcsel)) continue; }
+         if (i->type == nir_instr_type_alu) { nir_alu_instr *a = nir_instr_as_alu(i); if (!copies(a) && nir_alu_type_get_base_type(nir_op_infos[a->op].output_type) == nir_type_float) continue; }
          if (i->type == nir_instr_type_tex) continue;
          nir_foreach_use_including_if(u, d) {
             nir_alu_type t = want(u, c); in |= t != nir_type_float && t != nir_type_invalid;
             nir_instr *q = nir_src_is_if(u) ? NULL : nir_src_use_instr(u);
             if (q && q->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(q)->intrinsic == nir_intrinsic_load_reg) in |= c->file[nir_instr_def(q)->index] == R;
+            in |= q && q->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(q)->intrinsic == nir_intrinsic_store_output && i->type == nir_instr_type_alu && !copies(nir_instr_as_alu(i));      /* (whole numbers go out with all their bits) */
          }
          if (in) c->file[d->index] = R, ch = true;
       }
+   }
+   nir_foreach_block(b, c->f) nir_foreach_instr(i, b) if (i->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(i)->intrinsic == nir_intrinsic_load_reg) c->file[nir_instr_def(i)->index] = c->file[nir_instr_as_intrinsic(i)->src[0].ssa->index];
+}
+
+/* x * k + y is one instruction if k is one of c[16] ..: a number of a buffer that is there anyway, or a number of the program where there is room. The product alone is not made then */
+static bool in_slot(struct cc *c, nir_def *d)
+{
+   nir_intrinsic_instr *i = nir_def_is_intrinsic(d) ? nir_def_as_intrinsic(d) : NULL;
+   return i && i->intrinsic == nir_intrinsic_load_ubo && !c->uses_ubo_mem && d->bit_size == 32 && nir_src_is_const(i->src[0]) && nir_src_is_const(i->src[1]) && nir_src_as_uint(i->src[0]) < 4;
+}
+static int ubo_const(struct cc *c, nir_def *d, int comp) { nir_intrinsic_instr *i = nir_def_as_intrinsic(d); return slot(c, 3, 4u, TG_C_UBO + 4 * nir_src_as_uint(i->src[0]), nir_src_as_uint(i->src[1]) + 4 * comp); }
+static bool product(struct cc *c, nir_alu_instr *a, int j, nir_alu_instr **m)
+{
+   nir_def *d = a->src[j].src.ssa; if (!nir_def_is_alu(d) || !list_is_singular(&d->uses)) return false;
+   *m = nir_def_as_alu(d); return (*m)->op == nir_op_fmul && d->bit_size == 32 && d->num_components == 1 && (*m)->instr.block == a->instr.block;
+}
+static bool of_reg(nir_def *d) { return nir_def_is_intrinsic(d) && nir_def_as_intrinsic(d)->intrinsic == nir_intrinsic_load_reg; }
+static void plan(struct cc *c)
+{
+   struct { uint32_t x; int n, slot; } k[64]; int nk = 0;
+   for (int turn = 0; turn < 3; turn++) {                 /* the buffers' numbers; then how often each other number would be one; then those */
+      nir_foreach_block(b, c->f) nir_foreach_instr(i, b) {
+         nir_alu_instr *a = i->type == nir_instr_type_alu ? nir_instr_as_alu(i) : NULL, *m; if (!a || a->op != nir_op_fadd || a->def.bit_size != 32 || a->def.num_components != 1 || c->fuse[a->def.index]) continue;
+         for (int j = 0; j < 2 && !c->fuse[a->def.index]; j++) for (int q = 0; q < 2 && product(c, a, j, &m) && !c->fuse[m->def.index]; q++) {
+            nir_def *f = m->src[q].src.ssa, *o = m->src[!q].src.ssa; int s = 0; if (of_reg(o) || nir_def_is_const(o)) continue;
+            if (!turn && in_slot(c, f)) s = ubo_const(c, f, m->src[q].swizzle[0]);
+            if (turn && nir_def_is_const(f)) {
+               uint32_t x = number(f, m->src[q].swizzle[0]); int e = 0; while (e < nk && k[e].x != x) e++;
+               if (turn == 1) { if (e == nk && nk < 64) k[nk].x = x, k[nk].n = k[nk].slot = 0, nk++; if (e < nk) k[e].n++; } else if (e < nk) s = k[e].slot;
+            }
+            if (s) { c->fuse[a->def.index] = s; c->fuse[m->def.index] = -1; c->which[a->def.index] = 2 * j + q; break; }
+         }
+      }
+      if (turn == 1) for (; c->nslot < c->room;) { int e = -1; for (int j = 0; j < nk; j++) if (!k[j].slot && (e < 0 || k[j].n > k[e].n)) e = j; if (e < 0) break; k[e].slot = slot(c, 2, 2u, k[e].x); }
    }
 }
 
 /* ---- operations */
 static int cmp(struct cc *c, int op, int a, int b) { return op2(c, op, reg(c, R), a, b); }
 static void choose(struct cc *c, int d, int cond, int a, int b) { op2(c, MOV, d, -1, b); cmov(c, d, cond, a); }     /* d is a new one */
+/* a comparison of floats (they have an order, NaN has its place in it): a number can only be the second one; then it may come out the other way round. flip: that is wanted */
+static int compare(struct cc *c, int op, const nir_alu_src *a, const nir_alu_src *b, bool flip, bool *inv)
+{
+   *inv = false;
+   if (nir_def_is_const(a->src.ssa) && !nir_def_is_const(b->src.ssa)) { const nir_alu_src *t = a; a = b; b = t; if (op != FEQ) op = op == FLT ? FLE : FLT, *inv = true; }
+   int x = val(c, a->src.ssa, a->swizzle[0], ANY), d = reg(c, R);
+   if (nir_def_is_const(b->src.ssa)) { uint32_t n = number(b->src.ssa, b->swizzle[0]); return opi(c, op, d, x, c->v[x].file == F ? n & ~63u : n); }
+   int y = val(c, b->src.ssa, b->swizzle[0], ANY); if (c->v[x].file != c->v[y].file) x = as(c, x, F), y = as(c, y, F);
+   if (flip && op != FEQ) { *inv = true; return op2(c, op == FLT ? FLE : FLT, d, y, x); }
+   return op2(c, op, d, x, y);
+}
+/* the smaller, or the greater one: d = b; if (a is better) d = a. What nobody needs any more is b; a number is a */
+static void least(struct cc *c, nir_alu_instr *q, bool max)
+{
+   const nir_alu_src *a = &q->src[0], *b = &q->src[1], *t; if (nir_def_is_const(b->src.ssa) || (dies(c, a) && !dies(c, b) && !nir_def_is_const(a->src.ssa))) t = a, a = b, b = t;
+   int y = val(c, b->src.ssa, b->swizzle[0], ANY), x = -1, e, d;
+   if (nir_def_is_const(a->src.ssa)) {
+      uint32_t n = number(a->src.ssa, a->swizzle[0]); if (c->v[y].file == F) n &= ~63u;
+      if (max) e = opi(c, FLT, reg(c, R), y, n); else e = op2(c, FLT, reg(c, R), K(c, R, n), y);
+      d = dst(c, &q->def, 0); op2(c, MOV, d, -1, y); cmovi(c, d, e, n); return;
+   }
+   x = val(c, a->src.ssa, a->swizzle[0], ANY); if (c->v[x].file != c->v[y].file) x = as(c, x, F), y = as(c, y, F);
+   e = max ? cmp(c, FLT, y, x) : cmp(c, FLT, x, y); d = dst(c, &q->def, 0); choose(c, d, e, x, y);
+}
+static void pick(struct cc *c, nir_alu_instr *q)
+{
+   bool inv; int e = truth(c, q->src[0].src.ssa, q->src[0].swizzle[0], &inv), d; const nir_alu_src *a = &q->src[1 + inv], *b = &q->src[2 - inv]; const bool ka = nir_def_is_const(a->src.ssa), kb = nir_def_is_const(b->src.ssa);
+   int y = kb ? -1 : val(c, b->src.ssa, b->swizzle[0], ANY), x = ka ? -1 : val(c, a->src.ssa, a->swizzle[0], ANY);
+   d = dst(c, &q->def, 0); if (kb) opi(c, MOV, d, -1, number(b->src.ssa, b->swizzle[0])); else op2(c, MOV, d, -1, y);
+   if (ka) cmovi(c, d, e, number(a->src.ssa, a->swizzle[0])); else cmov(c, d, e, x);
+}
+static bool other_way(struct cc *c, nir_alu_instr *a)                  /* a comparison for one choice: should it be the other way round, as what may be written over is the first one? */
+{
+   nir_src *u = list_is_singular(&a->def.uses) ? list_first_entry(&a->def.uses, nir_src, use_link) : NULL; if (!u || nir_src_is_if(u) || nir_src_use_instr(u)->type != nir_instr_type_alu) return false;
+   nir_alu_instr *q = nir_instr_as_alu(nir_src_use_instr(u)); if (q->op != nir_op_bcsel || u != &q->src[0].src) return false;
+   const bool ka = nir_src_is_const(q->src[1].src), kb = nir_src_is_const(q->src[2].src); if (ka) return false;
+   return kb || (!list_is_singular(&q->src[2].src.ssa->uses) && list_is_singular(&q->src[1].src.ssa->uses));
+}
 
 static void alu(struct cc *c, nir_alu_instr *a)
 {
-   const nir_op_info *q = &nir_op_infos[a->op]; int d = dst(c, &a->def), s[4] = { -1, -1, -1, -1 };
+   const nir_op_info *q = &nir_op_infos[a->op]; int d, s[4] = { -1, -1, -1, -1 }; bool i0 = false, i1 = false;
 
-   if (a->op == nir_op_mov || nir_op_is_vec(a->op)) {
+   if (a->op == nir_op_mov || nir_op_is_vec(a->op)) {     /* (no copy, just another name) */
       for (unsigned j = 0; j < a->def.num_components; j++) {
-         unsigned k = a->op == nir_op_mov ? 0 : j; int x = val(c, a->src[k].src.ssa, a->src[k].swizzle[a->op == nir_op_mov ? j : 0], c->file[a->def.index]); op2(c, MOV, d + j, -1, x);
+         const nir_alu_src *p = &a->src[a->op == nir_op_mov ? 0 : j]; int e = p->swizzle[a->op == nir_op_mov ? j : 0], x = nir_src_is_const(p->src) ? -1 : c->at[c->def[p->src.ssa->index] + e];
+         if (x >= 0 && !c->v[x >> 1].many) { c->at[c->def[a->def.index] + j] = x; continue; }
+         x = val(c, p->src.ssa, e, c->file[a->def.index]); if (!c->v[x].many) set(c, &a->def, j, x); else op2(c, MOV, dst(c, &a->def, j), -1, x);
       }
       return;
    }
    if (a->def.num_components != 1 || a->def.bit_size == 64 || a->def.bit_size == 8) NO("%s with %u x %u bits", q->name, a->def.num_components, a->def.bit_size);
+   if (c->fuse[a->def.index] < 0) return;
+   switch (a->op) {
+   case nir_op_flt: d = compare(c, FLT, &a->src[0], &a->src[1], other_way(c, a), &i0); AT(0) = 2 * d + i0; return;
+   case nir_op_fge: d = compare(c, FLE, &a->src[1], &a->src[0], other_way(c, a), &i0); AT(0) = 2 * d + i0; return;
+   case nir_op_feq: case nir_op_fneu: d = compare(c, FEQ, &a->src[0], &a->src[1], false, &i0); AT(0) = 2 * d + (a->op == nir_op_fneu); return;
+   case nir_op_fmin: case nir_op_fmax: least(c, a, a->op == nir_op_fmax); return;
+   case nir_op_bcsel: if (a->def.bit_size == 1) break; pick(c, a); return;
+   case nir_op_inot: if (a->def.bit_size != 1) break; d = truth(c, a->src[0].src.ssa, a->src[0].swizzle[0], &i0); if (c->v[d].many) d = op2(c, MOV, reg(c, R), -1, d); AT(0) = 2 * d + !i0; return;
+   case nir_op_iand: case nir_op_ior: case nir_op_ixor: case nir_op_ieq: case nir_op_ine: {
+      if (nir_src_bit_size(a->src[0].src) != 1) break;
+      int x = truth(c, a->src[0].src.ssa, a->src[0].swizzle[0], &i0), y = truth(c, a->src[1].src.ssa, a->src[1].swizzle[0], &i1); bool o = a->op == nir_op_ior; d = reg(c, R);
+      if (a->op != nir_op_iand && !o) { op2(c, XOR, d, x, y); AT(0) = 2 * d + (i0 ^ i1 ^ (a->op == nir_op_ieq)); return; }
+      i0 ^= o; i1 ^= o; if (i0 == i1) op2(c, i0 ? OR : AND, d, x, y); else op2(c, CLTU, d, i0 ? x : y, i0 ? y : x);      /* (not x, and y: x < y) */
+      AT(0) = 2 * d + (o ^ (i0 && i1)); return; }
+   case nir_op_b2i32: case nir_op_b2f32:
+      d = truth(c, a->src[0].src.ssa, a->src[0].swizzle[0], &i0);
+      if (a->op == nir_op_b2i32) { if (i0) opi(c, XOR, dst(c, &a->def, 0), d, 1); else if (c->v[d].many) op2(c, MOV, dst(c, &a->def, 0), -1, d); else set(c, &a->def, 0, d); }
+      else if (i0) { int e = dst(c, &a->def, 0); opi(c, MOV, e, -1, 0x3F800000); cmovi(c, e, d, 0); } else fp(c, FCVTU, set(c, &a->def, 0, reg(c, F)), d, -1);
+      return;
+   case nir_op_ilt: case nir_op_ige: case nir_op_ult: case nir_op_uge: {       /* (n < x: not x < n + 1) */
+      const nir_alu_src *x = &a->src[0], *y = &a->src[1]; int op = a->op == nir_op_ilt || a->op == nir_op_ige ? CLT : CLTU; bool inv = a->op == nir_op_ige || a->op == nir_op_uge; if (nir_src_bit_size(x->src) != 32) break;
+      if (nir_src_is_const(x->src)) { uint32_t n = number(x->src.ssa, x->swizzle[0]); if (n == (op == CLT ? 0x7FFFFFFFu : ~0u)) break; d = opi(c, op, reg(c, R), val(c, y->src.ssa, y->swizzle[0], ANY), n + 1); inv = !inv; }
+      else if (nir_src_is_const(y->src)) d = opi(c, op, reg(c, R), val(c, x->src.ssa, x->swizzle[0], ANY), number(y->src.ssa, y->swizzle[0]));
+      else { int e = val(c, x->src.ssa, x->swizzle[0], ANY); d = cmp(c, op, e, val(c, y->src.ssa, y->swizzle[0], ANY)); }
+      AT(0) = 2 * d + inv; return; }
+   case nir_op_fadd: if (c->fuse[a->def.index] > 0) {
+      int j = c->which[a->def.index] >> 1, k = c->which[a->def.index] & 1; nir_alu_instr *m = nir_def_as_alu(a->src[j].src.ssa); int x = val(c, m->src[!k].src.ssa, m->src[!k].swizzle[0], F), y = val(c, a->src[!j].src.ssa, a->src[!j].swizzle[0], F);
+      fmak(c, FMA, dst(c, &a->def, 0), x, y, c->fuse[a->def.index]); return; }
+      break;
+   case nir_op_fmul: for (int j = 0; j < 2; j++) {
+      nir_def *f = a->src[j].src.ssa, *o = a->src[!j].src.ssa; if (nir_def_is_const(f) && number(f, a->src[j].swizzle[0]) == 0x40000000) { int x = val(c, o, a->src[!j].swizzle[0], F); fp(c, FADD, dst(c, &a->def, 0), x, x); return; }
+      if (in_slot(c, f) && list_is_singular(&f->uses) && have(c, HAVE_C + F, ubo_const(c, f, a->src[j].swizzle[0])) < 0) { int x = val(c, o, a->src[!j].swizzle[0], F); fmak(c, FMA, dst(c, &a->def, 0), x, K(c, F, 0), ubo_const(c, f, a->src[j].swizzle[0])); return; } }
+      break;
+   default: break;
+   }
+
    for (int j = 0; j < q->num_inputs; j++) {
       bool f = nir_alu_type_get_base_type(q->input_types[j]) == nir_type_float;
-      if (a->op == nir_op_bcsel && j) f = c->file[a->def.index] == F;
-      if (j == 1 && q->num_inputs == 2 && !f && nir_src_is_const(a->src[1].src) && a->op != nir_op_ilt && a->op != nir_op_ult && a->op != nir_op_imin && a->op != nir_op_imax && a->op != nir_op_umin && a->op != nir_op_umax) continue;       /* (part of the instruction) */
-      s[j] = val(c, a->src[j].src.ssa, a->src[j].swizzle[0], f ? F : R);
+      if (j == 1 && q->num_inputs == 2 && !f && nir_src_is_const(a->src[1].src) && a->op != nir_op_ilt && a->op != nir_op_ult && a->op != nir_op_ige && a->op != nir_op_uge && a->op != nir_op_imin && a->op != nir_op_imax && a->op != nir_op_umin && a->op != nir_op_umax) continue;       /* (part of the instruction) */
+      s[j] = val(c, a->src[j].src.ssa, a->src[j].swizzle[0], a->op == nir_op_fneg || a->op == nir_op_fabs ? ANY : f ? F : a->op == nir_op_i2f32 || a->op == nir_op_u2f32 ? R : ANY);
    }
    nir_const_value *kv = q->num_inputs == 2 && s[1] < 0 ? &nir_src_as_load_const(a->src[1].src)->value[a->src[1].swizzle[0]] : NULL; unsigned kb = kv ? nir_src_bit_size(a->src[1].src) : 0; uint32_t k = !kv ? 0 : kb == 1 ? kv->b : kb == 16 ? kv->u16 : kv->u32; int t;
+   d = dst(c, &a->def, 0);
 #define I2(op) (s[1] < 0 ? opi(c, op, d, s[0], k) : op2(c, op, d, s[0], s[1]))
    switch (a->op) {
    case nir_op_fadd: fp(c, FADD, d, s[0], s[1]); break;
@@ -198,16 +319,9 @@ static void alu(struct cc *c, nir_alu_instr *a)
    case nir_op_frcp: fp(c, FRCP, d, s[0], -1); break;
    case nir_op_fneg: opi(c, XOR, d, s[0], 0x80000000); break;
    case nir_op_fabs: opi(c, AND, d, s[0], 0x7FFFFFFF); break;
-   case nir_op_fmin: choose(c, d, cmp(c, FLT, s[0], s[1]), s[0], s[1]); break;
-   case nir_op_fmax: choose(c, d, cmp(c, FLT, s[1], s[0]), s[0], s[1]); break;
    case nir_op_fsat: if (tg_more & 1) { opi(c, FSAT, d, s[0], 0); break; } t = reg(c, F); choose(c, t, cmp(c, FLT, KF(c, 0), s[0]), s[0], KF(c, 0)); choose(c, d, cmp(c, FLT, t, KF(c, 1)), t, KF(c, 1)); break;
-   case nir_op_flt: op2(c, FLT, d, s[0], s[1]); break;
-   case nir_op_fge: op2(c, FLE, d, s[1], s[0]); break;
-   case nir_op_feq: op2(c, FEQ, d, s[0], s[1]); break;
-   case nir_op_fneu: opi(c, XOR, d, op2(c, FEQ, reg(c, R), s[0], s[1]), 1); break;
    case nir_op_bcsel: choose(c, d, s[0], s[1], s[2]); break;
-   case nir_op_b2f32: fp(c, FCVTU, d, s[0], -1); break;
-   case nir_op_b2i32: case nir_op_u2u32: case nir_op_u2u16: case nir_op_i2i16: opi(c, AND, d, s[0], nir_src_bit_size(a->src[0].src) == 1 ? 1 : a->op == nir_op_b2i32 ? 1 : 0xFFFF); break;
+   case nir_op_u2u32: case nir_op_u2u16: case nir_op_i2i16: opi(c, AND, d, s[0], nir_src_bit_size(a->src[0].src) == 1 ? 1 : 0xFFFF); break;
    case nir_op_i2i32: opi(c, SUB, d, opi(c, XOR, reg(c, R), s[0], 0x8000), 0x8000); break;
    case nir_op_f2i16: case nir_op_f2u16: fp(c, FCVTI, d, s[0], -1); break;
    case nir_op_i2f32: fp(c, FCVTS, d, s[0], -1); break;                        /* (from 16 bits: lower()) */
@@ -224,11 +338,11 @@ static void alu(struct cc *c, nir_alu_instr *a)
    case nir_op_ineg: op2(c, SUB, d, K(c, R, 0), s[0]); break;
    case nir_op_iabs: choose(c, d, opi(c, CLT, reg(c, R), s[0], 0), op2(c, SUB, reg(c, R), K(c, R, 0), s[0]), s[0]); break;
    case nir_op_ieq: I2(CEQ); break;
-   case nir_op_ine: opi(c, XOR, d, s[1] < 0 ? opi(c, CEQ, reg(c, R), s[0], k) : cmp(c, CEQ, s[0], s[1]), 1); break;
+   case nir_op_ine: I2(CEQ); AT(0) = 2 * d + 1; break;
    case nir_op_ilt: op2(c, CLT, d, s[0], s[1]); break;
    case nir_op_ult: op2(c, CLTU, d, s[0], s[1]); break;
-   case nir_op_ige: opi(c, XOR, d, s[1] < 0 ? opi(c, CLT, reg(c, R), s[0], k) : cmp(c, CLT, s[0], s[1]), 1); break;
-   case nir_op_uge: opi(c, XOR, d, s[1] < 0 ? opi(c, CLTU, reg(c, R), s[0], k) : cmp(c, CLTU, s[0], s[1]), 1); break;
+   case nir_op_ige: op2(c, CLT, d, s[0], s[1]); AT(0) = 2 * d + 1; break;
+   case nir_op_uge: op2(c, CLTU, d, s[0], s[1]); AT(0) = 2 * d + 1; break;
    case nir_op_imin: choose(c, d, cmp(c, CLT, s[0], s[1]), s[0], s[1]); break;
    case nir_op_imax: choose(c, d, cmp(c, CLT, s[1], s[0]), s[0], s[1]); break;
    case nir_op_umin: choose(c, d, cmp(c, CLTU, s[0], s[1]), s[0], s[1]); break;
@@ -237,22 +351,22 @@ static void alu(struct cc *c, nir_alu_instr *a)
    }
 }
 
-/* a word of a constant buffer: in c[16] .. if there is room (scan()), or from the memory */
+/* a word of a constant buffer: in c[16] .. if there is room (scan(); then lazy()), or from the memory */
 static void ubo(struct cc *c, nir_intrinsic_instr *i)
 {
-   int d = dst(c, &i->def); if (!nir_src_is_const(i->src[0]) || nir_src_as_uint(i->src[0]) > 3 || i->def.bit_size != 32) NO("a buffer of constants that is not known");
+   if (!nir_src_is_const(i->src[0]) || nir_src_as_uint(i->src[0]) > 3 || i->def.bit_size != 32) NO("a buffer of constants that is not known");
+   if (in_slot(c, &i->def)) return;
    uint32_t b = nir_src_as_uint(i->src[0]), at = nir_src_is_const(i->src[1]) ? nir_src_as_uint(i->src[1]) : 0; int base = -1;
    int al = nir_src_is_const(i->src[1]) ? 1 : nir_intrinsic_align_mul(i) % 8 ? 0 : nir_intrinsic_align_offset(i) % 8 == 4 ? 2 : nir_intrinsic_align_offset(i) % 8 ? 0 : 1;
 
    for (int j = 0; j < i->def.num_components; j++) {
       if (!(nir_def_components_read(&i->def) >> j & 1)) continue;
-      if (nir_src_is_const(i->src[1]) && !c->uses_ubo_mem) { opi(c, LDK, d + j, -1, slot(c, 3, 4u, TG_C_UBO + 4 * b, at + 4 * j)); continue; }
       if (base < 0) { base = ldk(c, R, slot_half(c, TG_C_UBO + 4 * b)); if (!nir_src_is_const(i->src[1])) base = op2(c, ADD, reg(c, R), base, opi(c, AND, reg(c, R), opi(c, SHR, reg(c, R), val(c, i->src[1].ssa, 0, R), 1), 0x7FFF)); }   /* (a buffer has up to 64 KB. A number that is nonsense must not lead out of the memory: there the circuit may wait for ever) */
-      put(c, NORMAL, word(LD, true, (at + 4 * j) / 2), d + j, base, -1)->al = al;
+      put(c, NORMAL, word(LD, true, (at + 4 * j) / 2), dst(c, &i->def, j), base, -1)->al = al;
    }
 }
 
-/* an input of the pixel shader. All are worked out at the start (inputs()): what a branch makes is there for its threads only.
+/* an input of the pixel shader.
  * A triangle has room for 28 numbers. If the flat ones do not fit, they are in the memory (far): one number says where, and each is read where it is used */
 static bool is_flat(struct cc *c, int loc, int comp, int kind) { return kind == 2 || (loc < 64 && c->k->flat[loc / 8] >> (4 * (loc % 8) + comp) & 1); }
 static int far(struct cc *c, int loc, int comp)
@@ -262,22 +376,21 @@ static int far(struct cc *c, int loc, int comp)
    if (!c->nfar) { c->far_at = numbers(c, 1); uint32_t *q = c->in + 4 * c->nin++; q[0] = ~0u; q[1] = TG_C_FAR; q[2] = 3; q[3] = c->far_at; }
    uint32_t *q = c->in + 4 * c->nin++; q[0] = loc; q[1] = comp; q[2] = 4; q[3] = c->nfar; c->far[c->nfar].loc = loc; c->far[c->nfar].comp = comp; return c->nfar++;
 }
-static int far_base(struct cc *c)                          /* (once a block) */
+static int far_base(struct cc *c) { int r = have(c, HAVE_FAR, 0); return r >= 0 ? r : keep(c, HAVE_FAR, 0, opi(c, LDK, reg(c, R), -1, enc(c->far_at))); }
+static int varying(struct cc *c, int loc, int comp, int kind)          /* which one it is; the first time it gets its numbers */
 {
-   for (int j = 0; j < c->nk; j++) if (c->kc[j].file == 9) return c->kc[j].v;
-   int r = ldk(c, R, enc(c->far_at)); if (c->nk < 64) { c->kc[c->nk].file = 9; c->kc[c->nk++].v = r; } return r;
-}
-static int varying(struct cc *c, int loc, int comp, int kind)
-{
-   for (int j = 0; j < c->nvar; j++) if (c->var[j].loc == loc && c->var[j].comp == comp) return c->var[j].reg;
+   for (int j = 0; j < c->nvar; j++) if (c->var[j].loc == loc && c->var[j].comp == comp) return j;
    if (is_flat(c, loc, comp, kind)) kind = 2;
    if (c->nvar == 64) NO("too many inputs of a pixel shader");
-   int n = numbers(c, kind == 2 ? 1 : 3), r; uint32_t *q = c->in + 4 * c->nin++; q[0] = loc; q[1] = comp; q[2] = kind; q[3] = n;
-   if (kind == 2) r = ldk(c, R, enc(n));
-   else { r = plane(c, n); r = kind ? r : fp(c, FMUL, reg(c, F), r, c->w); }
-   c->var[c->nvar].loc = loc; c->var[c->nvar].comp = comp; c->var[c->nvar].n = n; c->var[c->nvar].kind = kind; c->var[c->nvar++].reg = r; return r;
+   int n = numbers(c, kind == 2 ? 1 : 3); uint32_t *q = c->in + 4 * c->nin++; q[0] = loc; q[1] = comp; q[2] = kind; q[3] = n;
+   c->var[c->nvar].loc = loc; c->var[c->nvar].comp = comp; c->var[c->nvar].n = n; c->var[c->nvar].kind = kind; return c->nvar++;
 }
-
+static int value(struct cc *c, int e, int file)          /* what it is here */
+{
+   if (c->var[e].kind == 2) return ldk(c, file, enc(c->var[e].n));
+   int r = have(c, HAVE_IN, e); if (r >= 0) return r;
+   r = plane(c, c->var[e].n); return keep(c, HAVE_IN, e, c->var[e].kind ? r : fp(c, FMUL, reg(c, F), r, c->w));
+}
 static int clamp16(struct cc *c, int x, int lo, int hi) { return fp(c, MIN16, reg(c, R), fp(c, MAX16, reg(c, R), x, lo), hi); }
 /* a coordinate -> the texel(s): x0, x1 and how far between them, 0 .. 255 */
 static void coord(struct cc *c, int u, int unit, int shift, int wrap, bool linear, int *x0, int *x1, int *fr)
@@ -299,7 +412,7 @@ static void coord(struct cc *c, int u, int unit, int shift, int wrap, bool linea
 static int lerp8(struct cc *c, int a, int b, int f, int g) { return op2(c, ADD, reg(c, R), op2(c, MUL, reg(c, R), a, g), op2(c, MUL, reg(c, R), b, f)); }
 static void tex(struct cc *c, nir_tex_instr *t)
 {
-   int u = -1, v = -1, d = dst(c, &t->def), x0, x1 = 0, y0, y1 = 0, fx = 0, fy = 0; unsigned n = t->texture_index; uint32_t used = nir_def_components_read(&t->def);
+   int u = -1, v = -1, x0, x1 = 0, y0, y1 = 0, fx = 0, fy = 0; unsigned n = t->texture_index; uint32_t used = nir_def_components_read(&t->def);
 
    if (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txb) NO("texture operation %d", t->op);
    if (t->sampler_dim != GLSL_SAMPLER_DIM_2D && t->sampler_dim != GLSL_SAMPLER_DIM_EXTERNAL) NO("a texture of another kind than 2D");
@@ -315,7 +428,7 @@ static void tex(struct cc *c, nir_tex_instr *t)
    }
    if (lin && (tg_more & 3) == 3) {
       px4(c, SETF, 0, -1, fx, -1); int a = px4(c, LERP8, 0, reg(c, R), tx[0], tx[1]), e = px4(c, LERP8, 0, reg(c, R), tx[2], tx[3]); px4(c, SETF, 0, -1, fy, -1); a = px4(c, LERP8, 0, reg(c, R), a, e);
-      for (int j = 0; j < 4; j++) if (used >> j & 1) fp(c, FMUL, d + j, fp(c, FCVTU | FIELD(4 + j), reg(c, F), a, -1), KF(c, 1 / 255.f));
+      for (int j = 0; j < 4; j++) if (used >> j & 1) fp(c, FMUL, dst(c, &t->def, j), fp(c, FCVTU | FIELD(4 + j), reg(c, F), a, -1), KF(c, 1 / 255.f));
       return;
    }
    if (lin) {
@@ -326,12 +439,13 @@ static void tex(struct cc *c, nir_tex_instr *t)
          int a = opi(c, AND, reg(c, R), opi(c, SHR, reg(c, R), lerp8(c, q[0], q[1], fx, gx), 8), M), e = opi(c, AND, reg(c, R), opi(c, SHR, reg(c, R), lerp8(c, q[2], q[3], fx, gx), 8), M);
          h[p] = opi(c, AND, reg(c, R), opi(c, SHR, reg(c, R), opi(c, ADD, reg(c, R), lerp8(c, a, e, fy, gy), 0x00800080), 8), M);
       }
-      for (int j = 0; j < 4; j++) if (used >> j & 1) fp(c, FMUL, d + j, tg_more & 1 ? fp(c, FCVTU | FIELD(4 + (j & 2)), reg(c, F), h[j & 1], -1) : fp(c, FCVTU, reg(c, F), j & 2 ? opi(c, SHR, reg(c, R), h[j & 1], 16) : h[j & 1], -1), KF(c, 1 / 255.f));
+      for (int j = 0; j < 4; j++) if (used >> j & 1) fp(c, FMUL, dst(c, &t->def, j), tg_more & 1 ? fp(c, FCVTU | FIELD(4 + (j & 2)), reg(c, F), h[j & 1], -1) : fp(c, FCVTU, reg(c, F), j & 2 ? opi(c, SHR, reg(c, R), h[j & 1], 16) : h[j & 1], -1), KF(c, 1 / 255.f));
       return;
    }
    px = tx[0];
-   for (int j = 0; j < 4; j++) if (used >> j & 1) fp(c, FMUL, d + j, tg_more & 1 ? fp(c, FCVTU | FIELD(4 + j), reg(c, F), px, -1) : fp(c, FCVTU, reg(c, F), opi(c, AND, reg(c, R), j ? opi(c, SHR, reg(c, R), px, 8 * j) : px, 255), -1), KF(c, 1 / 255.f));
+   for (int j = 0; j < 4; j++) if (used >> j & 1) fp(c, FMUL, dst(c, &t->def, j), tg_more & 1 ? fp(c, FCVTU | FIELD(4 + j), reg(c, F), px, -1) : fp(c, FCVTU, reg(c, F), opi(c, AND, reg(c, R), j ? opi(c, SHR, reg(c, R), px, 8 * j) : px, 255), -1), KF(c, 1 / 255.f));
 }
+
 
 static int in_kind(const nir_intrinsic_instr *i)
 {
@@ -351,50 +465,55 @@ static void inputs(struct cc *c)                           /* their places, in t
    for (int e = 0; e < 256; e++) if (kind[e] == 3) { if (c->any_far) far(c, e / 4, e % 4); else varying(c, e / 4, e % 4, 2); }
 }
 
-/* what lies in the constants or, as a flat input, in the memory: where registers are few it is read again for each use, and kept nowhere */
-static int again(struct cc *c, nir_instr *p, int comp, int file)
+/* what lies in the constants or, as a flat input, in the numbers of the triangle, is read where it is used; one in the memory too, where registers are few */
+static int lazy(struct cc *c, nir_instr *p, int comp, int file)
 {
    nir_intrinsic_instr *i = p->type == nir_instr_type_intrinsic ? nir_instr_as_intrinsic(p) : NULL; if (!i || i->def.bit_size != 32) return -1;
-   if (i->intrinsic == nir_intrinsic_load_ubo && nir_src_is_const(i->src[0]) && nir_src_is_const(i->src[1]) && !c->uses_ubo_mem && nir_src_as_uint(i->src[0]) < 4) return ldk(c, file, slot(c, 3, 4u, TG_C_UBO + 4 * nir_src_as_uint(i->src[0]), nir_src_as_uint(i->src[1]) + 4 * comp));
-   int o = i->intrinsic == nir_intrinsic_load_interpolated_input; if (!c->any_far || (!o && i->intrinsic != nir_intrinsic_load_input) || !nir_src_is_const(i->src[o])) return -1;
-   int l = nir_intrinsic_io_semantics(i).location + nir_src_as_uint(i->src[o]), q = nir_intrinsic_component(i) + comp, d; if (!is_flat(c, l, q, in_kind(i))) return -1;
-   d = far(c, l, q); o = reg(c, file); int at = far_base(c); put(c, NORMAL, word(LD, true, 2 * d), o, at, -1)->al = 1; d = o; return d;
+   if (in_slot(c, &i->def)) return ldk(c, file, ubo_const(c, &i->def, comp));
+   int o = i->intrinsic == nir_intrinsic_load_interpolated_input; if (c->s->info.stage == MESA_SHADER_VERTEX || (!o && i->intrinsic != nir_intrinsic_load_input) || !nir_src_is_const(i->src[o])) return -1;
+   int l = nir_intrinsic_io_semantics(i).location + nir_src_as_uint(i->src[o]), q = nir_intrinsic_component(i) + comp; if (!is_flat(c, l, q, in_kind(i))) return -1;
+   if (!c->any_far) return value(c, varying(c, l, q, in_kind(i)), file);
+   int d = far(c, l, q), at = far_base(c); o = reg(c, file); put(c, NORMAL, word(LD, true, 2 * d), o, at, -1)->al = 1; return o;
 }
+#define AT1(d) c->at[c->def[(d)->index]]
 static void intrinsic(struct cc *c, nir_intrinsic_instr *i)
 {
    bool vs = c->s->info.stage == MESA_SHADER_VERTEX;
 
    switch (i->intrinsic) {
-   case nir_intrinsic_decl_reg: if (nir_intrinsic_num_array_elems(i)) NO("an array of registers"); { int n = nir_intrinsic_num_components(i), r = c->nv; for (int j = 0; j < n; j++) reg(c, c->file[i->def.index]); c->def[i->def.index] = r; } break;
-   case nir_intrinsic_load_reg: { int d = dst(c, &i->def), r = c->def[i->src[0].ssa->index]; for (int j = 0; j < i->def.num_components; j++) op2(c, MOV, d + j, -1, r + j); break; }
-   case nir_intrinsic_store_reg: { int r = c->def[i->src[1].ssa->index]; for (unsigned j = 0; j < nir_src_num_components(i->src[0]); j++) if (nir_intrinsic_write_mask(i) >> j & 1) op2(c, MOV, r + j, -1, val(c, i->src[0].ssa, j, c->v[r + j].file)); break; }
+   case nir_intrinsic_decl_reg: if (nir_intrinsic_num_array_elems(i) || nir_intrinsic_num_components(i) != 1) NO("an array of registers"); c->v[dst(c, &i->def, 0)].many = true; break;
+   case nir_intrinsic_load_reg: AT1(&i->def) = AT1(i->src[0].ssa); break;      /* (nir_trivialize_registers(): nothing is written there before the last one has read it) */
+   case nir_intrinsic_store_reg: { int r = AT1(i->src[1].ssa) >> 1; if (nir_src_is_const(i->src[0])) { opi(c, MOV, r, -1, number(i->src[0].ssa, 0)); break; } op2(c, MOV, r, -1, val(c, i->src[0].ssa, 0, ANY)); break; }
    case nir_intrinsic_load_ubo: ubo(c, i); break;
-   case nir_intrinsic_load_barycentric_pixel: case nir_intrinsic_load_barycentric_centroid: case nir_intrinsic_load_barycentric_sample: dst(c, &i->def); break;
+   case nir_intrinsic_load_barycentric_pixel: case nir_intrinsic_load_barycentric_centroid: case nir_intrinsic_load_barycentric_sample: break;
    case nir_intrinsic_load_interpolated_input: case nir_intrinsic_load_input: {
-      int o = i->intrinsic == nir_intrinsic_load_interpolated_input; nir_io_semantics m = nir_intrinsic_io_semantics(i); int d = dst(c, &i->def), q = nir_intrinsic_component(i); if (!nir_src_is_const(i->src[o])) NO("an input with an unknown number");
+      int o = i->intrinsic == nir_intrinsic_load_interpolated_input; nir_io_semantics m = nir_intrinsic_io_semantics(i); int q = nir_intrinsic_component(i); if (!nir_src_is_const(i->src[o])) NO("an input with an unknown number");
       int l = m.location + nir_src_as_uint(i->src[o]); uint32_t used = nir_def_components_read(&i->def);
 
       if (!vs) {
          for (int j = 0; j < i->def.num_components; j++) if (used >> j & 1) {
-            if (c->any_far && is_flat(c, l, q + j, in_kind(i))) { int e = far(c, l, q + j); int at = far_base(c); put(c, NORMAL, word(LD, true, 2 * e), d + j, at, -1)->al = 1; }
-            else op2(c, MOV, d + j, -1, varying(c, l, q + j, in_kind(i)));
+            if (!is_flat(c, l, q + j, in_kind(i))) set(c, &i->def, j, value(c, varying(c, l, q + j, in_kind(i)), F));
+            else if (c->any_far && c->tight < 2) { int e = far(c, l, q + j), at = far_base(c); put(c, NORMAL, word(LD, true, 2 * e), dst(c, &i->def, j), at, -1)->al = 1; }      /* (else: lazy()) */
          }
          break;
       }
-      int at = nir_intrinsic_base(i) + nir_src_as_uint(i->src[o]), a, t = -1, kind; if (at > 15) NO("more than 16 attributes"); kind = c->k->attr[at].kind;
-      a = !kind ? -1 : op2(c, ADD, reg(c, R), opi(c, MUL, reg(c, R), c->var[0].reg, c->k->attr[at].stride / 2), ldk(c, R, slot_half(c, TG_C_VBO + 4 * c->k->attr[at].vb)));
+      int at = nir_intrinsic_base(i) + nir_src_as_uint(i->src[o]), a = -1, t = -1, kind; if (at > 15) NO("more than 16 attributes"); kind = c->k->attr[at].kind;
+      if (kind) {
+         const uint32_t key = (uint32_t)c->k->attr[at].stride << 8 | c->k->attr[at].vb; a = have(c, HAVE_VB, key);
+         if (a < 0) a = keep(c, HAVE_VB, key, op2(c, ADD, reg(c, R), opi(c, MUL, reg(c, R), c->vid, c->k->attr[at].stride / 2), opi(c, LDK, reg(c, R), -1, slot_half(c, TG_C_VBO + 4 * c->k->attr[at].vb))));
+      }
       if (kind == 5) put(c, NORMAL, word(LD, true, c->k->attr[at].at / 2), t = reg(c, R), a, -1);
       for (int j = 0; j < i->def.num_components; j++) {
          int e = q + j; if (!(used >> j & 1)) continue;
-         if (kind == 5) { int x = fp(c, FMUL, reg(c, F), tg_more & 1 ? fp(c, FCVTU | FIELD(4 + e), reg(c, F), t, -1) : fp(c, FCVTU, reg(c, F), opi(c, AND, reg(c, R), opi(c, SHR, reg(c, R), t, 8 * e), 255), -1), KF(c, 1 / 255.f)); op2(c, MOV, d + j, -1, x); }
-         else if (e < kind) put(c, NORMAL, word(LD, true, (c->k->attr[at].at + 4 * e) / 2), d + j, a, -1)->al = c->k->attr[at].stride % 8 == 0;
-         else op2(c, MOV, d + j, -1, K(c, c->file[i->def.index], e == 3 ? 0x3F800000 : 0));
+         if (kind == 5) { int x = fp(c, FMUL, reg(c, F), tg_more & 1 ? fp(c, FCVTU | FIELD(4 + e), reg(c, F), t, -1) : fp(c, FCVTU, reg(c, F), opi(c, AND, reg(c, R), opi(c, SHR, reg(c, R), t, 8 * e), 255), -1), KF(c, 1 / 255.f)); set(c, &i->def, j, x); }
+         else if (e < kind) put(c, NORMAL, word(LD, true, (c->k->attr[at].at + 4 * e) / 2), dst(c, &i->def, j), a, -1)->al = c->k->attr[at].stride % 8 == 0;
+         else set(c, &i->def, j, K(c, c->file[i->def.index], e == 3 ? 0x3F800000 : 0));
       }
       break; }
    case nir_intrinsic_load_frag_coord: {
-      int d = dst(c, &i->def); uint32_t used = nir_def_components_read(&i->def); if (used & 4) NO("the depth of a pixel"); if (used & 2 && !c->s->info.fs.origin_upper_left) NO("rows counted from below"); if (c->s->info.fs.pixel_center_integer) NO("pixel centres at whole numbers");
-      for (int j = 0; j < 2; j++) if (used >> j & 1) fp(c, FADD, d + j, fp(c, FCVTU, reg(c, F), fixed(c, R, 2 + j), -1), KF(c, .5f)), c->pixel_y |= j;
-      if (used & 8) op2(c, MOV, d + 3, -1, plane(c, 3));
+      uint32_t used = nir_def_components_read(&i->def); if (used & 4) NO("the depth of a pixel"); if (used & 2 && !c->s->info.fs.origin_upper_left) NO("rows counted from below"); if (c->s->info.fs.pixel_center_integer) NO("pixel centres at whole numbers");
+      for (int j = 0; j < 2; j++) if (used >> j & 1) set(c, &i->def, j, fp(c, FADD, reg(c, F), fp(c, FCVTU, reg(c, F), fixed(c, R, 2 + j), -1), KF(c, .5f))), c->pixel_y |= j;
+      if (used & 8) set(c, &i->def, 3, plane(c, 3));
       break; }
    case nir_intrinsic_store_output: {
       nir_io_semantics m = nir_intrinsic_io_semantics(i); int q = nir_intrinsic_component(i); if (!nir_src_is_const(i->src[1])) NO("an output with an unknown number"); int l = m.location + nir_src_as_uint(i->src[1]);
@@ -403,34 +522,33 @@ static void intrinsic(struct cc *c, nir_intrinsic_instr *i)
       if (!vs && m.dual_source_blend_index) NO("two colours a pixel");
       for (unsigned j = 0; j < nir_src_num_components(i->src[0]); j++) {
          if (!(nir_intrinsic_write_mask(i) >> j & 1)) continue;
-         if (!vs) { op2(c, MOV, c->o[q + j], -1, val(c, i->src[0].ssa, j, F)); c->has_color = true; continue; }
+         if (!vs) { int x = val(c, i->src[0].ssa, j, F); c->has_color = true; if (!c->plain_out) op2(c, MOV, c->o[q + j], -1, x); else c->o[q + j] = c->v[x].many ? op2(c, MOV, reg(c, F), -1, x) : x; continue; }
          int o = -1; uint32_t id = l == VARYING_SLOT_POS ? 0x100 : l; if (l == VARYING_SLOT_CLIP_DIST0 || l == VARYING_SLOT_CLIP_DIST1) NO("clip distances");
          for (int e = 0; e < c->nout; e++) if (c->outw[3 * e] == id && c->outw[3 * e + 1] == q + j) o = e;
          if (o < 0) { if (c->nout == 64) NO("more than 64 numbers a vertex"); o = c->nout++; c->outw[3 * o] = id; c->outw[3 * o + 1] = q + j; c->outw[3 * o + 2] = o; }
-         int f = c->file[i->src[0].ssa->index]; bool even = nir_src_is_const(i->src[0]) && !(nir_src_comp_as_uint(i->src[0], j) & 63); int x = val(c, i->src[0].ssa, j, !nir_src_is_const(i->src[0]) ? f : even && tg_more & 8 ? F : R);      /* (a number like 1.0 with the floats: it may go together with one of them) */ put(c, NORMAL, word(ST, false, 2 * o), -1, c->var[1].reg, x)->al = 1;
+         bool even = nir_src_is_const(i->src[0]) && !(nir_src_comp_as_uint(i->src[0], j) & 63); int x = val(c, i->src[0].ssa, j, !nir_src_is_const(i->src[0]) ? ANY : even && tg_more & 8 ? F : R);      /* (a number like 1.0 with the floats: it may go together with one of them) */ put(c, NORMAL, word(ST, false, 2 * o), -1, c->vrec, x)->al = 1;
       }
       break; }
    case nir_intrinsic_ddx: case nir_intrinsic_ddy: {       /* of an input: derivatives() leaves only those. Its plane's step, and what the division by w does to it */
-      int d = dst(c, &i->def), y = i->intrinsic == nir_intrinsic_ddy;
+      bool y = i->intrinsic == nir_intrinsic_ddy;
       for (int j = 0; j < i->def.num_components; j++) {
-         nir_scalar x = nir_scalar_chase_movs(nir_get_scalar(i->src[0].ssa, j)); nir_intrinsic_instr *p = nir_scalar_is_intrinsic(x) ? nir_def_as_intrinsic(x.def) : NULL; int r, e = -1;
+         nir_scalar x = nir_scalar_chase_movs(nir_get_scalar(i->src[0].ssa, j)); nir_intrinsic_instr *p = nir_scalar_is_intrinsic(x) ? nir_def_as_intrinsic(x.def) : NULL;
          if (!p || p->intrinsic != nir_intrinsic_load_interpolated_input || !nir_src_is_const(p->src[1])) NO("the steps from pixel to pixel of a value that is no sum or product of inputs");
-         int l = nir_intrinsic_io_semantics(p).location + nir_src_as_uint(p->src[1]), q = nir_intrinsic_component(p) + x.comp; if (is_flat(c, l, q, in_kind(p))) { opi(c, MOV, d + j, -1, 0); continue; }
-         r = varying(c, l, q, in_kind(p)); for (int k = 0; k < c->nvar; k++) if (c->var[k].loc == l && c->var[k].comp == q) e = k;
-         int s = ldk(c, F, enc(c->var[e].n + 1 + y));
-         if (!c->var[e].kind) s = fp(c, FMUL, reg(c, F), fp(c, FSUB, reg(c, F), s, fp(c, FMUL, reg(c, F), r, ldk(c, F, enc(4 + y)))), c->w);
-         fp(c, FMUL, d + j, s, KF(c, 16));                 /* (steps for 1/16 pixel) */
+         int l = nir_intrinsic_io_semantics(p).location + nir_src_as_uint(p->src[1]), q = nir_intrinsic_component(p) + x.comp; if (is_flat(c, l, q, in_kind(p))) { set(c, &i->def, j, K(c, F, 0)); continue; }
+         int e = varying(c, l, q, in_kind(p)), s = ldk(c, F, enc(c->var[e].n + 1 + y));
+         if (!c->var[e].kind) s = fp(c, FMUL, reg(c, F), fp(c, FSUB, reg(c, F), s, fp(c, FMUL, reg(c, F), value(c, e, F), ldk(c, F, enc(4 + y)))), c->w);
+         fp(c, FMUL, dst(c, &i->def, j), s, KF(c, 16));     /* (steps for 1/16 pixel) */
       }
       break; }
    case nir_intrinsic_demote: case nir_intrinsic_terminate: opi(c, MOV, c->kill, -1, 1); break;
    case nir_intrinsic_demote_if: case nir_intrinsic_terminate_if: op2(c, OR, c->kill, c->kill, val(c, i->src[0].ssa, 0, R)); break;
    case nir_intrinsic_load_vertex_id: case nir_intrinsic_load_vertex_id_zero_base: case nir_intrinsic_load_instance_id: case nir_intrinsic_load_base_instance:
       if (c->k->ids) {
-         int e = i->intrinsic == nir_intrinsic_load_vertex_id ? 0 : i->intrinsic == nir_intrinsic_load_instance_id ? 1 : i->intrinsic == nir_intrinsic_load_base_instance ? 2 : 3, a = op2(c, ADD, reg(c, R), opi(c, MUL, reg(c, R), c->var[0].reg, c->k->ids_stride / 2), ldk(c, R, slot_half(c, TG_C_VBO + 4 * (c->k->ids - 1))));
-         put(c, NORMAL, word(LD, true, 2 * (c->k->ids_at + e)), dst(c, &i->def), a, -1); break;
+         int e = i->intrinsic == nir_intrinsic_load_vertex_id ? 0 : i->intrinsic == nir_intrinsic_load_instance_id ? 1 : i->intrinsic == nir_intrinsic_load_base_instance ? 2 : 3, a = op2(c, ADD, reg(c, R), opi(c, MUL, reg(c, R), c->vid, c->k->ids_stride / 2), ldk(c, R, slot_half(c, TG_C_VBO + 4 * (c->k->ids - 1))));
+         put(c, NORMAL, word(LD, true, 2 * (c->k->ids_at + e)), dst(c, &i->def, 0), a, -1); break;
       }
-      if (i->intrinsic == nir_intrinsic_load_instance_id || i->intrinsic == nir_intrinsic_load_base_instance) { opi(c, MOV, dst(c, &i->def), -1, 0); break; }
-      op2(c, MOV, dst(c, &i->def), -1, c->var[0].reg); break;
+      if (i->intrinsic == nir_intrinsic_load_instance_id || i->intrinsic == nir_intrinsic_load_base_instance) { opi(c, MOV, dst(c, &i->def, 0), -1, 0); break; }
+      op2(c, MOV, dst(c, &i->def, 0), -1, c->vid); break;
    default: NO("%s", nir_intrinsic_infos[i->intrinsic].name);
    }
 }
@@ -444,13 +562,26 @@ static bool jumps(struct exec_list *l)
    }
    return false;
 }
+static bool goes_on(struct exec_list *l)                   /* (is there a continue?) */
+{
+   foreach_list_typed(nir_cf_node, n, node, l) {
+      if (n->type == nir_cf_node_block && nir_block_ends_in_jump(nir_cf_node_as_block(n)) && nir_instr_as_jump(nir_block_last_instr(nir_cf_node_as_block(n)))->type == nir_jump_continue) return true;
+      if (n->type == nir_cf_node_if && (goes_on(&nir_cf_node_as_if(n)->then_list) || goes_on(&nir_cf_node_as_if(n)->else_list))) return true;
+   }
+   return false;
+}
 static bool empty(struct exec_list *l) { foreach_list_typed(nir_cf_node, n, node, l) if (n->type != nir_cf_node_block || !exec_list_is_empty(&nir_cf_node_as_block(n)->instr_list)) return false; return true; }
+static bool only_break(struct exec_list *l)
+{
+   nir_cf_node *n = exec_node_data(nir_cf_node, exec_list_get_head(l), node); if (n->type != nir_cf_node_block || nir_cf_node_next(n)) return false;
+   nir_block *b = nir_cf_node_as_block(n); return nir_block_ends_in_jump(b) && nir_block_first_instr(b) == nir_block_last_instr(b) && nir_instr_as_jump(nir_block_last_instr(b))->type == nir_jump_break;
+}
 static void block(struct cc *c, nir_block *b, struct loop *lp)
 {
    nir_foreach_instr(i, b) switch (i->type) {
    case nir_instr_type_alu: alu(c, nir_instr_as_alu(i)); break;
    case nir_instr_type_load_const: break;                 /* where it is used */
-   case nir_instr_type_undef: { nir_def *u = nir_instr_def(i); int d = dst(c, u); for (int j = 0; j < u->num_components; j++) opi(c, MOV, d + j, -1, 0); break; }
+   case nir_instr_type_undef: { nir_def *u = nir_instr_def(i); for (int j = 0; j < u->num_components; j++) opi(c, MOV, dst(c, u, j), -1, 0); break; }
    case nir_instr_type_tex: tex(c, nir_instr_as_tex(i)); break;
    case nir_instr_type_intrinsic: intrinsic(c, nir_instr_as_intrinsic(i)); break;
    case nir_instr_type_jump: { nir_jump_type t = nir_instr_as_jump(i)->type; if (!lp || (t != nir_jump_break && t != nir_jump_continue)) NO("a jump"); opi(c, MOV, t == nir_jump_break ? lp->brk : lp->cont, -1, 1); break; }
@@ -461,17 +592,26 @@ static void list(struct cc *c, nir_cf_node *n, struct loop *lp)
 {
    for (; n; n = nir_cf_node_next(n)) {
       if (n->type == nir_cf_node_block) { block(c, nir_cf_node_as_block(n), lp); continue; }
+      int nk = c->nk;                                     /* (what is made in there is there only for the threads that were) */
+#define BACK() do { c->nk = MIN2(c->nk, nk); } while (0)
       if (n->type == nir_cf_node_loop) {
-         nir_loop *l = nir_cf_node_as_loop(n); struct loop q = { reg(c, R), reg(c, R) }; int top = c->nlab++, end = c->nlab++; if (nir_loop_has_continue_construct(l)) NO("a loop with a part for continue");
-         opi(c, MOV, q.brk, -1, 0); label(c, top); opi(c, MOV, q.cont, -1, 0); list(c, &nir_loop_first_block(l)->cf_node, &q); branch(c, BZ, q.brk, top, end); join(c, end); continue;
+         nir_loop *l = nir_cf_node_as_loop(n); struct loop q = { reg(c, R), reg(c, R), goes_on(&l->body) }; int top = c->nlab++, end = c->nlab++; if (nir_loop_has_continue_construct(l)) NO("a loop with a part for continue");
+         c->v[q.brk].many = c->v[q.cont].many = true;
+         opi(c, MOV, q.brk, -1, 0); label(c, top); if (q.goes_on) opi(c, MOV, q.cont, -1, 0); list(c, &nir_loop_first_block(l)->cf_node, &q); branch(c, BZ, q.brk, top, end); join(c, end); BACK(); continue;
       }
-      nir_if *f = nir_cf_node_as_if(n); int cond = val(c, f->condition.ssa, 0, R), j = c->nlab++;
-      if (empty(&f->else_list)) { branch(c, BZ, cond, j, j); list(c, &nir_if_first_then_block(f)->cf_node, lp); }
-      else if (empty(&f->then_list)) { branch(c, BNZ, cond, j, j); list(c, &nir_if_first_else_block(f)->cf_node, lp); }
-      else { int l = c->nlab++; branch(c, BNZ, cond, l, j); list(c, &nir_if_first_else_block(f)->cf_node, lp); branch(c, BR, -1, j, -1); label(c, l); list(c, &nir_if_first_then_block(f)->cf_node, lp); }
-      join(c, j);
+      nir_if *f = nir_cf_node_as_if(n); bool inv; int cond = truth(c, f->condition.ssa, 0, &inv), j; nk = c->nk;
+      if (lp && ((only_break(&f->then_list) && empty(&f->else_list)) || (only_break(&f->else_list) && empty(&f->then_list)))) {      /* the condition is the mark */
+         if (only_break(&f->then_list) ? inv : !inv) opi(c, XOR, lp->brk, cond, 1); else op2(c, MOV, lp->brk, -1, cond);
+      } else {
+         j = c->nlab++;
+         if (empty(&f->else_list)) { branch(c, inv ? BNZ : BZ, cond, j, j); list(c, &nir_if_first_then_block(f)->cf_node, lp); }
+         else if (empty(&f->then_list)) { branch(c, inv ? BZ : BNZ, cond, j, j); list(c, &nir_if_first_else_block(f)->cf_node, lp); }
+         else { int l = c->nlab++; branch(c, inv ? BZ : BNZ, cond, l, j); list(c, &nir_if_first_else_block(f)->cf_node, lp); BACK(); put(c, BR, 0, -1, -1, -1)->lab = j; label(c, l); list(c, &nir_if_first_then_block(f)->cf_node, lp); }
+         join(c, j); BACK();
+      }
       if (lp && (jumps(&f->then_list) || jumps(&f->else_list))) {
-         int m = op2(c, OR, reg(c, R), lp->brk, lp->cont), e = c->nlab++; branch(c, BNZ, m, e, e); list(c, nir_cf_node_next(n), lp); join(c, e); return;
+         nir_cf_node *r = nir_cf_node_next(n); if (r->type == nir_cf_node_block && exec_list_is_empty(&nir_cf_node_as_block(r)->instr_list) && !nir_cf_node_next(r)) return;      /* (nothing comes) */
+         int m = lp->goes_on ? op2(c, OR, reg(c, R), lp->brk, lp->cont) : lp->brk, e = c->nlab++; branch(c, BNZ, m, e, e); list(c, r, lp); join(c, e); BACK(); return;
       }
    }
 }
@@ -479,18 +619,19 @@ static void list(struct cc *c, nir_cf_node *n, struct loop *lp)
 /* ---- the end of a pixel: blended, packed to 16 bits. Only a pixel that lets something through reads the picture: one that covers all goes on without, one that adds nothing is thrown away.
  * And the polygon that puts back what was there (tg_draw.c, passes(): its first blend number is -1) jumps over the whole shader, to `rest` */
 static int sat(struct cc *c, int x) { if (tg_more & 1) return opi(c, FSAT, reg(c, F), x, 0); int t = reg(c, F), d = reg(c, F); choose(c, t, cmp(c, FLT, KF(c, 0), x), x, KF(c, 0)); choose(c, d, cmp(c, FLT, t, KF(c, 1)), t, KF(c, 1)); return d; }
-static int there(struct cc *c)                             /* the picture's 16 bits here */
+static int there(struct cc *c)                             /* the picture's 16 bits here, and something above them */
 {
-   int a = op2(c, ADD, reg(c, R), ldk(c, R, slot_half(c, TG_C_DEST)), opi(c, SHL, reg(c, R), fixed(c, R, 3), 10)), o = reg(c, R); c->pixel_y = true; a = op2(c, ADD, reg(c, R), a, opi(c, AND, reg(c, R), fixed(c, R, 2), ~1u));
-   put(c, NORMAL, word(LD, true, 0), o, a, -1); o = op2(c, SHR, reg(c, R), o, opi(c, SHL, reg(c, R), opi(c, AND, reg(c, R), fixed(c, R, 2), 1), 4)); return opi(c, AND, reg(c, R), o, 0xFFFF);
+   int a = op2(c, ADD, reg(c, R), opi(c, SHL, reg(c, R), fixed(c, R, 3), 10), opi(c, LDK, reg(c, R), -1, slot_half(c, TG_C_DEST))), o = reg(c, R); c->pixel_y = true; a = op2(c, ADD, reg(c, R), a, opi(c, AND, reg(c, R), fixed(c, R, 2), ~1u));
+   put(c, NORMAL, word(LD, true, 0), o, a, -1); return op2(c, SHR, reg(c, R), o, opi(c, SHL, reg(c, R), fixed(c, R, 2), 4));      /* (a shift looks at 5 bits) */
 }
 static void finish(struct cc *c, int z, int rest, int end)
 {
-   const struct tg_key *k = c->k; bool blend = k->blend; int n = k->half ? 2 : 3, x[3], q, rgb = reg(c, R), dep = reg(c, R), both = -1, bn = 6; const float eps = 1 / 512.f;
+   const struct tg_key *k = c->k; bool blend = k->blend; int n = k->half ? 2 : 3, x[3], q, both = -1, bn = 6; const float eps = 1 / 512.f;
    static const float top5[3] = { 31, 63, 31 }, top8[2] = { 255, 255 }; static const int sh5[3] = { 11, 5, 0 }, sh8[2] = { 0, 8 }; const float *top = k->half ? top8 : top5; const int *sh = k->half ? sh8 : sh5;
 
    if (!c->has_color) NO("a pixel shader without a colour");
-   for (int j = 0; j < n; j++) { int ch = k->half ? k->ch[j] : j; x[j] = ch > 3 ? -1 : op2(c, MOV, reg(c, F), -1, c->o[ch]); }
+   for (int j = 0; j < 4; j++) if (c->o[j] < 0) c->o[j] = KF(c, j == 3);
+   for (int j = 0; j < n; j++) { int ch = k->half ? k->ch[j] : j; x[j] = ch > 3 ? -1 : blend ? op2(c, MOV, reg(c, F), -1, c->o[ch]) : c->o[ch]; }
    if (blend) {
       int al = sat(c, c->o[3]), sf[3], df[3], s0 = -1, d0 = -1, sum = -1, all = -1, any = -1, on = c->nlab++;
       for (int j = 0; j < n; j++) {
@@ -499,39 +640,44 @@ static void finish(struct cc *c, int z, int rest, int end)
             static const float FG[4][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, -1 } }; const float *f = FG[k->asrc & 3], *g = FG[k->adst & 3];
             sf[j] = fp(c, FADD, reg(c, F), fp(c, FMUL, reg(c, F), al, KF(c, f[1])), KF(c, f[0])); df[j] = fp(c, FADD, reg(c, F), fp(c, FMUL, reg(c, F), al, KF(c, g[1])), KF(c, g[0]));
          } else {                                         /* f + g * alpha: the four numbers from bn on, the driver sets them */
-            if (s0 < 0) s0 = fp(c, FADD, reg(c, F), fp(c, FMUL, reg(c, F), al, ldk(c, F, bn + 1)), ldk(c, F, bn)), d0 = fp(c, FADD, reg(c, F), fp(c, FMUL, reg(c, F), al, ldk(c, F, bn + 3)), ldk(c, F, bn + 2));
+            if (s0 < 0) s0 = fmak(c, FMAC, reg(c, F), al, -1, bn + 1), d0 = fmak(c, FMAC, reg(c, F), al, -1, bn + 3);
             sf[j] = s0; df[j] = d0;
          }
       }
-      int raw[3]; for (int j = 0; j < n; j++) if (x[j] >= 0) {
-         raw[j] = x[j]; x[j] = fp(c, FMUL, reg(c, F), raw[j], sf[j]); sum = sum < 0 ? x[j] : fp(c, FADD, reg(c, F), sum, x[j]); if (j && df[j] == df[j - 1] && x[j - 1] >= 0) continue;
-         int g = cmp(c, FLT, KF(c, eps), df[j]), h = cmp(c, FLT, KF(c, 1 - eps), df[j]); any = any < 0 ? g : op2(c, OR, reg(c, R), any, g); all = all < 0 ? h : op2(c, AND, reg(c, R), all, h);
+      int raw[3]; for (int j = 0; j < n; j++) if (x[j] >= 0) {                  /* any, all: the other way round */
+         raw[j] = c->o[k->half ? k->ch[j] : j]; x[j] = fp(c, FMUL, reg(c, F), raw[j], sf[j]); sum = sum < 0 ? x[j] : fp(c, FADD, reg(c, F), sum, x[j]); if (j && x[j - 1] >= 0 && df[j] == df[j - 1]) continue;
+         int g = opi(c, FLE, reg(c, R), df[j], fui(eps) & ~63u), h = opi(c, FLE, reg(c, R), df[j], fui(1 - eps) & ~63u); any = any < 0 ? g : op2(c, AND, reg(c, R), any, g); all = all < 0 ? h : op2(c, OR, reg(c, R), all, h);
       }
       if (any >= 0) {
          for (int j = 0; j < n; j++) if (x[j] < 0) { all = -1; break; }     /* (a byte that is always 1 is written) */
-         if (!k->keep && all >= 0) op2(c, OR, c->kill, c->kill, op2(c, AND, reg(c, R), all, cmp(c, FLT, sum, KF(c, eps))));
-         any = op2(c, AND, reg(c, R), any, opi(c, XOR, reg(c, R), c->kill, 1));
-         branch(c, BZ, any, on, on);
+         if (!k->keep && all >= 0) { int y = op2(c, CLTU, reg(c, R), all, opi(c, FLT, reg(c, R), sum, fui(eps) & ~63u)); c->kill = c->kill < 0 ? y : op2(c, OR, reg(c, R), c->kill, y); }
+         if (c->kill >= 0) any = op2(c, OR, reg(c, R), any, c->kill);
+         int part[3] = { -1, -1, -1 }; for (int j = 0; j < n; j++) if (x[j] >= 0) { int y = reg(c, F); c->v[y].many = true; x[j] = op2(c, MOV, y, -1, x[j]); }
+         const int nk = c->nk; branch(c, BNZ, any, on, on);
          int old = there(c); for (int j = 0; j < n; j++) if (x[j] >= 0) {
-            int e = tg_more & 1 ? fp(c, FCVTU | FIELD(k->half ? 4 + j : 3 - j), reg(c, F), old, -1) : fp(c, FCVTU, reg(c, F), opi(c, AND, reg(c, R), sh[j] ? opi(c, SHR, reg(c, R), old, sh[j]) : old, (uint32_t)top[j]), -1); e = fp(c, FMUL, reg(c, F), e, KF(c, 1 / top[j]));
-            fp(c, FADD, x[j], fp(c, FMUL, reg(c, F), sat(c, raw[j]), sf[j]), fp(c, FMUL, reg(c, F), e, df[j]));
+            int e = tg_more & 1 ? fp(c, FCVTU | FIELD(k->half ? 4 + j : 3 - j), reg(c, F), old, -1) : fp(c, FCVTU, reg(c, F), opi(c, AND, reg(c, R), sh[j] ? opi(c, SHR, reg(c, R), old, sh[j]) : old, (uint32_t)top[j]), -1);
+            for (int i = 0; i < j; i++) if (x[i] >= 0 && df[i] == df[j] && top[i] == top[j]) part[j] = part[i];
+            if (part[j] < 0) part[j] = fp(c, FMUL, reg(c, F), df[j], KF(c, 1 / top[j]));
+            fp(c, FADD, x[j], fp(c, FMUL, reg(c, F), sat(c, raw[j]), sf[j]), fp(c, FMUL, reg(c, F), e, part[j]));
          }
-         join(c, on);
+         join(c, on); c->nk = MIN2(c->nk, nk);
       }
    }
    for (int j = 0; j < n; j++) {
       if (x[j] >= 0 && tg_more & 1) {
-         const uint64_t f = FIELD(k->half ? 4 + j : 3 - j); bool room = c->nslot < 13;       /* (as a constant if there is room for it) */
+         const uint64_t f = FIELD(k->half ? 4 + j : 3 - j); bool room = c->nslot < 15;       /* (as a constant if there is room for it) */
          q = room ? fmak(c, FMAI | f, reg(c, R), x[j], KF(c, .5f), slot(c, 2, 2u, fui(top[j]))) : fp(c, FMULI | f, reg(c, R), fp(c, FADD, reg(c, F), x[j], KF(c, .5f / top[j])), KF(c, top[j])); both = j ? op2(c, OR, reg(c, R), both, q) : q; continue;
       }
       q = x[j] < 0 ? K(c, R, (int)top[j]) : clamp16(c, fp(c, FMULI, reg(c, R), fp(c, FADD, reg(c, F), x[j], KF(c, .5f / top[j])), KF(c, top[j])), K(c, R, 0), K(c, R, (int)top[j]));
       if (sh[j]) q = opi(c, SHL, reg(c, R), q, sh[j]);
       both = j ? op2(c, OR, reg(c, R), both, q) : q;
    }
-   op2(c, MOV, rgb, -1, both);
-   if (c->s->info.fs.uses_discard || (blend && !k->keep)) choose(c, dep, c->kill, K(c, R, 0x7FFF), z); else op2(c, MOV, dep, -1, z);
-   if (blend) { put(c, BR, 0, -1, -1, -1)->lab = end; label(c, rest); op2(c, MOV, rgb, -1, there(c)); op2(c, MOV, dep, -1, z); join(c, end); }
-   put(c, NORMAL, 0x1210, -1, rgb, dep);
+   int dep = z; if (c->kill >= 0) { dep = op2(c, MOV, reg(c, R), -1, z); cmovi(c, dep, c->kill, 0x7FFF); }
+   if (blend) {
+      int rgb = reg(c, R), d = reg(c, R); c->v[rgb].many = c->v[d].many = true; op2(c, MOV, rgb, -1, both); op2(c, MOV, d, -1, dep);
+      put(c, BR, 0, -1, -1, -1)->lab = end; c->nk = 0; label(c, rest); op2(c, MOV, rgb, -1, there(c)); op2(c, MOV, d, -1, z); join(c, end); both = rgb; dep = d;
+   }
+   put(c, NORMAL, 0x1210, -1, both, dep);
 }
 
 /* ---- two words with one instruction (tg_more & 4: LD2, & 8: ST2): the other half of the same 8 bytes comes next to the first, where nothing is in the way. Then fuse() makes one of the two if they
@@ -878,7 +1024,18 @@ static void scan(struct cc *c)
       if (!nir_src_is_const(q->src[1])) { dyn = true; continue; }
       for (int j = 0; j < q->def.num_components; j++) if (nir_def_components_read(&q->def) >> j & 1) { uint32_t x = nir_src_as_uint(q->src[0]) << 24 | (nir_src_as_uint(q->src[1]) + 4 * j); int e = 0; while (e < n && at[e] != x) e++; if (e == n && n < 17) at[n++] = x; }
    }
-   int other = c->s->info.stage == MESA_SHADER_VERTEX ? 2 + util_bitcount(vb) : 4 * util_bitcount(tex) + c->k->blend + dyn; c->uses_ubo_mem = n + other > 16;
+   const bool vs = c->s->info.stage == MESA_SHADER_VERTEX; const int other = vs ? 2 + util_bitcount(vb) : 4 * util_bitcount(tex) + c->k->blend + dyn; c->uses_ubo_mem = n + other > 16;
+   c->room = 16 - other - (c->uses_ubo_mem ? 4 : n) - 2 * !vs;      /* (finish() takes two) */
+}
+
+/* each part of the colour is written once, and for all pixels */
+static bool plain(nir_function_impl *f)
+{
+   uint32_t seen = 0; nir_foreach_block(b, f) nir_foreach_instr(i, b) {
+      nir_intrinsic_instr *o = i->type == nir_instr_type_intrinsic ? nir_instr_as_intrinsic(i) : NULL; if (!o || o->intrinsic != nir_intrinsic_store_output) continue;
+      uint32_t m = nir_intrinsic_write_mask(o) << nir_intrinsic_component(o); if (seen & m || b->cf_node.parent->type != nir_cf_node_function) return false; seen |= m;
+   }
+   return true;
 }
 
 static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int tight, bool two, size_t *bytes, char *why, size_t why_n, int *instructions)
@@ -896,19 +1053,22 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int ti
    if (vs || tight) { const nir_move_options mv = nir_move_const_undef | nir_move_load_input | nir_move_load_ubo | nir_move_copies | nir_move_comparisons; NIR_PASS(_, s, nir_opt_sink, mv); NIR_PASS(_, s, nir_opt_move, mv); }
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s)); NIR_PASS(_, s, nir_convert_from_ssa, true, false); NIR_PASS(_, s, nir_opt_dce);
    if (tight) { const nir_schedule_options so = { .threshold = 20, .fallback = tight > 3 }; NIR_PASS(_, s, nir_schedule, &so); }
-   c->f = nir_shader_get_entrypoint(s); nir_index_ssa_defs(c->f); c->nd = c->f->ssa_alloc; c->def = malloc(sizeof(int) * (c->nd + 1)); memset(c->def, -1, sizeof(int) * (c->nd + 1)); c->file = malloc(c->nd + 1);
+   NIR_PASS(_, s, nir_trivialize_registers); c->f = nir_shader_get_entrypoint(s); nir_index_ssa_defs(c->f); c->nd = c->f->ssa_alloc; c->def = malloc(sizeof(int) * (c->nd + 1)); c->file = calloc(c->nd + 1, 3); c->fuse = (int8_t *)c->file + c->nd + 1; c->which = (uint8_t *)c->fuse + c->nd + 1;
+   { int n = 0; nir_foreach_block(b, c->f) nir_foreach_instr(i, b) { nir_def *d = nir_instr_def(i); if (d) c->def[d->index] = n, n += d->num_components; } c->at = malloc(sizeof(int) * (n + 1)); memset(c->at, -1, sizeof(int) * (n + 1)); }
    if (getenv("TINYGPU_NIR")) nir_print_shader(s, stderr);
-   files(c); scan(c);
+   files(c); scan(c); plan(c);
 
    if (vs) {                                              /* the vertex' number (a warp is 32 threads or 16, R30 says it), the place of its record */
       int lanes = opi(c, AND, reg(c, R), fixed(c, R, 30), 0xffff), id = op2(c, ADD, reg(c, R), op2(c, MUL, reg(c, R), fixed(c, R, 29), lanes), fixed(c, R, 31)), base = ldk(c, R, slot(c, 5, 5u, 2u, 2u, 1u, F_SHR)), first = ldk(c, R, slot(c, 2, 5u, 0u));
-      c->var[0].reg = op2(c, ADD, reg(c, R), id, first); c->var[1].reg = op2(c, ADD, reg(c, R), base, opi(c, MUL, reg(c, R), id, 0)); c->nout = 4; for (uint32_t j = 0; j < 4; j++) { uint32_t o[3] = { 0x100, j, j }; memcpy(c->outw + 3 * j, o, sizeof o); }
+      c->vid = op2(c, ADD, reg(c, R), id, first); c->vrec = op2(c, ADD, reg(c, R), base, opi(c, MUL, reg(c, R), id, 0)); c->nout = 4; for (uint32_t j = 0; j < 4; j++) { uint32_t o[3] = { 0x100, j, j }; memcpy(c->outw + 3 * j, o, sizeof o); }
       int at = c->n - 2; while (!((c->i[at].w >> 7 & 31) == MUL && c->i[at].w >> 28 == 6)) at--;           /* (its size is known at the end) */
       c->nk = 0; list(c, &nir_start_block(c->f)->cf_node, NULL); const int rec = tg_more & 12 ? (c->nout + 1) & ~1 : c->nout; c->i[at].w = word(MUL, true, 2 * rec); c->number = rec;      /* (whole 8 bytes) */ put(c, NORMAL, 0xF0000000u, -1, -1, -1);
    } else {
-      c->number = key->blend ? 10 : 7; c->kill = reg(c, R); int rest = c->nlab++, end = c->nlab++, z = fmak(c, FMAC, reg(c, F), fixed(c, F, 0), -1, 1); z = fmak(c, FMAI, reg(c, R), fixed(c, F, 1), z, 2);
-      if (key->blend) branch(c, BNZ, cmp(c, FLT, ldk(c, F, 6), KF(c, 0)), rest, end);
-      for (int j = 0; j < 4; j++) { c->o[j] = reg(c, F); opi(c, MOV, c->o[j], -1, j == 3 ? 0x3F800000 : 0); } opi(c, MOV, c->kill, -1, 0); c->w = fp(c, FRCP, reg(c, F), plane(c, 3), -1); inputs(c);
+      c->number = key->blend ? 10 : 7; c->kill = -1; int rest = c->nlab++, end = c->nlab++, z = fmak(c, FMAC, reg(c, F), fixed(c, F, 0), -1, 1); z = fmak(c, FMAI, reg(c, R), fixed(c, F, 1), z, 2);
+      if (key->blend) branch(c, BNZ, opi(c, FLT, reg(c, R), opi(c, LDK, reg(c, R), -1, 6), 0), rest, end);
+      c->plain_out = plain(c->f); for (int j = 0; j < 4; j++) { c->o[j] = -1; if (!c->plain_out) { c->v[c->o[j] = reg(c, F)].many = true; opi(c, MOV, c->o[j], -1, j == 3 ? 0x3F800000 : 0); } }
+      if (s->info.fs.uses_discard) { c->v[c->kill = reg(c, R)].many = true; opi(c, MOV, c->kill, -1, 0); }
+      c->w = fp(c, FRCP, reg(c, F), plane(c, 3), -1); inputs(c);
       list(c, &nir_start_block(c->f)->cf_node, NULL); c->nk = 0; finish(c, z, rest, end);
    }
    c->pairs = two; if (two) pairs(c);
@@ -945,7 +1105,7 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int ti
    memcpy(q, c->in, 16 * c->nin); q += 4 * c->nin; if (vs) { memcpy(q, c->outw, 12 * c->nout); q += 3 * c->nout; } memcpy(q, sl, 4 * c->nslot); q += c->nslot; if (!vs) { memcpy(q, scaled, 16); q += 4; } memcpy(q, desc, 4 * nd); q += nd; memcpy(q, form, 4 * nf);
    *bytes = 4 * tot; if (instructions) *instructions = n; free(lab);
 end:
-   free(c->def); free(c->file); free(c); ralloc_free(s); return out;
+   free(c->def); free(c->file); free(c->at); free(c); ralloc_free(s); return out;
 }
 uint32_t *tg_compile(const nir_shader *nir, const struct tg_key *key, size_t *bytes, char *why, size_t why_n, int *instructions)
 {
