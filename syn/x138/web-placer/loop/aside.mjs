@@ -1,0 +1,15 @@
+// aside.mjs DATA PLACE SLACK TILES [OUT.place] : LUTs on tight paths that stand aside: the way in and out is at least TILES longer than the straight way from the tightest source to its tight loads; with OUT: moved one by one into the path, each only when the slack of its own wires gets better and no rule breaks
+import fs from 'fs';const A='C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(A+u);return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import('file:///'+A+'core.js'),[dn,pl,SL,TI,out]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(A+'data/'+dn+'/names.txt','utf8').split('\n'),{ca,cb,kind,cfix}=d.a,b=fs.readFileSync(pl),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length));
+const In=new Map,Out=new Map,add=(m,k,j)=>{const v=m.get(k);v?v.push(j):m.set(k,[j]);};for(let j=0;j<ca.length;j++){add(Out,ca[j],j);add(In,cb[j],j);}
+const r=i=>pos[i]>>11,q=i=>pos[i]>>3&255,D=(i,k)=>Math.abs(r(i)-r(k))+Math.abs(q(i)-q(k)),run=()=>d.sta.run(pos,12.5),own=i=>{let s=99;for(const j of[...(In.get(i)??[]),...(Out.get(i)??[])])if(cfix[j]<0)s=Math.min(s,d.sta.slack[j]);return s;};
+const tight=(L,i)=>{const s=Math.min(...L.map(j=>d.sta.slack[j]));return L.filter(j=>d.sta.slack[j]<s+.3);};
+const find=()=>{const L=[];for(const[i,I]of In){if(kind[i]!==c.LUT||!Out.has(i))continue;const O=Out.get(i),s=own(i);if(!(s<+SL))continue;const a=ca[tight(I,i)[0]],T=tight(O,i).map(j=>cb[j]);let w=0;for(const t of T)w+=D(a,i)+D(i,t)-D(a,t);w/=T.length;if(w>=+TI)L.push([w,s,i,a,T]);}return L.sort((x,y)=>(x[1]-x[0]*.03)-(y[1]-y[0]*.03));};
+let q0=run(),L=find();console.log('aside',L.length,'worst',q0.worst.toFixed(2));const sh=k=>nm[k].split('/').slice(-2).join('/').slice(-46),xy=k=>`R${r(k)}C${q(k)}`;
+for(const[w,s,i,a,T]of L.slice(0,16))console.log('  +'+w.toFixed(0),'slack',s.toFixed(2),sh(i),xy(i),'| from',xy(a),'to',[...new Set(T.map(xy))].slice(0,3).join(' '));
+if(out){const used=new Map;pos.forEach(p=>used.set(p,(used.get(p)??0)+1));const b0=d.check(pos).length;let n=0;const late0=q0.late;
+ for(const[,,i,a,T]of L.slice(0,40)){run();const s0=own(i),was=pos[i],m=[...T,a],R=m.map(r).sort((x,y)=>x-y),C=m.map(q).sort((x,y)=>x-y),y0=R[R.length>>1],x0=C[C.length>>1],S=[];for(let y=Math.max(2,y0-9);y<y0+10;y++)for(let x=x0-12;x<=x0+12;x++)for(let k=0;k<8;k++){const p=y<<11|x<<3|k;if(!(used.get(p)>0))S.push([Math.abs(y-y0)+Math.abs(x-x0),p]);}S.sort((x,y)=>x[0]-y[0]);let ok=0,t=0;
+  for(const[,p]of S){if(++t>260)break;pos[i]=p;if(d.check(pos).length>b0)continue;run();if(own(i)>s0+.25){ok=1;used.set(was,used.get(was)-1);used.set(p,1);n++;console.log('moved',sh(i),`R${was>>11}C${was>>3&255} -> ${xy(i)}`,'slack',s0.toFixed(2),'->',own(i).toFixed(2));}break;}
+  if(!ok)pos[i]=was;}
+ const e=run();console.log('moved',n,'rules broken',d.check(pos).length,'before',b0,'worst',e.worst.toFixed(2),'late',late0,'->',e.late);fs.writeFileSync(out,Buffer.from(pos.buffer,pos.byteOffset,pos.byteLength));}
