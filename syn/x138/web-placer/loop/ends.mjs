@@ -1,0 +1,5 @@
+// ends.mjs DATA PLACE NS REGEX.. : the tightest slack into the cells whose name fits, with the longest wires on the way
+import fs from 'fs';const A='C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(A+u);return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import('file:///'+A+'core.js'),[dn,pl,ns,...R]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(A+'data/'+dn+'/names.txt','utf8').split('\n'),{ca,cb}=d.a,b=fs.readFileSync(pl),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length));d.sta.run(pos,+ns);
+for(const r of R){const x=new RegExp(r),M=new Map();for(let j=0;j<ca.length;j++)if(x.test(nm[cb[j]]??'')){const s=d.sta.slack[j];if(!(s>=(M.get(cb[j])??[99])[0]))M.set(cb[j],[s,j]);}const L=[...M].sort((a,b)=>a[1][0]-b[1][0]);console.log(r,'cells',L.length);for(const[k,[s,j]]of L.slice(0,4))console.log('   ',s.toFixed(2),nm[k].split('/').pop(),`R${pos[k]>>11}C${pos[k]>>3&255}`,'<-',(nm[ca[j]]??'').split('/').pop(),'wire',d.sta.w[j].toFixed(1));}
