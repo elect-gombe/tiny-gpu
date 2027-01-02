@@ -4,17 +4,17 @@
 // > Whole lines go out by themselves while the CPU goes on. Lines written in part are completed first (a fetch), when their place is needed, after IDLE quiet cycles, or for sync.
 // > Up to 4 fetches are under way. Up to STR places are followed at a time (a copy reads its source and its destination in turn): after two misses
 //   in a row at one of them the lines behind are fetched ahead (up to AHEAD of them that nobody has read yet, AHT for all places together).
-// > sync: the CPU waits (its accesses, not the APB) until sync ends; everything is written back and forgotten, then clean: before a command goes to the GPU, and before its status is read (ae350_apb.sv).
+// > sync: first the CPU's bus has to be quiet for a while, then the CPU waits (its accesses, not the APB) until sync ends; everything is written back and forgotten, then clean: before a command goes to the GPU, and before its status is read (ae350_apb.sv).
 // > L2 != 0: behind the lines a second level in block RAMs, 2 ways of 2^L2 lines each (11: 128 KB), always the same as the memory. A line that is there comes in two beats instead of from the DDR3.
 //   Every line that the CPU reads or writes back goes into it. sn_*: each command to the memory in its order (ddr_ports.sv): what another port writes is forgotten here, so sync need not empty it.
 //   While a line's words are on their way into it, the line is one of the N (looked at first)
 // The port: a request is one line; reads 4 words a beat, in the order of the requests; writes too, in the cycle after m_wr_next; m_wdone: a later read finds what was written.
 `default_nettype none
-module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR = 3, AHT = 5) (           // 2^AW words of memory, 2^LN lines
+module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR = 3, AHT = 5, QT = 15) (           // 2^AW words of memory, 2^LN lines
     input  wire        clk, reset,
     input  wire [31:0] haddr, input wire [1:0] htrans, input wire hwrite, input wire [2:0] hsize, input wire [63:0] hwdata,
     output wire [63:0] hrdata, output wire hready,
-    input  wire        sync, output wire clean,
+    input  wire        sync_i, output wire clean,
     output reg         m_req, output reg m_we, output wire [AW-1:0] m_addr,
     input  wire        m_ack, m_wr_next, m_wdone, output reg [127:0] m_wdata,
     input  wire        m_rd_valid, input wire m_rv2, input wire [127:0] m_rdata,      // (m_rv2: m_rd_valid again, from a register of its own: for the CPU's ready alone, timing)
@@ -29,6 +29,13 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     reg [TW-1:0] tag [N-1:0]; reg [31:0] mk [N-1:0];
     // ---- the access in its data phase
     reg d_v, d_w; reg [AW+1:0] d_a; reg [7:0] strb;            // strb: its bytes
+    // ---- sync, once nothing of the CPU's is on its way: its fence does not wait for the last words on this bus, and the command (on the APB) came before them: the GPU read a line whose last 8 bytes were
+    // old (seen on the board, circuit f99k: once in some hundred pictures). So: QT quiet cycles first, the CPU's accesses go on meanwhile; if it is never quiet, after 1,023 cycles whenever no write waits
+    reg sync, syc; reg [3:0] qt; reg [9:0] qo; wire bq = !htrans[1] && !d_v, bw_ = (htrans[1] && hwrite) || (d_v && d_w);
+    always @(posedge clk) begin
+        qt <= !bq || !sync_i ? 4'd0 : qt == 4'(QT) ? qt : qt + 1'b1; qo <= !sync_i ? 10'd0 : (&qo) ? qo : qo + 1'b1;
+        sync <= sync_i && !reset && (sync || (bq && qt == 4'(QT)) || ((&qo) && !bw_)); syc <= sync && sync_i && !reset;      // (syc: what began in the cycle before sync shows in clean)
+    end
     wire [TW-1:0] d_l = d_a[AW+1:5]; wire [1:0] d_b = d_a[4:3];
     wire [N-1:0] hv, full; reg [7:0] have; wire hit = |hv; wire [LN-1:0] hl = num(hv);
     reg [N-1:0] tm;                                            // tag[i] == d_l, compared in the cycle before (timing: the answer to the CPU, whose pins are far away, begins here); see below
@@ -117,7 +124,7 @@ module ae350_ddr #(parameter AW = 28, LN = 3, AHEAD = 3, IDLE = 64, L2 = 0, STR 
     wire g_ahead = go && !g_read && !g_out && !g_fix && room && strm[ks] && pchk && !phere && !mq && !(d_v && near) && !syq && place_ok && np < (LN+1)'(AHT);
     wire g_f = g_read || g_fix || g_ahead; wire [LN-1:0] gl = g_read ? (put ? vi : rl) : g_fix ? ci : vi;
     wire fend = m_rd_valid && fb;
-    assign clean = v == '0 && fc == 3'd0 && !m_req && !wbusy && !xs;
+    assign clean = syc && sync_i && v == '0 && fc == 3'd0 && !m_req && !wbusy && !xs;
     // the marks and tags, each line for itself
     wire [TW-1:0] ha = haddr[AW+1:5]; wire dn = d_l == ha, an = paq == ha, ao = paq == d_l;      // (pa: for a line that is fetched ahead)
 `ifdef SB_SIM

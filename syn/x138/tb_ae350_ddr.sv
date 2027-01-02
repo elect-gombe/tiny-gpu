@@ -51,7 +51,7 @@ module tb;
         .ck(ck), .crst(cr[2]), .cmd_ready(a), .cmd_en(b), .cmd(m), .c_addr(ad), .wr_rdy(c), .wr_en(d), .wr_data(wd), .rd_v(e), .rd_data(q));
     int dl; ctl_model u (.ck(ck), .crst(cr[2]), .cmd_ready(a), .cmd_en(b), .cmd(m), .addr(ad), .wr_rdy(c), .wr_en(d), .wr_data(wd), .rd_v(e), .rd_data(q));
     reg [31:0] haddr = 0; reg [1:0] htrans = 0; reg hwrite = 0; reg [2:0] hsize = 0; reg [63:0] hwdata = 0; wire [63:0] hrdata; wire hready; reg sync = 0; wire clean;
-    ae350_ddr #(.AW(AW), .L2(`L2), .STR(`STR), .AHEAD(`AHD), .AHT(`AHT)) dut (.sn_v(sv), .sn_w(sw), .sn_own(so), .sn_a(sa), .clk(clk), .reset(rst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sync), .clean(clean),
+    ae350_ddr #(.AW(AW), .L2(`L2), .STR(`STR), .AHEAD(`AHD), .AHT(`AHT)) dut (.sn_v(sv), .sn_w(sw), .sn_own(so), .sn_a(sa), .clk(clk), .reset(rst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync_i(sync), .clean(clean),
         .m_req(cq_), .m_we(cw_), .m_addr(ca_), .m_ack(ack[6]), .m_wr_next(wn[6]), .m_wdone(wdn[6]), .m_wdata(cd_), .m_rd_valid(rv[6]), .m_rv2(rv[6]), .m_rdata(rdata[6*128 +: 128]));
     int unsigned bad = 0, nt = 0, nsync = 0, ngpu = 0, seed, n; bit speed, gpu;
     // ---- the GPU's ports, in the 8 MB from word GB on: 1, 9 wide reads, 5 a narrow one (nobody writes there: the first values), 4 narrow and 10 wide writes, read back at the end
@@ -83,8 +83,9 @@ module tb;
     task automatic one(int unsigned x, bit w, int s, int g); tr t; t.a = x >> s << s; t.w = w; t.s = 3'(s); t.d = {$urandom, $urandom}; t.gap = 4'(g); Q.push_back(t); endtask
     task automatic line(int unsigned x, bit w, int g); for (int i = 0; i < 4; i++) one((x & ~32'd31) | ((x + 8 * i) & 24), w, 3, i == 3 ? g : 0); endtask        // a cache's line, wrapping
     task automatic drain; wait (Q.size() == 0); @(negedge clk); while (cv) @(negedge clk); endtask
-    task automatic dosync; begin if ($urandom_range(1)) drain; else repeat ($urandom_range(40)) @(negedge clk); sync = 1;      // (the CPU goes on asking)
-         do @(negedge clk); while (!clean); nsync++;
+    int unsigned ow = 0;
+    task automatic dosync; begin if ($urandom_range(1)) drain; else repeat ($urandom_range(40)) @(negedge clk); sync = 1; ow = cv && cur.w ? nt + 1 : 0;      // (the CPU goes on asking)
+         do @(negedge clk); while (!clean); nsync++; if (nt < ow) begin bad++; if (bad < 9) $display("after sync: the write that was on the bus when it began waits still"); end
         begin automatic bit [4:0] w = p.cw, df; do begin @(negedge ck); df = p.cr - w; end while (df[4] || p.ov); @(negedge ck); end      // what was in the queue at that moment has reached the memory (nothing newer is waited for)
         foreach (rf[x]) begin automatic int unsigned y = rd(x >> 2); if (y[8*x[1:0] +: 8] !== rf[x]) begin bad++; if (bad < 9) $display("after sync: byte %h is %h, not %h", x, y[8*x[1:0] +: 8], rf[x]); end end
         rf.delete(); for (int i = 0; i < 24; i++) begin automatic int unsigned y = area[$urandom_range(7)] + $urandom_range(511);      // the GPU changes something meanwhile (by port 7), up to the last moment

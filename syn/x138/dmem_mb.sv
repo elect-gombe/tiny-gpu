@@ -131,7 +131,9 @@ module dmem_mb #(
     reg [TS-1:0] sq; reg sq_v; reg [CH-1:0] sq_g; reg [SLW:0] sq_s [BS-1:0];
     always @(posedge clk) begin sq <= st; sq_v <= !rst_q && s_v; sq_g <= rst_q ? '0 : gs; for (int b = 0; b < BS; b = b + 1) sq_s[b] <= s_sl[b]; end
     wire [17:0] s_a = a[sq * NS]; wire s_w = sq_v && !rv[sq * NS]; wire [2:0] s_k = s_a[2:0]; wire [SLW:0] s_s = sq_s[sq];
-    wire [SRB-1:0] s_r = {srow(k_m, s_s[SLW-1:0]), s_a[4:3]};
+    // where in its bank: once for every two banks, each from a register sq of its own (equal gates would be made one again): one net to all 32 block RAMs took 10 ns (timing)
+    localparam NA = (NS + 1) / 2; reg [TS-1:0] sqa [NA-1:0] /* synthesis syn_preserve = 1 */; wire [SRB:0] s_ra [NA-1:0] /* synthesis syn_keep = 1 */;
+    for (genvar n = 0; n < NA; n = n + 1) begin : sra always @(posedge clk) sqa[n] <= st; assign s_ra[n] = {srow(k_m, sq_s[sqa[n]][SLW-1:0]), a[sqa[n] * NS][4:2]}; end
     // ---- the vertex memory's lanes: NB of them a cycle, two a bank, the lowest first
     reg [TB-1:0] vt; reg [NB-1:0] v_v0, v_v1; reg [LB-1:0] v_c0 [0:NB-1], v_c1 [0:NB-1];
     wire [BT-1:0] v_any; wire [17:0] v_a [NB-1:0]; wire [NB-1:0] v_act, v_rd;
@@ -252,7 +254,7 @@ module dmem_mb #(
         wire [63:0] db = w0 ? ff_q[0][64 * h0 +: 64] : ff_q[1][64 * h1 +: 64];
         for (genvar h = 0; h < 4; h = h + 1) begin : col
             wire hi = h[0] && swd && s_k[1:0] == 2'(h ^ 1);              // (STR.F at an odd address, which no program may have: nothing)
-            smb_ram #(.AB(SRB + 1)) r (.clk(clk), .wa(we && ((s_k[1:0] == 2'(h) && !(swd && s_k[0])) || hi)), .a({s_r, s_k[2]}), .da(h[0] ? wo : wl), .qa(sa_q[g][16*h +: 16]),
+            smb_ram #(.AB(SRB + 1)) r (.clk(clk), .wa(we && ((s_k[1:0] == 2'(h) && !(swd && s_k[0])) || hi)), .a(s_ra[g / 2]), .da(h[0] ? wo : wl), .qa(sa_q[g][16*h +: 16]),
                 .wb(w0 || w1), .b(rb), .db(db[16*h +: 16]), .qb(sb_q[g][16*h +: 16]));
         end
     end endgenerate

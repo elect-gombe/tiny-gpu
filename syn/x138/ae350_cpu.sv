@@ -99,7 +99,7 @@ module ae350_cpu #(parameter CPU_ROM = "", parameter ROM_AW = 11, parameter RSTW
         initial if (CPU_ROM != "") $readmemh(CPU_ROM, rom);
         always @(posedge clk) if (rom_htrans[1]) rq <= rom[rom_haddr[ROM_AW+1:2]];
         assign rom_hrdata = rq, rom_hready = 1'b1, m_req = 1'b0, m_we = 1'b0, m_addr = 21'd0, m_wdata = 32'd0;
-        ae350_ddr #(.L2(L2)) mem (.sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .clk(clk), .reset(mrst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync(sy), .clean(clean),
+        ae350_ddr #(.L2(L2)) mem (.sn_v(sn_v), .sn_w(sn_w), .sn_own(sn_own), .sn_a(sn_a), .clk(clk), .reset(mrst), .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize), .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .sync_i(sy), .clean(clean),
             .m_req(b_req), .m_we(b_we), .m_addr(b_addr), .m_ack(b_ack), .m_wr_next(b_wr_next), .m_wdone(b_wdone), .m_wdata(b_wdata), .m_rd_valid(b_rd_valid), .m_rv2(b_rv2), .m_rdata(b_rdata));
     end else begin : first8
     assign b_req = 1'b0, b_we = 1'b0, b_addr = 28'd0, b_wdata = 128'd0;

@@ -2443,17 +2443,20 @@ module core_pipe_wide #(
     wire fill_done = fill_wr && (!ICFILL || fill_k == miss_pc[2:0]);   // the missed word
     wire fill_end = fill_wr && (!ICFILL || fill_k == 3'd7);
     wire [PB-1:0] fill_pc = ICFILL ? {miss_pc[PB-1:3], fill_k} : miss_pc;
+    // (the half of the cache the refill is for, from when it was asked for: the rest of a finished program's line may still come in the one cycle in which the next launch's program has taken over
+    // and miss_busy is not reset yet. With icc it went into the new program's half: an instruction of it was another one's until the next sweep)
+    reg icm; always @(posedge clk) if (!miss_busy) icm <= icc; wire [IB-1:0] fill_ix = ICK ? IB'({icm, fill_pc[IBP-1:0]}) : fill_pc[IB-1:0];
 
     always @(posedge clk) begin
 `ifdef TG_BIG
-        bad_v <= fill_wr; bad_a <= icx(fill_pc);
+        bad_v <= fill_wr; bad_a <= fill_ix;
     end
     // (IC2: compared a cycle later, beside the tag: timing)
     generate if (IC2 || RF2X != 0) begin : bad2 always @(*) lk_bad = bad_v && bad_a == icx(lk_pc); end
-    else begin : bad1 always @(posedge clk) lk_bad <= fill_wr && (icx(fill_pc) == icx(ic_pc)); end endgenerate
+    else begin : bad1 always @(posedge clk) lk_bad <= fill_wr && (fill_ix == icx(ic_pc)); end endgenerate
     assign lk2_bad = bad_v && bad_a == icx(lk2_pc);
     generate if (IC2) begin : icm2             // true dual port: port 1 reads or writes, port 2 reads
-        wire [IB-1:0] a1 = ic_sweeping ? ic_sw[IB-1:0] : fill_wr ? icx(fill_pc) : icx(ic_pc), a2 = icx(ic_tgt[ic_w2]); wire w1 = ic_sweeping || fill_wr;
+        wire [IB-1:0] a1 = ic_sweeping ? ic_sw[IB-1:0] : fill_wr ? fill_ix : icx(ic_pc), a2 = icx(ic_tgt[ic_w2]); wire w1 = ic_sweeping || fill_wr;
         wire [TBW+IW:0] d1 = ic_sweeping ? '0 : {1'b1, ict(miss_pc), program_mem_read_data[0]};
         always @(posedge clk) if (w1) ic_mem[a1] <= d1; else ic_rdata <= ic_mem[a1];
         always @(posedge clk) ic_rdata2 <= ic_mem[a2];
@@ -2462,10 +2465,10 @@ module core_pipe_wide #(
             if (ic_go) ic_rdata <= ic_mem[icx(ic_pc)];
 `else
         if (ic_go) ic_rdata <= ic_mem[icx(ic_pc)];
-        lk_bad <= fill_wr && (icx(fill_pc) == icx(ic_pc));
+        lk_bad <= fill_wr && (fill_ix == icx(ic_pc));
 `endif
             if (ic_sweeping) ic_mem[ic_sw[IB-1:0]] <= '0;
-            else if (fill_wr) ic_mem[icx(fill_pc)] <= {1'b1, ict(miss_pc), program_mem_read_data[0]};
+            else if (fill_wr) ic_mem[fill_ix] <= {1'b1, ict(miss_pc), program_mem_read_data[0]};
         end
 `ifdef TG_BIG
         always @(*) ic_rdata2 = '0;
