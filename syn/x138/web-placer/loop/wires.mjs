@@ -1,0 +1,5 @@
+// wires.mjs DATA PLACE FROM>TO .. : the estimated wires between cells whose names fit, the longest first
+import fs from 'fs';const A='C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(A+u);return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import('file:///'+A+'core.js'),[dn,pl,...R]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(A+'data/'+dn+'/names.txt','utf8').split('\n'),{ca,cb}=d.a,b=fs.readFileSync(pl),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length));d.sta.run(pos,12.5);const xy=k=>`R${pos[k]>>11}C${pos[k]>>3&255}`;
+for(const r of R){const[f,t]=r.split('>').map(s=>new RegExp(s)),L=[];for(let j=0;j<ca.length;j++)if(f.test(nm[ca[j]]??'')&&t.test(nm[cb[j]]??''))L.push(j);L.sort((a,b)=>d.sta.w[b]-d.sta.w[a]);console.log(r,L.length);for(const j of L.slice(0,5))console.log('   w',d.sta.w[j].toFixed(2),'slack',d.sta.slack[j].toFixed(2),nm[ca[j]].split('/').slice(-3).join('/'),xy(ca[j]),'->',nm[cb[j]].split('/').slice(-3).join('/'),xy(cb[j]));}
