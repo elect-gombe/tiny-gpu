@@ -46,6 +46,7 @@ module fp_exec #(
     parameter CM2X = 0,        // 1 (IREG = 0, NFP = T): cst_p is there for the first half of a cycle only, cst2_p for the second
     parameter RCPX = 0,        // 1 (RCP1): the reciprocals' table is outside, read at the edge between (video_dvi.sv)
 `endif
+    parameter FM3 = 0,         // 1 (GOP, IREG = 1, NFP = T): FMUL can add a third operand, r3. gop_p[6] then says: the addend is not rt
     parameter FMA = 0          // 1: multiplies go through a multiplier in front of each lane, so
                                //    FMA (rd = rs * cst + rt) takes one lane slot; FMUL is FMA with
                                //    addend -0. Multiplies come out FMD cycles later, and the core
@@ -55,6 +56,7 @@ module fp_exec #(
 `ifdef TG_BIG
     input  wire reset,
 
+    input  wire [2:0] f3_p, input wire [31:0] r3 [T-1:0],      // FM3: {minus the product, minus r3, it is one} with start_p; r3: the third register, in the cycle after start_p's, 0 for all others
     input  wire [8:0] gop_p [(T+3)/4-1:0],   // {-, fma_p, fmac_p, op_p (FCVT to an integer: FADD), sub_p}
     input  wire [T-1:0] gz_p,                // FCVT to an integer, a copy for each lane
 `else
@@ -116,7 +118,14 @@ module fp_exec #(
             always @(posedge clk) begin
                 start <= reset ? 1'b0 : start_p;
                 w <= w_p; op <= op_p; fmt <= fmt_p; sub <= sub_p; rd <= rd_p;
-                mul <= (FMA != 0) && mul_p; fma <= (FMA != 0) && fma_p; for (int q = 0; q < TG; q = q + 1) begin cst[q] <= cst_p[q]; cst2[q] <= cst2_p[q]; end fmac <= (FMA != 0) && fmac_p; fmai <= (FMA != 0) && fmai_p;
+                mul <= (FMA != 0) && mul_p; fma <= (FMA != 0) && fma_p; for (int q = 0; q < TG; q = q + 1) begin
+                    cst[q] <= cst_p[q];
+                    if (FM3 == 0) cst2[q] <= cst2_p[q];
+                    else begin      // FMAC's constant, FMUL's -0, or 0: the addend's parts are then or-ed
+                        if (!(gop_p[q][7] && gop_p[q][6])) cst2[q][30:0] <= '0; else cst2[q][30:0] <= cst2_p[q][30:0];
+                        cst2[q][31] <= gop_p[q][7] ? gop_p[q][6] && cst2_p[q][31] : !f3_p[0];
+                    end
+                end fmac <= (FMA != 0) && fmac_p; fmai <= (FMA != 0) && fmai_p;
                 for (int l = 0; l < T; l = l + 1) begin rs[l] <= rs_p[l]; rt[l] <= rt_p[l]; end
             end
         end else begin : noireg
@@ -261,6 +270,7 @@ module fp_exec #(
             end
         end
 `ifdef TG_BIG
+        wire [1:0] f3s [TG-1:0]; for (g = 0; g < TG; g = g + 1) begin : f3g if (FM3 != 0) begin : y reg [1:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) r <= f3_p[2:1]; assign f3s[g] = r; end else begin : n assign f3s[g] = 2'd0; end end
         for (g = 0; g < (T + 7) / 8; g = g + 1) begin : grp       // GOP: what eight lanes share
             reg mg /* synthesis syn_preserve = 1 */; always @(posedge clk) mg <= mf_d[FMD-2];
             assign gop[g] = mg ? 4'hA : gop_i[g][5:2]; assign gsub[g] = mg ? 2'd0 : gop_i[g][1:0];
@@ -285,12 +295,12 @@ module fp_exec #(
                 reg [31:0] ad_d [FMD-1:0];             // the addend travels beside the product
                 always @(posedge clk) begin
 `ifdef TG_BIG
-                    ad_d[0] <= l_fma ? (l_fmac ? mcst2 : b) : (f_fmt0 ? 32'h80000000 : 32'h00008000);
+                    ad_d[0] <= (FM3 != 0) ? (b & {32{!l_fmac}}) | mcst2 | {r3[g][31] ^ f3s[g / 4][0], r3[g][30:0]} : l_fma ? (l_fmac ? mcst2 : b) : (f_fmt0 ? 32'h80000000 : 32'h00008000);
                     for (int i = 1; i < FMD; i = i + 1) ad_d[i] <= ad_d[i-1];
                 end
                 alu32f #(.HAS32(HAS32), .RNE(1), .PIPE(1), .INTDIV(0), .INTOPS(0), .HASADD(0), .ONLY32(ONLY32), .DSP1(DSP1)) u_m (
                     .clk(clk), .en(1'b1), .op(4'hC), .fmt(f_fmt0), .sub(2'd0),
-                    .rs(a), .rt(l_fma ? mcst : b), .out(pm_out), .nzp());
+                    .rs({a[31] ^ (FM3 != 0 && f3s[g / 4][1]), a[30:0]}), .rt(l_fma ? mcst : b), .out(pm_out), .nzp());
                 assign la = mm ? pm_out : a;
                 assign lb = mm ? ad_d[FMD-1] : (l_x0 && !XIN) ? 32'h80000000 : b;
 `else

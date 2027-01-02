@@ -129,6 +129,7 @@ module core_pipe_wide #(
     parameter P4 = 0,              // with P2L, P2S: LD4 rd, [rs + #k] (LD with ins[17:16]) and ST4 [rs + #k], rt (ST with ins[27:26]): four words; rd, rt multiples of 4, the address one of 16 bytes. An ST4's ins[25], ins[4]: 1: word 3 stays as it is, 2: word 2, 3: words 0 and 3.
                                    // P4 = 4: ST4 alone, sent as two ST2s by the LSU: needs no block RAM and no wire to the cache (2 keeps words 2 to 4 in block RAM, too many on the GW5AST-138)
                                    // 1: both; 2: ST4 alone (an LD4 is an LD2); 3: both, an LD4's words stay where they came in (mu_o2) and the way to the register file chooses
+    parameter FM3 = 0,             // (RF2X = 2) FMUL / FMULI with ins[46]: rd = +- rs * rt +- F[ins[45:41]]; ins[39]: minus the product, ins[38]: minus the third. Read through port A in a write slot that the reservation keeps free
     parameter BRV = 0,             // BRV rs, L: BR with nzp = 0 and ins[24]: to L if bit 15 of rs is set in every lane that runs (CMP rs, R31 and BRp in one)
     parameter P2S = 0,             // the same: 1: ST2 [rs + #k], rt (ST with ins[27]): two words, rt (even) and rt + 1. rt + 1 is read a cycle after rt: no instruction issues in between
     parameter PXG = 1,             // lanes that share a pixel unit (px8): 1, 2, 4. One then takes PXG cycles, its result comes PXG - 1 later, and no FP instruction issues in the PXG - 1 cycles after it
@@ -177,7 +178,7 @@ module core_pipe_wide #(
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [THREADS_PER_BLOCK-1:0], // ... its second word
     input wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_write_ready,
     input wire [THREADS_PER_BLOCK-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy, output wire dm_hv, output wire [5:0] dm_h, output wire [DATA_MEM_ADDR_BITS+21:0] dm_nx,      // NB
-    input wire [THREADS_PER_BLOCK-1:0] dm_sl, output wire [((P4 % 4 != 0) ? 96 : 32)-1:0] dm_w2, output wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,     // P2S: the lane whose words are stored next; its second word; the op in Q stores two
+    input wire [THREADS_PER_BLOCK-1:0] dm_sl, output wire [((P4 % 4 != 0 && P4 < 4) ? 96 : 32)-1:0] dm_w2, output wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,     // P2S: the lane whose words are stored next; its second word; the op in Q stores two
     input wire [((P4 % 2 != 0) ? 96 : 32)-1:0] dm_q2,                               // P2L: the second word of what was answered a cycle ago
     input wire [2:0] sm_out,                               // SMH: the oldest slot in use of the shared memory, / 32
 
@@ -357,7 +358,7 @@ module core_pipe_wide #(
 `endif
     localparam PXD = (PXU && (PXG == 2 || PXG == 4) && T % 4 == 0 && RF2X == 2) ? PXG - 1 : 0, XD = (PXD > CVD) ? PXD : CVD;      // a pixel unit for PXG lanes: so many cycles later
     localparam RMK = (RF2X == 2) && RCS;
-    localparam [RSVN-1:0] RIM = RMK ? (RSVN'(1) << (L_INT - 1)) | (RSVN'(1) << L_INT) | (RSVN'(1) << (L_FP + CVD)) | (RSVN'(1) << (L_FP + PXD)) | (RSVN'(1) << (L_FPX - 1)) : ~RSVN'(0);
+    localparam [RSVN-1:0] RIM = RMK ? RSVN'(FM3 != 0) | (RSVN'(1) << (L_INT - 1)) | (RSVN'(1) << L_INT) | (RSVN'(1) << (L_FP + CVD)) | (RSVN'(1) << (L_FP + PXD)) | (RSVN'(1) << (L_FPX - 1)) : ~RSVN'(0);
     localparam [RSVN-1:0] RFM = RMK ? (RSVN'(1) << (L_FP - 1)) | (RSVN'(1) << (L_FPM - 1)) | (RSVN'(1) << (L_FP + 3)) : ~RSVN'(0);
     localparam XF2I = (FMA != 0) && (FPRF != 0) && (FP16 == 0);      // FCVT kind 1 uses the converter behind the FP unit too
     // PXU (138K): four bytes at once and RGB565, FCVT kind 1 with ins[37:35] not 0: it takes the converter's way out of the FP unit (px8 in fpu32r.sv).
@@ -376,6 +377,7 @@ module core_pipe_wide #(
     function automatic [3:0] l_fpi(input [IW-1:0] ins);
         l_fpi = 4'(is_fmai(ins) ? L_FPX : (XF2I && ins[11:10] == 2'd1) ? L_FP + 1 + ((XD != 0 && is_px(ins)) ? PXD : CVD) : L_FP);
     endfunction
+    function automatic is_f3(input [IW-1:0] ins); reg [63:0] i; begin i = 64'(ins); is_f3 = (FM3 != 0) && RMK && (ins[31:28] == OP_FMUL) && !ins[11] && i[46]; end endfunction
     // FPRF = 1: which file each operand / result uses
     localparam FR = (FPRF != 0) && (FP_LANES > 0) && (D == 16) && (FP32 != 0) && (FP16 == 0);
     function automatic d_f(input [IW-1:0] ins);       // the result goes to F
@@ -556,7 +558,7 @@ module core_pipe_wide #(
 `endif
                 (ins[31:28] == OP_CONST) ? ins[19:16] : (ins[31:28] == OP_BR) ? ins[11:8] : ins[3:0],        // the wait field
                 // the write port it takes: bit k - 1 for k cycles from its issue (FMA: 2 late)
-                (w_int(ins) && (UW || !wb_f(ins))) ? RSVN'(1) << (L_INT - 1 + 32'(SWAP && is_ldc_f(ins))) : (fp_i(ins) && !fp_b(ins)) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0),
+                RSVN'(is_f3(ins)) | ((w_int(ins) && (UW || !wb_f(ins))) ? RSVN'(1) << (L_INT - 1 + 32'(SWAP && is_ldc_f(ins))) : (fp_i(ins) && !fp_b(ins)) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0)),
 `ifdef TG_BIG
                 (wb_f(ins) && !UW) ? RSVN'(1) << (L_INT - 1 + 32'(SWAP && is_ldc_f(ins))) : (w_fp(ins) && !fp_i(ins)) ? RSVN'(1) << (l_fpf(ins) - 4'd1) : fp_b(ins) ? RSVN'(1) << (l_fpi(ins) - 4'd1) : RSVN'(0)};
     endfunction
@@ -970,16 +972,17 @@ module core_pipe_wide #(
                     wire [2:0] fgt, fge; for (genvar k = 0; k < 3; k = k + 1) begin : fc assign fgt[k] = sb_fpc[gw] > fpw[k]; assign fge[k] = sb_fpc[gw] >= fpw[k]; end      // more than k are on their way still; that with one more
                     wire c_op = hz(v1 && s1_hw, s1_hf, r1, ib_rs[gw], ib_sf[gw], rs) || hz(v2 && s2_hw, s2_hf, r2, ib_rs[gw], ib_sf[gw], rs) ||
                                 hz(v1 && s1_hw, s1_hf, r1 | RB'({ib_st4[gw], ib_st2[gw]}), ib_rt[gw], ib_tf[gw], rt | RB'({ib_st4[gw], ib_st2[gw]})) || hz(v2 && s2_hw, s2_hf, r2, ib_rt[gw], ib_tf[gw], rt) || (ib_nz[gw] && ((v1 && s1_cmp) || (v2 && s2_cmp)));
-                    wire c_wt = ((cw[1:0] != 2'd3) && fgt[cw[1:0]]) || (!cw[2] && ldw) || (!cw[3] && (txw || rcx[gw])) || (!OVM && ib_mem[gw] && mmw) || (ib_tex[gw] && txw);
+                    wire f3_w = (FM3 != 0) && v1 && s1_hw && s1_hf;
+                    wire c_wt = (ib_ri[gw][0] && f3_w) || ((cw[1:0] != 2'd3) && fgt[cw[1:0]]) || (!cw[2] && ldw) || (!cw[3] && (txw || rcx[gw])) || (!OVM && ib_mem[gw] && mmw) || (ib_tex[gw] && txw);
                     wire c_em = sb_fpq[gw] == 3'd0 && !v1 && !v2 && !v3 && !sb_mem[gw] && !sb_tex[gw] && !rcx[gw];
                     wire c_ok = !(rc_busy && (ib_rcp[gw] || (rc_w[gw] && ib_fp[gw]))) && c_go && ibuf_valid[gw] && !c_op && !c_wt && !((ib_last[gw] || ib_syn[gw]) && !c_em);
                     wire [IW-1:0] ni = nbuf[gw]; wire [RB-1:0] ns = fs(ni), nt = ft(ni); wire i_ld = is_ld(in);
                     wire n_rcb, n_xr, n_xt, n_mem, n_fp, n_fmul, n_tex, n_emit, n_last, n_br, n_hw, n_hf, n_cmp, n_rs, n_rt, n_sf, n_tf, n_s32, n_nz; wire [3:0] n_z, nw; wire [RSVN-1:0] n_ri, n_rf;
                     assign {n_rcb, n_xr, n_xt, n_mem, n_fp, n_fmul, n_tex, n_emit, n_last, n_br, n_hw, n_hf, n_cmp, n_rs, n_rt, n_sf, n_tf, n_s32, n_nz, n_z, nw, n_ri, n_rf} = nbd[gw];
                     wire [RB-1:0] n_m4 = RB'({(P4 != 0) && n_z[3] && ni[26], n_z[3]});      // (an ST2's, an ST4's registers)
-                    wire n_op = hz(v1 && s1_hw, s1_hf, r1, n_rs, n_sf, ns) || hz(v2 && s2_hw, s2_hf, r2, n_rs, n_sf, ns) || hz(ib_hw[gw], ib_hf[gw], rd, n_rs, n_sf, ns) ||
+                    wire n_op /* synthesis syn_keep = 1 */ = hz(v1 && s1_hw, s1_hf, r1, n_rs, n_sf, ns) || hz(v2 && s2_hw, s2_hf, r2, n_rs, n_sf, ns) || hz(ib_hw[gw], ib_hf[gw], rd, n_rs, n_sf, ns) ||
                                 hz(v1 && s1_hw, s1_hf, r1 | n_m4, n_rt, n_tf, nt | n_m4) || hz(v2 && s2_hw, s2_hf, r2, n_rt, n_tf, nt) || hz(ib_hw[gw], ib_hf[gw], rd | n_m4, n_rt, n_tf, nt | n_m4) || (n_nz && (ib_cmp[gw] || (v1 && s1_cmp) || (v2 && s2_cmp)));
-                    wire n_wt = ((nw[1:0] != 2'd3) && (ib_fp[gw] && !ib_rcb[gw] ? fge[nw[1:0]] : fgt[nw[1:0]])) || (!nw[2] && (ldw || i_ld)) || (!nw[3] && (txw || ib_tex[gw] || rcx[gw] || ib_rcb[gw])) ||
+                    wire n_wt /* synthesis syn_keep = 1 */ = (n_ri[0] && (f3_w || ((FM3 != 0) && ib_hw[gw] && ib_hf[gw]))) || ((nw[1:0] != 2'd3) && (ib_fp[gw] && !ib_rcb[gw] ? fge[nw[1:0]] : fgt[nw[1:0]])) || (!nw[2] && (ldw || i_ld)) || (!nw[3] && (txw || ib_tex[gw] || rcx[gw] || ib_rcb[gw])) ||
                                 (!OVM && n_mem && (mmw || ib_mem[gw])) || (n_tex && (txw || ib_tex[gw]));
                     wire n_ok = LKA > 1 && UW && PF && c_go && nbuf_valid[gw] && !ib_br[gw] && !ib_last[gw] && !n_last && !n_z[0] && !n_op && !n_wt && !(rc_busy && (n_rf[RSVN-1-CVD] || (rc_w[gw] && n_fp)));
                     // the write ports, looked at in the cycle before: what is reserved by then, moved on by one. An instruction that issues now can only take the port of the next one if its
@@ -1187,18 +1190,18 @@ module core_pipe_wide #(
             end
         end
         end else begin : qn
-            localparam SB_ = (NS > 1) ? $clog2(NS) : 1, NE = (NS > 4) ? 16 : 8, EB = $clog2(NE), EX = EB + 32'(P4 == 4);      // rows of tab: NS places, one in Q, two in P, one that is filled in next, and one that became free a cycle ago
+            localparam SB_ = (NS > 1) ? $clog2(NS) : 1, NE = (NS > 4) ? 16 : 8, EB = $clog2(NE), EX = EB + 32'(P4 >= 4);      // rows of tab: NS places, one in Q, two in P, one that is filled in next, and one that became free a cycle ago
             // the order: P
             reg [1:0] pn; reg ph, pt; reg [2*((T+3)/4)-1:0] phq /* synthesis syn_preserve = 1 */;     // phq: ph for every four lanes, for the addresses and for the data (timing)
             reg [WB-1:0] pf_w [1:0]; reg [RB-1:0] pf_rd [1:0]; reg [T-1:0] pf_en [1:0]; reg [1:0] pf_two, pf_f, pf_ld, pf_pr; reg [EB-1:0] pf_e [1:0];
             // P4 = 4: an ST4 stays at P's head after it has gone into Q once (stay) and goes again for its other two words (pf_hi), 8 bytes on: two ST2s out of one instruction. Their words lie
             // in the upper half of the data's RAMs, in the same row (the top bit of EX); the address is the same but for bit 2. The second does not wait for the first when that goes aside; the row is
             // free when both are through (eu has a bit for each), and only the second counts in mu_cnt
-            reg [1:0] pf_hi, pf_st; wire stay = (P4 == 4) && pf_st[ph] && !pf_hi[ph];
+            reg [1:0] pf_hi, pf_st; wire stay = (P4 >= 4) && pf_st[ph] && !pf_hi[ph];
             // the places
             reg [NS-1:0] sl_v, sl_r, sl_two, sl_f, sl_ld, sl_pr; reg [WB-1:0] sl_w [NS-1:0]; reg [RB-1:0] sl_rd [NS-1:0]; reg [T-1:0] sl_en [NS-1:0]; reg [EX-1:0] sl_e [NS-1:0]; wire [NS-1:0] sl_b;      // sl_r: its lines are there
             // Q
-            reg [EX-1:0] q_e; reg q_fir; assign q_fi = (P4 == 4) && q_fir; reg [T-1:0] q_ms, q_ten; reg [NB-1:0] q_id; reg q_sp, q_rp, q_w8, q_any; reg r_lq, r_ll; reg [T-1:0] r_nq; assign q_mis = q_ms, q_rep = q_rp, r_l = r_lq, r_nm = r_nq;      // lanes that wait, those of the op; q_w8: nobody of it asks; q_any: some are answered
+            reg [EX-1:0] q_e; reg q_fir; assign q_fi = (P4 >= 4) && q_fir; reg [T-1:0] q_ms, q_ten; reg [NB-1:0] q_id; reg q_sp, q_rp, q_w8, q_any; reg r_lq, r_ll; reg [T-1:0] r_nq; assign q_mis = q_ms, q_rep = q_rp, r_l = r_lq, r_nm = r_nq;      // lanes that wait, those of the op; q_w8: nobody of it asks; q_any: some are answered
             // the places are looked at in turn, a cycle ahead: srdy: one goes on next, sri: which, sle: its row (for every four lanes). Chosen in the same cycle it was 3 levels and two long ways before the table's address (timing)
             reg [SB_-1:0] srr, sri, sfi, si0, si1; reg srdy; wire [NS-1:0] sc0 = sl_v & ~sl_b, sc1 = sc0 & ~(NS'(1) << sri);      // (what sl_r has next; 0: nobody goes on now, 1: sri does)
             wire [SB_-1:0] sr1 = (sri == SB_'(NS - 1)) ? '0 : sri + 1'b1, sin = tks ? si1 : si0; always @(*) begin
@@ -1229,9 +1232,9 @@ module core_pipe_wide #(
                 nav <= !rst_q && !srdy && p_go && !q_free; nmv <= nav && !srdy && p_go && !q_free; nm <= nmc; n2v <= nmv && !srdy && p_go && !q_free && pf_ld[ph]; n2d <= |nm; n2l <= n2c; naw <= !pf_ld[ph]; nad <= pf_l[ph] != pf_h[ph]; nal <= pf_l[ph]; nah <= pf_h[ph]; na <= na4[pf_h[ph][5:2]];
             end
             wire h_ld = pf_ld[ph]; wire [WB-1:0] h_w = pf_w[ph];
-            reg pblk; always @(*) begin pblk = 1'b0; for (int s = 0; s < NS; s = s + 1) if (sl_v[s] && sl_w[s] == h_w && !(h_ld && sl_ld[s]) && !(P4 == 4 && pf_hi[ph])) pblk = 1'b1; end      // (an ST4's second half: whoever of its warp is aside is its first)
+            reg pblk; always @(*) begin pblk = 1'b0; for (int s = 0; s < NS; s = s + 1) if (sl_v[s] && sl_w[s] == h_w && !(h_ld && sl_ld[s]) && !(P4 >= 4 && pf_hi[ph])) pblk = 1'b1; end      // (an ST4's second half: whoever of its warp is aside is its first)
             reg [1:0] p4h [1:0]; always @(posedge clk) for (int h = 0; h < 2; h = h + 1) p4h[h] <= {p4h[h][0], !rst_q && s2_m && s2_p4 && !s2_ld && pt == h[0]};      // P4: an ST4's words come in over four cycles: it does not go on before the last is in its row
-            wire p_go = pn != 2'd0 && !pblk && !((P4 % 4 != 0) && p4h[ph] != 2'd0), p_gq = p_go && !(q_w == h_w && !(h_ld && q_ld) && !(P4 == 4 && pf_hi[ph]));       // P's first can go; also if Q's goes aside
+            wire p_go = pn != 2'd0 && !pblk && !((P4 % 4 != 0 && P4 < 4) && p4h[ph] != 2'd0), p_gq = p_go && !(q_w == h_w && !(h_ld && q_ld) && !(P4 >= 4 && pf_hi[ph]));       // P's first can go; also if Q's goes aside
             reg q_clr; always @(posedge clk) q_clr <= !(|(q_id & dm_busy));      // (dm_busy: of the next cycle; q_id stays from the cycle before q_w8 on: timing)
             assign q_rdy = q_w8 && q_clr && !(q_sp && srdy);                                         // its lines are there: it asks again
             // (pkq: whether another could go on, from the cycle before: once true it stays so until Q is free; at worst Q goes aside a cycle later. It was on the way to all of Q's enables; timing)
@@ -1246,15 +1249,15 @@ module core_pipe_wide #(
             for (genvar s = 0; s < NS; s = s + 1) begin : sid reg [NB-1:0] v; assign sl_b[s] = |v; always @(posedge clk) v <= ((q_park && spi == SB_'(s)) ? q_id : v) & dm_busy; end
             wire eot; wire tkp = q_free && !srdy && p_go, pop = tkp && !stay;
             // addresses and data
-            reg [(1<<EX)-1:0] eu; reg [EB-1:0] fe, fen; always @(*) begin fen = '0; for (int i = NE - 1; i >= 0; i = i - 1) if (!eu[i] && !(P4 == 4 && eu[(i + NE) % (1 << EX)]) && fe != EB'(i)) fen = EB'(i); end
+            reg [(1<<EX)-1:0] eu; reg [EB-1:0] fe, fen; always @(*) begin fen = '0; for (int i = NE - 1; i >= 0; i = i - 1) if (!eu[i] && !(P4 >= 4 && eu[(i + NE) % (1 << EX)]) && fe != EB'(i)) fen = EB'(i); end
             wire [EX-1:0] pfx [1:0]; assign pfx[0] = EX'({pf_hi[0], pf_e[0]}), pfx[1] = EX'({pf_hi[1], pf_e[1]}); wire [EX-1:0] re = srdy ? sl_e[sri] : pfx[ph];
             wire [EX-1:0] req [2*((T+3)/4)-1:0]; for (genvar q = 0; q < 2*((T+3)/4); q = q + 1) begin : reqc assign req[q] = srq[q] ? sle[q] : pfx[phq[q]]; end
             reg f4a, f4b; reg [EB-1:0] fe1, fe2; always @(posedge clk) begin fe1 <= fe; fe2 <= fe1; f4a <= !rst_q && s2_m && s2_p4 && !s2_ld; f4b <= f4a; end      // (an ST4's words come in four cycles one after another)
-            assign eot = (P4 == 4) && eu[q_e ^ (EX'(NE))];      // (the other half of this ST4 is not through: the op ends with that one)
-            wire [EX-1:0] wd; if (P4 == 4) begin : wdr reg [EX-1:0] r; always @(posedge clk) r <= rst_q ? '0 : f4a ? {1'b1, fe1} : {1'b0, s2_m ? fen : fe}; assign wd = r; end else begin : wdf assign wd = EX'(fe); end      // where EXEC's word goes: fe, and for an ST4's third the other half
+            assign eot = (P4 >= 4) && eu[q_e ^ (EX'(NE))];      // (the other half of this ST4 is not through: the op ends with that one)
+            wire [EX-1:0] wd; if (P4 >= 4) begin : wdr reg [EX-1:0] r; always @(posedge clk) r <= rst_q ? '0 : f4a ? {1'b1, fe1} : {1'b0, s2_m ? fen : fe}; assign wd = r; end else begin : wdf assign wd = EX'(fe); end      // where EXEC's word goes: fe, and for an ST4's third the other half
             for (gl = 0; gl < T; gl = gl + 1) begin : tb
                 (* ram_style = "distributed" *) reg [DATA_MEM_ADDR_BITS-1:0] taba [0:NE-1]; (* ram_style = "distributed" *) reg [2*D-1:0] tabd [0:(1<<EX)-1];
-                wire [DATA_MEM_ADDR_BITS-1:0] o = taba[req[gl / 4][EB-1:0]] | ((P4 == 4) ? DATA_MEM_ADDR_BITS'({req[gl / 4][EX-1], 2'b00}) : '0); wire [2*D-1:0] od = tabd[req[(T+3)/4 + gl / 4]]; assign nx_a[gl] = o;
+                wire [DATA_MEM_ADDR_BITS-1:0] o = taba[req[gl / 4][EB-1:0]] | ((P4 >= 4) ? DATA_MEM_ADDR_BITS'({req[gl / 4][EX-1], 2'b00}) : '0); wire [2*D-1:0] od = tabd[req[(T+3)/4 + gl / 4]]; assign nx_a[gl] = o;
                 always @(posedge clk) begin taba[fe] <= s2_a[gl]; tabd[wd] <= {s2_rt_hi[gl], s2_rt[gl]}; end       // (all the time: row fe is free, and with s2_m it is the op's)
                 always @(posedge clk) if (qt2[gl]) begin q_addr[gl] <= o; {q_wd_hi[gl], q_wd[gl]} <= od; end
             end
@@ -1289,7 +1292,7 @@ module core_pipe_wide #(
                 pn <= pn + 2'(s2_m) - 2'(pop); if (tkp) pf_hi[ph] <= 1'b1; if (pop) begin ph <= !ph; phq <= {(2*((T+3)/4)){!ph}}; end
                 if (s2_m) begin pt <= !pt; pf_w[pt] <= s2_w; pf_rd[pt] <= fd(s2_ins); pf_two[pt] <= s2_two; pf_f[pt] <= FR && s2_ins[4]; pf_ld[pt] <= s2_ld; pf_pr[pt] <= s2_pr; pf_en[pt] <= s2_en; pf_e[pt] <= fe; pf_st[pt] <= s2_p4 && !s2_ld; pf_hi[pt] <= 1'b0; end
                 // the rows
-                if (q_end) eu[q_e] <= 1'b0; if (s2_m) begin eu[fe] <= 1'b1; if (P4 == 4 && s2_p4 && !s2_ld) eu[{1'b1, fe}] <= 1'b1; fe <= fen; end
+                if (q_end) eu[q_e] <= 1'b0; if (s2_m) begin eu[fe] <= 1'b1; if (P4 >= 4 && s2_p4 && !s2_ld) eu[{1'b1, fe}] <= 1'b1; fe <= fen; end
                 if (rst_q) begin      // (last: it counts)
                     p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; rldq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; phq <= '0; pt <= 1'b0; pf_hi <= '0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
                 end
@@ -1298,8 +1301,8 @@ module core_pipe_wide #(
             // It is fetched from the row when the cache takes the lane's first word: no register a lane
             reg [1:0] pf_p4, pf_sk [1:0], q_sk, sl_sk [NS-1:0]; reg [NS-1:0] sl_p4;      // P4: an op of four words; the words that an ST4 leaves alone
             if (P4 != 0) begin : p4
-                if (P4 == 4) begin : tw assign dm_p2 = {q_ld ? 2'd0 : q_sk, 1'b0, q_pr && !q_ld}; end else begin : fo assign dm_p2 = {(q_p4 && !q_ld) ? q_sk : 2'd0, q_p4 && !q_ld, q_pr && !q_ld}; end      // (4: q_sk: the words this half leaves alone)
-                wire [1:0] ps = (P4 != 4) ? pf_sk[ph] : !pf_st[ph] ? 2'd0 : pf_hi[ph] ? {pf_sk[ph][0], pf_sk[ph] == 2'd2} : {1'b0, pf_sk[ph] == 2'd3};
+                if (P4 >= 4) begin : tw assign dm_p2 = {q_ld ? 2'd0 : q_sk, 1'b0, q_pr && !q_ld}; end else begin : fo assign dm_p2 = {(q_p4 && !q_ld) ? q_sk : 2'd0, q_p4 && !q_ld, q_pr && !q_ld}; end      // (4: q_sk: the words this half leaves alone)
+                wire [1:0] ps = (P4 < 4) ? pf_sk[ph] : !pf_st[ph] ? 2'd0 : pf_hi[ph] ? {pf_sk[ph][0], pf_sk[ph] == 2'd2} : {1'b0, pf_sk[ph] == 2'd3};
                 always @(posedge clk) begin
                     if (q_free) begin q_p4 <= srdy ? sl_p4[sri] : pf_p4[ph]; q_sk <= srdy ? sl_sk[sri] : ps; q_fir <= !srdy && stay; end
                     for (int s = 0; s < NS; s = s + 1) if (q_park && spi == SB_'(s)) begin sl_p4[s] <= q_p4; sl_sk[s] <= q_sk; end
@@ -1309,11 +1312,11 @@ module core_pipe_wide #(
             if (P2S != 0) begin : p2s
                 wire [EX-1:0] qe4 [(T+3)/4-1:0]; wire [31:0] w2 [T-1:0]; reg [31:0] o;
                 for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : qe reg [EX-1:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) if (q_free) r <= req[q]; assign qe4[q] = r; end
-                wire [EX-1:0] wt; if (P4 == 4) begin : wtr reg [EX-1:0] r; always @(posedge clk) r <= f4b ? {1'b1, fe2} : {1'b0, fe}; assign wt = r; end else begin : wtf assign wt = EX'(fe1); end
-                if (P4 % 4 == 0) begin : w2l for (gl = 0; gl < T; gl = gl + 1) begin : l (* ram_style = "distributed" *) reg [31:0] t2 [0:(1<<EX)-1]; always @(posedge clk) t2[wt] <= {s2_rt_hi[gl], s2_rt[gl]}; assign w2[gl] = t2[qe4[gl / 4]] & {32{dm_sl[gl]}}; end
+                wire [EX-1:0] wt; if (P4 >= 4) begin : wtr reg [EX-1:0] r; always @(posedge clk) r <= f4b ? {1'b1, fe2} : {1'b0, fe}; assign wt = r; end else begin : wtf assign wt = EX'(fe1); end
+                if ((P4 % 4 == 0 || P4 > 4)) begin : w2l for (gl = 0; gl < T; gl = gl + 1) begin : l (* ram_style = "distributed" *) reg [31:0] t2 [0:(1<<EX)-1]; always @(posedge clk) t2[wt] <= {s2_rt_hi[gl], s2_rt[gl]}; assign w2[gl] = t2[qe4[gl / 4]] & {32{dm_sl[gl]}}; end
                 always @(*) begin o = '0; for (int l = 0; l < T; l = l + 1) o = o | w2[l]; end assign dm_w2[31:0] = o; end
                 // P4: words 2, 3 and 4, in block RAM. All are written at the same time, so an ST2's second word is in all three; an ST4's registers 2, 3 a cycle and two later. They come by the edge that takes the op, a cycle later than t2's
-                if (P4 % 4 != 0) begin : w34
+                if (P4 % 4 != 0 && P4 < 4) begin : w34
                     reg [EB-1:0] wa3, wa4; always @(posedge clk) begin wa3 <= f4a ? fe1 : fe; wa4 <= f4b ? fe2 : fe; end
                     localparam LB = (T > 1) ? $clog2(T) : 1; reg [LB-1:0] ln; always @(*) begin ln = '0; for (int l = 0; l < T; l = l + 1) if (dm_sl[l]) ln = ln | LB'(l); end
                     wire [32*T-1:0] sw; for (gl = 0; gl < T; gl = gl + 1) begin : s assign sw[32*gl +: 32] = {s2_rt_hi[gl], s2_rt[gl]}; end
@@ -1352,7 +1355,7 @@ module core_pipe_wide #(
                 pm = pm + 32'(m); pa = pa + 32'(o);
             end
             final if (pm != 0 || pa != 0) $display("PAIR NOTE: %0d pairs in the shared or the vertex memory, %0d at 8 n + 4", pm, pa);
-            always @(posedge clk) if (!rst_q && ((s2_m && pn == 2'd2 && !pop) || eu[fe] || (P4 == 4 && (eu[(32'(fe) + NE) % (1 << EX)] || (s2_m && wd != EX'(fe)) || (s2_m && f4a) || (s2_m && f4b) || (tkp && pf_hi[ph] && ((f4a && fe1 == pf_e[ph]) || (f4b && fe2 == pf_e[ph]))))) || (s2_m && fen == fe) || (q_v && !eu[q_e]))) $display("SB_ERROR t=%0t LSU: P or the rows are full", $time);
+            always @(posedge clk) if (!rst_q && ((s2_m && pn == 2'd2 && !pop) || eu[fe] || (P4 >= 4 && (eu[(32'(fe) + NE) % (1 << EX)] || (s2_m && wd != EX'(fe)) || (s2_m && f4a) || (s2_m && f4b) || (tkp && pf_hi[ph] && ((f4a && fe1 == pf_e[ph]) || (f4b && fe2 == pf_e[ph]))))) || (s2_m && fen == fe) || (q_v && !eu[q_e]))) $display("SB_ERROR t=%0t LSU: P or the rows are full", $time);
             integer np = 0, nw = 0, nh = 0, nb = 0, nt = 0; always @(posedge clk) if (!rst_q) begin np = np + 32'(q_park); nw = nw + 32'(q_w8 && !q_park); nh = nh + 32'(q_w8 && !q_park && !q_rdy && pn != 0); nb = nb + 32'(q_free && !srdy && pn != 0 && pblk); nt = nt + 32'(q_park && q_ld && q_any); end
             final $display("NB core: put aside %0d (in two parts %0d), waited in Q %0d (another behind it %0d), order kept %0d cycles", np, nt, nw, nh, nb);
             initial if (!(EVF && PQ && UW && TEXC)) begin $display("ERROR core_pipe_wide: NB needs EVF, RF2X = 2, !MEMQ, TEXC"); $finish; end
@@ -1364,18 +1367,18 @@ module core_pipe_wide #(
             for (int l = 0; l < T; l = l + 1) if (s2_en[l] && s2_a[l][0] && (s2_ld || s2_i || s2_ins[12:11] != 2'd2)) $display("SB_ERROR t=%0t LDR.F / STR.F at an odd address", $time);   // (but STR.F to the shared memory: dmem_mb)
 `endif
         wire [31:0] o4 [T-1:0]; for (gl = 0; gl < T; gl = gl + 1) begin : lo4
-            if (P4 == 3) begin : y wire [1:0] s = r_sl[gl / 4]; wire [95:0] m = 96'(mu_o2[gl]); assign o4[gl] = s[1] ? (s[0] ? m[95:64] : m[63:32]) : (s[0] ? m[31:0] : {mu_out_hi[gl], mu_out[gl]}); end else begin : n assign o4[gl] = '0; end
+            if (P4 % 4 == 3) begin : y wire [1:0] s = r_sl[gl / 4]; wire [95:0] m = 96'(mu_o2[gl]); assign o4[gl] = s[1] ? (s[0] ? m[95:64] : m[63:32]) : (s[0] ? m[31:0] : {mu_out_hi[gl], mu_out[gl]}); end else begin : n assign o4[gl] = '0; end
         end
         for (gw = 0; gw < WARPS; gw = gw + 1) begin : wdone
             assign mem_complete[gw] = r_v && (mu_w == gw);
             assign ml_ld[gw] = r_ld; assign ml_f[gw] = r_f; assign ml_rd[gw] = r_rd; assign ml_ldl[gw] = r_ld && r_l; assign ml_l[gw] = r_l;
             for (gl = 0; gl < T; gl = gl + 1) begin : lane
-                assign lsu_out[gw * T + gl] = (P2L != 0 && P4 == 3) ? o4[gl][15:0] : (P2L != 0 && r_ph[gl / 4]) ? mu_o2[gl][15:0] : mu_out[gl];
+                assign lsu_out[gw * T + gl] = (P2L != 0 && P4 % 4 == 3) ? o4[gl][15:0] : (P2L != 0 && r_ph[gl / 4]) ? mu_o2[gl][15:0] : mu_out[gl];
             end
         end
         for (gl = 0; gl < T; gl = gl + 1) begin : lhi
             assign data_mem_read_address_q[gl] = q_addr[gl];
-            assign lsu_out_hi[gl] = (P2L != 0 && P4 == 3) ? o4[gl][31:16] : (P2L != 0 && r_ph[gl / 4]) ? mu_o2[gl][31:16] : mu_out_hi[gl];
+            assign lsu_out_hi[gl] = (P2L != 0 && P4 % 4 == 3) ? o4[gl][31:16] : (P2L != 0 && r_ph[gl / 4]) ? mu_o2[gl][31:16] : mu_out_hi[gl];
         end
         // what the data memory wants to know first, a register each: known when Q is filled from P
         reg [T-1:0] q_rq, q_cv, q_cs;
@@ -1522,9 +1525,9 @@ module core_pipe_wide #(
     endfunction
     wire [KW-1:0] kk [KG-1:0];
     // and the FP unit: FMAC's constant, FMA, the operation; FCVT from an unsigned number
-    wire [8:0] go [KG-1:0]; wire [T-1:0] gz;
+    wire [8:0] go [KG-1:0]; wire [T-1:0] gz; wire [31:0] f3_d [T-1:0];      // f3_d: FM3's third register, 0 when there is none, from the edge between in the cycle after EXEC
     function automatic zdec(input [IW-1:0] ins); zdec = ins[31:28] == OP_FCVT && ins[11:10] == 2'd1; endfunction
-    function automatic [8:0] gdec(input [IW-1:0] ins); gdec = {(I32 != 0) && ins[31:28] == OP_FCVT && ins[11:10] == 2'd0, (ins[31:28] == OP_FMUL) && ins[11], ins[6], zdec(ins) ? 4'hA : ins[31:28], ins[11:10]}; endfunction
+    function automatic [8:0] gdec(input [IW-1:0] ins); gdec = {(I32 != 0) && ins[31:28] == OP_FCVT && ins[11:10] == 2'd0, (ins[31:28] == OP_FMUL) && ins[11], (FM3 != 0) ? !ins[11] || ins[6] : ins[6], zdec(ins) ? 4'hA : ins[31:28], ins[11:10]}; endfunction
     if (UW) begin : gzr reg [T-1:0] z /* synthesis syn_preserve = 1 */; always @(posedge clk) z <= {T{zdec(s1_ins)}}; assign gz = z; end else begin : gzc assign gz = {T{zdec(s2_ins)}}; end
     for (genvar q = 0; q < KG; q = q + 1) begin : kg
         if (UW) begin : r
@@ -2219,8 +2222,8 @@ module core_pipe_wide #(
             wire [31:0] cq_m [TG-1:0], c2q_m [TG-1:0];
             for (gl = 0; gl < TG; gl = gl + 1) begin : cm assign cq_m[gl] = c_q[gl] & {16'hFFFF, FMSK}; assign c2q_m[gl] = c2_q[gl] & {16'hFFFF, FMSK}; end
 `ifdef TG_BIG
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .RCN(RCN), .SFU(SFU), .FAST(DSP1), .DSP1(DSP1), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .XIN(DUAL != 0), .U16(I32), .ONLY32(!FP16), .GOP(UW)) fp_exec_instance (
-                .clk(clk), .reset(rst_q),
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .RCN(RCN), .SFU(SFU), .FAST(DSP1), .DSP1(DSP1), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .XIN(DUAL != 0), .U16(I32), .ONLY32(!FP16), .GOP(UW), .FM3(FM3)) fp_exec_instance (
+                .clk(clk), .reset(rst_q), .f3_p({is_f3(e_ins) && e_ins[IW-25], is_f3(e_ins) && e_ins[IW-26], is_f3(e_ins)}), .r3(f3_d),
                 .gop_p(go), .gz_p(gz), .start_p(e_fpv), .w_p(e_w), .op_p(e_op), .fmt_p(s2_f32),
                 .sub_p(e_ins[11:10]), .rd_p(fd(e_ins)), .rs_p(a), .rt_p(b), .busy(unused_busy),
                 .mul_p(e_op == OP_FMUL), .fma_p((e_op == OP_FMUL) && e_ins[11]), .cst_p(cq_m), .fmac_p(e_ins[6]), .fmai_p(is_fmai(e_ins)), .fk_p(e_ins[34:32]), .bg_p(e_ins[35]), .pre_bg(pre_bg), .pre_n(pre_n), .pre_w(pre_w), .pre_fk(fp_pfk), .cst2_p(c2q_m), .ridx_e(ridx),
@@ -2632,13 +2635,21 @@ module core_pipe_wide #(
         wire fp_fw = fp_wr && !((fp_done_op == OP_FCVT) && !fp_done_wide);
         // the port's reservation for this cycle, a register, holds back the others (instead of wb_i || fp_iw: timing)
         // UW: the preload has its cycle reserved too (pl_g, a register), before TEX and loads: whether they come this cycle was on the way to the launcher (timing)
-        reg pl_g; always @(posedge clk) pl_g <= UW && RASTER && !rst_q && preload_nx[0] && !rsv_i[1] && !(preload_nx[1] && rsv_f[1]);
+        reg pl_g; always @(posedge clk) pl_g <= UW && RASTER && !rst_q && preload_nx[0] && !rsv_i[1] && !(FM3 != 0 && iss_ri[0]) && !(preload_nx[1] && rsv_f[1]);
         // (UW: both in one register, and one for the texture cache's answers: timing)
         reg iwr /* synthesis syn_preserve = 1 */, iwt /* synthesis syn_preserve = 1 */;
         wire iwn = !rst_q && (rsv_i[1] || iss_ri[0] || (RASTER && preload_nx[0] && !(preload_nx[1] && rsv_f[1]))); always @(posedge clk) begin iwr <= iwn; iwt <= iwn; end
         wire iw_rsv = UW ? iwr : rsv_i[0] || pl_g;
 `ifdef SB_SIM
         always @(posedge clk) if (!rst_q && UW && iwr != (rsv_i[0] || pl_g)) $display("SB_ERROR t=%0t iwr", $time);
+        // FM3: its slot is its own, and nothing writes the register it reads in the cycle it is read or later
+        reg f3_q; reg [AB:0] f3_a; integer f3_n = 0; final if (FM3 != 0) $display("FM3: %0d", f3_n);
+        always @(posedge clk) if (UW && FM3 != 0) begin
+            f3_q <= s1_f3; f3_a <= a_wa; if (!rst_q && s1_f3) f3_n = f3_n + 1;
+            if (!rst_q && s1_f3 != (s1_valid && !s1_l1 && is_f3(s1_ins))) $display("SB_ERROR t=%0t FM3: said at issue", $time);
+            if (!rst_q && s1_f3 && (a_any || !rsv_i[0])) $display("SB_ERROR t=%0t FM3: its slot is not free", $time);
+            if (!rst_q && s1_f3 && ((b_any && b_wa == a_wa) || (s2_valid && s2_w == s1_w && s2_hw && s2_hf && fd(s2_ins) == a_wa[RB-1:0]) || (s3_valid && s3_we && s3_f && {s3_w, s3_rd} == a_wa[AB-1:0]))) $display("SB_ERROR t=%0t FM3: r3 is not written yet", $time);
+        end
 `endif
         wire tx_go = RASTER && tex_done && !iw_rsv;
         wire ld_any = mem_complete[mw] && ml_ld[mw];
@@ -2698,16 +2709,19 @@ module core_pipe_wide #(
         wire a_lh = !xi_v && !a_tx && a_ld;                       // the upper half is the load's (the others that write by this port have none, WB its own)
         wire a_fl = !a_wb && a_lh && ml_f[mw];
         wire [TG-1:0] a_txq, a_lhq; for (genvar q = 0; q < TG; q = q + 1) begin : atq assign a_txq[q] = RASTER && (TEXC ? tr_v2[q] : tex_done) && !pl_g; assign a_lhq[q] = !xi_vq[q] && !a_txq[q] && a_ld; end
-        wire [AB:0] a_wa = {wb_f2 || a_fl, a_wb ? {s3_w, s3_rd} : xi_v ? {xi_w, xi_rd} : a_tx ? {tex_w, tex_rd} : a_ld ? {mw, ml_rd[mw]} : {pl_w, preload_ra}};
+        reg s1_f3; always @(posedge clk) s1_f3 <= (FM3 != 0) && !rst_q && iss_ri[0];      // FM3: READ has one: port A's address for the next shared edge is its third register's
+        wire [AB:0] a_wa = s1_f3 ? {1'b1, s1_w, RB'(s1_ins[IW-19 -: 5])} : {wb_f2 || a_fl, a_wb ? {s3_w, s3_rd} : xi_v ? {xi_w, xi_rd} : a_tx ? {tex_w, tex_rd} : a_ld ? {mw, ml_rd[mw]} : {pl_w, preload_ra}};
         wire [TG-1:0] a_fm; for (genvar q = 0; q < TG; q = q + 1) begin : afm assign a_fm[q] = s3_wq[q] ? s3_f : a_lhq[q] && ml_f[mw]; end      // (= a_wa[AB] where something is written: that was one net to all lanes: timing)
         wire [AB:0] b_wa = {!(fp_iw || (ld_i && !LDA)), b_fp ? {fp_done_w, fp_done_rd} : (pl_f || LDA) ? {pl_w, preload_fa} : {mw, ml_rd[mw]}};
         wire a_any = a_wb || xi_v || (tx_go && !spr(tex_rd)) || pl_go || (LDA && (ld_f || (ld_i && !spr(ml_rd[mw])))), b_any = b_fp || (!LDA && (ld_f || (ld_i && !spr(ml_rd[mw])))) || pl_f;
         wire a_all = !a_wb && !xi_v && !a_tx && !a_ld;
         // (RF2X = 2: the write addresses for the edge after, a copy for every four lanes: one register for all lanes was routed 10 ns)
-        wire [AB:0] a_wq [TG-1:0], b_wq [TG-1:0];
+        wire [AB:0] a_wq [TG-1:0], b_wq [TG-1:0]; wire [TG-1:0] r3_r, r3_g;      // r3_r: the next shared edge reads a third register; r3_g: the edge between takes it
         for (genvar q = 0; q < TG; q = q + 1) begin : wac
             reg [AB:0] a /* synthesis syn_preserve = 1 */; reg [AB:0] b /* synthesis syn_preserve = 1 */;
             always @(posedge clk) begin a <= a_wa; b <= b_wa; end
+            reg r, g /* synthesis syn_preserve = 1 */; if (FM3 != 0) begin : f3 reg x /* synthesis syn_preserve = 1 */, y /* synthesis syn_preserve = 1 */; always @(posedge clk) begin x <= s1_f3; y <= x; end always @(*) begin r = x; g = y; end end else begin : nf3 always @(*) begin r = 1'b0; g = 1'b0; end end
+            assign r3_r[q] = r; assign r3_g[q] = g;
             assign a_wq[q] = a; assign b_wq[q] = b;
         end
         wire [T-1:0] a_am = am[a_wa[AB-1:RB]], b_am = am[b_wa[AB-1:RB]];
@@ -2742,7 +2756,7 @@ module core_pipe_wide #(
             wire [31:0] uq1, uq2;              // RF2X = 2: the operands, integers or F
             if (RF2X == 2) begin : urf
 `ifdef TG_BIG
-                rf_u2x #(.AB(AB), .SWAP(1)) rf (.clk(clk), .clk2(clk2), .mid(rf_mid[gl]),
+                rf_u2x #(.AB(AB), .SWAP(1), .R3(FM3)) rf (.clk(clk), .clk2(clk2), .mid(rf_mid[gl]), .r3_r(r3_r[gl / 4]), .r3_g(r3_g[gl / 4]), .rd3(f3_d[gl]),
                     .wei(a_any && (a_all || a_am[gl]) && !(s3_wq[gl / 4] ? s3_no[gl] : NB != 0 && a_lhq[gl / 4] && shlsu.r_nm[gl])), .wai(a_wa), .wai_q(a_wq[gl / 4]), .waf_q(b_wq[gl / 4]),
                     .wdi({s3_wq[gl / 4] ? s3_val_hi[gl] : (lsu_out_hi[gl] & {16{a_lhq[gl / 4] && (ml_f[mw] || shlsu.r_two)}}) | (px_q[gl][31:16] & {16{XD == 0 || (xpx[gl / 4] && xi_vq[gl / 4])}}),
                           (s3_wq[gl / 4] ? s3_val[gl] : xi_vq[gl / 4] ? xi_d[gl] : a_txq[gl / 4] ? tex_res[gl] : a_ld ? lsu_out[gl] : preload_d[gl]) & ((FALL == 0 && a_fm[gl / 4]) ? FMSK : 16'hFFFF)}),

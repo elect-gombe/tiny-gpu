@@ -5,6 +5,7 @@
 // one through each port. Same cycles as rf_shared; no bypass.
 // All addresses have the file's half in their top bit: 0 integers, 1 F. (Either write port writes both; never the same register at a time.)
 module rf_u2x #(
+    parameter R3 = 0,               // 1 (SWAP): a third register through port A at the shared edge, in a cycle that writes nothing there
     parameter SWAP = 0,             // 1: rf_2x's: reads at the edge between, from addresses the core holds in registers (ra1_q, ra2_q), writes at the shared edge
     parameter AB = 7                // address bits of one half, up to 9
 ) (
@@ -15,6 +16,8 @@ module rf_u2x #(
     input wire [AB:0] ra1_early, input wire [AB:0] ra2_early,
     input wire [AB:0] ra1_q, input wire [AB:0] ra2_q,           // SWAP: the same a clk later
     input wire [AB:0] wai_q, input wire [AB:0] waf_q,           // SWAP: wai, waf a clk later
+    input wire r3_r, input wire r3_g,       // R3: wai_q is read at the next shared edge; a clk later: rd3 takes it at the edge between, else 0
+    output wire [31:0] rd3,                 // there from that edge to the next one of its kind
     output wire [31:0] rd1, output wire [31:0] rd2
 );
 `ifdef TG_GOWIN
@@ -30,11 +33,17 @@ module rf_u2x #(
     always @(posedge clk2) begin wi2 <= wi; ai2 <= ai; di2 <= di; wf2 <= wf; af2 <= af; df2 <= df; end
     wire [9:0] a = 10'(!mid ? ai2 : ra1_q), b = 10'(!mid ? af2 : ra2_q);
 `endif
+`ifdef TG_BIG
+    if (R3 != 0) begin : t
+        reg [31:0] c; always @(posedge clk2) if (mid) begin if (!r3_g) c <= '0; else c <= rd1; end
+        assign rd3 = c;
+    end else begin : nt assign rd3 = '0; end
+`endif
     for (genvar i = 0; i < 2; i = i + 1) begin : m
         DPB #(.READ_MODE0(1'b0), .READ_MODE1(1'b0), .WRITE_MODE0(2'b00), .WRITE_MODE1(2'b00), .BIT_WIDTH_0(16), .BIT_WIDTH_1(16),
               .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
 `ifdef TG_BIG
-            .DOA(rd1[16*i +: 16]), .DOB(rd2[16*i +: 16]), .CLKA(clk2), .CLKB(clk2), .CEA(rdn || wi), .CEB(rdn || wf), .OCEA(1'b1), .OCEB(1'b1),
+            .DOA(rd1[16*i +: 16]), .DOB(rd2[16*i +: 16]), .CLKA(clk2), .CLKB(clk2), .CEA(rdn || wi || (R3 != 0 && r3_r)), .CEB(rdn || wf), .OCEA(1'b1), .OCEB(1'b1),
             .RESETA(1'b0), .RESETB(1'b0), .WREA(!rdn && wi), .WREB(!rdn && wf), .ADA({a, 4'b0011}), .ADB({b, 4'b0011}),
             .BLKSELA(3'b000), .BLKSELB(3'b000), .DIA(di[16*i +: 16]), .DIB(df[16*i +: 16]));
 `else
@@ -45,6 +54,7 @@ module rf_u2x #(
     end
 `else
     reg [31:0] m [0:(2 << AB) - 1]; reg [31:0] q1, q2;
+    if (R3 != 0) begin : t reg [31:0] q3, c; always @(posedge clk) begin q3 <= m[wai]; c <= r3_r ? q3 : '0; end assign rd3 = c; end else begin : nt assign rd3 = '0; end
     always @(posedge clk) begin
         q1 <= m[ra1_early]; q2 <= m[ra2_early];
         if (wei) m[wai] <= wdi;

@@ -30,3 +30,14 @@ In simulation (`SB_SIM`) the core prints `PAIR NOTE` for a pair in the shared or
 How it is made: a row of the data cache's four block RAMs is read together, so the second word is there already. It goes to the lanes through one register (`dm_q2`), the choice of it is made once. For a store the cache says which lane is next (`dm_sl`), the core gives that lane's second word (`dm_w2`), and the block RAM beside the first one is written in the same cycle.
 
 `P4`: all four words of the row go to the lanes (`dm_q2`, 96 bits) and come from them (`dm_w2`), so an op of four words takes the cache as long as one of one word. A lane keeps the three words behind the first and moves them down one by one; an ST4 waits in the unit until its last register has come. Random test: sim/x138exp/four-words/quad_random.py on the branch 138k-sim-experiments.
+
+## The forms of `P4`
+
+| `P4` | LD4 | ST4 | words that wait for the store |
+|---|---|---|---|
+| 1 | the three words behind the first move down one by one | four words in one access | three groups of 16 block RAMs |
+| 3 | the same words, chosen by a 4:1 multiplexer: fewer LUTs than 1 | as 1 | as 1 |
+| 4 | none | one instruction that the unit sends as two ST2s | LUT-RAM |
+| 7 | as 3 | as 4 | LUT-RAM |
+
+Synthesis of the whole circuit (16 lanes) against `P4` = 4: 3 takes 573 LUTs and 48 block RAMs more and 127 LUT-RAMs fewer, 1 takes 810 LUTs more.
