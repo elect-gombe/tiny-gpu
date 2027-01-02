@@ -1482,7 +1482,7 @@ module core_pipe_wide #(
 `ifdef TG_BIG
     // What a lane's integer side needs to know of the instruction in EXEC. LEAN: worked out in READ and kept in a register for every eight lanes,
     // near them (timing: the decoding and one net to all lanes took a third of the cycle)
-    localparam KW = 22, KSUB = 0, KADD = 1, KSHD = 2, KMM = 3, KI8 = 4, KAB = 5, KANB = 6, KBNA = 7, KP0 = 8, KP32 = 9, KP16 = 10, KAS = 11, KPL = 12, KPH = 13, KEQ = 14, KLT = 15,
+    localparam KW = 23, KMU = 22, KSUB = 0, KADD = 1, KSHD = 2, KMM = 3, KI8 = 4, KAB = 5, KANB = 6, KBNA = 7, KP0 = 8, KP32 = 9, KP16 = 10, KAS = 11, KPL = 12, KPH = 13, KEQ = 14, KLT = 15,
         KUN = 16, KFC = 17, KSHL = 18, KSHR = 19, KI = 20, KFS = 21, KG = (T + 3) / 4;      // (KG: a copy for every four lanes: timing)
     function automatic [KW-1:0] kdec(input [IW-1:0] ins);
         reg i, nop, mm, shd, lsh, mhi, mul; reg [4:0] f; reg [3:0] op, su;
@@ -1500,6 +1500,7 @@ module core_pipe_wide #(
         kdec[KEQ] = i && (f == I_EQ || f == I_FEQ || f == I_FLE); kdec[KLT] = i && (f == I_LT || f == I_LTU || f == I_FLT || f == I_FLE);
         kdec[KUN] = f == I_LTU; kdec[KFC] = f == I_FEQ || f == I_FLT || f == I_FLE;
         kdec[KSHL] = LOGIC && nop && su == SUB_SHL || (i && f == I_SHL); kdec[KSHR] = LOGIC && nop && su == SUB_SHR || (i && f == I_SHR);
+        kdec[KMU] = !(kdec[KSHL] || kdec[KSHR]);
     endfunction
     wire [KW-1:0] kk [KG-1:0];
     // and the FP unit: FMAC's constant, FMA, the operation; FCVT from an unsigned number
@@ -1524,6 +1525,20 @@ module core_pipe_wide #(
     reg [32:0] mb32 [T-1:0];
     reg [64:0] prod32 [T-1:0];
 `ifdef TG_BIG
+    // DSP1: the multiplier's second operand: rt, or for a left shift by n 2^n, for a right shift 2^(16 - n % 16), decoded in two parts: q: which four bits, o4: which of them.
+    // Three LUTs one after the other (timing): the right shift's straight from n, without 16 - n first
+    wire [31:0] mbd [T-1:0];
+    generate for (gl = 0; gl < T; gl = gl + 1) begin : gmb
+        if (I32 != 0 && DSP1 != 0) begin : d
+            wire [KW-1:0] k = kk[gl / 4]; wire [4:0] n = s2_rt[gl][4:0];
+            wire n4 /* synthesis syn_keep = 1 */; wire [3:0] ts /* synthesis syn_keep = 1 */, o4 /* synthesis syn_keep = 1 */; wire [4:0] er /* synthesis syn_keep = 1 */; wire [7:0] q /* synthesis syn_keep = 1 */;
+            assign n4 = n[4] && k[KI];
+            for (genvar j = 0; j < 4; j = j + 1) begin : a assign ts[j] = k[KSHL] && n[3:2] == 2'(j), o4[j] = k[KSHR] ? 2'(2'd0 - n[1:0]) == 2'(j) : n[1:0] == 2'(j); end
+            for (genvar j = 0; j < 5; j = j + 1) begin : b wire [4:0] m = 5'd16 - {1'b0, n[3:0]}; assign er[j] = m[4:2] == 3'(j); end
+            for (genvar j = 0; j < 8; j = j + 1) begin : c if (j < 5) assign q[j] = (ts[j % 4] && n4 == (j > 3)) || (er[j] && k[KSHR]); else assign q[j] = ts[j % 4] && n4; end
+            for (genvar i = 0; i < 32; i = i + 1) begin : f assign mbd[gl][i] = (o4[i % 4] && q[i / 4]) || ((i < 16 ? s2_rt[gl][i % 16] : s2_rt_hi[gl][i % 16]) && k[KMU]); end
+        end else begin : n assign mbd[gl] = '0; end
+    end endgenerate
     always @(*) begin
         reg [4:0] n; reg [7:0] q; reg [3:0] o4;
         reg g_shl, g_shr, g_i;
@@ -1551,10 +1566,7 @@ module core_pipe_wide #(
                 if (DSP1) begin
                     // 32 x 26 bits (the DSP's 27 have a sign). Right shifts by n: times 2^(16 - n % 16), then the bits from 16 on, or from 32 on (n >= 16). The second operand's upper 6 bits
                     // give 6 more bits of the lower half
-                    n = {s2_rt[l][4] && g_i, s2_rt[l][3:0]}; if (g_shr) n = 5'd16 - {1'b0, n[3:0]};
-                    q = 8'(g_shl || g_shr) << n[4:2]; o4 = 4'd1 << n[1:0];
-                    for (int k = 0; k < 32; k = k + 1) mb32[l][k] = (o4[k % 4] && q[k / 4]) || (k < 16 ? s2_rt[l][k % 16] : s2_rt_hi[l][k % 16]) && !(g_shl || g_shr);
-                    mb32[l][32] = 1'b0;
+                    mb32[l] = {1'b0, mbd[l]};
                     prod32[l] = 65'(58'({s2_rs_hi[l], s2_rs[l]} * mb32[l][25:0]));
                     prod32[l][31:26] = prod32[l][31:26] + 6'(s2_rs[l][5:0] * mb32[l][31:26]);
                 end else
