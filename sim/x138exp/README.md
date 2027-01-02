@@ -604,3 +604,49 @@ As fast as 16 lanes at 80 MHz (a line through the two clocks): blocks of 16 at 7
 - Synthesis of the whole circuit, nothing routed: N = 16: LUT -120, registers -212, MULTALU27X18 54 -> 48, a BSRAM less. N = 8: LUT -136, registers -145, 54 -> 50, a BSRAM less. The LUTs stay: the multiplications were in DSPs before, and the registers that hand out and collect 16 threads stay whatever the number of units.
 - Levels, N = 16: fpw 10, muw 9, rdy_q 10, ibuf_valid 11, as before. Deeper than before: a register of the CPU's DMA (8 -> 9), which this does not touch, and two short ones in fp_exec (1 -> 2). N = 8 came out with several paths a level deeper (nbuf_valid 12 -> 13), from another choice of the synthesis.
 - Three forms before it made fpw or rdy_q a level deeper (10 -> 11): the hold of the same warp belongs into the ready bit, and "the unit works" has to be a register.
+
+## One unit for 1/x, 1/sqrt, sqrt, 2^x, log2, sin and cos (2027-01-02; simulated and synthesized, not routed)
+
+`special-functions/`: `sfu.sv` takes the place of the reciprocal unit behind `reciprocal_goes_on.py 16` (`special_functions.py`, a parameter SFU). The instruction is FRCP with a number in ins[34:32]: `FRCP:n.32 rd, rs`, n = 0 1/x, 1 1/sqrt, 2 sqrt, 3 2^x, 4 log2, 5 sin, 6 cos (of x turns: angle / 2 pi). Both multipliers (two DSPs, as before) and the way out are shared; only the table's rows differ (512 rows of 60 bits, two block RAMs instead of one, made by `gen.py`). 16 threads take 19 cycles, three more than the reciprocal unit alone; other instructions go on.
+
+How wrong (a million numbers each; "instructions": the driver's sequences of today, worked out by hand in `abs.cpp`):
+
+| | range | the unit, worst | instructions, worst |
+|---|---|---:|---:|
+| 1/sqrt(x), relative | 1 .. 4 | 5.1e-6 | 4.8e-5 |
+| sqrt(x), relative | 1 .. 4 | 4.3e-6 | 4.8e-5 |
+| 2^x, relative | -8 .. 8 | 4.8e-6 | 9.7e-6 |
+| log2(x), absolute | 0.7 .. 1.4 | 2.4e-6 | 1.3e-5 |
+| log2(x), absolute | 0.001 .. 0.7 | 3.1e-5 | 3.8e-5 |
+| sin, cos, absolute | one turn | 3.7e-6 | 1.2e-5, 1.6e-5 |
+| sin, relative | 0.0001 .. 0.01 turns | 2.7e-3 | 1.1e-5 |
+
+1/x is today's result bit for bit (every mantissa, 6 million random numbers). Weak: sin of very small angles and log2 very near 1 have a small absolute error but few right digits, and sin / cos are not usable from 2048 turns on. No tan (sin, cos, 1/x and a multiply), no atan.
+
+Size, whole circuit (source of f109):
+
+| | LUT | registers | ALU | MULTALU27X18 | BSRAM |
+|---|---:|---:|---:|---:|---:|
+| today, a unit every four lanes | 70213 | 46451 | 9664 | 54 | 258 |
+| one reciprocal unit | 70077 | 46241 | 9621 | 48 | 257 |
+| one unit for all functions | 70605 | 46468 | 9703 | 48 | 258 |
+
+Levels: fpw 10 and muw 9 as today, rdy_q 10 -> 9; the unit itself at most 8 (its rounding), 6 elsewhere. On this source both new circuits came out a level deeper than today's in nbuf_valid (12 -> 13), ibuf_valid (11 -> 12) and a few others, which was not so on f106's source and not in a third synthesis (the shared unit before its leading-zero count was made shorter: nbuf_valid 11): the synthesis' choice, so look at it again when one of them is to be routed.
+
+Checked: each function as an instruction, 4 x 16,384 numbers at four paces of the memory, against the unit alone; 22 random runs of 16 programs (four sets of programs with every function, against the same circuit at the quiet pace; two sets with 1/x only, against today's circuit), 0 words unlike; the nine scenes, the same pictures but for the known pixel of equal depth in 245, which today's circuit changes too. Cycles against today's circuit of the same source (the programs use 1/x only):
+
+| | one reciprocal unit | one unit for all functions |
+|---|---:|---:|
+| MMD 90 | +0.2 % | 0.0 % |
+| MMD 245 | -0.5 % | -0.4 % |
+| window | 0 | 0 |
+| terrain | -1.7 % | +0.3 % |
+| GTK 3-1, 4-1, 7-1, 8, 11-1 together | -3.1 % | -3.1 % |
+
+What the new instructions themselves bring in cycles has not been measured: no compiler makes them yet.
+
+## The reciprocals without the stop, at random (2027-01-02)
+
+`reciprocal-tests/`: `rcp_random.py` makes programs full of reciprocals, with multiplies, additions, conversions, loads of one and two words, TEX.LF and branches right behind them and the shortest wait fields that are right. 16 sets of 16 programs at four paces of the memory (the CPU's port busy in three of them): 62,914,560 words, none unlike today's circuit, no fault from the checks. `cov.py` counts what met: every distance from 2 to 25 cycles behind an FRCP for other warps' multiplies but the two that are held (1 and 14). Five faults put in on purpose (`mut.py`) are all found.
+
+RCN = 0 against the circuit without the change, synthesized: the same number of parts of every kind. `same_netlist_lut.py` (the order of a LUT's inputs does not count) leaves 64 of 117,203 parts, ten of them registers; their inputs are the same functions, 31 in all combinations, 9 (59 to 65 signals) in a million random ones.
