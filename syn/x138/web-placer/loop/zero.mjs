@@ -1,0 +1,6 @@
+// zero.mjs DATA PLACE : connections the estimate gives no wire though the cells are in different tiles, by kind of the cells
+import fs from 'fs';const A='C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(A+u);return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const c=await import('file:///'+A+'core.js'),[dn,pl]=process.argv.slice(2),d=await c.load('data/'+dn+'/'),nm=fs.readFileSync(A+'data/'+dn+'/names.txt','utf8').split('\n'),{ca,cb,kind}=d.a,b=fs.readFileSync(pl),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length));d.sta.run(pos,12.5);
+console.log('fields',Object.keys(d.a).join(' '));const M=new Map();for(let j=0;j<ca.length;j++)if(d.sta.w[j]<.01&&(pos[ca[j]]>>3)!==(pos[cb[j]]>>3)){const k=kind[ca[j]]+'>'+kind[cb[j]];const m=M.get(k)??{n:0,far:0,ex:''};m.n++;const l=Math.abs((pos[ca[j]]>>11)-(pos[cb[j]]>>11))+Math.abs((pos[ca[j]]>>3&255)-(pos[cb[j]]>>3&255));if(l>m.far){m.far=l;m.ex=nm[ca[j]].split('/').pop()+' -> '+nm[cb[j]].split('/').pop()+' slack '+d.sta.slack[j].toFixed(1);}M.set(k,m);}
+for(const[k,m]of M)console.log(k,m.n,'farthest',m.far,m.ex);
