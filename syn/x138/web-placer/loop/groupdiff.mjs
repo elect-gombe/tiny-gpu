@@ -6,4 +6,4 @@ const one=async(dn,pl)=>{const d=await c.load('data/'+dn+'/'),nm=fs.readFileSync
 for(let j=0;j<ca.length;j++)if(cnet[j]>=0){const s=S.get(cnet[j])??S.set(cnet[j],[ca[j],999,-1,999,-1]).get(cnet[j]);for(const k of[ca[j],cb[j]]){const y=pos[k]>>11,x=pos[k]>>3&255;s[1]=Math.min(s[1],y);s[2]=Math.max(s[2],y);s[3]=Math.min(s[3],x);s[4]=Math.max(s[4],x);}}
 for(const[s,y0,y1,x0,x1]of S.values()){const v=g(U(nm[s]));v[1]++;v[2]+=y1-y0+x1-x0;}return G;};
 const P=await one(a[0],a[1]),Q=await one(a[2],a[3]),K=[...new Set([...P.keys(),...Q.keys()])].map(k=>[k,P.get(k)??[0,0,0],Q.get(k)??[0,0,0]]);const t=(G)=>[...G.values()].reduce((s,v)=>s+v[2],0);console.log('net half-perimeters in all',t(P),t(Q));
-for(const[k,p,q]of K.sort((a,b)=>(b[2][2]-b[1][2])-(a[2][2]-a[1][2])).slice(0,14))console.log('  +'+(q[2]-p[2]),k,'cells',p[0],'->',q[0],'nets',p[1],'->',q[1]);
+for(const[k,p,q]of K.sort((a,b)=>(b[2][2]-b[1][2])-(a[2][2]-a[1][2])).slice(0,+(process.argv[6]??14)))console.log('  +'+(q[2]-p[2]),k,'cells',p[0],'->',q[0],'nets',p[1],'->',q[1]);
