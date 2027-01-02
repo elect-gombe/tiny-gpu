@@ -1143,9 +1143,10 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int wa
    { bool ch = true; while (ch) { ch = false; NIR_PASS(ch, s, nir_opt_algebraic_late); if (ch) { NIR_PASS(_, s, nir_opt_copy_prop); NIR_PASS(_, s, nir_opt_dce); NIR_PASS(_, s, nir_opt_cse); } } }
    NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL); known(s); NIR_PASS(_, s, nir_shader_lower_instructions, lower_filter, lower, NULL); better(s, false);
    if (vs) { NIR_PASS(_, s, nir_lower_io_to_scalar, nir_var_shader_out, NULL, NULL); better(s, false); soon(s); }
+   if (!way) NIR_PASS(_, s, nir_opt_licm, NULL);           /* (what is the same each time round is made before the loop, and needs a register in it) */
    { const nir_move_options mv = nir_move_const_undef | nir_move_load_input | nir_move_load_ubo | nir_move_copies | nir_move_comparisons; NIR_PASS(_, s, nir_opt_sink, mv); NIR_PASS(_, s, nir_opt_move, mv); }
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s)); NIR_PASS(_, s, nir_convert_from_ssa, true, false); once(s); NIR_PASS(_, s, nir_opt_dce);
-   if (way) { const nir_schedule_options so = { .threshold = 20, .fallback = way == 2 }; NIR_PASS(_, s, nir_schedule, &so); }
+   if (way > 1) { const nir_schedule_options so = { .threshold = 20, .fallback = way == 3 }; NIR_PASS(_, s, nir_schedule, &so); }
    NIR_PASS(_, s, nir_trivialize_registers); c->f = nir_shader_get_entrypoint(s); nir_index_ssa_defs(c->f); c->nd = c->f->ssa_alloc; c->def = malloc(sizeof(int) * (c->nd + 1)); c->file = calloc(c->nd + 1, 3); c->fuse = (int8_t *)c->file + c->nd + 1; c->which = (uint8_t *)c->fuse + c->nd + 1;
    { int n = 0; nir_foreach_block(b, c->f) nir_foreach_instr(i, b) { nir_def *d = nir_instr_def(i); if (d) c->def[d->index] = n, n += d->num_components; } c->at = malloc(sizeof(int) * (n + 1)); memset(c->at, -1, sizeof(int) * (n + 1)); }
    if (getenv("TINYGPU_NIR")) nir_print_shader(s, stderr);
@@ -1197,8 +1198,8 @@ end:
 }
 uint32_t *tg_compile(const nir_shader *nir, const struct tg_key *key, size_t *bytes, char *why, size_t why_n, int *instructions)
 {
-   uint32_t *q = NULL; int n = 0;                          /* as it is written; in an order that looks at the registers; in one that needs as few as it can */
-   for (int k = 0; k < 3 && !q; k++) {
+   uint32_t *q = NULL; int n = 0;                          /* as it is written, but for the loops; as it is written; in an order that looks at the registers; in one that needs as few as it can */
+   for (int k = 0; k < 4 && !q; k++) {
       q = compile(nir, key, k, bytes, why, why_n, &n); if (!q && (!why_n || (!strstr(why, "registers") && !(strstr(why, "instructions") && n < (tg_more & 16 ? 1080 : 540))))) break;      /* (the others are not so much shorter) */
    }
    if (q && instructions) *instructions = n;
