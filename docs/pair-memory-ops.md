@@ -44,4 +44,6 @@ Synthesis of the whole circuit (16 lanes) against `P4` = 4: 3 takes 573 LUTs and
 
 `P4H` = 1 with `P4` = 1 or 3: no block RAM for the words that wait. They stay in the two LUT-RAMs that every lane has (words 1 and 3, words 2 and 4; twice as many rows), which are read twice a cycle on the double clock. A register beside each lane takes them and is 0 for the lanes that are not served, so the way to the cache is an OR. Same cycles as with block RAM. Whole circuit with `P4` = 3 and `FM3`: 72,518 LUTs and 260 block RAMs (with block RAM 71,953 and 308).
 
+This form works (the synthesized netlist passes the tests), but it is too dense to route as well: the core has 11 % more nets than with `P4` = 4, and about three times as many crowded tiles. `P4` = 7 (an LD4 in one access, an ST4 as two halves) has about half of that growth and half of the gain. `FM3` alone adds 189 LUTs and 122 nets.
+
 Forms that bring four words of all lanes to one place, in LUT-RAM or in block RAM, were too dense to route.

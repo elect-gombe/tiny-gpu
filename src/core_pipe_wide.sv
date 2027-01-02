@@ -1340,8 +1340,9 @@ module core_pipe_wide #(
                         wire [31:0] y = t2[{q_p4 && !md[gl / 4], qe4[gl / 4]}]; reg [31:0] r2 /* synthesis syn_preserve = 1 */, r3 /* synthesis syn_preserve = 1 */, r4 /* synthesis syn_preserve = 1 */; assign g2[gl] = r2, g3[gl] = r3, g4[gl] = r4;
 `ifdef TG_GW5A
                         // (r4 on clk2 with an enable as well: without one the tool made its reset of a LUT a bit)
-                        always @(posedge clk2) if (!md[gl / 4]) begin if (!dm_sl[gl]) r4 <= '0; else r4 <= y; end
-                        always @(posedge clk2) if (md[gl / 4]) begin if (!dm_sl[gl]) begin r2 <= '0; r3 <= '0; end else begin r2 <= y; r3 <= od3[gl]; end end
+                        reg ml /* synthesis syn_preserve = 1 */ = 1'b0; always @(posedge clk2) ml <= !m0;      // (md, one for each lane's enables: one for four drove 256 of them in half a cycle)
+                        always @(posedge clk2) if (!ml) begin if (!dm_sl[gl]) r4 <= '0; else r4 <= y; end
+                        always @(posedge clk2) if (ml) begin if (!dm_sl[gl]) begin r2 <= '0; r3 <= '0; end else begin r2 <= y; r3 <= od3[gl]; end end
 `else
                         always @(posedge clk) if (!dm_sl[gl]) r4 <= '0; else r4 <= y;
                         always @(*) begin r2 = dm_sl[gl] ? t2[{1'b0, qe4[gl / 4]}] : '0; r3 = dm_sl[gl] ? tb[gl].tabd[{1'b1, qe4[gl / 4]}] : '0; end
