@@ -93,8 +93,8 @@ struct tg_winsys *tg_winsys_drm(int fd)
 
 	if (s)
 		{ struct drm_tinygpu_info n = { 0 }; int r = call(fd, DRM_IOCTL_TINYGPU_INFO, &n); s->w = (struct tg_winsys){ create, destroy, submit, finish, import, r ? 640 : n.width, r ? 480 : n.height, finish_to }; s->fd = fd;
-			const char *m = getenv("TINYGPU_MORE"); s->w.more = m ? (u32)atoi(m) & (TG_MORE_FIELDS | TG_MORE_PIXELS | TG_MORE_LD2 | TG_MORE_ST2 | TG_MORE_LONG) : r ? 0 : (n.features & TINYGPU_INFO_FIELDS ? TG_MORE_FIELDS : 0) | (n.features & TINYGPU_INFO_PIXELS ? TG_MORE_PIXELS : 0) |
-				(n.features & TINYGPU_INFO_LD2 ? TG_MORE_LD2 : 0) | (n.features & TINYGPU_INFO_ST2 ? TG_MORE_ST2 : 0) | (n.features & TINYGPU_INFO_LONG ? TG_MORE_LONG : 0);
+			const char *m = getenv("TINYGPU_MORE"); s->w.more = m ? (u32)atoi(m) & (TG_MORE_FIELDS | TG_MORE_PIXELS | TG_MORE_LD2 | TG_MORE_ST2 | TG_MORE_LONG | TG_MORE_FUNCTIONS) : r ? 0 : (n.features & TINYGPU_INFO_FIELDS ? TG_MORE_FIELDS : 0) | (n.features & TINYGPU_INFO_PIXELS ? TG_MORE_PIXELS : 0) |
+				(n.features & TINYGPU_INFO_LD2 ? TG_MORE_LD2 : 0) | (n.features & TINYGPU_INFO_ST2 ? TG_MORE_ST2 : 0) | (n.features & TINYGPU_INFO_LONG ? TG_MORE_LONG : 0) | (n.features & TINYGPU_INFO_FUNCTIONS ? TG_MORE_FUNCTIONS : 0);
 			if (!r)						/* (TINYGPU_MORE is about the instructions) */
 				s->w.more |= (n.features & TINYGPU_INFO_COPY ? TG_MORE_COPY : 0) | (n.features & TINYGPU_INFO_MERGE ? TG_MORE_MERGE : 0) | (n.features & TINYGPU_INFO_HALF ? TG_MORE_HALF : 0) | (n.features & TINYGPU_INFO_NEIGHBOURS ? TG_MORE_NEIGHBOURS : 0); }
 	return s ? &s->w : 0;

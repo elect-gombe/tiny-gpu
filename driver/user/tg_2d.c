@@ -120,7 +120,7 @@ static int program(u32 *out, int rgba, int px)
 		a.w[2 * at] = 6u << 28 | a.fix[k].s << 18 | 1 << 12 | a.fix[k].op << 7; a.w[2 * at + 1] = l | (l == j) << 10 | j << 16 | (at + 1 == j) << 26;
 	}
 	if (!getenv("TINYGPU_WAIT_ALL"))
-		tg_waits(a.w, a.n);
+		tg_waits(a.w, a.n, false);
 	memcpy(out, a.w, 8 * a.n); return a.n;
 }
 

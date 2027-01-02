@@ -47,6 +47,7 @@ static inline u32 swap_rb(u32 a) { return (a & 0xFF00FF00) | (a >> 16 & 255) | (
 static inline u32 pk565(u32 a) { return ((a & 255) * 249 + 1014) >> 11 | ((a >> 8 & 255) * 253 + 505) >> 10 << 5 | ((a >> 16 & 255) * 249 + 1014) >> 11 << 11; }
 static inline u32 up565(u32 a) { return ((a & 31) * 527 + 23) >> 6 | ((a >> 5 & 63) * 259 + 33) >> 6 << 8 | ((a >> 11 & 31) * 527 + 23) >> 6 << 16 | 0xFF000000; }
 static inline int32_t order(u32 b) { int32_t m = b & 0x7FFFFFFF; return (int32_t)b < 0 ? -m : m; }
+#include "sfu_model.h"
 static int RCP[128];
 static u32 frcp(u32 x)								// src/frcp.sv: a table and one step of Newton's
 {
@@ -78,7 +79,7 @@ static Ins decode(u64 w)
 	else if (c == 12 && k == 0x1000) i.op = FMUL, i.fd = true;
 	else if (c == 12 && k == 0x1020) i.op = FMULI, i.l = n & 7;
 	else if (c == 14 && k == 0x1400 && n >> 3 & 7) i.op = (n >> 3 & 7) < 5 ? (Op)(SETF + (n >> 3 & 7) - 1) : BAD, i.l = i.op == SETF ? n & 7 : n >> 6 & 1;	// (R31 is named by SETF, nothing is written)
-	else if (c == 14) i.op = k == 0x1C00 ? FRCP : k == 0x1200 ? FCVTU : k == 0x1000 ? FCVTS : k == 0x1400 ? FCVTI : BAD, i.fd = i.op != FCVTI, i.l = i.op == FCVTU || i.op == FCVTI ? n & 7 : 0;
+	else if (c == 14) i.op = k == 0x1C00 ? FRCP : k == 0x1200 ? FCVTU : k == 0x1000 ? FCVTS : k == 0x1400 ? FCVTI : BAD, i.fd = i.op != FCVTI, i.l = i.op == FCVTU || i.op == FCVTI || i.op == FRCP ? n & 7 : 0;
 	else if (c == 6) {
 		u32 o = lo >> 7 & 31; i.op = o <= FSAT ? (Op)o : BAD; i.im = lo >> 12 & 1; i.fs = lo >> 6 & 1; i.ft = lo >> 5 & 1; i.fd = lo >> 4 & 1; i.l = n & 1023; i.j = n >> 16 & 1023;
 	}
@@ -222,7 +223,7 @@ struct Warp {
 			case VOTE: { if (cj >= 0) g->fail("instruction %u: a vote while threads wait", pc - 1, 0); u32 y = 0; LANES y |= (R[i.s].v[l] >> 15 & 1) << l; all = !(am & ~y); continue; }
 			case BRALL: if (all) pc = i.l; continue;
 #define FF(z) F[z].v[l]
-			E(FADD, once(num(FF(i.s)) + num(FF(i.t)))) E(FSUB, once(num(FF(i.s)) - num(FF(i.t)))) E(FMUL, once(num(FF(i.s)) * num(FF(i.t)))) E(FRCP, frcp(FF(i.s)))
+			E(FADD, once(num(FF(i.s)) + num(FF(i.t)))) E(FSUB, once(num(FF(i.s)) - num(FF(i.t)))) E(FMUL, once(num(FF(i.s)) * num(FF(i.t)))) E(FRCP, i.l ? sfu(i.l, FF(i.s)) : frcp(FF(i.s)))
 			E(FCVTU, as<u32>((float)(int)from_field(R[i.s].v[l], i.l))) E(FCVTS, as<u32>((float)(int16_t)R[i.s].v[l])) E(FCVTI, to_field(FF(i.s), i.l)) E(FMULI, to_field(once(num(FF(i.s)) * num(FF(i.t))), i.l))
 			E(FSAT, order(FF(i.s)) <= 0 || (FF(i.s) & 0x7FFFFFFF) > 0x7F800000 ? 0 : order(FF(i.s)) >= 0x3F800000 ? 0x3F800000 : FF(i.s))
 			case FMA: { Vec k = C(i.n); LANES r.v[l] = once(num(once(num(FF(i.s)) * num(cut(k.v[l])))) + num(FF(i.t))); break; }

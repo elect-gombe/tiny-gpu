@@ -319,7 +319,13 @@ static void alu(struct cc *c, nir_alu_instr *a)
    case nir_op_fsub: fp(c, FSUB, d, s[0], s[1]); break;
    case nir_op_fmul: fp(c, FMUL, d, s[0], s[1]); break;
    case nir_op_fmad: case nir_op_ffma: case nir_op_ffma_weak: t = fp(c, FMUL, reg(c, F), s[0], s[1]); fp(c, FADD, d, t, s[2]); break;
-   case nir_op_frcp: fp(c, FRCP, d, s[0], -1); break;
+   case nir_op_frcp: fp(c, FRCP, d, s[0], -1); break;      /* (the next six: tg_more & 32) */
+   case nir_op_frsq: fp(c, FRCP | 1ull << 32, d, s[0], -1); break;
+   case nir_op_fsqrt: fp(c, FRCP | 2ull << 32, d, s[0], -1); break;
+   case nir_op_fexp2: fp(c, FRCP | 3ull << 32, d, s[0], -1); break;
+   case nir_op_flog2: fp(c, FRCP | 4ull << 32, d, s[0], -1); break;
+   case nir_op_fsin_normalized_2_pi: fp(c, FRCP | 5ull << 32, d, s[0], -1); break;
+   case nir_op_fcos_normalized_2_pi: fp(c, FRCP | 6ull << 32, d, s[0], -1); break;
    case nir_op_fneg: opi(c, XOR, d, s[0], 0x80000000); break;
    case nir_op_fabs: opi(c, AND, d, s[0], 0x7FFFFFFF); break;
    case nir_op_fsat: if (tg_more & 1) { opi(c, FSAT, d, s[0], 0); break; } t = reg(c, F); choose(c, t, cmp(c, FLT, KF(c, 0), s[0]), s[0], KF(c, 0)); choose(c, d, cmp(c, FLT, t, KF(c, 1)), t, KF(c, 1)); break;
@@ -514,8 +520,12 @@ static void intrinsic(struct cc *c, nir_intrinsic_instr *i)
       }
       break; }
    case nir_intrinsic_load_frag_coord: {
-      uint32_t used = nir_def_components_read(&i->def); if (used & 4) NO("the depth of a pixel"); if (used & 2 && !c->s->info.fs.origin_upper_left) NO("rows counted from below"); if (c->s->info.fs.pixel_center_integer) NO("pixel centres at whole numbers");
-      for (int j = 0; j < 2; j++) if (used >> j & 1) set(c, &i->def, j, fp(c, FADD, reg(c, F), fp(c, FCVTU, reg(c, F), fixed(c, R, 2 + j), -1), KF(c, .5f))), c->pixel_y |= j;
+      uint32_t used = nir_def_components_read(&i->def); const bool below = !c->s->info.fs.origin_upper_left;      /* (c[0], 4, 8: where this part of the picture begins, and its rows from below: tg_pipe.c) */
+      for (int j = 0; j < 2; j++) if (used >> j & 1) {
+         int x = fp(c, FCVTU, reg(c, F), fixed(c, R, 2 + j), -1), at = ldk(c, F, slot(c, 2, 1u, j && below ? 8u : 4u * j)); x = j && below ? fp(c, FSUB, reg(c, F), at, x) : fp(c, FADD, reg(c, F), x, at); c->pixel_y |= j;
+         set(c, &i->def, j, c->s->info.fs.pixel_center_integer ? fp(c, FADD, reg(c, F), x, KF(c, -.5f)) : x);
+      }
+      if (used & 4) set(c, &i->def, 2, fp(c, FMUL, reg(c, F), fp(c, FADD, reg(c, F), plane(c, 0), KF(c, 32768)), KF(c, 1 / 65535.f)));
       if (used & 8) set(c, &i->def, 3, plane(c, 3));
       break; }
    case nir_intrinsic_store_output: {
@@ -910,7 +920,8 @@ static bool lower_filter(const nir_instr *i, const void *data)
    (void)data; if (i->type != nir_instr_type_alu) return false;
    nir_alu_instr *a = nir_instr_as_alu((nir_instr *)i);
    switch (a->op) {
-   case nir_op_fsqrt: case nir_op_frsq: case nir_op_fsign: case nir_op_ffloor: case nir_op_ftrunc: case nir_op_fround_even: case nir_op_fsin: case nir_op_fcos: case nir_op_fexp2: case nir_op_flog2: case nir_op_ishr: case nir_op_imul_high: case nir_op_umul_high: return true;
+   case nir_op_fsqrt: case nir_op_frsq: case nir_op_fexp2: case nir_op_flog2: return !(tg_more & 32);
+   case nir_op_fsign: case nir_op_ffloor: case nir_op_ftrunc: case nir_op_fround_even: case nir_op_fsin: case nir_op_fcos: case nir_op_ishr: case nir_op_imul_high: case nir_op_umul_high: return true;
    case nir_op_i2f32: case nir_op_u2f32: return a->src[0].src.ssa->bit_size == 32;
    case nir_op_f2i32: case nir_op_f2u32: return true;
    case nir_op_fneg: { const nir_def *d = a->src[0].src.ssa; return nir_def_is_alu(d) && nir_def_as_alu(d)->op == nir_op_fsub && list_is_singular(&d->uses); }
@@ -947,8 +958,9 @@ static nir_def *lower(nir_builder *b, nir_instr *i, void *data)
    case nir_op_fsign: return nir_bcsel(b, nir_feq_imm(b, x, 0), nir_imm_float(b, 0), nir_ior_imm(b, nir_iand_imm(b, x, 0x80000000), 0x3f800000));
    case nir_op_ftrunc: return nir_bcsel(b, nir_flt_imm(b, nir_fabs(b, x), 32000), whole(b, x), x);
    case nir_op_fround_even: t = flr(b, nir_fadd_imm(b, x, .5)); y = nir_iand_imm(b, nir_u2u32(b, nir_f2i16(b, t)), 1); return nir_bcsel(b, nir_iand(b, nir_feq_imm(b, nir_fsub(b, t, x), .5), nir_ine_imm(b, y, 0)), nir_fadd_imm(b, t, -1), t);
-   case nir_op_fcos: x = nir_fadd_imm(b, x, 1.57079632679); FALLTHROUGH;
+   case nir_op_fcos: if (!(tg_more & 32)) x = nir_fadd_imm(b, x, 1.57079632679); FALLTHROUGH;
    case nir_op_fsin: {
+      if (tg_more & 32) { t = nir_fmul_imm(b, x, 0.15915494309); t = nir_fsub(b, t, whole(b, t)); return a->op == nir_op_fsin ? nir_fsin_normalized_2_pi(b, t) : nir_fcos_normalized_2_pi(b, t); }      /* (the unit takes turns, but fewer than 2048) */
       t = nir_fmul_imm(b, x, 0.15915494309); t = nir_fsub(b, t, flr(b, nir_fadd_imm(b, t, .5)));                  /* -.5 .. .5 of a turn, folded to a quarter */
       nir_def *n = nir_flt_imm(b, t, 0), *u = nir_fabs(b, t); u = nir_bcsel(b, nir_flt(b, nir_imm_float(b, .25), u), nir_fsub_imm(b, .5, u), u); u = nir_fmul_imm(b, u, 6.28318530718); nir_def *q = nir_fmul(b, u, u);
       y = nir_fadd_imm(b, nir_fmul_imm(b, q, 2.7557319e-6), -1.98412698e-4); y = nir_fadd_imm(b, nir_fmul(b, y, q), 8.3333333e-3); y = nir_fadd_imm(b, nir_fmul(b, y, q), -1.66666667e-1); y = nir_fadd_imm(b, nir_fmul(b, y, q), 1); y = nir_fmul(b, y, u);
@@ -984,7 +996,7 @@ static nir_def *step(nir_builder *b, nir_scalar x, bool down, int deep)
       nir_intrinsic_instr *i = nir_def_as_intrinsic(x.def);
       switch (i->intrinsic) {
       case nir_intrinsic_load_ubo: case nir_intrinsic_load_input: return zero;
-      case nir_intrinsic_load_frag_coord: return x.comp > 1 ? NULL : nir_imm_float(b, x.comp == down);
+      case nir_intrinsic_load_frag_coord: return x.comp > 1 ? NULL : nir_imm_float(b, x.comp != down ? 0 : down && !b->shader->info.fs.origin_upper_left ? -1 : 1);
       case nir_intrinsic_load_interpolated_input: t = nir_mov_scalar(b, x); return down ? nir_ddy(b, t) : nir_ddx(b, t);
       default: return NULL;
       }
@@ -1129,13 +1141,20 @@ static void once(nir_shader *s)
       nir_instr_remove(&st->instr); nir_instr_remove(i);
    }
 }
+/* gl_FragCoord is an input for softpipe; here it is a number that the circuit has */
+static bool place(nir_builder *b, nir_intrinsic_instr *i, void *data)
+{
+   (void)data; if ((i->intrinsic != nir_intrinsic_load_input && i->intrinsic != nir_intrinsic_load_interpolated_input) || nir_intrinsic_io_semantics(i).location != VARYING_SLOT_POS) return false;
+   b->cursor = nir_before_instr(&i->instr); nir_def_replace(&i->def, nir_channels(b, nir_load_frag_coord(b), nir_component_mask(i->def.num_components) << nir_intrinsic_component(i))); return true;
+}
+#define PLACE(s) do { if ((s)->info.stage == MESA_SHADER_FRAGMENT) NIR_PASS(_, s, nir_shader_intrinsics_pass, place, nir_metadata_control_flow, NULL); } while (0)
 static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int way, size_t *bytes, char *why, size_t why_n, int *instructions)
 {
    struct cc *c = calloc(1, sizeof *c); nir_shader *s = nir_shader_clone(NULL, nir); uint32_t *volatile out = NULL; bool vs = s->info.stage == MESA_SHADER_VERTEX; static const nir_lower_tex_options tl = { .lower_txp = ~0u, .lower_rect = true };
 
    c->s = s; c->k = key; c->way = way; c->why = why; c->why_n = why_n; s->options = &opts; if (why_n) *why = 0;
    if (setjmp(c->out)) goto end;
-   NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_u, nir_lower_io_use_interpolated_input_intrinsics); NIR_PASS(_, s, nir_lower_tex, &tl); NIR_PASS(_, s, nir_lower_vars_to_ssa);
+   NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_u, nir_lower_io_use_interpolated_input_intrinsics); PLACE(s); NIR_PASS(_, s, nir_lower_tex, &tl); NIR_PASS(_, s, nir_lower_vars_to_ssa);
    NIR_PASS(_, s, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX); NIR_PASS(_, s, nir_lower_vars_to_ssa); s->info.flrp_lowered = false; NIR_PASS(_, s, nir_lower_flrp, 16 | 32, false); better(s, true);
    { int most = tg_more & 16 ? 1024 : 512; *instructions = 0; nir_foreach_block(b, nir_shader_get_entrypoint(s)) nir_foreach_instr(i, b) *instructions += i->type == nir_instr_type_alu && !copies(nir_instr_as_alu(i)); if (*instructions * 5 / 4 > most) NO("%d instructions or more", *instructions * 5 / 4); }      /* (it was at least 3/2 in all shaders seen) */
   
@@ -1190,7 +1209,8 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int wa
       }
       *q++ = (uint32_t)w; *q++ = w >> 32; pc++;
    }
-   if (!getenv("TINYGPU_WAIT_ALL")) tg_waits(q - 2 * n, n);
+   if (!getenv("TINYGPU_NO_ORDER")) tg_order(q - 2 * n, n);
+   if (!getenv("TINYGPU_WAIT_ALL")) tg_waits(q - 2 * n, n, tg_more & 32);
    memcpy(q, c->in, 16 * c->nin); q += 4 * c->nin; if (vs) { memcpy(q, c->outw, 12 * c->nout); q += 3 * c->nout; } memcpy(q, sl, 4 * c->nslot); q += c->nslot; if (!vs) { memcpy(q, scaled, 16); q += 4; } memcpy(q, desc, 4 * nd); q += nd; memcpy(q, form, 4 * nf);
    *bytes = 4 * tot; free(lab);
 end:
@@ -1210,6 +1230,6 @@ uint32_t *tg_compile(const nir_shader *nir, const struct tg_key *key, size_t *by
 nir_shader *tg_plain(const nir_shader *nir)
 {
    nir_shader *s = nir_shader_clone(NULL, nir); s->options = &opts;
-   NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_u, nir_lower_io_use_interpolated_input_intrinsics); NIR_PASS(_, s, nir_lower_vars_to_ssa); better(s, true); NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL); better(s, false);
+   NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_u, nir_lower_io_use_interpolated_input_intrinsics); PLACE(s); NIR_PASS(_, s, nir_lower_vars_to_ssa); better(s, true); NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL); better(s, false);
    nir_index_ssa_defs(nir_shader_get_entrypoint(s)); return s;
 }

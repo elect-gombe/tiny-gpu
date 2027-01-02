@@ -63,7 +63,7 @@ static void start(void)
       const char *e = getenv("TINYGPU"), *d = getenv("TINYGPU_DEBUG"); int fd; debug = d ? atoi(d) : 0; whole = !!getenv("TINYGPU_WHOLE");      /* (all of the picture each time, to compare) */
       if (e && !strcmp(e, "model")) ws = tg_winsys_model();
       else if (e && !strcmp(e, "drm") && (fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC)) >= 0) ws = tg_winsys_drm(fd);
-      mode = !ws ? 0 : e[0] == 'm' ? 1 : 2; if (ws) tg_more = (ws->more & 3) | (ws->more & TG_MORE_LD2 ? 4 : 0) | (ws->more & TG_MORE_ST2 ? 8 : 0) | (ws->more & TG_MORE_LONG ? 16 : 0);
+      mode = !ws ? 0 : e[0] == 'm' ? 1 : 2; if (ws) tg_more = (ws->more & 3) | (ws->more & TG_MORE_LD2 ? 4 : 0) | (ws->more & TG_MORE_ST2 ? 8 : 0) | (ws->more & TG_MORE_LONG ? 16 : 0) | (ws->more & TG_MORE_FUNCTIONS ? 32 : 0);
       const char *c = getenv("TINYGPU_COPY"); if (ws && c && !atoi(c)) ws->more &= ~(TG_MORE_COPY | TG_MORE_MERGE | TG_MORE_HALF); dma = ws && ws->more & TG_MORE_COPY && ws->more & TG_MORE_MERGE; half = dma && ws->more & TG_MORE_HALF; pad = getenv("TINYGPU_PAD") && atoi(getenv("TINYGPU_PAD")); if (debug && ws) atexit(pixels);
    }
    pthread_mutex_unlock(&mx);
@@ -730,6 +730,7 @@ static bool flat(struct softpipe_context *sp, struct tg_pipe *t, const float in[
    t->nflat++; return true;
 }
 
+static bool places(const nir_shader *fn) { return BITSET_TEST(fn->info.system_values_read, SYSTEM_VALUE_FRAG_COORD) || fn->info.inputs_read & VARYING_BIT_POS; }      /* does it read gl_FragCoord? */
 static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pipe_draw_info *info, const struct pipe_draw_start_count_bias *dr)
 {
 #define CPU(...) return not_for_gpu(t, __VA_ARGS__)
@@ -742,7 +743,6 @@ static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pip
    if (!vn || !fn || sp->gs) CPU("no NIR of a shader, or a geometry shader");
    if (fb->nr_cbufs != 1 || !cb->texture || cb->first_layer != cb->last_layer) CPU("%d pictures at once", fb->nr_cbufs);
    if (cb->texture->nr_samples > 1 || DIV_ROUND_UP(pipe_surface_width(cb), FW) * DIV_ROUND_UP(pipe_surface_height(cb), FH) > PARTS) CPU("a picture of %u x %u", pipe_surface_width(cb), pipe_surface_height(cb));
-   if ((pipe_surface_width(cb) > FW || pipe_surface_height(cb) > FH) && BITSET_TEST(fn->info.system_values_read, SYSTEM_VALUE_FRAG_COORD)) CPU("a place on the screen in a picture of %u x %u", pipe_surface_width(cb), pipe_surface_height(cb));
    uint8_t ch[4]; int planes = util_format_has_alpha(cb->format) && eight(cb->format, ch) ? 2 : 1;      /* (without alpha 16 bits will do: the screen has no more) */
    if ((util_format_has_alpha(cb->format) && planes == 1) || util_format_is_pure_integer(cb->format) || util_format_is_srgb(cb->format) || util_format_is_float(cb->format)) CPU("a picture of %s", util_format_short_name(cb->format));
    if (!info->instance_count) return true;
@@ -893,7 +893,7 @@ static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pip
 #undef CPU
 #define CPU(...) do { free(ix); return not_for_gpu(t, __VA_ARGS__); } while (0)
    struct tg_variant *vv = variant(sp, t, &sp->vs->tg, vn, &vk), *fv[2], *fb_[2];
-   if (count <= 1024 || each) for (int l = 0; l < 64; l++) if (fn->info.inputs_read >> l & 1) for (int j = 0; j < 4; j++) {      /* (a triangle has room for few numbers; one that does not change takes 1, not 3) */
+   if (count <= 1024 || each) for (int l = 0; l < 64; l++) if ((fn->info.inputs_read & ~VARYING_BIT_POS) >> l & 1) for (int j = 0; j < 4; j++) {      /* (a triangle has room for few numbers; one that does not change takes 1, not 3) */
       int on = vv->on[4 * l + j]; if (on == 255 || (on && ((each >> (on - 1) / 4 & 1) || (count <= 1024 && level(&s, &vk, (on - 1) / 4, (on - 1) % 4, prim, src, isize, low, count))))) fk.flat[l / 8] |= 1u << (4 * (l % 8) + j);
    }
    for (int j = 0; j < planes; j++) {
@@ -908,6 +908,7 @@ static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pip
       int ox = g % t->cols * FW, oy = g / t->cols * FH, a0 = MAX2(x0 - ox, 0), b0 = MAX2(y0 - oy, 0), a1 = MIN2(x1 - ox, FW), b1 = MIN2(y1 - oy, FH), ph = MIN2((int)pipe_surface_height(cb) - oy, FH); if (a0 >= a1 || b0 >= b1) continue;
       t->drawn |= 1ull << g;
       s.viewport[0] = vx - ox; s.viewport[1] = ph + vy + oy; s.scissor[0] = a0; s.scissor[1] = ph - b1; s.scissor[2] = a1 - a0; s.scissor[3] = b1 - b0;
+      if (places(fn)) { float p[3] = { ox + .5f, oy + .5f, pipe_surface_height(cb) - oy - .5f }; memcpy(s.fs_push, p, sizeof p); }      /* gl_FragCoord = p[0] + column, p[1] + row, or p[2] - row (tg_nir.c) */
       for (int j = 0; j < planes && ok; j++) { s.fs = fv[j]->s; s.fs_blend = fb_[j]->s; ok = !tg_draw(t->c[2 * g + j], &s, prim, 0, count, ix); }
    }
    if (!ok) CPU("tg_draw refuses it");
@@ -917,7 +918,7 @@ ready:
    if (!t->pending) { t->pending = true; pthread_mutex_lock(&mx); waiting++; pthread_mutex_unlock(&mx); }
    if (!t->detached) { sp_tile_cache_set_surface(sp->cbuf_cache[0], &(struct pipe_surface){ 0 }); t->detached = true; }
    if (z) t->zgpu = true;
-   if (BITSET_TEST(fn->info.system_values_read, SYSTEM_VALUE_FRAG_COORD)) t->place = true;
+   if (places(fn)) t->place = true;
    sp->dirty_render_cache = true; t->ndraw++; return true;
 }
 

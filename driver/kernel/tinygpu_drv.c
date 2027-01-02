@@ -764,7 +764,7 @@ static int tg_ioctl_info(struct drm_device *drm, void *data, struct drm_file *fi
 	*(struct drm_tinygpu_info *)data = (struct drm_tinygpu_info){ .memory = to_tg(drm)->pool, .threads = TG_THREADS, .width = fixed_size ? TG_WIDTH : TG_MAX_PICTURE, .height = fixed_size ? TG_HEIGHT : TG_MAX_PICTURE, .stride = TG_STRIDE,
 		.features = TINYGPU_INFO_STAYS | TINYGPU_INFO_NEIGHBOURS | (to_tg(drm)->caps & TG_CAP_ONCHIP ? TINYGPU_INFO_DMA | TINYGPU_INFO_SHORT_RECORDS : 0) | (to_tg(drm)->caps & TG_CAP_ONE_LIST && READ_ONCE(one_list) ? TINYGPU_INFO_ONE_LIST : 0) |
 			(to_tg(drm)->caps & TG_CAP_FIELDS ? TINYGPU_INFO_FIELDS : 0) | (to_tg(drm)->caps & TG_CAP_PIXELS ? TINYGPU_INFO_PIXELS : 0) |
-			(to_tg(drm)->caps & TG_CAP_LD2 ? TINYGPU_INFO_LD2 : 0) | (to_tg(drm)->caps & TG_CAP_ST2 ? TINYGPU_INFO_ST2 : 0) | (to_tg(drm)->caps & TG_CAP_LD4 ? TINYGPU_INFO_LD4 : 0) | (to_tg(drm)->caps & TG_CAP_LONG ? TINYGPU_INFO_LONG : 0) |
+			(to_tg(drm)->caps & TG_CAP_LD2 ? TINYGPU_INFO_LD2 : 0) | (to_tg(drm)->caps & TG_CAP_ST2 ? TINYGPU_INFO_ST2 : 0) | (to_tg(drm)->caps & TG_CAP_LD4 ? TINYGPU_INFO_LD4 : 0) | (to_tg(drm)->caps & TG_CAP_LONG ? TINYGPU_INFO_LONG : 0) | (to_tg(drm)->caps & TG_CAP_FUNCTIONS ? TINYGPU_INFO_FUNCTIONS : 0) |
 			(dma & TG_CAP_COPY ? TINYGPU_INFO_COPY : 0) | (dma & TG_CAP_MERGE ? TINYGPU_INFO_MERGE : 0) | (dma & TG_CAP_HALF ? TINYGPU_INFO_HALF : 0) };
 	return 0;
 }
