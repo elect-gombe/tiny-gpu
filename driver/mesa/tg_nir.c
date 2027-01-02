@@ -924,7 +924,7 @@ static void known(nir_shader *s)
    nir_foreach_block(b, f) nir_foreach_instr(i, b) {
       i->pass_flags = 0; if (i->type != nir_instr_type_alu) continue;
       nir_alu_instr *a = nir_instr_as_alu(i); if (a->op != nir_op_fsqrt && a->op != nir_op_flog2 && a->op != nir_op_fexp2) continue;
-      const fp_class_mask m = nir_analyze_fp_class(&st, a->src[0].src.ssa); i->pass_flags = !(m & FP_CLASS_ANY_NEG) | !(m & (FP_CLASS_GT_POS_ONE | FP_CLASS_POS_INF)) << 1;
+      const fp_class_mask m = nir_analyze_fp_class(&st, a->src[0].src.ssa); i->pass_flags = (m & FP_CLASS_ANY_NEG ? 0 : 1) | (m & (FP_CLASS_GT_POS_ONE | FP_CLASS_POS_INF) ? 0 : 2);
    }
    nir_free_fp_analysis_state(&st);
 }
