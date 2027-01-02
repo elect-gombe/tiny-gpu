@@ -125,6 +125,7 @@ module core_pipe_wide #(
     parameter P2L = 0,             // NB, one bank of data cache: 1: LD2 rd, [rs + #k] (LD with ins[17]): two words, rd (even) and rd + 1, from an address of 8 bytes in the data cache. They are written one after the other
     parameter AHD = 2,             // NB, one bank: the op at the head of P is looked at ahead: 2: its first lane and the next one that wants another word, 1: the first lane, 0: no
     parameter P4 = 0,              // with P2L, P2S: LD4 rd, [rs + #k] (LD with ins[17:16]) and ST4 [rs + #k], rt (ST with ins[27:26]): four words; rd, rt multiples of 4, the address one of 16 bytes. An ST4's ins[25], ins[4]: 1: word 3 stays as it is, 2: word 2, 3: words 0 and 3.
+                                   // P4 = 4: ST4 alone, sent as two ST2s by the LSU: needs no block RAM and no wire to the cache (2 keeps words 2 to 4 in block RAM, too many on the GW5AST-138)
                                    // 1: both; 2: ST4 alone (an LD4 is an LD2); 3: both, an LD4's words stay where they came in (mu_o2) and the way to the register file chooses
     parameter BRV = 0,             // BRV rs, L: BR with nzp = 0 and ins[24]: to L if bit 15 of rs is set in every lane that runs (CMP rs, R31 and BRp in one)
     parameter P2S = 0,             // the same: 1: ST2 [rs + #k], rt (ST with ins[27]): two words, rt (even) and rt + 1. rt + 1 is read a cycle after rt: no instruction issues in between
@@ -174,7 +175,7 @@ module core_pipe_wide #(
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [THREADS_PER_BLOCK-1:0], // ... its second word
     input wire [WARPS*THREADS_PER_BLOCK-1:0] data_mem_write_ready,
     input wire [THREADS_PER_BLOCK-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy, output wire dm_hv, output wire [5:0] dm_h, output wire [DATA_MEM_ADDR_BITS+21:0] dm_nx,      // NB
-    input wire [THREADS_PER_BLOCK-1:0] dm_sl, output wire [((P4 != 0) ? 96 : 32)-1:0] dm_w2, output wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,     // P2S: the lane whose words are stored next; its second word; the op in Q stores two
+    input wire [THREADS_PER_BLOCK-1:0] dm_sl, output wire [((P4 % 4 != 0) ? 96 : 32)-1:0] dm_w2, output wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,     // P2S: the lane whose words are stored next; its second word; the op in Q stores two
     input wire [((P4 % 2 != 0) ? 96 : 32)-1:0] dm_q2,                               // P2L: the second word of what was answered a cycle ago
     input wire [2:0] sm_out,                               // SMH: the oldest slot in use of the shared memory, / 32
 
@@ -1025,7 +1026,7 @@ module core_pipe_wide #(
         // P2L: r_pr: R has a pair whose first word is not written yet: nothing else may come into R. Then r_ph (for every four lanes: timing): its second word goes, out of mu_o2
         reg q_pr; wire [RG-1:0] r_prq, r_ph; wire r_pr = r_prq[0]; reg [((P4 % 2 != 0) ? 96 : 32)-1:0] mu_o2 [T-1:0];      // (P4 = 1: mu_o2's next word moves to the front; 3: it stays, r_sl chooses)
         reg [1:0] r_sl [RG-1:0] /* synthesis syn_preserve = 1 */;
-        wire s2_p4 = (P4 != 0) && s2_pr && (s2_ld ? P4 != 2 && s2_ins[16] : s2_ins[26]); reg q_p4, r_p4; reg [1:0] r_pn; wire r_mr = (P4 != 0) && r_p4 && r_pn != 2'd2;      // P4: r_pn: words of R that are written; r_mr: after this one another comes
+        wire s2_p4 = (P4 != 0) && s2_pr && (s2_ld ? P4 % 2 != 0 && s2_ins[16] : s2_ins[26]); reg q_p4, r_p4; reg [1:0] r_pn; wire r_mr = (P4 != 0) && r_p4 && r_pn != 2'd2;      // P4: r_pn: words of R that are written; r_mr: after this one another comes
         // (UW: R's result is taken unless the port is reserved or a TEX answer goes first, said by registers of its own; mem_take is the same: timing)
         // (what R waits for, once for every four lanes: one for all went to 236 readers; timing)
         reg [RG-1:0] iwlq /* synthesis syn_preserve = 1 */, rvq /* synthesis syn_preserve = 1 */, rldq /* synthesis syn_preserve = 1 */; wire [RG-1:0] r_okq;
@@ -1083,7 +1084,7 @@ module core_pipe_wide #(
 `else
         wire pq = STQ || p_v;                                  // Q is filled from P (STQ: always)
 `endif
-        reg mc_q /* synthesis syn_preserve = 1 */; reg qe; always @(posedge clk) qe <= !rst_q && (q_end || q_park) && !q_rep;      // (Q's end counts a cycle later: the way from the data memory's answers to the choice of a warp was the slowest: timing)
+        reg mc_q /* synthesis syn_preserve = 1 */; wire q_fi; reg qe; always @(posedge clk) qe <= !rst_q && (q_end || q_park) && !q_rep && !q_fi;      // (Q's end counts a cycle later: the way from the data memory's answers to the choice of a warp was the slowest: timing)
         wire q_ec = QED ? qe : q_end; wire [1:0] mu_n = mu_cnt + 2'(iss_mem) - 2'(q_ec); always @(posedge clk) mc_q <= !rst_q && mu_n[1];
         assign mem_claim = mc_q;      // (= mu_cnt[1], a register of its own that can sit beside the choice of a warp: timing)
 `ifdef SB_SIM
@@ -1091,7 +1092,7 @@ module core_pipe_wide #(
 `endif
         // dm_h, dm_hv: the first lane of the op that asks, in the first cycle it asks (timing: the data cache needs not look for it)
         if (NB == 0) begin : q0
-        assign dm_hv = 1'b0, dm_h = '0, dm_nx = '0, dm_p2 = '0, dm_w2 = '0;
+        assign dm_hv = 1'b0, dm_h = '0, dm_nx = '0, dm_p2 = '0, dm_w2 = '0, q_fi = 1'b0;
         assign q_park = 1'b0, q_rdy = 1'b0, q_rep = 1'b0, nx_v = p_v, nx_ld = p_ld, nx_en = p_en, q_mis = '0, r_l = 1'b1, r_nm = '0;
         for (gl = 0; gl < T; gl = gl + 1) begin : nxa assign nx_a[gl] = p_addr[gl]; end
         always @(posedge clk) begin
@@ -1168,14 +1169,18 @@ module core_pipe_wide #(
             end
         end
         end else begin : qn
-            localparam SB_ = (NS > 1) ? $clog2(NS) : 1, NE = (NS > 4) ? 16 : 8, EB = $clog2(NE);      // rows of tab: NS places, one in Q, two in P, one that is filled in next, and one that became free a cycle ago
+            localparam SB_ = (NS > 1) ? $clog2(NS) : 1, NE = (NS > 4) ? 16 : 8, EB = $clog2(NE), EX = EB + 32'(P4 == 4);      // rows of tab: NS places, one in Q, two in P, one that is filled in next, and one that became free a cycle ago
             // the order: P
             reg [1:0] pn; reg ph, pt; reg [2*((T+3)/4)-1:0] phq /* synthesis syn_preserve = 1 */;     // phq: ph for every four lanes, for the addresses and for the data (timing)
             reg [WB-1:0] pf_w [1:0]; reg [RB-1:0] pf_rd [1:0]; reg [T-1:0] pf_en [1:0]; reg [1:0] pf_two, pf_f, pf_ld, pf_pr; reg [EB-1:0] pf_e [1:0];
+            // P4 = 4: an ST4 stays at P's head after it has gone into Q once (stay) and goes again for its other two words (pf_hi), 8 bytes on: two ST2s out of one instruction. Their words lie
+            // in the upper half of the data's RAMs, in the same row (the top bit of EX); the address is the same but for bit 2. The second does not wait for the first when that goes aside; the row is
+            // free when both are through (eu has a bit for each), and only the second counts in mu_cnt
+            reg [1:0] pf_hi, pf_st; wire stay = (P4 == 4) && pf_st[ph] && !pf_hi[ph];
             // the places
-            reg [NS-1:0] sl_v, sl_r, sl_two, sl_f, sl_ld, sl_pr; reg [WB-1:0] sl_w [NS-1:0]; reg [RB-1:0] sl_rd [NS-1:0]; reg [T-1:0] sl_en [NS-1:0]; reg [EB-1:0] sl_e [NS-1:0]; wire [NS-1:0] sl_b;      // sl_r: its lines are there
+            reg [NS-1:0] sl_v, sl_r, sl_two, sl_f, sl_ld, sl_pr; reg [WB-1:0] sl_w [NS-1:0]; reg [RB-1:0] sl_rd [NS-1:0]; reg [T-1:0] sl_en [NS-1:0]; reg [EX-1:0] sl_e [NS-1:0]; wire [NS-1:0] sl_b;      // sl_r: its lines are there
             // Q
-            reg [EB-1:0] q_e; reg [T-1:0] q_ms, q_ten; reg [NB-1:0] q_id; reg q_sp, q_rp, q_w8, q_any; reg r_lq, r_ll; reg [T-1:0] r_nq; assign q_mis = q_ms, q_rep = q_rp, r_l = r_lq, r_nm = r_nq;      // lanes that wait, those of the op; q_w8: nobody of it asks; q_any: some are answered
+            reg [EX-1:0] q_e; reg q_fir; assign q_fi = (P4 == 4) && q_fir; reg [T-1:0] q_ms, q_ten; reg [NB-1:0] q_id; reg q_sp, q_rp, q_w8, q_any; reg r_lq, r_ll; reg [T-1:0] r_nq; assign q_mis = q_ms, q_rep = q_rp, r_l = r_lq, r_nm = r_nq;      // lanes that wait, those of the op; q_w8: nobody of it asks; q_any: some are answered
             // the places are looked at in turn, a cycle ahead: srdy: one goes on next, sri: which, sle: its row (for every four lanes). Chosen in the same cycle it was 3 levels and two long ways before the table's address (timing)
             reg [SB_-1:0] srr, sri, sfi, si0, si1; reg srdy; wire [NS-1:0] sc0 = sl_v & ~sl_b, sc1 = sc0 & ~(NS'(1) << sri);      // (what sl_r has next; 0: nobody goes on now, 1: sri does)
             wire [SB_-1:0] sr1 = (sri == SB_'(NS - 1)) ? '0 : sri + 1'b1, sin = tks ? si1 : si0; always @(*) begin
@@ -1187,8 +1192,8 @@ module core_pipe_wide #(
                 end
             end
             wire tks = q_free && srdy, srn = !rst_q && (tks ? |sc1 : |sc0); always @(posedge clk) begin srdy <= srn; sri <= sin; end
-            wire [2*((T+3)/4)-1:0] srq; wire [EB-1:0] sle [2*((T+3)/4)-1:0];      // (the upper half: for the data, which are stored elsewhere than the addresses go)
-            for (genvar q = 0; q < 2*((T+3)/4); q = q + 1) begin : srqc reg v /* synthesis syn_preserve = 1 */; reg [EB-1:0] e /* synthesis syn_preserve = 1 */; always @(posedge clk) begin v <= srn; e <= sl_e[sin]; end assign srq[q] = v, sle[q] = e; end
+            wire [2*((T+3)/4)-1:0] srq; wire [EX-1:0] sle [2*((T+3)/4)-1:0];      // (the upper half: for the data, which are stored elsewhere than the addresses go)
+            for (genvar q = 0; q < 2*((T+3)/4); q = q + 1) begin : srqc reg v /* synthesis syn_preserve = 1 */; reg [EX-1:0] e /* synthesis syn_preserve = 1 */; always @(posedge clk) begin v <= srn; e <= sl_e[sin]; end assign srq[q] = v, sle[q] = e; end
 `ifdef SB_SIM
             always @(posedge clk) if (!rst_q && srdy && !(sl_v[sri] && sl_r[sri] && sle[0] == sl_e[sri])) $display("SB_ERROR t=%0t LSU: the place that goes on", $time);
 `endif
@@ -1206,9 +1211,9 @@ module core_pipe_wide #(
                 nav <= !rst_q && !srdy && p_go && !q_free; nmv <= nav && !srdy && p_go && !q_free; nm <= nmc; n2v <= nmv && !srdy && p_go && !q_free && pf_ld[ph]; n2d <= |nm; n2l <= n2c; naw <= !pf_ld[ph]; nad <= pf_l[ph] != pf_h[ph]; nal <= pf_l[ph]; nah <= pf_h[ph]; na <= na4[pf_h[ph][5:2]];
             end
             wire h_ld = pf_ld[ph]; wire [WB-1:0] h_w = pf_w[ph];
-            reg pblk; always @(*) begin pblk = 1'b0; for (int s = 0; s < NS; s = s + 1) if (sl_v[s] && sl_w[s] == h_w && !(h_ld && sl_ld[s])) pblk = 1'b1; end
+            reg pblk; always @(*) begin pblk = 1'b0; for (int s = 0; s < NS; s = s + 1) if (sl_v[s] && sl_w[s] == h_w && !(h_ld && sl_ld[s]) && !(P4 == 4 && pf_hi[ph])) pblk = 1'b1; end      // (an ST4's second half: whoever of its warp is aside is its first)
             reg [1:0] p4h [1:0]; always @(posedge clk) for (int h = 0; h < 2; h = h + 1) p4h[h] <= {p4h[h][0], !rst_q && s2_m && s2_p4 && !s2_ld && pt == h[0]};      // P4: an ST4's words come in over four cycles: it does not go on before the last is in its row
-            wire p_go = pn != 2'd0 && !pblk && !((P4 != 0) && p4h[ph] != 2'd0), p_gq = p_go && !(q_w == h_w && !(h_ld && q_ld));       // P's first can go; also if Q's goes aside
+            wire p_go = pn != 2'd0 && !pblk && !((P4 % 4 != 0) && p4h[ph] != 2'd0), p_gq = p_go && !(q_w == h_w && !(h_ld && q_ld) && !(P4 == 4 && pf_hi[ph]));       // P's first can go; also if Q's goes aside
             reg q_clr; always @(posedge clk) q_clr <= !(|(q_id & dm_busy));      // (dm_busy: of the next cycle; q_id stays from the cycle before q_w8 on: timing)
             assign q_rdy = q_w8 && q_clr && !(q_sp && srdy);                                         // its lines are there: it asks again
             // (pkq: whether another could go on, from the cycle before: once true it stays so until Q is free; at worst Q goes aside a cycle later. It was on the way to all of Q's enables; timing)
@@ -1221,21 +1226,24 @@ module core_pipe_wide #(
             assign nx_v = srdy || p_go, nx_ld = srdy ? sl_ld[sri] : h_ld, nx_en = srdy ? sl_en[sri] : pf_en[ph];
             // (the lines each place waits for: all rows change in one cycle, so a register for each, no array: Gowin)
             for (genvar s = 0; s < NS; s = s + 1) begin : sid reg [NB-1:0] v; assign sl_b[s] = |v; always @(posedge clk) v <= ((q_park && spi == SB_'(s)) ? q_id : v) & dm_busy; end
-            wire tkp = q_free && !srdy && p_go;
+            wire eot; wire tkp = q_free && !srdy && p_go, pop = tkp && !stay;
             // addresses and data
-            reg [NE-1:0] eu; reg [EB-1:0] fe, fen; always @(*) begin fen = '0; for (int i = NE - 1; i >= 0; i = i - 1) if (!eu[i] && fe != EB'(i)) fen = EB'(i); end
-            wire [EB-1:0] re = srdy ? sl_e[sri] : pf_e[ph];
-            wire [EB-1:0] req [2*((T+3)/4)-1:0]; for (genvar q = 0; q < 2*((T+3)/4); q = q + 1) begin : reqc assign req[q] = srq[q] ? sle[q] : pf_e[phq[q]]; end
+            reg [(1<<EX)-1:0] eu; reg [EB-1:0] fe, fen; always @(*) begin fen = '0; for (int i = NE - 1; i >= 0; i = i - 1) if (!eu[i] && !(P4 == 4 && eu[(i + NE) % (1 << EX)]) && fe != EB'(i)) fen = EB'(i); end
+            wire [EX-1:0] pfx [1:0]; assign pfx[0] = EX'({pf_hi[0], pf_e[0]}), pfx[1] = EX'({pf_hi[1], pf_e[1]}); wire [EX-1:0] re = srdy ? sl_e[sri] : pfx[ph];
+            wire [EX-1:0] req [2*((T+3)/4)-1:0]; for (genvar q = 0; q < 2*((T+3)/4); q = q + 1) begin : reqc assign req[q] = srq[q] ? sle[q] : pfx[phq[q]]; end
+            reg f4a, f4b; reg [EB-1:0] fe1, fe2; always @(posedge clk) begin fe1 <= fe; fe2 <= fe1; f4a <= !rst_q && s2_m && s2_p4 && !s2_ld; f4b <= f4a; end      // (an ST4's words come in four cycles one after another)
+            assign eot = (P4 == 4) && eu[q_e ^ (EX'(NE))];      // (the other half of this ST4 is not through: the op ends with that one)
+            wire [EX-1:0] wd; if (P4 == 4) begin : wdr reg [EX-1:0] r; always @(posedge clk) r <= rst_q ? '0 : f4a ? {1'b1, fe1} : {1'b0, s2_m ? fen : fe}; assign wd = r; end else begin : wdf assign wd = EX'(fe); end      // where EXEC's word goes: fe, and for an ST4's third the other half
             for (gl = 0; gl < T; gl = gl + 1) begin : tb
-                (* ram_style = "distributed" *) reg [DATA_MEM_ADDR_BITS-1:0] taba [0:NE-1]; (* ram_style = "distributed" *) reg [2*D-1:0] tabd [0:NE-1];
-                wire [DATA_MEM_ADDR_BITS-1:0] o = taba[req[gl / 4]]; wire [2*D-1:0] od = tabd[req[(T+3)/4 + gl / 4]]; assign nx_a[gl] = o;
-                always @(posedge clk) begin taba[fe] <= s2_a[gl]; tabd[fe] <= {s2_rt_hi[gl], s2_rt[gl]}; end       // (all the time: row fe is free, and with s2_m it is the op's)
+                (* ram_style = "distributed" *) reg [DATA_MEM_ADDR_BITS-1:0] taba [0:NE-1]; (* ram_style = "distributed" *) reg [2*D-1:0] tabd [0:(1<<EX)-1];
+                wire [DATA_MEM_ADDR_BITS-1:0] o = taba[req[gl / 4][EB-1:0]] | ((P4 == 4) ? DATA_MEM_ADDR_BITS'({req[gl / 4][EX-1], 2'b00}) : '0); wire [2*D-1:0] od = tabd[req[(T+3)/4 + gl / 4]]; assign nx_a[gl] = o;
+                always @(posedge clk) begin taba[fe] <= s2_a[gl]; tabd[wd] <= {s2_rt_hi[gl], s2_rt[gl]}; end       // (all the time: row fe is free, and with s2_m it is the op's)
                 always @(posedge clk) if (qt2[gl]) begin q_addr[gl] <= o; {q_wd_hi[gl], q_wd[gl]} <= od; end
             end
             always @(posedge clk) begin      // the words themselves and what only counts with a valid bit need no reset, and get none: it came from far away in front of their enables (timing)
                 mu_cnt <= mu_cnt + 2'(iss_mem) - 2'(q_ec);
                 // R
-                if (q_end || (q_park && q_ld && q_any)) begin r_v <= 1'b1; rvq <= '1; rldq <= {RG{q_ld}}; mu_w <= q_w; r_rd <= q_rd; r_two <= q_two; r_f <= q_f; r_ld <= q_ld; r_lq <= !q_park && !((P2L != 0) && q_pr && q_ld); r_ll <= !q_park; r_nq <= q_park ? ~(q_done & q_ten) : ~q_ten; end
+                if (q_end || (q_park && q_ld && q_any)) begin r_v <= 1'b1; rvq <= '1; rldq <= {RG{q_ld}}; mu_w <= q_w; r_rd <= q_rd; r_two <= q_two; r_f <= q_f; r_ld <= q_ld; r_lq <= !q_park && !((P2L != 0) && q_pr && q_ld) && !eot; r_ll <= !q_park; r_nq <= q_park ? ~(q_done & q_ten) : ~q_ten; end
                 else if (mem_take[mu_w] && r_pr) begin if (P4 != 0) r_rd[1:0] <= r_rd[1:0] + 2'd1; else r_rd[0] <= 1'b1; r_lq <= r_ll && !r_mr; end      // (the same lanes again, the other register; with it the op may be over)
                 else if (mem_take[mu_w]) begin r_v <= 1'b0; rvq <= '0; if (P2L != 0) rldq <= '0; end
                 // Q
@@ -1260,33 +1268,35 @@ module core_pipe_wide #(
                 if (q_park) begin sl_w[spi] <= q_w; sl_rd[spi] <= q_rd; sl_en[spi] <= q_ms; sl_e[spi] <= q_e; end       // (one write port)
                 if (tks) srr <= sr1;
                 // P
-                pn <= pn + 2'(s2_m) - 2'(tkp); if (tkp) begin ph <= !ph; phq <= {(2*((T+3)/4)){!ph}}; end
-                if (s2_m) begin pt <= !pt; pf_w[pt] <= s2_w; pf_rd[pt] <= fd(s2_ins); pf_two[pt] <= s2_two; pf_f[pt] <= FR && s2_ins[4]; pf_ld[pt] <= s2_ld; pf_pr[pt] <= s2_pr; pf_en[pt] <= s2_en; pf_e[pt] <= fe; end
+                pn <= pn + 2'(s2_m) - 2'(pop); if (tkp) pf_hi[ph] <= 1'b1; if (pop) begin ph <= !ph; phq <= {(2*((T+3)/4)){!ph}}; end
+                if (s2_m) begin pt <= !pt; pf_w[pt] <= s2_w; pf_rd[pt] <= fd(s2_ins); pf_two[pt] <= s2_two; pf_f[pt] <= FR && s2_ins[4]; pf_ld[pt] <= s2_ld; pf_pr[pt] <= s2_pr; pf_en[pt] <= s2_en; pf_e[pt] <= fe; pf_st[pt] <= s2_p4 && !s2_ld; pf_hi[pt] <= 1'b0; end
                 // the rows
-                if (q_end) eu[q_e] <= 1'b0; if (s2_m) begin eu[fe] <= 1'b1; fe <= fen; end
+                if (q_end) eu[q_e] <= 1'b0; if (s2_m) begin eu[fe] <= 1'b1; if (P4 == 4 && s2_p4 && !s2_ld) eu[{1'b1, fe}] <= 1'b1; fe <= fen; end
                 if (rst_q) begin      // (last: it counts)
-                    p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; rldq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; phq <= '0; pt <= 1'b0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
+                    p_v <= 1'b0; q_v <= 1'b0; qv2 <= '0; r_v <= 1'b0; rvq <= '0; rldq <= '0; mu_cnt <= '0; q_en <= '0; q_again <= '0; q_ph <= '0; pn <= '0; ph <= 1'b0; phq <= '0; pt <= 1'b0; pf_hi <= '0; sl_v <= '0; sl_r <= '0; q_ms <= '0; q_id <= '0; q_sp <= 1'b0; q_rp <= 1'b0; q_w8 <= 1'b0; srr <= '0; eu <= '0; fe <= '0;
                 end
             end
             // ST2: the second word is in EXEC's operand a cycle after the op has left it, and goes into the op's row then (written all the time: a row that is filled or free has no use for it in that cycle).
             // It is fetched from the row when the cache takes the lane's first word: no register a lane
             reg [1:0] pf_p4, pf_sk [1:0], q_sk, sl_sk [NS-1:0]; reg [NS-1:0] sl_p4;      // P4: an op of four words; the words that an ST4 leaves alone
             if (P4 != 0) begin : p4
-                assign dm_p2 = {(q_p4 && !q_ld) ? q_sk : 2'd0, q_p4 && !q_ld, q_pr && !q_ld};
+                if (P4 == 4) begin : tw assign dm_p2 = {q_ld ? 2'd0 : q_sk, 1'b0, q_pr && !q_ld}; end else begin : fo assign dm_p2 = {(q_p4 && !q_ld) ? q_sk : 2'd0, q_p4 && !q_ld, q_pr && !q_ld}; end      // (4: q_sk: the words this half leaves alone)
+                wire [1:0] ps = (P4 != 4) ? pf_sk[ph] : !pf_st[ph] ? 2'd0 : pf_hi[ph] ? {pf_sk[ph][0], pf_sk[ph] == 2'd2} : {1'b0, pf_sk[ph] == 2'd3};
                 always @(posedge clk) begin
-                    if (q_free) begin q_p4 <= srdy ? sl_p4[sri] : pf_p4[ph]; q_sk <= srdy ? sl_sk[sri] : pf_sk[ph]; end
+                    if (q_free) begin q_p4 <= srdy ? sl_p4[sri] : pf_p4[ph]; q_sk <= srdy ? sl_sk[sri] : ps; q_fir <= !srdy && stay; end
                     for (int s = 0; s < NS; s = s + 1) if (q_park && spi == SB_'(s)) begin sl_p4[s] <= q_p4; sl_sk[s] <= q_sk; end
                     if (s2_m) begin pf_p4[pt] <= s2_p4; pf_sk[pt] <= {s2_ins[25], s2_ins[4]}; end
                 end
             end else begin : np4 assign dm_p2 = (P2S != 0) && q_pr && !q_ld; end
             if (P2S != 0) begin : p2s
-                reg [EB-1:0] fe1; wire [EB-1:0] qe4 [(T+3)/4-1:0]; always @(posedge clk) fe1 <= fe; wire [31:0] w2 [T-1:0]; reg [31:0] o;
-                for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : qe reg [EB-1:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) if (q_free) r <= req[q]; assign qe4[q] = r; end
-                if (P4 == 0) begin : w2l for (gl = 0; gl < T; gl = gl + 1) begin : l (* ram_style = "distributed" *) reg [31:0] t2 [0:NE-1]; always @(posedge clk) t2[fe1] <= {s2_rt_hi[gl], s2_rt[gl]}; assign w2[gl] = t2[qe4[gl / 4]] & {32{dm_sl[gl]}}; end
+                wire [EX-1:0] qe4 [(T+3)/4-1:0]; wire [31:0] w2 [T-1:0]; reg [31:0] o;
+                for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : qe reg [EX-1:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) if (q_free) r <= req[q]; assign qe4[q] = r; end
+                wire [EX-1:0] wt; if (P4 == 4) begin : wtr reg [EX-1:0] r; always @(posedge clk) r <= f4b ? {1'b1, fe2} : {1'b0, fe}; assign wt = r; end else begin : wtf assign wt = EX'(fe1); end
+                if (P4 % 4 == 0) begin : w2l for (gl = 0; gl < T; gl = gl + 1) begin : l (* ram_style = "distributed" *) reg [31:0] t2 [0:(1<<EX)-1]; always @(posedge clk) t2[wt] <= {s2_rt_hi[gl], s2_rt[gl]}; assign w2[gl] = t2[qe4[gl / 4]] & {32{dm_sl[gl]}}; end
                 always @(*) begin o = '0; for (int l = 0; l < T; l = l + 1) o = o | w2[l]; end assign dm_w2[31:0] = o; end
                 // P4: words 2, 3 and 4, in block RAM. All are written at the same time, so an ST2's second word is in all three; an ST4's registers 2, 3 a cycle and two later. They come by the edge that takes the op, a cycle later than t2's
-                if (P4 != 0) begin : w34
-                    reg [EB-1:0] fe2, wa3, wa4; reg f4a, f4b; always @(posedge clk) begin fe2 <= fe1; f4a <= !rst_q && s2_m && s2_p4 && !s2_ld; f4b <= f4a; wa3 <= f4a ? fe1 : fe; wa4 <= f4b ? fe2 : fe; end
+                if (P4 % 4 != 0) begin : w34
+                    reg [EB-1:0] wa3, wa4; always @(posedge clk) begin wa3 <= f4a ? fe1 : fe; wa4 <= f4b ? fe2 : fe; end
                     localparam LB = (T > 1) ? $clog2(T) : 1; reg [LB-1:0] ln; always @(*) begin ln = '0; for (int l = 0; l < T; l = l + 1) if (dm_sl[l]) ln = ln | LB'(l); end
                     wire [32*T-1:0] sw; for (gl = 0; gl < T; gl = gl + 1) begin : s assign sw[32*gl +: 32] = {s2_rt_hi[gl], s2_rt[gl]}; end
                     lane_ram #(.CH(T), .N(32), .EB(EB), .LB(LB)) m2 (.clk(clk), .wa(fe1), .d(sw), .ra(qe4[(T > 8) ? 2 : 0]), .ln(ln), .q(dm_w2[31:0]));
@@ -1324,7 +1334,7 @@ module core_pipe_wide #(
                 pm = pm + 32'(m); pa = pa + 32'(o);
             end
             final if (pm != 0 || pa != 0) $display("PAIR NOTE: %0d pairs in the shared or the vertex memory, %0d at 8 n + 4", pm, pa);
-            always @(posedge clk) if (!rst_q && ((s2_m && pn == 2'd2 && !tkp) || eu[fe] || (s2_m && fen == fe) || (q_v && !eu[q_e]))) $display("SB_ERROR t=%0t LSU: P or the rows are full", $time);
+            always @(posedge clk) if (!rst_q && ((s2_m && pn == 2'd2 && !pop) || eu[fe] || (P4 == 4 && (eu[(32'(fe) + NE) % (1 << EX)] || (s2_m && wd != EX'(fe)) || (s2_m && f4a) || (s2_m && f4b) || (tkp && pf_hi[ph] && ((f4a && fe1 == pf_e[ph]) || (f4b && fe2 == pf_e[ph]))))) || (s2_m && fen == fe) || (q_v && !eu[q_e]))) $display("SB_ERROR t=%0t LSU: P or the rows are full", $time);
             integer np = 0, nw = 0, nh = 0, nb = 0, nt = 0; always @(posedge clk) if (!rst_q) begin np = np + 32'(q_park); nw = nw + 32'(q_w8 && !q_park); nh = nh + 32'(q_w8 && !q_park && !q_rdy && pn != 0); nb = nb + 32'(q_free && !srdy && pn != 0 && pblk); nt = nt + 32'(q_park && q_ld && q_any); end
             final $display("NB core: put aside %0d (in two parts %0d), waited in Q %0d (another behind it %0d), order kept %0d cycles", np, nt, nw, nh, nb);
             initial if (!(EVF && PQ && UW && TEXC)) begin $display("ERROR core_pipe_wide: NB needs EVF, RF2X = 2, !MEMQ, TEXC"); $finish; end

@@ -47,7 +47,7 @@ module dmem_mb #(
     output wire [CH-1:0] rr, output wire [15:0] rd [CH-1:0], output wire [15:0] rd_hi [CH-1:0],
     input wire [CH-1:0] wv, input wire [AW-1:0] wa [CH-1:0], input wire [15:0] wd [CH-1:0],
     input wire [CH-1:0] ww, input wire [15:0] wd_hi [CH-1:0], output wire [CH-1:0] wr,
-    output wire [((P4 % 2 != 0) ? 96 : 32)-1:0] dm_q2, output wire [CH-1:0] dm_sl, input wire [((P4 != 0) ? 96 : 32)-1:0] dm_w2, input wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,
+    output wire [((P4 % 2 != 0) ? 96 : 32)-1:0] dm_q2, output wire [CH-1:0] dm_sl, input wire [((P4 % 4 != 0) ? 96 : 32)-1:0] dm_w2, input wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,
     input wire dm_hv, input wire [5:0] dm_h, input wire [AW+21:0] dm_nx,      // the first lane of an op, in the first cycle it asks
     output wire [CH-1:0] dm_rm, output wire [((DNB > 0) ? DNB : 1)-1:0] dm_rm_id, output wire dm_rm_sp, output wire [((DNB > 0) ? DNB : 1)-1:0] dm_busy,      // dcache_dp's rm, rm_id, rm_sp, mbusy
     output reg [2:0] sm_out,        // the oldest slot in use, as the kernel counts (mod 2^(SLW + 1)), / 2^(SLW - 2)

@@ -116,7 +116,7 @@ module gpu #(
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data [DATA_MEM_NUM_CHANNELS-1:0],
     output wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_wide,                            // WRD
     output wire [DATA_MEM_DATA_BITS-1:0] data_mem_write_data_hi [DATA_MEM_NUM_CHANNELS-1:0],
-    input wire [((P4 % 2 != 0) ? 96 : 32)-1:0] dm_q2, input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_sl, output wire [((P4 != 0) ? 96 : 32)-1:0] dm_w2, output wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,      // P2L, P2S
+    input wire [((P4 % 2 != 0) ? 96 : 32)-1:0] dm_q2, input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_sl, output wire [((P4 % 4 != 0) ? 96 : 32)-1:0] dm_w2, output wire [((P4 != 0) ? 4 : 1)-1:0] dm_p2,      // P2L, P2S
     input wire [DATA_MEM_NUM_CHANNELS-1:0] dm_rm, input wire [((NB > 0) ? NB : 1)-1:0] dm_rm_id, input wire dm_rm_sp, input wire [((NB > 0) ? NB : 1)-1:0] dm_busy, output wire dm_hv, output wire [5:0] dm_h, output wire [DATA_MEM_ADDR_BITS+21:0] dm_nx,      // NB: dcache_dp.sv
     output wire [3*DATA_MEM_NUM_CHANNELS-1:0] data_mem_pre,                                  // core_pipe_wide.sv (one core)
     output wire [DATA_MEM_ADDR_BITS-1:0] data_mem_read_address_q [DATA_MEM_NUM_CHANNELS-1:0],   // WIDE + MEMQ: from a register, good from a read's second cycle on
