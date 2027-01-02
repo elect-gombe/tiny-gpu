@@ -651,7 +651,7 @@ module raster_x #(
         assign mt = mt_r; for (genvar p = 0; p < 2; p = p + 1) begin : o assign mi[p] = mi_r[p], mx[p] = mx_r[p]; end
         assign mg_any = o_v || (|mt_r), mg_near = (o_v && near(so)) || (mt_r[0] && near(mi_r[0][QE-33 -: SLB])) || (mt_r[1] && near(mi_r[1][QE-33 -: SLB])), mg_w = 3'(mt_r[0]) + 3'(mt_r[1]) + 3'(o_v), mg_in = {a && b && !(ma || mb || mab), a ^ b ^ (ma || mb || mab)};
 `ifdef SB_SIM
-        always @(posedge clk) if (!reset && mode && (band_y0[5:0] != 6'd0 || !TILE || G != 4 || !FPIN)) $display("SB_ERROR t=%0t QMG", $time);
+        always @(posedge clk) if (!reset && mode && (band_y0[5:0] != 6'd0 || !TILE || (G != 4 && G != 6) || !FPIN)) $display("SB_ERROR t=%0t QMG", $time);
         integer n_in = 0, n_two = 0; always @(posedge clk) if (!reset) begin n_in = n_in + int'(a) + int'(b); n_two = n_two + int'(ma) + int'(mb) + int'(mab); end
         final $display("QMG: %0d quads, %0d put into others", n_in, n_two);
 `endif
@@ -937,6 +937,7 @@ module raster_x #(
     reg [XL-1:0] ex [G-1:0]; reg [YB-1:0] ey [G-1:0]; reg [T-1:0] em;
     localparam EA = $clog2(2 * WARPS);
     localparam EV = QMG != 0 ? 2 * G : G;      // QMG: bit 2 q: quad q's own pixels, 2 q + 1: the second one's
+    localparam EH = QMG != 0 ? $clog2(EV) - 1 : 2;      // the quad's number: egi[EH:1]
     reg [EV-1:0] eqv [0:(1<<EA)-1];
     reg [EA:0] ew, er_; wire [EA-1:0] eh = er_[EA-1:0];
     wire [EA-1:0] ehq [G-1:0];      // (a copy of eh for each quad's RAM: one net to all was 6 ns)
@@ -960,7 +961,7 @@ module raster_x #(
             assign ed[q*EB +: EB] = EB'({ea_[q], ex[q], ey[q], em[4*q +: 4], emit_z[4*q+3], emit_z[4*q+2], emit_z[4*q+1], emit_z[4*q], emit_color[4*q+3], emit_color[4*q+2], emit_color[4*q+1], emit_color[4*q]});
         end
         eq_ram #(.EB(EB), .EA(EA)) m (.clk(clk), .clk2(clk2), .we(emit_valid), .wa(ew[EA-1:0]), .d(ed), .ra(eh), .rq(3'(egi)), .q(eo));
-    end else begin : eql assign eo = eqo[QMG != 0 ? egi[2:1] : egi]; end
+    end else begin : eql assign eo = eqo[QMG != 0 ? egi[EH:1] : egi]; end
     for (genvar q = 0; q < G; q = q + 1) if (!EQB) begin : eqr
         (* ram_style = "distributed" *) reg [EB-1:0] eq [0:(1<<EA)-1];
         reg [EA-1:0] rq /* synthesis syn_preserve = 1 */; always @(posedge clk) if (reset) rq <= '0; else if (e_last) rq <= rq + 1'b1;
@@ -976,7 +977,7 @@ module raster_x #(
     reg [G*MB-1:0] e2;
     if (QMG != 0) begin : mgo      // the second quad has a place of its own, and its pixels go back to theirs
         wire [MB-1:0] o2 [G-1:0]; for (genvar q = 0; q < G; q = q + 1) begin : w (* ram_style = "distributed" *) reg [MB-1:0] m [0:(1<<EA)-1]; always @(posedge clk) if (emit_valid) m[ew[EA-1:0]] <= e2[q*MB +: MB]; assign o2[q] = m[ehq[q]]; end
-        wire [MB-1:0] o = o2[egi[2:1]]; wire k = egi[0]; wire [1:0] v = k ? o[15:14] : 2'd0; wire [3:0] ml = eo[131:128] & (k ? o[13:10] : ~o[13:10]);
+        wire [MB-1:0] o = o2[egi[EH:1]]; wire k = egi[0]; wire [1:0] v = k ? o[15:14] : 2'd0; wire [3:0] ml = eo[131:128] & (k ? o[13:10] : ~o[13:10]);
         assign ox = k ? {o[4:0], 1'b0} : eo[EB-EX-1 -: XL], oy = k ? {o[9:5], 1'b0} : eo[131+YB:132];
         for (genvar b = 0; b < 4; b = b + 1) begin : l wire [1:0] f = 2'(b) ^ v; assign omask[b] = ml[f], o_z[16*b +: 16] = eo[64 + 16*f +: 16], o_c[16*b +: 16] = eo[16*f +: 16], o_a[6*b +: 6] = oa[6*f +: 6]; end
     end else begin : nmgo assign ox = eo[EB-EX-1 -: XL], oy = eo[131+YB:132], omask = eo[131:128], o_z = eo[127:64], o_c = eo[63:0], o_a = oa[23:0]; end

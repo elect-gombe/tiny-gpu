@@ -195,10 +195,12 @@ module dcache_dp #(
     wire qds; wire [3:0] qen;
     wire dbl; wire [31:0] st2w [3:0]; assign sl = so[sr];
     if (P2S != 0 && P4 != 0) begin : ps4
-        reg p, q; reg [3:0] en; reg [31:0] d [3:0]; assign dbl = p, qds = q, qen = en;
+        reg p, q; reg [3:0] en; reg [31:0] d0, d1_; wire [31:0] d [3:0]; assign dbl = p, qds = q, qen = en;
+        // words 3, 4 come out of block RAM in stage 2's first cycle and are kept from then on (an ST2's second word comes as all three)
+        reg f; reg [63:0] hd; wire [63:0] x = f ? w2i[95:32] : hd; always @(posedge clk) begin f <= ld2; hd <= x; end assign d[0] = d0, d[1] = d1_, d[2] = x[31:0], d[3] = x[63:32];
         always @(posedge clk) if (ld2) begin
             p <= p2[0] && w1; q <= p2[1] && w1; en <= {4{p2[1] && w1}} & {!p2[2], p2[3:2] != 2'd2, 1'b1, p2[3:2] != 2'd3};
-            d[0] <= w2i[31:0]; d[1] <= w2i[31:0]; d[2] <= p2[1] ? w2i[63:32] : w2i[31:0]; d[3] <= p2[1] ? w2i[95:64] : w2i[31:0];
+            d0 <= w2i[31:0]; d1_ <= w2i[31:0];
         end
         assign st2w[0] = (p && a2[0][1]) ? d[0] : std; assign st2w[1] = (p && !a2[0][1]) ? d[1] : std; assign st2w[2] = (p && (q || a2[0][1])) ? d[2] : std; assign st2w[3] = (p && !a2[0][1]) ? d[3] : std;
 `ifdef SB_SIM

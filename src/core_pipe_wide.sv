@@ -1280,12 +1280,18 @@ module core_pipe_wide #(
                 end
             end else begin : np4 assign dm_p2 = (P2S != 0) && q_pr && !q_ld; end
             if (P2S != 0) begin : p2s
-                reg [EB-1:0] fe1; wire [EB-1:0] qe4 [(T+3)/4-1:0]; always @(posedge clk) fe1 <= fe; wire [((P4 != 0) ? 96 : 32)-1:0] w2 [T-1:0]; reg [((P4 != 0) ? 96 : 32)-1:0] o; reg [EB-1:0] fe2, fe3; always @(posedge clk) begin fe2 <= fe1; fe3 <= fe2; end
+                reg [EB-1:0] fe1; wire [EB-1:0] qe4 [(T+3)/4-1:0]; always @(posedge clk) fe1 <= fe; wire [31:0] w2 [T-1:0]; reg [31:0] o;
                 for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : qe reg [EB-1:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) if (q_free) r <= req[q]; assign qe4[q] = r; end
-                for (gl = 0; gl < T; gl = gl + 1) begin : l (* ram_style = "distributed" *) reg [31:0] t2 [0:NE-1]; always @(posedge clk) t2[fe1] <= {s2_rt_hi[gl], s2_rt[gl]}; assign w2[gl][31:0] = t2[qe4[gl / 4]] & {32{dm_sl[gl]}};
-                    if (P4 != 0) begin : f (* ram_style = "distributed" *) reg [31:0] t3 [0:NE-1], t4 [0:NE-1]; always @(posedge clk) begin t3[fe2] <= {s2_rt_hi[gl], s2_rt[gl]}; t4[fe3] <= {s2_rt_hi[gl], s2_rt[gl]}; end assign w2[gl][$bits(dm_w2)-1 -: 64] = {t4[qe4[gl / 4]], t3[qe4[gl / 4]]} & {64{dm_sl[gl]}}; end
+                for (gl = 0; gl < T; gl = gl + 1) begin : l (* ram_style = "distributed" *) reg [31:0] t2 [0:NE-1]; always @(posedge clk) t2[fe1] <= {s2_rt_hi[gl], s2_rt[gl]}; assign w2[gl] = t2[qe4[gl / 4]] & {32{dm_sl[gl]}}; end
+                always @(*) begin o = '0; for (int l = 0; l < T; l = l + 1) o = o | w2[l]; end assign dm_w2[31:0] = o;
+                // P4: words 3 and 4. They are written with t2 too, so an ST2's second word is in all three; an ST4's registers 2, 3 a cycle and two later. They come a cycle later than word 2: by the edge that takes the op
+                if (P4 != 0) begin : w34
+                    reg [EB-1:0] fe2, wa3, wa4; reg f4a, f4b; always @(posedge clk) begin fe2 <= fe1; f4a <= !rst_q && s2_m && s2_p4 && !s2_ld; f4b <= f4a; wa3 <= f4a ? fe1 : fe; wa4 <= f4b ? fe2 : fe; end
+                    localparam LB = (T > 1) ? $clog2(T) : 1; reg [LB-1:0] ln; always @(*) begin ln = '0; for (int l = 0; l < T; l = l + 1) if (dm_sl[l]) ln = ln | LB'(l); end
+                    wire [32*T-1:0] sw; for (gl = 0; gl < T; gl = gl + 1) begin : s assign sw[32*gl +: 32] = {s2_rt_hi[gl], s2_rt[gl]}; end
+                    lane_ram #(.CH(T), .N(32), .EB(EB), .LB(LB)) m3 (.clk(clk), .wa(wa3), .d(sw), .ra(qe4[0]), .ln(ln), .q(dm_w2[32 +: 32]));
+                    lane_ram #(.CH(T), .N(32), .EB(EB), .LB(LB)) m4 (.clk(clk), .wa(wa4), .d(sw), .ra(qe4[(T > 4) ? 1 : 0]), .ln(ln), .q(dm_w2[64 +: 32]));
                 end
-                always @(*) begin o = '0; for (int l = 0; l < T; l = l + 1) o = o | w2[l]; end assign dm_w2 = o;
 `ifdef SB_SIM
                 always @(posedge clk) if (!rst_q && q_v && q_pr && !q_ld && qe4[0] != q_e) $display("SB_ERROR t=%0t ST2: the row", $time);
 `endif
@@ -3115,6 +3121,22 @@ module eq_g #(parameter N = 28) (input wire [N-1:0] a, input wire [N-1:0] b, inp
     for (genvar i = 0; i < 4*K; i = i + 1) begin : p if (i < H) begin : c assign ok[i] = x[2*i] == z[2*i] && x[2*i+1] == z[2*i+1]; end else if (i == 4*K - 2) begin : q assign ok[i] = g0; end else if (i == 4*K - 1) begin : r assign ok[i] = g1; end else begin : o assign ok[i] = 1'b1; end end
     for (genvar i = 0; i < K; i = i + 1) begin : q assign k4[i] = &ok[4*i +: 4]; end
     assign y = &k4;
+endmodule
+// rows of CH lanes' N bits, written whole; read: one lane of a row, a cycle later. On a GW5A: block RAMs written 32 bits wide and read two (one with more than 16 lanes), so they choose the lane themselves
+// (a row is not read in the cycle it is written)
+module lane_ram #(parameter CH = 16, parameter N = 32, parameter EB = 3, parameter LB = 4) (input wire clk, input wire [EB-1:0] wa, input wire [N*CH-1:0] d, input wire [EB-1:0] ra, input wire [LB-1:0] ln, output wire [N-1:0] q);
+`ifdef TG_GW5A
+    localparam BW = (CH > 16) ? 1 : 2;
+    for (genvar i = 0; i < N / BW; i = i + 1) begin : b
+        wire [31:0] di, x; assign q[BW*i +: BW] = x[BW-1:0];
+        for (genvar l = 0; l < 32 / BW; l = l + 1) begin : a if (l < CH) begin : y assign di[BW*l +: BW] = d[N*l + BW*i +: BW]; end else begin : n assign di[BW*l +: BW] = '0; end end
+        wire [13:0] ab = (CH > 16) ? {9'(ra), 5'(ln)} : {9'(ra), 4'(ln), 1'b0};
+        SDPB #(.READ_MODE(1'b0), .BIT_WIDTH_0(32), .BIT_WIDTH_1(BW), .BLK_SEL_0(3'b000), .BLK_SEL_1(3'b000), .RESET_MODE("SYNC")) r (
+            .DO(x), .DI(di), .BLKSELA(3'b000), .BLKSELB(3'b000), .ADA({9'(wa), 1'b0, 4'b1111}), .ADB(ab), .CLKA(clk), .CLKB(clk), .CEA(1'b1), .CEB(1'b1), .OCE(1'b1), .RESET(1'b0));
+    end
+`else
+    reg [N*CH-1:0] m [0:(1<<EB)-1]; reg [N-1:0] o; always @(posedge clk) begin m[wa] <= d; o <= m[ra][N*ln +: N]; end assign q = o;
+`endif
 endmodule
 module eq_l #(parameter N = 5) (input wire [N-1:0] a, input wire [N-1:0] b, output wire y);
     localparam H = (N + 1) / 2; wire [2*H-1:0] x = (2*H)'(a), z = (2*H)'(b); wire [H-1:0] ne /* synthesis syn_keep=1 */;
