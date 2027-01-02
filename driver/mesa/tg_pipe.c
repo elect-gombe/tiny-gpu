@@ -47,6 +47,7 @@ struct tg_shared { struct tg_shared *next; struct tg_bo b; int refs; };        /
 struct tg_pipe {
    struct tg_ctx *c[2 * PARTS]; struct tg_bo frame[2 * PARTS]; int n, cols, rows; uint64_t drawn; uint16_t fill[2];          /* drawn: the parts with a draw call; the others are filled by the CPU if the picture was cleared */
    struct tg_bo *chunk[256], *spare; int nchunk; unsigned long spare_at, nwait; u32 used;      /* chunks: the vertices and constants of the draw calls that wait; spare: the one of the picture before, which the GPU may still read */
+   struct there { struct pipe_resource *r; unsigned stamp, stride; size_t lead, end; const struct tg_bo *b; u32 at; } there[4], con[2][4]; unsigned nthere;      /* what was copied into them last, vertices (a hold on the buffer) and constants: often the next draw call wants the same */
    /* part q of the picture (cols x rows of them): c and frame [2 * q] and, if n is 2, [2 * q + 1]. n: 1: the frame is RGB565; 2: the picture has 8 bits a channel, and each half of its pixels is a frame of its own (the GPU's tiles have 16 bits), drawn by programs that work out these bytes */
    bool wide, pending, detached, cleared, zclean, zgpu, load, place, direct; union pipe_color_union color; enum pipe_format held_format; struct pipe_resource *held; unsigned clear_stamp, held_stamp, held_level, held_layer, held_id;     /* held: whose picture the frame is; load: the picture is read into the frame only when it is known where something is drawn; place: a shader reads its place in the picture */
    struct tg_2d *two; struct tg_shared *flat; unsigned nflat;      /* flat: the draw calls that wait are rectangles, in the list of two, for this picture (see flat() below) */
@@ -112,9 +113,10 @@ void tg_pipe_wait(struct softpipe_context *sp, struct softpipe_resource *r)
    close(wh.handle);
 }
 static void attach(struct softpipe_context *sp, struct tg_pipe *t) { if (t->detached) sp_tile_cache_set_surface(sp->cbuf_cache[0], &sp->framebuffer.cbufs[0]); t->detached = false; }
+static void rewind_(struct tg_pipe *t) { t->used = 0; for (int k = 0; k < 4; k++) pipe_resource_reference(&t->there[k].r, NULL); memset(t->there, 0, sizeof t->there); memset(t->con, 0, sizeof t->con); }
 static void done(struct tg_pipe *t)                       /* nothing waits any more */
 {
-   while (t->nchunk > 1) { ws->destroy(ws, t->chunk[--t->nchunk]); FREE(t->chunk[t->nchunk]); } t->used = 0;
+   while (t->nchunk > 1) { ws->destroy(ws, t->chunk[--t->nchunk]); FREE(t->chunk[t->nchunk]); } rewind_(t);
    if (!t->pending) return;
    t->pending = false; pthread_mutex_lock(&mx);
    if (!--waiting) ended[round_now++ % ARRAY_SIZE(ended)] = sent;
@@ -818,7 +820,7 @@ static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pip
    }
 
    /* vertices: as they are if the shader can read them, else as floats */
-   int nvb = 0, slot[PIPE_MAX_ATTRIBS]; memset(slot, -1, sizeof slot); uint32_t n = hi - lo + 1;
+   int nvb = 0; uint32_t n = hi - lo + 1;
    uint32_t each = 0;                                     /* attributes that are one instance's: bits */
    if (many) {
       const unsigned na = MIN2(sp->velems->count, 16), wide = 16 * na + 16, all = n * info->instance_count; uint8_t *d = vertices(t, wide * all, wide, &s.vbo[0], &s.vbo_at[0]); if (!d) CPU("no room for vertices");
@@ -836,30 +838,46 @@ static bool try(struct softpipe_context *sp, struct tg_pipe *t, const struct pip
          vk.attr[a].kind = 4; vk.attr[a].at = 16 * a; vk.attr[a].stride = wide;
       }
       for (uint32_t i = 0; i < info->instance_count; i++) for (uint32_t k = 0; k < n; k++) { uint32_t p[4] = { base + k, i, info->start_instance, lo + k }; memcpy(d + (size_t)wide * (n * i + k) + 16 * na, p, 16); }
-   } else for (unsigned a = 0; a < sp->velems->count && a < 16; a++) {
-      const struct pipe_vertex_element *e = &sp->velems->velem[a]; const struct pipe_vertex_buffer *vb = &sp->vertex_buffer[e->vertex_buffer_index]; unsigned vi = e->vertex_buffer_index, stride = e->src_stride; if (!(vn->info.inputs_read) || vi >= sp->num_vertex_buffers) continue;
-      const uint8_t *from = vb->is_user_buffer ? vb->buffer.user : vb->buffer.resource ? softpipe_resource_data(vb->buffer.resource) : NULL; if (!from) CPU("no vertex buffer"); size_t have = vb->is_user_buffer ? SIZE_MAX : vb->buffer.resource->width0; size_t begin = (size_t)vb->buffer_offset + (size_t)stride * base;
-      int kind = e->src_format == PIPE_FORMAT_R32_FLOAT ? 1 : e->src_format == PIPE_FORMAT_R32G32_FLOAT ? 2 : e->src_format == PIPE_FORMAT_R32G32B32_FLOAT ? 3 : e->src_format == PIPE_FORMAT_R32G32B32A32_FLOAT ? 4 : e->src_format == PIPE_FORMAT_R8G8B8A8_UNORM ? 5 : 0; unsigned size = util_format_get_blocksize(e->src_format);
-      if (begin + e->src_offset + (size_t)stride * (n - 1) + size > have) CPU("vertices behind their buffer");
-      if (kind && !(stride & 3) && !(e->src_offset & 3) && e->src_offset + size <= MAX2(stride, 64) && stride < 65536) {
-         if (slot[vi] < 0 || ({ size_t need = e->src_offset + (size_t)stride * (n - 1) + size; need > (size_t)s.vbo[slot[vi]]->size - s.vbo_at[slot[vi]]; })) {
-            size_t len = stride ? (size_t)stride * n + 64 : 256; if (nvb == 8) CPU("more than 8 vertex buffers"); if (!vb->is_user_buffer) len = MIN2(len, have - begin); else { len = 0; for (unsigned g = 0; g < sp->velems->count; g++) if (sp->velems->velem[g].vertex_buffer_index == vi) len = MAX2(len, sp->velems->velem[g].src_offset + (size_t)stride * (n - 1) + util_format_get_blocksize(sp->velems->velem[g].src_format)); }
-            void *d = vertices(t, len, stride, &s.vbo[nvb], &s.vbo_at[nvb]); if (!d) CPU("no room for vertices"); memcpy(d, from + begin, len); slot[vi] = nvb++;
-         }
-         vk.attr[a].kind = kind; vk.attr[a].vb = slot[vi]; vk.attr[a].at = e->src_offset; vk.attr[a].stride = stride;
-      } else {
+   } else if (vn->info.inputs_read) {                     /* numbers that lie together are copied together: glVertexAttribPointer() makes a buffer of each */
+      struct { const uint8_t *from; size_t lead, end; unsigned stride, size; int kind; } q[16]; const unsigned na = MIN2(sp->velems->count, 16);
+      for (unsigned a = 0; a < na; a++) {
+         const struct pipe_vertex_element *e = &sp->velems->velem[a]; const unsigned vi = e->vertex_buffer_index; const struct pipe_vertex_buffer *vb = &sp->vertex_buffer[vi]; q[a].from = NULL; if (vi >= sp->num_vertex_buffers) continue;
+         if (!(q[a].from = vb->is_user_buffer ? vb->buffer.user : vb->buffer.resource ? softpipe_resource_data(vb->buffer.resource) : NULL)) CPU("no vertex buffer");
+         const size_t have = vb->is_user_buffer ? SIZE_MAX : vb->buffer.resource->width0; const unsigned stride = q[a].stride = e->src_stride; q[a].lead = (size_t)vb->buffer_offset + e->src_offset + (size_t)stride * base; q[a].size = util_format_get_blocksize(e->src_format); q[a].end = q[a].lead + (size_t)stride * (n - 1) + q[a].size;
+         if (q[a].end > have) CPU("vertices behind their buffer");
+         q[a].kind = stride & 3 || stride > 65535 ? 0 : e->src_format == PIPE_FORMAT_R32_FLOAT ? 1 : e->src_format == PIPE_FORMAT_R32G32_FLOAT ? 2 : e->src_format == PIPE_FORMAT_R32G32B32_FLOAT ? 3 : e->src_format == PIPE_FORMAT_R32G32B32A32_FLOAT ? 4 : e->src_format == PIPE_FORMAT_R8G8B8A8_UNORM ? 5 : 0;
+      }
+      for (unsigned a = 0; a < na; a++) if (q[a].from && !vk.attr[a].kind) {
          if (nvb == 8) CPU("more than 8 vertex buffers");
-         float *d = vertices(t, 16 * n, 16, &s.vbo[nvb], &s.vbo_at[nvb]); if (!d) CPU("no room for vertices");
-         for (uint32_t k = 0; k < n; k++) util_format_unpack_rgba(e->src_format, d + 4 * k, from + begin + e->src_offset + (size_t)stride * k, 1);
-         vk.attr[a].kind = 4; vk.attr[a].vb = nvb++; vk.attr[a].stride = 16;
+         if (q[a].kind) {
+            const unsigned wide = q[a].stride ? q[a].stride : 64; size_t lead = q[a].lead, end = 0;
+#define WITH(g) (q[g].from == q[a].from && q[g].kind && q[g].stride == q[a].stride && !vk.attr[g].kind && !((q[g].lead - q[a].lead) & 3))
+            for (unsigned g = a + 1; g < na; g++) if (WITH(g) && q[g].lead < lead && q[g].lead + wide > q[a].lead) lead = q[g].lead;
+            for (unsigned g = a; g < na; g++) if (WITH(g) && q[g].lead >= lead && q[g].lead - lead < wide) end = MAX2(end, q[g].end);
+            const struct pipe_vertex_buffer *vb = &sp->vertex_buffer[sp->velems->velem[a].vertex_buffer_index]; struct softpipe_resource *o = vb->is_user_buffer ? NULL : softpipe_resource(vb->buffer.resource); int k = 4; if (o && (o->userBuffer || o->tg_maps)) o = NULL;
+            if (o) for (k = 0; k < 4; k++) { const struct there *h = &t->there[k]; if (h->r == &o->base && h->stamp == o->timestamp && h->stride == q[a].stride && h->lead <= lead && end <= h->end && (lead - h->lead) % 8 == 0) { s.vbo[nvb] = h->b; s.vbo_at[nvb] = h->at + (lead - h->lead); break; } }
+            if (k == 4) {
+               void *d = vertices(t, end - lead, q[a].stride, &s.vbo[nvb], &s.vbo_at[nvb]); if (!d) CPU("no room for vertices"); memcpy(d, q[a].from + lead, end - lead);
+               if (o) { struct there *h = &t->there[t->nthere++ % 4]; pipe_resource_reference(&h->r, &o->base); h->stamp = o->timestamp; h->stride = q[a].stride; h->lead = lead; h->end = end; h->b = s.vbo[nvb]; h->at = s.vbo_at[nvb]; }
+            }
+            for (unsigned g = na; g-- > a;) if (WITH(g) && q[g].lead >= lead && q[g].lead - lead < wide) vk.attr[g].kind = q[g].kind, vk.attr[g].vb = nvb, vk.attr[g].at = q[g].lead - lead, vk.attr[g].stride = q[g].stride;
+#undef WITH
+         } else {
+            float *d = vertices(t, 16 * n, 16, &s.vbo[nvb], &s.vbo_at[nvb]); if (!d) CPU("no room for vertices");
+            for (uint32_t k = 0; k < n; k++) util_format_unpack_rgba(sp->velems->velem[a].src_format, d + 4 * k, q[a].from + q[a].lead + (size_t)q[a].stride * k, 1);
+            vk.attr[a].kind = 4; vk.attr[a].vb = nvb; vk.attr[a].stride = 16;
+         }
+         nvb++;
       }
    }
    for (int g = 0; g < 2; g++) {
       const nir_shader *q = g ? fn : vn; int st = g ? MESA_SHADER_FRAGMENT : MESA_SHADER_VERTEX; if (q->info.num_ubos > 4) CPU("more than 4 buffers of constants");
       for (int k = 0; k < 4; k++) {
          const struct tgsi_exec_consts_info *m = &sp->mapped_constants[st][k]; void *d; if (!m->ptr || !m->size || k >= MAX2(q->info.num_ubos, 1)) continue;
-         if (!(d = space(t, m->size, (g ? s.fs_ubo : s.vs_ubo) + k, (g ? s.fs_ubo_at : s.vs_ubo_at) + k))) CPU("no room for constants");
-         memcpy(d, m->ptr, m->size);
+         struct there *h = &t->con[g][k]; const struct tg_bo **b = (g ? s.fs_ubo : s.vs_ubo) + k; u32 *at = (g ? s.fs_ubo_at : s.vs_ubo_at) + k;
+         if (h->b && h->end == m->size && !memcmp((const char *)h->b->map + h->at, m->ptr, m->size)) { *b = h->b; *at = h->at; continue; }
+         if (!(d = space(t, m->size, b, at))) CPU("no room for constants");
+         memcpy(d, m->ptr, m->size); h->b = *b; h->at = *at; h->end = m->size;
       }
    }
    uint32_t count = dr->count, isize = info->index_size, low = lo;
@@ -922,7 +940,7 @@ bool tg_pipe_draw(struct softpipe_context *sp, const struct pipe_draw_info *info
    if (try(sp, t, info, dr)) { if (debug > 2) say(sp, info, dr); return true; }
    if (sp->framebuffer.zsbuf.texture && sp->depth_stencil->stencil[0].enabled) softpipe_resource(sp->framebuffer.zsbuf.texture)->tg_stencil = -1;
    if (t->zgpu && sp->depth_stencil->depth_enabled) not_for_gpu(t, "WRONG: the CPU does not have the GPU's depths");
-   tg_pipe_sync(sp); if (!t->pending) t->used = 0; t->held = NULL; t->cleared = false; if (sp->depth_stencil->depth_writemask && sp->depth_stencil->depth_enabled) t->zclean = false;
+   tg_pipe_sync(sp); if (!t->pending) rewind_(t); t->held = NULL; t->cleared = false; if (sp->depth_stencil->depth_writemask && sp->depth_stencil->depth_enabled) t->zclean = false;
    idle(); for (unsigned u = 0; u < sp->num_sampler_views[MESA_SHADER_FRAGMENT]; u++) if (sp->sampler_views[MESA_SHADER_FRAGMENT][u]) tg_pipe_wait(sp, softpipe_resource(sp->sampler_views[MESA_SHADER_FRAGMENT][u]->texture));
    t->ncpu++; return false;
 }
