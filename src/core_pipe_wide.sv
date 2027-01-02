@@ -1282,13 +1282,14 @@ module core_pipe_wide #(
             if (P2S != 0) begin : p2s
                 reg [EB-1:0] fe1; wire [EB-1:0] qe4 [(T+3)/4-1:0]; always @(posedge clk) fe1 <= fe; wire [31:0] w2 [T-1:0]; reg [31:0] o;
                 for (genvar q = 0; q < (T+3)/4; q = q + 1) begin : qe reg [EB-1:0] r /* synthesis syn_preserve = 1 */; always @(posedge clk) if (q_free) r <= req[q]; assign qe4[q] = r; end
-                for (gl = 0; gl < T; gl = gl + 1) begin : l (* ram_style = "distributed" *) reg [31:0] t2 [0:NE-1]; always @(posedge clk) t2[fe1] <= {s2_rt_hi[gl], s2_rt[gl]}; assign w2[gl] = t2[qe4[gl / 4]] & {32{dm_sl[gl]}}; end
-                always @(*) begin o = '0; for (int l = 0; l < T; l = l + 1) o = o | w2[l]; end assign dm_w2[31:0] = o;
-                // P4: words 3 and 4. They are written with t2 too, so an ST2's second word is in all three; an ST4's registers 2, 3 a cycle and two later. They come a cycle later than word 2: by the edge that takes the op
+                if (P4 == 0) begin : w2l for (gl = 0; gl < T; gl = gl + 1) begin : l (* ram_style = "distributed" *) reg [31:0] t2 [0:NE-1]; always @(posedge clk) t2[fe1] <= {s2_rt_hi[gl], s2_rt[gl]}; assign w2[gl] = t2[qe4[gl / 4]] & {32{dm_sl[gl]}}; end
+                always @(*) begin o = '0; for (int l = 0; l < T; l = l + 1) o = o | w2[l]; end assign dm_w2[31:0] = o; end
+                // P4: words 2, 3 and 4, in block RAM. All are written at the same time, so an ST2's second word is in all three; an ST4's registers 2, 3 a cycle and two later. They come by the edge that takes the op, a cycle later than t2's
                 if (P4 != 0) begin : w34
                     reg [EB-1:0] fe2, wa3, wa4; reg f4a, f4b; always @(posedge clk) begin fe2 <= fe1; f4a <= !rst_q && s2_m && s2_p4 && !s2_ld; f4b <= f4a; wa3 <= f4a ? fe1 : fe; wa4 <= f4b ? fe2 : fe; end
                     localparam LB = (T > 1) ? $clog2(T) : 1; reg [LB-1:0] ln; always @(*) begin ln = '0; for (int l = 0; l < T; l = l + 1) if (dm_sl[l]) ln = ln | LB'(l); end
                     wire [32*T-1:0] sw; for (gl = 0; gl < T; gl = gl + 1) begin : s assign sw[32*gl +: 32] = {s2_rt_hi[gl], s2_rt[gl]}; end
+                    lane_ram #(.CH(T), .N(32), .EB(EB), .LB(LB)) m2 (.clk(clk), .wa(fe1), .d(sw), .ra(qe4[(T > 8) ? 2 : 0]), .ln(ln), .q(dm_w2[31:0]));
                     lane_ram #(.CH(T), .N(32), .EB(EB), .LB(LB)) m3 (.clk(clk), .wa(wa3), .d(sw), .ra(qe4[0]), .ln(ln), .q(dm_w2[32 +: 32]));
                     lane_ram #(.CH(T), .N(32), .EB(EB), .LB(LB)) m4 (.clk(clk), .wa(wa4), .d(sw), .ra(qe4[(T > 4) ? 1 : 0]), .ln(ln), .q(dm_w2[64 +: 32]));
                 end
@@ -1687,19 +1688,21 @@ module core_pipe_wide #(
     reg [TG-1:0] s1_xr /* synthesis syn_preserve = 1 */, s1_xt /* synthesis syn_preserve = 1 */, s1_imq /* synthesis syn_preserve = 1 */, s1_tsq /* synthesis syn_preserve = 1 */, s1_ssq /* synthesis syn_preserve = 1 */;      // (s1_imq, s1_tsq, s1_ssq: s1_im, s1_ts, s1_ss)
     always @(posedge clk) if (issue_fire) begin s1_xr <= {TG{|(iss_oh & ib_xr)}}; s1_xt <= {TG{|(iss_oh & ib_xt)}}; s1_ssq <= {TG{|(iss_oh & ~ib_xr)}}; s1_imq <= {TG{|(iss_oh & ib_im)}}; s1_tsq <= {TG{|(iss_oh & ~ib_im & ~ib_xt)}}; end
     // R30's upper half (I32): the number of the warp's first thread among all the core's, for memory of a thread's own
+    // (which of R29, R30, R31: the register's two low bits, as the ones above)
+    reg [2*TG-1:0] s1_fs2 /* synthesis syn_preserve = 1 */, s1_ft2 /* synthesis syn_preserve = 1 */; always @(posedge clk) if (issue_fire) begin s1_fs2 <= {TG{2'(fs(ibn))}}; s1_ft2 <= {TG{2'(ft(ibn))}}; end
     // (s1_bid: R29, the warp's block, chosen among the warps at the issue. s1_ssq, s1_tsq say that the register is R29, R30 or R31, its two low bits which one: timing)
     wire [15:0] s1_wt = (16'(s1_ws)) * 16'(T); reg [D-1:0] s1_bid; always @(posedge clk) if (issue_fire) s1_bid <= D'(block_id[iwc[5].w]);
     wire [31:0] s1_aq [TG-1:0]; for (genvar q = 0; q < TG; q = q + 1) begin : s1ag
-        wire [31:0] x /* synthesis syn_keep = 1 */; assign s1_aq[q] = x; wire [RB-1:0] r = fs(s1_ins);
+        wire [31:0] x /* synthesis syn_keep = 1 */; assign s1_aq[q] = x; wire [1:0] r = s1_fs2[2*q +: 2];
         assign x = {s1_wt & {16{s1_ssq[q] && r[1:0] == 2'd2}}, (s1_bid & {D{s1_ssq[q] && r[1:0] == 2'd1}}) | (D'(T) & {D{s1_ssq[q] && r[1:0] == 2'd2}})};
     end
     wire [31:0] s1_bq [TG-1:0]; for (genvar q = 0; q < TG; q = q + 1) begin : s1bg
-        wire [31:0] x /* synthesis syn_keep = 1 */; assign s1_bq[q] = x; wire [RB-1:0] r = ft(s1_ins);
+        wire [31:0] x /* synthesis syn_keep = 1 */; assign s1_bq[q] = x; wire [1:0] r = s1_ft2[2*q +: 2];
         assign x = (imm(s1_ins) & {32{s1_imq[q]}}) | {s1_wt & {16{s1_tsq[q] && r[1:0] == 2'd2}}, (s1_bid & {D{s1_tsq[q] && r[1:0] == 2'd1}}) | (D'(T) & {D{s1_tsq[q] && r[1:0] == 2'd2}})};
     end
 `ifdef SB_SIM
     always @(posedge clk) if (!rst_q && s1_valid && ((s1_ss && !spr(fs(s1_ins))) || s1_bid != D'(block_id[s1_w]))) $display("SB_ERROR t=%0t s1_bid", $time);
-    always @(posedge clk) if (!rst_q && s1_valid && (s1_imq != {TG{s1_im}} || s1_tsq != {TG{s1_ts}} || s1_ssq != {TG{s1_ss}})) $display("SB_ERROR t=%0t s1_imq, s1_tsq", $time);
+    always @(posedge clk) if (!rst_q && s1_valid && (s1_imq != {TG{s1_im}} || s1_tsq != {TG{s1_ts}} || s1_ssq != {TG{s1_ss}} || s1_fs2 != {TG{2'(fs(s1_ins))}} || s1_ft2 != {TG{2'(ft(s1_ins))}})) $display("SB_ERROR t=%0t s1_imq, s1_tsq", $time);
 `endif
     generate for (gl = 0; gl < T; gl = gl + 1) begin : ilane
         wire [KW-1:0] k = kk[gl / 4];
@@ -1923,8 +1926,8 @@ module core_pipe_wide #(
                     s2_rt_hi[l] <= f_rt[l][31:16];
                     if (I32 != 0) begin
 `ifdef TG_BIG
-                        {s2_rs_hi[l], s2_rs[l]} <= (UW ? {i_rs_hi[l], i_rs[l]} & {32{s1_xr[l / 4]}} : (f_rs[l] & {32{s_f(s1_ins)}}) | ({i_rs_hi[l], i_rs[l]} & {32{s1_si}})) | s1_aq[l / 4] | (32'(l) & {32{s1_ssq[l / 4] && (&(2'(fs(s1_ins))))}});
-                        {s2_rt_hi[l], s2_rt[l]} <= (UW ? {i_rt_hi[l], i_rt[l]} & {32{s1_xt[l / 4]}} : (f_rt[l] & {32{t_f(s1_ins) && !s1_im}}) | ({i_rt_hi[l], i_rt[l]} & {32{s1_ti}})) | s1_bq[l / 4] | (32'(l) & {32{s1_tsq[l / 4] && (&(2'(ft(s1_ins))))}});
+                        {s2_rs_hi[l], s2_rs[l]} <= (UW ? {i_rs_hi[l], i_rs[l]} & {32{s1_xr[l / 4]}} : (f_rs[l] & {32{s_f(s1_ins)}}) | ({i_rs_hi[l], i_rs[l]} & {32{s1_si}})) | s1_aq[l / 4] | (32'(l) & {32{s1_ssq[l / 4] && (&s1_fs2[2*(l/4) +: 2])}});
+                        {s2_rt_hi[l], s2_rt[l]} <= (UW ? {i_rt_hi[l], i_rt[l]} & {32{s1_xt[l / 4]}} : (f_rt[l] & {32{t_f(s1_ins) && !s1_im}}) | ({i_rt_hi[l], i_rt[l]} & {32{s1_ti}})) | s1_bq[l / 4] | (32'(l) & {32{s1_tsq[l / 4] && (&s1_ft2[2*(l/4) +: 2])}});
                     end
                 end else begin
                     s2_rs[l] <= (spr(fs(s1_ins))) ? special(s1_ws, l, fs(s1_ins)) : rf_rs[(FR ? 0 : s1_w * T) + l];
