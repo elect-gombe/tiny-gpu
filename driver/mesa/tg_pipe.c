@@ -520,7 +520,7 @@ static const struct tg_texture *in_place(struct softpipe_context *sp, struct pip
 {
    struct softpipe_resource *r = softpipe_resource(v->texture); struct tg_mem *m = r->tg_mem; const int o = order(v); struct tg_tex *x; if (m->apart || o < 0 || (o && !how)) return NULL;
    for (unsigned l = first; l <= last && !how; l++) if (r->stride[l] != 4 * u_minify(r->base.width0, l)) return NULL;
-   if (softpipe_is_resource_referenced(&sp->pipe, v->texture, first, 0) & SP_REFERENCED_FOR_WRITE) softpipe_flush_resource(&sp->pipe, v->texture, first, 0, 0, true, true, false);
+   if (sp->dirty_render_cache && (v->texture == sp->framebuffer.zsbuf.texture || ({ bool f = false; for (unsigned k = 0; k < sp->framebuffer.nr_cbufs; k++) f |= v->texture == sp->framebuffer.cbufs[k].texture; f; }))) softpipe_flush_resource(&sp->pipe, v->texture, first, 0, 0, true, true, false);
    for (x = m->x->next; x && (x->first != first || x->last != last); x = x->next) ;
    if (!x) {
       if (!(x = CALLOC_STRUCT(tg_tex))) return NULL;
