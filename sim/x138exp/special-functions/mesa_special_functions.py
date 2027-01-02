@@ -1,0 +1,15 @@
+# edit.py DRIVER_DIR : the driver's shader compiler and the GPU's model with FRCP:n (the environment's TINYGPU_SFU=1)
+import os,sys,shutil
+D=sys.argv[1]; p=D+'/mesa/tg_nir.c'; t=open(p).read()
+def r(a,b,n=1):
+    global t; assert t.count(a)==n,(t.count(a),a[:80]); t=t.replace(a,b)
+r("static int fp(struct cc *c, uint64_t w, int d, int s, int t) {","static int tg_sfu(void) { static int on = -1; if (on < 0) { const char *e = getenv(\"TINYGPU_SFU\"); on = e ? atoi(e) : 0; } return on; }      /* a circuit with one unit for 1 / x, roots, powers of 2, sines: FRCP's bits 34:32 */\nstatic int fp(struct cc *c, uint64_t w, int d, int s, int t) {")
+r("   case nir_op_frcp: fp(c, FRCP, d, s[0], -1); break;\n","   case nir_op_frcp: fp(c, FRCP, d, s[0], -1); break;\n"+''.join(f"   case nir_op_{o}: fp(c, FRCP | {n}ull << 32, d, s[0], -1); break;\n" for o,n in(('frsq',1),('fsqrt',2),('fexp2',3),('flog2',4),('fsin_normalized_2_pi',5),('fcos_normalized_2_pi',6))))
+r("   case nir_op_fsqrt: case nir_op_frsq: case nir_op_fsign: case nir_op_ffloor: case nir_op_ftrunc: case nir_op_fround_even: case nir_op_fsin: case nir_op_fcos: case nir_op_fexp2: case nir_op_flog2: case nir_op_ishr:","   case nir_op_fsqrt: case nir_op_frsq: case nir_op_fexp2: case nir_op_flog2: return !tg_sfu();\n   case nir_op_fsign: case nir_op_ffloor: case nir_op_ftrunc: case nir_op_fround_even: case nir_op_fsin: case nir_op_fcos: case nir_op_ishr:")
+r("   case nir_op_fcos: x = nir_fadd_imm(b, x, 1.57079632679); FALLTHROUGH;\n   case nir_op_fsin: {\n","   case nir_op_fcos: if (tg_sfu()) return nir_fcos_normalized_2_pi(b, nir_fmul_imm(b, x, 0.15915494309)); x = nir_fadd_imm(b, x, 1.57079632679); FALLTHROUGH;\n   case nir_op_fsin: {\n      if (tg_sfu()) return nir_fsin_normalized_2_pi(b, nir_fmul_imm(b, x, 0.15915494309));\n")
+open(p,'w').write(t)
+p=D+'/model/tg_model.cpp'; t=open(p).read()
+r("static int RCP[128];","#include \"sfu_model.h\"\nstatic int RCP[128];")
+r("i.op == FCVTU || i.op == FCVTI ? n & 7 : 0;","i.op == FCVTU || i.op == FCVTI || i.op == FRCP ? n & 7 : 0;")
+r("E(FRCP, frcp(FF(i.s)))","E(FRCP, i.l ? sfu(i.l, FF(i.s)) : frcp(FF(i.s)))")
+open(p,'w').write(t); shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)),'sfu_model.h'),D+'/model/'); print('ok')

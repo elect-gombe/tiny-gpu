@@ -1,7 +1,8 @@
 // sfu.sv -- one unit for special functions, a number a cycle, seven cycles: FP32 with 17 digits (the lowest 6 bits are 0), denormals count as 0.
+// Below 0: sqrt is 0, log2 is -infinity (as the driver's programs have it), 1 / sqrt is no number.
 //   fn 0: 1 / x    1: 1 / sqrt(x)    2: sqrt(x)    3: 2 ^ x    4: log2(x)    5, 6: sin, cos of x turns (x = angle / 2 pi)
 // 1 / x is frcp.sv's calculation, bit for bit: y = r0 + r0 (1 - m r0). The others are a parabola for each row of a table, y = c0 + D (c1 + D c2): the same two multiplications with an addition each, so the
-// multipliers, the table's block RAMs and the way out are there once. Worst error after rounding, see test.cpp
+// multipliers, the table's block RAMs and the way out are there once. Worst error after rounding, see gen.py and sfu_test.cpp
 module sfu (
     input  wire clk,
     input  wire [2:0] fn,
@@ -38,10 +39,10 @@ module sfu (
         b_l0 <= a_fn == LOG && a_f0;                                        // log2 of a power of two: the digits are 0
         b_x <= a_fn == RCP ? -he : a_fn == RSQ ? -9'(h2) : a_fn == SQR ? 9'(h2) : a_fn == EXP ? 9'($signed(wn[28:21])) : 9'sd0;      // times 2 ^ this
         b_i <= he;
-        b_s <= a_fn == RCP ? a_s : (a_fn == SIN || a_fn == COS) ? q[1] ^ (a_s && a_fn == SIN) : a_fn == LOG ? he[8] || a_z : 1'b0;
-        b_nan <= (a_m && !a_f0) || ((a_fn == RSQ || a_fn == SQR || a_fn == LOG) && a_s && !a_z) || (a_m && (a_fn == SIN || a_fn == COS));
-        b_inf <= a_fn == RCP || a_fn == RSQ ? a_z : a_fn == SQR || a_fn == LOG ? a_m || (a_z && a_fn == LOG) : a_fn == EXP && a_big && !a_s;
-        b_z <= a_fn == RCP || a_fn == RSQ ? a_m : a_fn == SQR ? a_z : a_fn == EXP ? a_s && a_big : (a_fn == SIN || a_fn == COS) && w[18:0] == 19'd0 && !q[0];
+        b_s <= a_fn == RCP ? a_s : (a_fn == SIN || a_fn == COS) ? q[1] ^ (a_s && a_fn == SIN) : a_fn == LOG ? he[8] || a_z || a_s : 1'b0;
+        b_nan <= (a_m && !a_f0) || (a_fn == RSQ && a_s && !a_z) || (a_m && (a_fn == SIN || a_fn == COS));
+        b_inf <= a_fn == RCP || a_fn == RSQ ? a_z : a_fn == SQR ? a_m && !a_s : a_fn == LOG ? a_m || a_z || a_s : a_fn == EXP && a_big && !a_s;
+        b_z <= a_fn == RCP || a_fn == RSQ ? a_m : a_fn == SQR ? a_z || a_s : a_fn == EXP ? a_s && a_big : (a_fn == SIN || a_fn == COS) && w[18:0] == 19'd0 && !q[0];
     end
     wire [29:0] o0, o1; sfu_tab tab (.clk(clk), .a(row), .q({o1, o0}));
     wire [20:0] c0 = o0[20:0]; wire signed [17:0] c1 = {o1[8:0], o0[29:21]}; wire signed [10:0] c2 = o1[19:9]; wire [9:0] r0 = o1[29:20];

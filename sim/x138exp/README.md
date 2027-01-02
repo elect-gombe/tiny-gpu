@@ -643,10 +643,42 @@ Checked: each function as an instruction, 4 x 16,384 numbers at four paces of th
 | terrain | -1.7 % | +0.3 % |
 | GTK 3-1, 4-1, 7-1, 8, 11-1 together | -3.1 % | -3.1 % |
 
-What the new instructions themselves bring in cycles has not been measured: no compiler makes them yet.
+What the new instructions themselves bring: see "The function unit in Mesa's programs" at the end.
 
 ## The reciprocals without the stop, at random (2027-01-02)
 
 `reciprocal-tests/`: `rcp_random.py` makes programs full of reciprocals, with multiplies, additions, conversions, loads of one and two words, TEX.LF and branches right behind them and the shortest wait fields that are right. 16 sets of 16 programs at four paces of the memory (the CPU's port busy in three of them): 62,914,560 words, none unlike today's circuit, no fault from the checks. `cov.py` counts what met: every distance from 2 to 25 cycles behind an FRCP for other warps' multiplies but the two that are held (1 and 14). Five faults put in on purpose (`mut.py`) are all found.
 
 RCN = 0 against the circuit without the change, synthesized: the same number of parts of every kind. `same_netlist_lut.py` (the order of a LUT's inputs does not count) leaves 64 of 117,203 parts, ten of them registers; their inputs are the same functions, 31 in all combinations, 9 (59 to 65 signals) in a million random ones.
+
+## The function unit in Mesa's programs; one unit or two (2027-01-02, simulated and synthesized, not routed)
+
+`special-functions/mesa_special_functions.py DRIVER` puts the instructions into the driver's shader compiler (behind TINYGPU_SFU=1) and into the C++ model (`sfu_model.h`, made by `gen.py`: `sfu.sv` bit by bit, 60 million numbers, 0 unlike). `tri3d.c` draws a ring of 1600 triangles in four usual ways of light. Below 0 the unit now gives what the driver's programs gave: sqrt 0, log2 -infinity.
+
+Cycles of the drawing job on the circuit (512 instructions at most, quiet memory, the memory afterwards the same as the model's word for word), against today's circuit with today's programs. Functions: 1/x and the others for a pixel.
+
+| | functions | instructions (pixel, blend for GTK) | today, cycles | one unit | two units |
+|---|---:|---:|---:|---:|---:|
+| Blinn-Phong: 3 normalize, a power | 7 | 175 -> 103 | 2,462,640 | -13.6 % | -25.6 % |
+| water: 3 waves, a power, fog | 8 | 269 -> 139 | 3,641,136 | -29.4 % | -38.4 % |
+| metal (GGX), tone curve, 1 / 2.2 | 18 | 358 -> 194 | 5,194,032 | -4.7 % | -27.4 % |
+| colours by vertex, small triangles: pixels | 1 | 31 | 492,000 | +16.9 % | +10.9 % |
+| the same, its vertices (waves, 2 normalize) | | 197 -> 73 | 19,632 | -15.4 % | -14.7 % |
+| GTK 4-1 | 12 | 390 -> 345 | 3,806,976 | -5.8 % | -6.6 % |
+| GTK 8 | 10 | 324 -> 279 | 3,774,432 | -6.3 % | -9.0 % |
+| GTK 11-1 | 8 | 375 -> 326 | 4,555,488 | -13.7 % | -15.3 % |
+| GTK 11 | 8 | 499 -> 444 | 14,533,968 | -19.9 % | -20.6 % |
+| GTK 9 | 3 | 147 | 2,339,616 | -2.8 % | -4.1 % |
+| GTK 10 | 3 | 222 | 3,177,552 | -0.9 % | -1.6 % |
+| GTK 6-1 | 3 | 218 | 3,415,296 | -1.5 % | -1.5 % |
+
+One unit is the limit of programs with many functions: 19 cycles for 16 threads, busy 3.87 of 4.95 million cycles with the metal. Programs with 1/x only, two units: MMD 90 -0.1 %, MMD 245 -0.2 %, window 0, terrain -2.5 %, GTK 3-1 -2.7 %, 7-1 -4.2 %. The short program over small triangles loses with every unit that does not stop (one reciprocal unit alone: +12.7 %); the unit is busy 37 % of the time there, so it is not the number of units: nearly all of its 31 instructions are floating point, it fills 80 % of the issue slots today, and the core holds every floating-point instruction of the same warp until FRCP's result is there (4 cycles today, 11 or 19 then), also those that do not need it. A bit in FRCP that counts the result as a load's for the wait fields would let them go on; not built.
+
+GTK 3-1, 5-1 (blend) and 7-1 come below 512 instructions (473, 444, 440).
+
+Pictures, new against today's programs: GTK 4-1 one pixel of 307,200, GTK 8 72, the 3D ones 83 to 344, by one step of RGB565. One pixel on the edge of a circle (`step(length(..), 0.5)`) changed from wrong to right, as Mesa on the CPU has it. Against Mesa on the CPU the 3D pictures are as far off as before.
+
+Size, whole circuit (source of f109): two units LUT 71165, registers 46738, MULTALU27X18 50, BSRAM 260; against today +952, +287, -4, +2; against one unit +560, +270, +2, +2. The same levels as with one unit.
+
+Checked, two units: each function as an instruction, 4 x 16,384 numbers, and 24 random runs of 16 programs (8 sets with 1/x only against today's circuit, 4 sets with every function at four paces), 0 unlike; one unit with the new values below 0: the same numbers and 6 random runs, 0 unlike.
+The scenes with 1/x only give today's pictures; MMD 245 differs from the older reference in the one pixel of equal depth, (423,126), with the value of today's circuit.

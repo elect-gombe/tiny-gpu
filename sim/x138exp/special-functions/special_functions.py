@@ -1,4 +1,4 @@
-# special_functions.py [DIR]: behind reciprocal_goes_on.py 16 : FRCP's unit becomes sfu.sv (1 / x, 1 / sqrt, sqrt, 2 ^ x, log2, sin, cos of turns): FRCP:n.32 rd, rs, n = ins[34:32]; the parameter SFU (gpu.sv), 0 = as before. Three cycles more.
+# special_functions.py [DIR]: behind reciprocal_goes_on.py 16 (one unit) or 8 (two): FRCP's unit becomes sfu.sv (1 / x, 1 / sqrt, sqrt, 2 ^ x, log2, sin, cos of turns): FRCP:n.32 rd, rs, n = ins[34:32]; the parameter SFU (gpu.sv), 0 = as before. Three cycles more.
 # wants sfu.sv and sfu_tab.sv among the sources
 import sys,os
 d=sys.argv[1] if len(sys.argv)>1 else '.'
@@ -20,4 +20,6 @@ ed('fp_exec.sv',[
 ("for (genvar u = 0; u < NFP / RL; u = u + 2)","if (SFU == 0) for (genvar u = 0; u < NFP / RL; u = u + 2)"),
 ("            frcp #(.TABREG(1), .XREG(1)) u_rcp (.clk(clk), .fmt(1'b1), .x({sx[0], 6'd0}), .r0_in(r0[u]), .y(y));\n            for (genvar l = 0; l < RL;","            if (SFU != 0) begin : sf sfu u_sfu (.clk(clk), .fn(rc_fn), .x({sx[0], 6'd0}), .y(y)); end\n            else begin : rc frcp #(.TABREG(1), .XREG(1)) u_rcp (.clk(clk), .fmt(1'b1), .x({sx[0], 6'd0}), .r0_in(r0[u]), .y(y)); end\n            for (genvar l = 0; l < RL;"),
 ])
-ed('gpu.sv',[(".RCN(16),",".RCN(16), .SFU(1),")])
+import re
+N=re.search(r'\.RCN\((\d+)\),',open(os.path.join(d,'gpu.sv')).read())[1]      # a unit every N lanes: 8 or 16
+ed('gpu.sv',[(".RCN(%s),"%N,".RCN(%s), .SFU(1),"%N)])

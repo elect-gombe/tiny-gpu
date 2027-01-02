@@ -22,3 +22,28 @@ o+='    always @(posedge clk) begin q[29:0] <= t0[a]; q[59:30] <= t1[a]; end\n  
 for i,w in enumerate(W): o+='        t0[%d] = 30\'h%x; t1[%d] = 30\'h%x;\n'%(i,w&0x3fffffff,i,w>>30)
 open('sfu_tab.sv','w').write(o+'    end\nendmodule\n')
 print('rows',len(T),'c0',min(x[0] for x in T),max(x[0] for x in T),'c1',min(x[1] for x in T[128:]),max(x[1] for x in T[128:]),'c2',min(x[2] for x in T[128:]),max(x[2] for x in T[128:]))
+open('sfu_model.h','w').write('''// sfu_model.h -- made by gen.py: sfu.sv bit by bit
+#include <cstdint>
+static const uint64_t SFU_TAB[512] = { '''+', '.join('0x%xull'%w for w in W)+''' };
+static uint32_t sfu(int fn, uint32_t x)
+{
+	typedef int64_t I; const bool s = x >> 31, z = !(x >> 23 & 255), m = (x >> 23 & 255) == 255, f0 = !(x >> 6 & 0x1FFFF), fx = fn == 3 || fn >= 5; const int e = x >> 23 & 255, he = e - 127; const uint32_t f = x >> 6 & 0x1FFFF;
+	uint32_t w = fx && !z && e <= 137 && e >= 106 ? (0x80000000u | f << 14) >> (137 - e) : 0; if (fn == 3 && s) w = ~w;
+	const int q = (w >> 19 & 3) + (fn == 6); const uint32_t u = (w & 0x7FFFF) ^ (q & 1 ? 0x7FFFF : 0); int row; I d;
+	switch (fn) {
+	case 0: row = f >> 10; d = 0; break;
+	case 1: row = 128 | (he & 1) << 6 | f >> 11; d = (I)(f & 2047) * 8 + 1 - 8192; break;
+	case 2: row = 256 | (he & 1) << 5 | f >> 12; d = (I)(f & 4095) * 8 + 1 - 16384; break;
+	case 3: row = 320 | (w >> 15 & 63); d = (I)(w >> 2 & 8191) * 2 + 1 - 8192; break;
+	case 4: row = 384 | f >> 11; d = (I)(f & 2047) * 8 + 1 - 8192; break;
+	default: row = 448 | u >> 13; d = (I)(u & 8191) * 2 + 1 - 8192; }
+	const uint64_t t = SFU_TAB[row]; const I c0 = t & 0x1FFFFF, c1 = (I)((t >> 21 & 0x3FFFF) ^ 0x20000) - 0x20000, c2 = (I)((t >> 39 & 2047) ^ 1024) - 1024, r0 = t >> 50;
+	const I k = ((c1 << 14) + (fn == 0 ? (I)(0x20000 | f) << 3 : d) * c2) >> 6, s2 = (c0 << 22) + k * (fn == 0 ? r0 : d); uint32_t v = fn == 4 && f0 ? 0 : fn == 0 ? s2 >> 12 & 0x7FFFFF : s2 >> 20 & 0x7FFFFF;
+	const int b = fn == 0 ? -he : fn == 1 ? -(he >> 1) : fn == 2 ? he >> 1 : fn == 3 ? (int8_t)(w >> 21) : 0; const bool ng = fn == 0 ? s : fn >= 5 ? (q >> 1 & 1) ^ (s && fn == 5) : fn == 4 ? he < 0 || z || s : 0;
+	const bool nan = (m && !f0) || (fn == 1 && s && !z) || (m && fn >= 5), big = e >= 134, inf = fn < 2 ? z : fn == 2 ? m && !s : fn == 4 ? m || z || s : fn == 3 && big && !s, zero = fn < 2 ? m : fn == 2 ? z || s : fn == 3 ? s && big : fn >= 5 && !(w & 0x7FFFF) && !(q & 1);
+	if (fn == 4) { v = (uint32_t)(he & 255) << 22 | (v & 0x3FFFFF); if (ng) v = ~v & 0x3FFFFFFF; }
+	if (nan) return 0x7FC00000; if (inf) return (uint32_t)ng << 31 | 0x7F800000; if (zero || !v) return (uint32_t)ng << 31;
+	const int n = __builtin_clz(v) - 2; const uint32_t g = v << n >> 11; I r = ((I)(134 + b - n) << 17 | (g >> 1 & 0x1FFFF)) + (g & 1); const I re = r >> 17;
+	return re >= 255 ? (uint32_t)ng << 31 | 0x7F800000 : re <= 0 ? (uint32_t)ng << 31 : (uint32_t)ng << 31 | (uint32_t)re << 23 | (uint32_t)(r & 0x1FFFF) << 6;
+}
+''')
