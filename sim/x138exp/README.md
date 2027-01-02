@@ -583,3 +583,24 @@ As fast as 16 lanes at 80 MHz (a line through the two clocks): blocks of 16 at 7
 - Pictures the same in both circuits; the GTK ones are the C++ model's in all 307,200 pixels.
 - `RCP1 = 0` with `PXG = 4` prints `SB_ERROR fpr_q, mul_q`: as far as read, the check looks at `rcp_rec` only with RCS, so it takes the pixel unit's stop for a fault.
 - FMIN / FMAX as one instruction: one place in MMD's programs (the setup's max(x, 4)), none in the pixels' and the vertices'.
+
+**Reciprocals without the stop, and fewer units** (`reciprocal_goes_on.py N [DIR]`; 2027-01-02, same circuit and ratio). FRCP keeps its own destination while its unit works, so other FP instructions go on. Held are: every FP instruction in the next cycle and in the one where a multiply would meet the result, what is no multiply in the one where it would enter the lanes with it, FP of the same warp and another FRCP until the result is on its way. `N`: lanes a unit (4, 8, 16); FRCP takes N cycles more. Time against today's circuit (a unit for 4 lanes, with the stop):
+
+| | 2 units (N = 8) | 1 unit (N = 16) |
+|---|---:|---:|
+| MMD 90 | -0.3 % | +0.1 % |
+| MMD 245 | -0.4 % | -0.5 % |
+| window (no FRCP) | 0 | 0 |
+| terrain | -0.6 % | -0.9 % |
+| GTK 3-1 | -3.7 % | -2.7 % |
+| GTK 4-1 | -2.9 % | -5.1 % |
+| GTK 7-1 | -3.6 % | -5.1 % |
+| GTK 8 | -2.2 % | -2.5 % |
+| GTK 11-1 | -0.5 % | -0.4 % |
+| the five GTK programs together | -3.0 % | -3.2 % |
+
+- Pictures right in all nine scenes, no fault from the checks in the circuit.
+- More than `RCP1 = 0` brought (GTK -1.2 %), so that was no bound. Why a later result makes some programs faster has not been looked at.
+- Synthesis of the whole circuit, nothing routed: N = 16: LUT -120, registers -212, MULTALU27X18 54 -> 48, a BSRAM less. N = 8: LUT -136, registers -145, 54 -> 50, a BSRAM less. The LUTs stay: the multiplications were in DSPs before, and the registers that hand out and collect 16 threads stay whatever the number of units.
+- Levels, N = 16: fpw 10, muw 9, rdy_q 10, ibuf_valid 11, as before. Deeper than before: a register of the CPU's DMA (8 -> 9), which this does not touch, and two short ones in fp_exec (1 -> 2). N = 8 came out with several paths a level deeper (nbuf_valid 12 -> 13), from another choice of the synthesis.
+- Three forms before it made fpw or rdy_q a level deeper (10 -> 11): the hold of the same warp belongs into the ready bit, and "the unit works" has to be a register.
