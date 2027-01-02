@@ -1076,12 +1076,14 @@ void tg_handed_on(const struct nir_shader *nir, uint8_t to[256])
 /* (loops are not unrolled: GTK's programs are a quarter to a third shorter so, and run 1 .. 3 % more instructions) */
 static void better(nir_shader *s, bool algebra)
 {
-   bool ch; const nir_opt_peephole_select_options sel = { .limit = 2, .expensive_alu_ok = true };
+   bool ch; const nir_opt_peephole_select_options sel = { .limit = 2, .expensive_alu_ok = true }; struct set *no = _mesa_pointer_set_create(NULL);      /* (what has changed nothing since the last change is not tried again) */
+#define DO(pass, ...) NIR_LOOP_PASS(ch, no, s, pass, ##__VA_ARGS__)
    do {
       ch = false;
-      NIR_PASS(ch, s, nir_opt_copy_prop); NIR_PASS(ch, s, nir_opt_dce); NIR_PASS(ch, s, nir_opt_dead_cf); NIR_PASS(ch, s, nir_opt_cse); NIR_PASS(ch, s, nir_opt_constant_folding); NIR_PASS(ch, s, nir_opt_peephole_select, &sel);
-      if (algebra) { NIR_PASS(ch, s, nir_lower_alu_to_scalar, NULL, NULL); NIR_PASS(ch, s, nir_lower_all_phis_to_scalar); NIR_PASS(ch, s, nir_opt_algebraic); NIR_PASS(ch, s, nir_opt_if, 0); NIR_PASS(ch, s, nir_opt_undef); }
+      DO(nir_opt_copy_prop); DO(nir_opt_dce); DO(nir_opt_dead_cf); DO(nir_opt_cse); DO(nir_opt_constant_folding);
+      if (algebra) { DO(nir_opt_peephole_select, &sel); DO(nir_lower_alu_to_scalar, NULL, NULL); DO(nir_lower_all_phis_to_scalar); NIR_LOOP_PASS_NOT_IDEMPOTENT(ch, no, s, nir_opt_algebraic); NIR_LOOP_PASS_NOT_IDEMPOTENT(ch, no, s, nir_opt_if, 0); DO(nir_opt_undef); }
    } while (ch);
+   _mesa_set_destroy(no, NULL);
 }
 
 /* the constants with a fixed place: do they fit into c[16] .. next to what else goes there? */
@@ -1134,7 +1136,9 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int wa
    c->s = s; c->k = key; c->way = way; c->why = why; c->why_n = why_n; s->options = &opts; if (why_n) *why = 0;
    if (setjmp(c->out)) goto end;
    NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_u, nir_lower_io_use_interpolated_input_intrinsics); NIR_PASS(_, s, nir_lower_tex, &tl); NIR_PASS(_, s, nir_lower_vars_to_ssa);
-   NIR_PASS(_, s, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX); NIR_PASS(_, s, nir_lower_vars_to_ssa); better(s, true); s->info.flrp_lowered = false; NIR_PASS(_, s, nir_lower_flrp, 16 | 32, false); better(s, true);
+   NIR_PASS(_, s, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX); NIR_PASS(_, s, nir_lower_vars_to_ssa); s->info.flrp_lowered = false; NIR_PASS(_, s, nir_lower_flrp, 16 | 32, false); better(s, true);
+   { int most = tg_more & 16 ? 1024 : 512; *instructions = 0; nir_foreach_block(b, nir_shader_get_entrypoint(s)) nir_foreach_instr(i, b) *instructions += i->type == nir_instr_type_alu && !copies(nir_instr_as_alu(i)); if (*instructions * 5 / 4 > most) NO("%d instructions or more", *instructions * 5 / 4); }      /* (it was at least 3/2 in all shaders seen) */
+  
    { bool ch = false; NIR_PASS(ch, s, nir_opt_idiv_const, 8); if (!vs) NIR_PASS(ch, s, nir_shader_intrinsics_pass, derivatives, nir_metadata_control_flow, NULL); if (ch) better(s, true); }
    { bool ch = true; while (ch) { ch = false; NIR_PASS(ch, s, nir_opt_algebraic_late); if (ch) { NIR_PASS(_, s, nir_opt_copy_prop); NIR_PASS(_, s, nir_opt_dce); NIR_PASS(_, s, nir_opt_cse); } } }
    NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL); known(s); NIR_PASS(_, s, nir_shader_lower_instructions, lower_filter, lower, NULL); better(s, false);
