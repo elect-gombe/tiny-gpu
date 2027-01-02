@@ -40,8 +40,8 @@ struct cc {
    int8_t *fuse; uint8_t *which;                          /* plan(): of a sum: the constant that one of its products has as a factor; 0: none; -1: a product that its sum makes. which: the product (bit 1), the factor in it (bit 0) */
    struct { uint32_t x; int v; uint8_t kind; } kc[96]; int nk;    /* what is in a register already: for the code that comes after, up to where the threads meet again. kind: HAVE_K .. */
    struct form slot[16]; int nslot, ubo_slot[4], room; uint32_t words[64]; int nwords; bool pixel_y;
-   uint32_t in[72 * 4]; int nin, number; struct { int loc, comp, n, kind; } var[64]; int nvar; struct { int loc, comp; } far[64]; int nfar, far_at; bool any_far; int tight, nv0; uint32_t outw[64 * 3]; int nout;
-   int o[4], kill, w, vid, vrec, color; bool has_color, plain_out, uses_ubo_mem, pairs;
+   uint32_t in[72 * 4]; int nin, number; struct { int loc, comp, n, kind; } var[64]; int nvar; struct { int loc, comp; } far[64]; int nfar, far_at; bool any_far; int way; uint32_t outw[64 * 3]; int nout;
+   int o[4], kill, w, vid, vrec, color; bool has_color, plain_out, uses_ubo_mem;
 };
 #define NO(...) do { snprintf(c->why, c->why_n, __VA_ARGS__); longjmp(c->out, 1); } while (0)
 
@@ -70,15 +70,11 @@ static void cmovi(struct cc *c, int d, int cond, uint32_t n) { put(c, NORMAL, wo
 enum { HAVE_K, HAVE_C = 2, HAVE_AS = 4, HAVE_IN, HAVE_VB, HAVE_FAR };
 static int have(const struct cc *c, int kind, uint32_t x) { for (int j = 0; j < c->nk; j++) if (c->kc[j].x == x && c->kc[j].kind == kind) return c->kc[j].v; return -1; }
 static int keep(struct cc *c, int kind, uint32_t x, int v) { if (c->nk < 96) { c->kc[c->nk].x = x; c->kc[c->nk].kind = kind; c->kc[c->nk++].v = v; } return v; }
-static int ldk(struct cc *c, int file, int k) { int r = c->tight > 1 ? -1 : have(c, HAVE_C + file, k); return r >= 0 ? r : keep(c, HAVE_C + file, k, opi(c, LDK, reg(c, file), -1, k)); }
-static int K(struct cc *c, int file, uint32_t x)
-{
-   if (c->tight > 2) c->nk = 0;                            /* (no register is kept for a number) */
-   int r = have(c, HAVE_K + file, x); return r >= 0 ? r : keep(c, HAVE_K + file, x, opi(c, MOV, reg(c, file), -1, x));
-}
+static int ldk(struct cc *c, int file, int k) { int r = have(c, HAVE_C + file, k); return r >= 0 ? r : keep(c, HAVE_C + file, k, opi(c, LDK, reg(c, file), -1, k)); }
+static int K(struct cc *c, int file, uint32_t x) { int r = have(c, HAVE_K + file, x); return r >= 0 ? r : keep(c, HAVE_K + file, x, opi(c, MOV, reg(c, file), -1, x)); }
 static int KF(struct cc *c, float f) { return K(c, F, fui(f)); }
-static void label(struct cc *c, int l) { put(c, LABEL, 0, -1, -1, -1)->lab = l; if (c->tight) c->nk = 0; }
-static void branch(struct cc *c, int kind, int s, int l, int j) { struct ins *i = put(c, kind, 0, -1, s, -1); i->lab = l; i->join = j; if (c->tight) c->nk = 0; }
+static void label(struct cc *c, int l) { put(c, LABEL, 0, -1, -1, -1)->lab = l; }
+static void branch(struct cc *c, int kind, int s, int l, int j) { struct ins *i = put(c, kind, 0, -1, s, -1); i->lab = l; i->join = j; }
 static void join(struct cc *c, int l) { label(c, l); put(c, JOIN, word(JOIN, true, 0), -1, -1, -1); }
 
 /* ---- c[16] ..: numbers that are the same for all threads, each a formula for the driver */
@@ -493,7 +489,7 @@ static void intrinsic(struct cc *c, nir_intrinsic_instr *i)
       if (!vs) {
          for (int j = 0; j < i->def.num_components; j++) if (used >> j & 1) {
             if (!is_flat(c, l, q + j, in_kind(i))) set(c, &i->def, j, value(c, varying(c, l, q + j, in_kind(i)), F));
-            else if (c->any_far && c->tight < 2) { int e = far(c, l, q + j), at = far_base(c); put(c, NORMAL, word(LD, true, 2 * e), dst(c, &i->def, j), at, -1)->al = 1; }      /* (else: lazy()) */
+            else if (c->any_far) { int e = far(c, l, q + j), at = far_base(c); put(c, NORMAL, word(LD, true, 2 * e), dst(c, &i->def, j), at, -1)->al = 1; }      /* (else: lazy()) */
          }
          break;
       }
@@ -724,125 +720,164 @@ static void fuse(struct cc *c)
    c->n = m;
 }
 
-/* ---- registers */
-#define BIT(m, i) ((m)[(i) >> 6] >> ((i) & 63) & 1)
-#define SETB(m, i) ((m)[(i) >> 6] |= 1ull << ((i) & 63))
-#define CLRB(m, i) ((m)[(i) >> 6] &= ~(1ull << ((i) & 63)))
+/* ---- registers. The values in the order of their first instruction, each gets a register that none of those alive there has: where every value has one place that makes it, and the program only ifs and loops,
+ * that needs no more than are ever alive at once. No table of who is in whose way for that: only who was alive where something is written, in one pass from the end */
 static bool special(const struct cc *c, int v) { return v < 0 || (c->v[v].file == R && c->v[v].fixed >= 29); }
 static bool pure(const struct ins *i) { return i->kind == NORMAL && i->d >= 0; }
-/* `room` > 0: only look where more floats than that are alive, and give the cheapest of them a place among the integers (moves around what needs them as floats). There are 29 and mostly few are used */
-static bool colour(struct cc *c, int room)
-{
-   int nw = (c->nv + 63) / 64, n = c->n, *lab = malloc(sizeof(int) * (c->nlab + 1)); uint64_t *live = calloc((size_t)(n + 1) * nw, 8), *adj = calloc((size_t)c->nv * nw, 8), *t = malloc(8 * nw); bool ch = true, ok = true;
-   int *deg = calloc(c->nv, sizeof(int)), *stack = malloc(sizeof(int) * (c->nv + 1)), sp = 0; bool *gone = calloc(c->nv, 1); int one[2][32]; memset(one, -1, sizeof one);
-
-   for (int k = 0; k < c->nv; k++) if (c->v[k].fixed >= 0) { int *o = &one[c->v[k].file][c->v[k].fixed]; if (*o < 0) *o = k; else c->v[k].color = *o; }     /* (one register, one number) */
-#define SAME(x) do { if ((x) >= 0 && c->v[x].fixed >= 0) x = one[c->v[x].file][c->v[x].fixed]; } while (0)
-   for (int k = 0; k < n; k++) { SAME(c->i[k].d); SAME(c->i[k].s); SAME(c->i[k].t); if (c->i[k].kind == LABEL) lab[c->i[k].lab] = k; }
-   while (ch) {                                           /* what is read later: before each instruction */
-      ch = false;
-      for (int k = n; k-- > 0;) {
-         struct ins *i = &c->i[k]; memset(t, 0, 8 * nw);
-#define MORE(x) do { uint64_t *l_ = live + (size_t)(x) * nw; for (int q = 0; q < nw; q++) t[q] |= l_[q]; } while (0)
-         if (i->kind != BR) MORE(k + 1);
-         if (i->kind == BR || i->kind == BNZ || i->kind == BZ) MORE(lab[i->lab]);
-         if (i->join >= 0) MORE(lab[i->join]);
-         if (pure(i) && !i->rw && !BIT(t, i->d)) ; else {
-            if (i->d >= 0 && !i->rw) CLRB(t, i->d);
-            if (!(pure(i) && i->rw && !BIT(t, i->d))) { if (!special(c, i->s)) SETB(t, i->s); if (!special(c, i->t)) SETB(t, i->t); }
-         }
-         if (memcmp(t, live + (size_t)k * nw, 8 * nw)) memcpy(live + (size_t)k * nw, t, 8 * nw), ch = true;
-      }
-   }
-   if (getenv("TINYGPU_LIVE")) for (int f = 0; f < 2; f++) {
-      int top = 0, at = 0; for (int k = 0; k < n; k++) { int u = 0; for (int v = 0; v < c->nv; v++) u += c->v[v].file == f && BIT(live + (size_t)k * nw, v); if (u > top) top = u, at = k; }
-      fprintf(stderr, "try %d, room %d: %s %d at %d of %d\n", c->tight, room, f ? "F" : "R", top, at, n);
-   }
-   if (room > 0) {
-      int *use = calloc(c->nv, sizeof(int)), *len = calloc(c->nv, sizeof(int)); bool *out = calloc(c->nv, 1), any = false; struct ins *o; int no = 0;
+static bool is_mov(const struct ins *i) { return i->kind == NORMAL && i->w >> 28 == 6 && (i->w >> 7 & 31) == MOV && !(i->w >> 12 & 1); }
+static bool is_number(const struct ins *i) { return i->kind == NORMAL && i->w >> 28 == 6 && i->w >> 12 & 1 && ((i->w >> 7 & 31) == MOV || (i->w >> 7 & 31) == LDK); }
 #define FP(i) ((i)->kind == NORMAL && ((i)->w >> 28 & 15) != 6)
-      for (int k = 0; k < n; k++) {
-         struct ins *i = &c->i[k]; for (int q = 0; q < nw; q++) for (uint64_t x = live[(size_t)k * nw + q]; x; x &= x - 1) len[64 * q + __builtin_ctzll(x)]++;
-         if (FP(i)) { if (i->d >= 0) use[i->d]++; if (i->s >= 0) use[i->s]++; if (i->t >= 0) use[i->t]++; }
+struct ra { struct { int16_t from, to, next[3]; } *b; int nb, ng, gw, nl[2], top[2]; int16_t *g, *gv, *pos, *l[2]; uint32_t *in; void *mem; };     /* blocks; g, gv: the values that live past a block, and their bits at each block's start; pos, l: those alive here, of each file */
+static void alive(struct ra *a, const struct cc *c, int v) { if (!special(c, v) && a->pos[v] < 0) { const int f = c->v[v].file; a->pos[v] = a->nl[f]; a->l[f][a->nl[f]++] = v; } }
+static void over(struct ra *a, const struct cc *c, int v) { if (v >= 0 && a->pos[v] >= 0) { const int f = c->v[v].file, w = a->l[f][--a->nl[f]]; a->l[f][a->pos[v]] = w; a->pos[w] = a->pos[v]; a->pos[v] = -1; } }
+static void at_end(struct ra *a, const struct cc *c, int b)     /* who is alive at the end of block b */
+{
+   for (int f = 0; f < 2; f++) { for (int j = 0; j < a->nl[f]; j++) a->pos[a->l[f][j]] = -1; a->nl[f] = 0; }
+   for (int j = 0; j < 3; j++) if (a->b[b].next[j] >= 0) { const uint32_t *q = a->in + (size_t)a->b[b].next[j] * a->gw; for (int w = 0; w < a->gw; w++) for (uint32_t x = q[w]; x; x &= x - 1) alive(a, c, a->gv[32 * w + ffs(x) - 1]); }
+}
+static void before(struct ra *a, const struct cc *c, const struct ins *i) { if (!i->rw) over(a, c, i->d); else alive(a, c, i->d); alive(a, c, i->s); alive(a, c, i->t); }
+static void unused(struct cc *c)                           /* what nobody reads goes; and a fixed register is one value */
+{
+   int one[2][32]; int16_t *n = calloc(c->nv, 2); memset(one, -1, sizeof one);
+   for (int k = 0; k < c->nv; k++) if (c->v[k].fixed >= 0) { int *o = &one[c->v[k].file][c->v[k].fixed]; if (*o < 0) *o = k; c->v[k].color = c->v[k].fixed; }
+#define SAME(x) do { if ((x) >= 0) { if (c->v[x].fixed >= 0) x = one[c->v[x].file][c->v[x].fixed]; n[x]++; } } while (0)
+   for (int k = 0; k < c->n; k++) { SAME(c->i[k].s); SAME(c->i[k].t); }
+   int m = c->n; for (int k = c->n; k-- > 0;) {
+      struct ins *i = &c->i[k]; if (pure(i) && !n[i->d]) { if (i->s >= 0) n[i->s]--; if (i->t >= 0) n[i->t]--; continue; }
+      if (--m != k) c->i[m] = *i;
+   }
+   c->n -= m; if (m) memmove(c->i, c->i + m, sizeof *c->i * c->n); free(n);
+}
+static void liveness(struct cc *c, struct ra *a)
+{
+   const int n = c->n, nv = c->nv; int nb = 1; for (int k = 0; k < n; k++) nb += c->i[k].kind == LABEL || c->i[k].kind == BR || c->i[k].kind == BNZ || c->i[k].kind == BZ;
+   int16_t *lab, *made; a->mem = malloc(sizeof *a->b * nb + 2 * (c->nlab + 6 * (size_t)nv)); a->b = a->mem; lab = (int16_t *)(a->b + nb); made = lab + c->nlab; a->g = made + nv; a->gv = a->g + nv; a->pos = a->gv + nv; a->l[0] = a->pos + nv; a->l[1] = a->l[0] + nv;
+   memset(made, -1, 2 * 2 * nv); memset(a->pos, -1, 2 * nv); a->nl[0] = a->nl[1] = a->ng = 0; nb = 0; a->b[0].from = 0;
+   for (int k = 0; k < n; k++) {                          /* the blocks; and what one of them reads that it did not make */
+      const struct ins *i = &c->i[k]; if (i->kind == LABEL && i->lab < 0) continue; if (i->kind == LABEL) { if (k > a->b[nb].from) a->b[nb].to = k, a->b[++nb].from = k; lab[i->lab] = nb; continue; }
+#define READ(x) do { if (!special(c, x) && made[x] != nb && a->g[x] < 0) { a->g[x] = a->ng; a->gv[a->ng++] = x; } } while (0)
+      READ(i->s); READ(i->t); if (i->rw) READ(i->d); else if (i->d >= 0) made[i->d] = nb;
+      if (i->kind == BR || i->kind == BNZ || i->kind == BZ) a->b[nb].to = k + 1, a->b[++nb].from = k + 1;
+   }
+   if (a->b[nb].from < n) a->b[nb].to = n, nb++;
+   a->nb = nb; const int gw = a->gw = (a->ng + 31) / 32; uint32_t *gen = calloc(4 * (size_t)nb * gw + 1, 4), *kill = gen + (size_t)nb * gw, *some = kill + 2 * (size_t)nb * gw; a->in = kill + (size_t)nb * gw;      /* some: it may have been made on the way to here: what was not is not alive, though a later place reads it (a variable that one of the ways leaves as it was) */
+   for (int j = 0; j < a->ng; j++) if (c->v[a->gv[j]].fixed >= 0) some[j >> 5] |= 1u << (j & 31);
+   for (int b = 0; b < nb; b++) {
+      uint32_t *G = gen + (size_t)b * gw, *L = kill + (size_t)b * gw; const struct ins *e = &c->i[a->b[b].to - 1];
+      a->b[b].next[0] = e->kind == BR || b + 1 == nb ? -1 : b + 1; a->b[b].next[1] = e->kind == BR || e->kind == BNZ || e->kind == BZ ? lab[e->lab] : -1; a->b[b].next[2] = e->join >= 0 ? lab[e->join] : -1;
+      for (int k = a->b[b].from; k < a->b[b].to; k++) {
+         const struct ins *i = &c->i[k]; int q;
+#define GEN(x) do { if ((x) >= 0 && (q = a->g[x]) >= 0 && !(L[q >> 5] >> (q & 31) & 1)) G[q >> 5] |= 1u << (q & 31); } while (0)
+         GEN(i->s); GEN(i->t); if (i->rw) GEN(i->d); else if (i->d >= 0 && (q = a->g[i->d]) >= 0) L[q >> 5] |= 1u << (q & 31);
       }
-      for (int k = 0; k < n; k++) for (;;) {
-         int u = 0, best = -1; const uint64_t *l = live + (size_t)k * nw;
-         for (int q = 0; q < nw; q++) for (uint64_t x = l[q]; x; x &= x - 1) {
-            int v = 64 * q + __builtin_ctzll(x); if (c->v[v].file != F || out[v]) continue;
-            u++; if (c->v[v].fixed < 0 && len[v] > 6 && (best < 0 || (int64_t)use[v] * len[best] < (int64_t)use[best] * len[v])) best = v;
+   }
+   for (bool ch = true; ch;) { ch = false; for (int b = 0; b < nb; b++) for (int j = 0; j < 3; j++) if (a->b[b].next[j] >= 0) {
+      uint32_t *o = some + (size_t)a->b[b].next[j] * gw; for (int w = 0; w < gw; w++) { const uint32_t x = o[w] | some[(size_t)b * gw + w] | kill[(size_t)b * gw + w]; if (x != o[w]) o[w] = x, ch = true; }
+   } }
+   for (bool ch = true; ch;) { ch = false; for (int b = nb; b-- > 0;) {
+      uint32_t *I = a->in + (size_t)b * gw; const uint32_t *G = gen + (size_t)b * gw, *L = kill + (size_t)b * gw;
+      for (int w = 0; w < gw; w++) { uint32_t x = 0; for (int j = 0; j < 3; j++) if (a->b[b].next[j] >= 0) x |= a->in[(size_t)a->b[b].next[j] * gw + w]; x = ((x & ~L[w]) | G[w]) & some[(size_t)b * gw + w]; if (x != I[w]) I[w] = x, ch = true; }
+   } }
+   a->top[0] = a->top[1] = 0; for (int b = nb; b-- > 0;) { at_end(a, c, b); for (int k = a->b[b].to; k-- > a->b[b].from;) { before(a, c, &c->i[k]); for (int f = 0; f < 2; f++) if (a->nl[f] > a->top[f]) a->top[f] = a->nl[f]; } }
+   if (getenv("TINYGPU_LIVE")) fprintf(stderr, "try %d: %d of %d, %d blocks, %d values, %d past a block; alive: R %d, F %d\n", c->way, c->n, MAXI, nb, nv, a->ng, a->top[R], a->top[F]);
+}
+static void done(struct ra *a) { free(a->in - 2 * (size_t)a->nb * a->gw); free(a->mem); }
+
+static bool colour(struct cc *c, struct ra *a)
+{
+   const int n = c->n; struct seg { int from; int16_t n, next; } *s = malloc(sizeof *s * (n + 1)); int16_t *first = malloc(2 * 2 * c->nv), *mate = first + c->nv, *e = NULL; int ne = 0, me = 0, k; uint32_t held[2] = { 0, 0 }, used; bool ok = true;
+   struct { int16_t v, next; } *more = NULL; int nm = 0, mm = 0; int16_t *late = malloc(2 * c->nv); memset(first, -1, 2 * 2 * c->nv); memset(late, -1, 2 * c->nv);
+   for (k = 0; k < c->nv; k++) c->v[k].color = c->v[k].fixed;
+   for (int b = a->nb; b-- > 0;) {                        /* who is alive where something is written */
+      at_end(a, c, b);
+      for (k = a->b[b].to; k-- > a->b[b].from;) {
+         struct ins *i = &c->i[k]; const int d = i->d; s[k].n = 0; if (pure(i) && a->pos[d] < 0) { i->kind = LABEL; i->lab = -1; i->d = i->s = i->t = -1; i->rw = false; continue; }      /* (nobody reads it after all) */
+         if (is_mov(i) && c->v[d].file == c->v[i->t].file) { mate[d] = i->t; if (mate[i->t] < 0 || c->v[d].many) mate[i->t] = d; }
+         if (d >= 0) {
+            const int f = c->v[d].file, no = is_mov(i) ? i->t : -1; if (ne + a->nl[f] > me) e = realloc(e, 2 * (me = 2 * me + 4096));
+            s[k].from = ne; for (int j = 0; j < a->nl[f]; j++) { const int o = a->l[f][j]; if (o != d && o != no) e[ne++] = o; }
+            s[k].n = ne - s[k].from; s[k].next = first[d]; first[d] = k;
          }
+         before(a, c, i);
+      }
+   }
+   for (k = 0; k < n && ok; k++) {
+      const struct ins *i = &c->i[k]; const int d = i->d; if (d < 0 || c->v[d].color >= 0) continue;
+      const int f = c->v[d].file; used = f == R ? 7u << 29 : 0;
+      for (int q = first[d]; q >= 0; q = s[q].next) for (int j = 0; j < s[q].n; j++) {
+         const int o = e[s[q].from + j]; if (c->v[o].color >= 0) { used |= 1u << c->v[o].color; continue; }
+         if (nm == mm) more = realloc(more, sizeof *more * (mm = 2 * mm + 256)); more[nm].v = d; more[nm].next = late[o]; late[o] = nm++;
+      }
+      for (int q = late[d]; q >= 0; q = more[q].next) used |= 1u << c->v[more[q].v].color;
+      const int p = c->v[d].pair, m = mate[d] >= 0 ? c->v[mate[d]].color : -1; uint32_t x = ~used, two = x & ((x >> 1 & 0x55555555u) | (x << 1 & 0xAAAAAAAAu)), y; int r = -1;
+      if (p >= 0 && c->v[p].color >= 0) { if (c->v[p].fixed < 0) held[f] &= ~(1u << (c->v[p].color ^ 1)); if (x >> (c->v[p].color ^ 1) & 1) r = c->v[p].color ^ 1; }
+      if (r < 0 && m >= 0 && x >> m & 1) r = m;
+      if (r < 0 && p >= 0 && c->v[p].color < 0 && (y = two & ~held[f] & ~(held[f] >> 1 & 0x55555555u) & ~(held[f] << 1 & 0xAAAAAAAAu))) r = ffs(y) - 1;
+      if (r < 0 && (y = x & ~held[f] & ~two)) r = ffs(y) - 1;            /* (one whose neighbour is taken: the others stay for pairs) */
+      if (r < 0 && (y = x & ~held[f])) r = ffs(y) - 1;
+      if (r < 0 && x) r = ffs(x) - 1;
+      if (r < 0) { ok = false; a->top[R] += 30 * (f == R); break; }
+      c->v[d].color = r; if (p >= 0 && c->v[p].color < 0) held[f] |= 1u << (r ^ 1);
+   }
+   free(s); free(first); free(e); free(more); free(late); return ok;
+}
+/* More floats than registers are alive: what can be made or read again is, at each place that needs it, and others get a place among the integers, where mostly few are used (a move for each instruction that needs them as floats) */
+static bool spill(struct cc *c, struct ra *a, int room)
+{
+   const int nv = c->nv, n = c->n; struct { int cost, gain; int16_t def, lo, hi, t, last; uint8_t again; bool out; } *q = calloc(nv, sizeof *q); bool any = false; int16_t *r = malloc(2 * (n + 1));     /* again: what one more of it costs; lo .. hi: where it is alive; r: integers alive */
+   for (int k = 0; k < nv; k++) q[k].lo = n, q[k].hi = -1, q[k].t = -1;
+   for (int k = 0; k < n; k++) {
+      const struct ins *i = &c->i[k]; if (i->d < 0 || i->kind != NORMAL || c->v[i->d].many || i->rw) continue;
+      q[i->d].def = k; q[i->d].again = is_number(i) ? 2 : is_mem(i, LD) && !c->v[i->s].many && !special(c, i->s) ? 7 : 0;
+   }
+   for (int b = a->nb; b-- > 0;) {
+      at_end(a, c, b);
+      for (int k = a->b[b].to; k-- > a->b[b].from;) {
+         const struct ins *i = &c->i[k]; const int fp = FP(i) ? 2 : 0; before(a, c, i); r[k] = a->nl[R]; if (i->d >= 0) q[i->d].cost += fp; if (i->s >= 0) q[i->s].cost += q[i->s].again ? q[i->s].again : fp; if (i->t >= 0 && i->t != i->s) q[i->t].cost += q[i->t].again ? q[i->t].again : fp;
+         for (int j = 0; j < a->nl[F]; j++) { const int v = a->l[F][j]; q[v].gain += a->nl[F] > room; if (k < q[v].lo) q[v].lo = k; if (k > q[v].hi) q[v].hi = k; }
+      }
+   }
+   for (int b = a->nb; b-- > 0;) {
+      at_end(a, c, b);
+      for (int k = a->b[b].to; k-- > a->b[b].from;) for (before(a, c, &c->i[k]); a->nl[F] > room;) {
+         int u = 0, best = -1; for (int j = 0; j < a->nl[F]; j++) { const int v = a->l[F][j]; if (q[v].out) continue; u++; if (c->v[v].fixed < 0 && q[v].gain > 0 && q[v].hi - q[v].lo > 2 && (best < 0 || (int64_t)q[v].cost * q[best].gain < (int64_t)q[best].cost * q[v].gain)) best = v; }
          if (u <= room || best < 0) break;
-         out[best] = any = true;
+         bool fits = true; for (int j = q[best].lo; j <= q[best].hi; j++) fits &= r[j] < 28;
+         if (fits && q[best].again != 2) { q[best].again = 0; for (int j = q[best].lo; j <= q[best].hi; j++) r[j]++; } else if (!q[best].again) { q[best].gain = 0; continue; }
+         q[best].out = any = true;
       }
-      o = malloc(sizeof *o * MAXI);
-      for (int k = 0; k < n && no >= 0; k++) {
-         struct ins i = c->i[k]; int d = i.d; if (no + 4 > MAXI || c->nv + 3 > MAXV) { no = -1; break; }
-         if (FP(&i)) {
-            if (i.s >= 0 && i.s < c->nv0 && out[i.s]) { int t = reg(c, F), same = i.t == i.s; o[no++] = (struct ins){ .kind = NORMAL, .d = t, .s = -1, .t = i.s, .w = word(MOV, false, 0), .lab = -1, .join = -1 }; i.s = t; if (same) i.t = t; }
-            if (i.t >= 0 && i.t < c->nv0 && out[i.t]) { int t = reg(c, F); o[no++] = (struct ins){ .kind = NORMAL, .d = t, .s = -1, .t = i.t, .w = word(MOV, false, 0), .lab = -1, .join = -1 }; i.t = t; }
-            if (d >= 0 && d < c->nv0 && out[d]) { i.d = reg(c, F); o[no++] = i; o[no++] = (struct ins){ .kind = NORMAL, .d = d, .s = -1, .t = i.d, .w = word(MOV, false, 0), .lab = -1, .join = -1 }; continue; }
-         }
+   }
+   if (any) {
+      struct ins *o = malloc(sizeof *o * MAXI); int no = 0, from = 0;
+      for (int k = 0; k < n; k++) {
+         struct ins i = c->i[k]; const int d = i.d; if (no + 4 > MAXI || c->nv + 3 > MAXV) { no = -1; break; }
+         if (i.kind != NORMAL) from = no + 1;
+         if (d >= 0 && d < nv && q[d].out && q[d].again) { if (c->v[d].pair >= 0) c->v[c->v[d].pair].pair = -1; continue; }
+#define GET(x) do { const int v = x; if (v >= 0 && v < nv && q[v].out && (q[v].again || FP(&i))) { \
+            if (q[v].t < 0 || q[v].last < from || no - q[v].last > 5) { const int t = reg(c, F); if (q[v].again) o[no] = c->i[q[v].def], o[no].d = t; else o[no] = (struct ins){ .kind = NORMAL, .d = t, .s = -1, .t = v, .w = word(MOV, false, 0), .lab = -1, .join = -1 }; q[v].t = t; q[v].last = no++; } \
+            if (i.s == v) i.s = q[v].t; if (i.t == v) i.t = q[v].t; } } while (0)
+         GET(i.s); GET(i.t); if (d >= 0 && d < nv) q[d].t = -1;
+         if (FP(&i) && d >= 0 && d < nv && q[d].out) { i.d = reg(c, F); o[no++] = i; o[no++] = (struct ins){ .kind = NORMAL, .d = d, .s = -1, .t = i.d, .w = word(MOV, false, 0), .lab = -1, .join = -1 }; continue; }
          o[no++] = i;
       }
-      if (no > 0) { memcpy(c->i, o, sizeof *o * no); c->n = no; for (int k = 0; k < c->nv0; k++) if (out[k]) c->v[k].file = R; }
-      free(o); free(use); free(len); free(out); free(lab); free(live); free(adj); free(t); free(deg); free(stack); free(gone); if (no < 0) NO("too many instructions"); return any;
+      if (no > 0) { memcpy(c->i, o, sizeof *o * no); c->n = no; for (int k = 0; k < nv; k++) if (q[k].out) c->v[k].file = R; }
+      free(o); if (no < 0) any = false;
    }
-   int m = 0;
-   for (int k = 0; k < n; k++) {
-      struct ins i = c->i[k]; uint64_t *a = live + (size_t)(k + 1) * nw;
-      if (pure(&i) && !BIT(a, i.d)) continue;             /* nobody reads it */
-      c->i[m] = i;
-      if (i.d >= 0) for (int q = 0; q < nw; q++) for (uint64_t x = a[q]; x; x &= x - 1) {
-         int o = 64 * q + __builtin_ctzll(x); if (o == i.d || c->v[o].file != c->v[i.d].file || ((i.w >> 7 & 31) == MOV && i.w >> 28 == 6 && o == i.t && !(i.w >> 12 & 1))) continue;
-         SETB(adj + (size_t)i.d * nw, o); SETB(adj + (size_t)o * nw, i.d);
-      }
-      m++;
+   free(q); free(r); return any;
+}
+static void registers(struct cc *c)
+{
+   unused(c);
+   for (int turn = 0, room = 32;; turn++) {
+      struct ra a = { 0 }; liveness(c, &a); bool ok = a.top[F] <= 32 && a.top[R] <= 29 && colour(c, &a), more = false;
+      if (!ok && turn < 8 && a.top[R] <= 29) { room = MIN2(room, a.top[F]) - (a.top[F] <= room); more = spill(c, &a, room); }
+      done(&a); if (ok) break; if (!more) NO("not enough registers");
+   }
+   int m = 0; for (int k = 0; k < c->n; k++) {            /* (moves to where it is) */
+      const struct ins *i = &c->i[k]; if ((i->kind == LABEL && i->lab < 0) || (is_mov(i) && c->v[i->d].file == c->v[i->t].file && c->v[i->d].color == c->v[i->t].color)) continue;
+      c->i[m++] = *i;
    }
    c->n = m;
-   for (int q = 0; q < nw; q++) for (uint64_t x = live[q]; x; x &= x - 1) {       /* what is there at the start */
-      int o = 64 * q + __builtin_ctzll(x);
-      for (int r = 0; r < nw; r++) for (uint64_t y = live[r]; y; y &= y - 1) { int p = 64 * r + __builtin_ctzll(y); if (p != o && c->v[p].file == c->v[o].file) SETB(adj + (size_t)o * nw, p); }
-   }
-   for (int k = 0; k < c->nv; k++) { for (int q = 0; q < nw; q++) deg[k] += __builtin_popcountll(adj[(size_t)k * nw + q]); if (c->v[k].fixed >= 0) gone[k] = true, c->v[k].color = c->v[k].fixed; }
-   for (int left = c->nv;;) {                             /* take away what always finds one; else the one with the most neighbours */
-      int best = -1; left = 0;
-      for (int k = 0; k < c->nv; k++) if (!gone[k]) { left++; if (deg[k] < (c->v[k].file == R ? 29 : 32)) { best = k; break; } if (best < 0 || deg[k] > deg[best]) best = k; }
-      if (!left) break;
-      gone[best] = true; stack[sp++] = best;
-      for (int q = 0; q < nw; q++) for (uint64_t x = adj[(size_t)best * nw + q]; x; x &= x - 1) deg[64 * q + __builtin_ctzll(x)]--;
-   }
-   int *mate = malloc(sizeof(int) * c->nv); memset(mate, -1, sizeof(int) * c->nv);
-   for (int k = 0; k < m; k++) { struct ins *i = &c->i[k]; if (i->kind == NORMAL && i->w >> 28 == 6 && (i->w >> 7 & 31) == MOV && !(i->w >> 12 & 1) && c->v[i->d].file == c->v[i->t].file) { mate[i->d] = i->t; if (mate[i->t] < 0) mate[i->t] = i->d; } }
-   int16_t *col0 = malloc(sizeof *col0 * c->nv); for (int k = 0; k < c->nv; k++) col0[k] = c->v[k].color;
-#define BUSY(k, b) do { b = c->v[k].file == R ? 7ull << 29 : 0; for (int q = 0; q < nw; q++) for (uint64_t x = adj[(size_t)(k) * nw + q]; x; x &= x - 1) { int o = c->v[64 * q + __builtin_ctzll(x)].color; if (o >= 0) b |= 1ull << o; } } while (0)
-   const int sp0 = sp; int two = c->pairs ? 2 : 0;          /* 2: a pair gets its registers at once; if that leaves another one without: 1: one after the other; 0: as if there were none */
-   for (;; two--, ok = true, sp = sp0) {
-   while (sp > 0 && ok) {
-      int k = stack[--sp], pick = -1, o2 = two ? c->v[k].pair : -1; if (c->v[k].color >= 0) continue;
-      if (o2 >= 0 && c->v[o2].fixed < 0 && o2 != k) {
-         uint64_t b1, b2; BUSY(k, b1); BUSY(o2, b2); const int n2 = c->v[o2].color, m2 = mate[k] >= 0 ? c->v[mate[k]].color : -1;
-         if (n2 >= 0) { if (!(b1 >> (n2 ^ 1) & 1)) pick = n2 ^ 1; }
-         else {
-            const uint64_t ev = 0x55555555ull, f = ~b1 & ((~b2 >> 1 & ev) | (~b2 << 1 & ~ev)) & 0xFFFFFFFFull;      /* free here, the one beside it there */
-            if (f) { pick = m2 >= 0 && f >> m2 & 1 ? m2 : __builtin_ctzll(f); if (two > 1) c->v[o2].color = pick ^ 1; }
-         }
-         if (pick >= 0) { c->v[k].color = pick; continue; }
-      }
-      uint64_t busy = c->v[k].file == R ? 7ull << 29 : 0;
-      for (int q = 0; q < nw; q++) for (uint64_t x = adj[(size_t)k * nw + q]; x; x &= x - 1) { int o = c->v[64 * q + __builtin_ctzll(x)].color; if (o >= 0) busy |= 1ull << o; }
-      if (mate[k] >= 0 && c->v[mate[k]].color >= 0 && !(busy >> c->v[mate[k]].color & 1)) pick = c->v[mate[k]].color;
-      for (int r = 0; r < 32 && pick < 0; r++) if (!(busy >> r & 1)) pick = r;
-      ok = pick >= 0; c->v[k].color = pick;
-   }
-      if (ok || !two) break;
-      for (int k = 0; k < c->nv; k++) c->v[k].color = col0[k];
-   }
-   free(col0);
-   for (int k = m = 0; k < c->n; k++) {                   /* (moves to where it is) */
-      struct ins i = c->i[k]; if (ok && i.kind == NORMAL && i.w >> 28 == 6 && (i.w >> 7 & 31) == MOV && !(i.w >> 12 & 1) && c->v[i.d].file == c->v[i.t].file && c->v[i.d].color == c->v[i.t].color) continue;
-      c->i[m++] = i;
-   }
-   c->n = m; free(lab); free(live); free(adj); free(t); free(deg); free(stack); free(gone); free(mate); return ok;
 }
 
 /* ---- what the hardware has no instruction for, in NIR */
@@ -972,7 +1007,7 @@ static void soon(nir_shader *s)
 static const nir_shader_compiler_options opts = {
    .lower_fdiv = true, .lower_flrp32 = true, .lower_flrp16 = true, .lower_fpow = true, .lower_fmod = true, .lower_ffract = true, .lower_fceil = true, .lower_fsign = true, .lower_isign = true, .lower_fdph = true, .lower_bitfield_extract = true, .lower_bitfield_insert = true,
    .lower_pack_unorm_4x8 = true, .lower_pack_unorm_2x16 = true, .lower_unpack_unorm_4x8 = true, .lower_unpack_unorm_2x16 = true, .lower_pack_snorm_4x8 = true, .lower_unpack_snorm_4x8 = true, .lower_extract_byte = true, .lower_extract_word = true, .lower_insert_byte = true, .lower_insert_word = true,
-   .lower_uadd_sat = true, .lower_uadd_carry = true, .lower_usub_borrow = true, .has_fsub = true, .has_isub = true, .lower_to_scalar = true, .lower_uniforms_to_ubo = true, .max_unroll_iterations = 8, .float_mul_add32 = nir_float_muladd_support_has_fmad | nir_float_muladd_support_has_ffma | nir_float_muladd_support_prefers_split,
+   .lower_uadd_sat = true, .lower_uadd_carry = true, .lower_usub_borrow = true, .has_fsub = true, .has_isub = true, .lower_to_scalar = true, .lower_uniforms_to_ubo = true, .float_mul_add32 = nir_float_muladd_support_has_fmad | nir_float_muladd_support_has_ffma | nir_float_muladd_support_prefers_split,
 };
 static int type_size(const struct glsl_type *t, bool bindless) { (void)bindless; return glsl_count_attribute_slots(t, false); }
 static unsigned type_size_u(const struct glsl_type *t, bool bindless) { return type_size(t, bindless); }
@@ -1000,13 +1035,14 @@ void tg_handed_on(const struct nir_shader *nir, uint8_t to[256])
    ralloc_free(s);
 }
 
-static void better(nir_shader *s, bool algebra, bool small)
+/* (loops are not unrolled: GTK's programs are a quarter to a third shorter so, and run 1 .. 3 % more instructions) */
+static void better(nir_shader *s, bool algebra)
 {
-   bool ch; const nir_opt_peephole_select_options sel = { .limit = small ? 2 : 8, .expensive_alu_ok = true };
+   bool ch; const nir_opt_peephole_select_options sel = { .limit = 2, .expensive_alu_ok = true };
    do {
       ch = false;
       NIR_PASS(ch, s, nir_opt_copy_prop); NIR_PASS(ch, s, nir_opt_dce); NIR_PASS(ch, s, nir_opt_dead_cf); NIR_PASS(ch, s, nir_opt_cse); NIR_PASS(ch, s, nir_opt_constant_folding); NIR_PASS(ch, s, nir_opt_peephole_select, &sel);
-      if (algebra) { NIR_PASS(ch, s, nir_lower_alu_to_scalar, NULL, NULL); NIR_PASS(ch, s, nir_lower_all_phis_to_scalar); NIR_PASS(ch, s, nir_opt_algebraic); NIR_PASS(ch, s, nir_opt_if, 0); if (!small) NIR_PASS(ch, s, nir_opt_loop_unroll); NIR_PASS(ch, s, nir_opt_undef); }
+      if (algebra) { NIR_PASS(ch, s, nir_lower_alu_to_scalar, NULL, NULL); NIR_PASS(ch, s, nir_lower_all_phis_to_scalar); NIR_PASS(ch, s, nir_opt_algebraic); NIR_PASS(ch, s, nir_opt_if, 0); NIR_PASS(ch, s, nir_opt_undef); }
    } while (ch);
 }
 
@@ -1038,21 +1074,36 @@ static bool plain(nir_function_impl *f)
    return true;
 }
 
-static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int tight, bool two, size_t *bytes, char *why, size_t why_n, int *instructions)
+/* A register written at one place only is the value written there, for all that come behind it: no copy, and what can be read again (a flat input) needs no register */
+static void once(nir_shader *s)
+{
+   nir_function_impl *f = nir_shader_get_entrypoint(s); nir_metadata_require(f, nir_metadata_dominance); nir_index_instrs(f);
+   nir_foreach_instr_safe(i, nir_start_block(f)) {
+      if (i->type != nir_instr_type_intrinsic || nir_instr_as_intrinsic(i)->intrinsic != nir_intrinsic_decl_reg) continue;
+      nir_intrinsic_instr *r = nir_instr_as_intrinsic(i), *st = NULL; bool ok = true;
+      nir_foreach_reg_store(u, r) { ok &= !st; st = nir_instr_as_intrinsic(nir_src_use_instr(u)); }
+      if (!ok || !st || of_reg(st->src[0].ssa)) continue;
+      nir_foreach_reg_load(u, r) { nir_instr *l = nir_src_use_instr(u); ok &= l->index > st->instr.index && nir_block_dominates(st->instr.block, l->block); }
+      if (!ok) continue;
+      nir_foreach_reg_load_safe(u, r) { nir_instr *l = nir_src_use_instr(u); nir_def_rewrite_uses(nir_instr_def(l), st->src[0].ssa); nir_instr_remove(l); }
+      nir_instr_remove(&st->instr); nir_instr_remove(i);
+   }
+}
+static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int way, size_t *bytes, char *why, size_t why_n, int *instructions)
 {
    struct cc *c = calloc(1, sizeof *c); nir_shader *s = nir_shader_clone(NULL, nir); uint32_t *volatile out = NULL; bool vs = s->info.stage == MESA_SHADER_VERTEX; static const nir_lower_tex_options tl = { .lower_txp = ~0u, .lower_rect = true };
 
-   c->s = s; c->k = key; c->tight = tight; c->why = why; c->why_n = why_n; s->options = &opts; if (why_n) *why = 0;
+   c->s = s; c->k = key; c->way = way; c->why = why; c->why_n = why_n; s->options = &opts; if (why_n) *why = 0;
    if (setjmp(c->out)) goto end;
    NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_u, nir_lower_io_use_interpolated_input_intrinsics); NIR_PASS(_, s, nir_lower_tex, &tl); NIR_PASS(_, s, nir_lower_vars_to_ssa);
-   NIR_PASS(_, s, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX); NIR_PASS(_, s, nir_lower_vars_to_ssa); better(s, true, tight); s->info.flrp_lowered = false; NIR_PASS(_, s, nir_lower_flrp, 16 | 32, false); better(s, true, tight);
-   { bool ch = false; NIR_PASS(ch, s, nir_opt_idiv_const, 8); if (!vs) NIR_PASS(ch, s, nir_shader_intrinsics_pass, derivatives, nir_metadata_control_flow, NULL); if (ch) better(s, true, tight); }
+   NIR_PASS(_, s, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX); NIR_PASS(_, s, nir_lower_vars_to_ssa); better(s, true); s->info.flrp_lowered = false; NIR_PASS(_, s, nir_lower_flrp, 16 | 32, false); better(s, true);
+   { bool ch = false; NIR_PASS(ch, s, nir_opt_idiv_const, 8); if (!vs) NIR_PASS(ch, s, nir_shader_intrinsics_pass, derivatives, nir_metadata_control_flow, NULL); if (ch) better(s, true); }
    { bool ch = true; while (ch) { ch = false; NIR_PASS(ch, s, nir_opt_algebraic_late); if (ch) { NIR_PASS(_, s, nir_opt_copy_prop); NIR_PASS(_, s, nir_opt_dce); NIR_PASS(_, s, nir_opt_cse); } } }
-   NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL); NIR_PASS(_, s, nir_shader_lower_instructions, lower_filter, lower, NULL); better(s, false, tight);
-   if (vs) { NIR_PASS(_, s, nir_lower_io_to_scalar, nir_var_shader_out, NULL, NULL); better(s, false, tight); soon(s); }
-   if (vs || tight) { const nir_move_options mv = nir_move_const_undef | nir_move_load_input | nir_move_load_ubo | nir_move_copies | nir_move_comparisons; NIR_PASS(_, s, nir_opt_sink, mv); NIR_PASS(_, s, nir_opt_move, mv); }
-   nir_shader_gather_info(s, nir_shader_get_entrypoint(s)); NIR_PASS(_, s, nir_convert_from_ssa, true, false); NIR_PASS(_, s, nir_opt_dce);
-   if (tight) { const nir_schedule_options so = { .threshold = 20, .fallback = tight > 3 }; NIR_PASS(_, s, nir_schedule, &so); }
+   NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL); NIR_PASS(_, s, nir_shader_lower_instructions, lower_filter, lower, NULL); better(s, false);
+   if (vs) { NIR_PASS(_, s, nir_lower_io_to_scalar, nir_var_shader_out, NULL, NULL); better(s, false); soon(s); }
+   { const nir_move_options mv = nir_move_const_undef | nir_move_load_input | nir_move_load_ubo | nir_move_copies | nir_move_comparisons; NIR_PASS(_, s, nir_opt_sink, mv); NIR_PASS(_, s, nir_opt_move, mv); }
+   nir_shader_gather_info(s, nir_shader_get_entrypoint(s)); NIR_PASS(_, s, nir_convert_from_ssa, true, false); once(s); NIR_PASS(_, s, nir_opt_dce);
+   if (way) { const nir_schedule_options so = { .threshold = 20, .fallback = way == 2 }; NIR_PASS(_, s, nir_schedule, &so); }
    NIR_PASS(_, s, nir_trivialize_registers); c->f = nir_shader_get_entrypoint(s); nir_index_ssa_defs(c->f); c->nd = c->f->ssa_alloc; c->def = malloc(sizeof(int) * (c->nd + 1)); c->file = calloc(c->nd + 1, 3); c->fuse = (int8_t *)c->file + c->nd + 1; c->which = (uint8_t *)c->fuse + c->nd + 1;
    { int n = 0; nir_foreach_block(b, c->f) nir_foreach_instr(i, b) { nir_def *d = nir_instr_def(i); if (d) c->def[d->index] = n, n += d->num_components; } c->at = malloc(sizeof(int) * (n + 1)); memset(c->at, -1, sizeof(int) * (n + 1)); }
    if (getenv("TINYGPU_NIR")) nir_print_shader(s, stderr);
@@ -1071,17 +1122,12 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int ti
       c->w = fp(c, FRCP, reg(c, F), plane(c, 3), -1); inputs(c);
       list(c, &nir_start_block(c->f)->cf_node, NULL); c->nk = 0; finish(c, z, rest, end);
    }
-   c->pairs = two; if (two) pairs(c);
-   for (int k = 0, room = 30; !colour(c, 0); k++, room -= 3) {
-      if (!tight || k == 2) NO("not enough registers");    /* (first try another order: compile()'s caller) */
-      c->nv0 = c->nv; for (int v = 0; v < c->nv; v++) if (c->v[v].fixed < 0) c->v[v].color = -1;
-      colour(c, room); for (int v = 0; v < c->nv; v++) if (c->v[v].fixed < 0) c->v[v].color = -1;
-   }
-
-   if (two) fuse(c);
+   if (tg_more & 12) pairs(c);
+   registers(c);
+   if (tg_more & 12) fuse(c);
    int *lab = malloc(sizeof(int) * (c->nlab + 1)), n = 0; for (int k = 0; k < c->n; k++) if (c->i[k].kind == LABEL) lab[c->i[k].lab] = n; else n++;
-   if (getenv("TINYGPU_LIVE")) fprintf(stderr, "try %d: %d instr\n", tight, n);
-   if (n > (tg_more & 16 ? 1024 : 512)) { free(lab); NO("%d instructions", n); }
+   if (getenv("TINYGPU_LIVE")) fprintf(stderr, "try %d: %d instr\n", way, n);
+   *instructions = n; if (n > (tg_more & 16 ? 1024 : 512)) { free(lab); NO("%d instructions", n); }
    uint32_t form[256], sl[16], nf = 0, scaled[4] = { 0, 0x477FFF00, 0, 0 }, desc[16], nd = 0; if (!vs) { scaled[2] = nf; form[nf++] = 2; form[nf++] = 0xC7000000; form[nf++] = 0x100; }
    for (int j = 0; j < c->nslot; j++) { sl[j] = nf; for (int q = 0; q < c->slot[j].n; q++) form[nf++] = c->slot[j].w[q]; form[nf++] = 0x100; }
    for (uint32_t j = 0; j < 4 && !vs; j++) desc[nd++] = 1 << 16 | j, desc[nd++] = TG_C_TEX + 16 * j;
@@ -1103,15 +1149,17 @@ static uint32_t *compile(const nir_shader *nir, const struct tg_key *key, int ti
    }
    if (!getenv("TINYGPU_WAIT_ALL")) tg_waits(q - 2 * n, n);
    memcpy(q, c->in, 16 * c->nin); q += 4 * c->nin; if (vs) { memcpy(q, c->outw, 12 * c->nout); q += 3 * c->nout; } memcpy(q, sl, 4 * c->nslot); q += c->nslot; if (!vs) { memcpy(q, scaled, 16); q += 4; } memcpy(q, desc, 4 * nd); q += nd; memcpy(q, form, 4 * nf);
-   *bytes = 4 * tot; if (instructions) *instructions = n; free(lab);
+   *bytes = 4 * tot; free(lab);
 end:
    free(c->def); free(c->file); free(c->at); free(c); ralloc_free(s); return out;
 }
 uint32_t *tg_compile(const nir_shader *nir, const struct tg_key *key, size_t *bytes, char *why, size_t why_n, int *instructions)
 {
-   uint32_t *q = NULL; int n0 = why_n;                     /* fast; short and in an order that needs few registers; what can be read again not kept; no numbers kept; in the order that needs fewest */
-   const int two = tg_more & 12 ? 2 : 1;                   /* (each first with pairs of loads and stores, which may need a register more) */
-   for (int k = 0; k < 5 * two && !q; k++) { q = compile(nir, key, k / two, two == 2 && !(k & 1), bytes, why, n0, instructions); if (!q && (!n0 || (!strstr(why, "registers") && !strstr(why, "instructions")))) break; }
+   uint32_t *q = NULL; int n = 0;                          /* as it is written; in an order that looks at the registers; in one that needs as few as it can */
+   for (int k = 0; k < 3 && !q; k++) {
+      q = compile(nir, key, k, bytes, why, why_n, &n); if (!q && (!why_n || (!strstr(why, "registers") && !(strstr(why, "instructions") && n < (tg_more & 16 ? 1080 : 540))))) break;      /* (the others are not so much shorter) */
+   }
+   if (q && instructions) *instructions = n;
    return q;
 }
 
@@ -1119,6 +1167,6 @@ uint32_t *tg_compile(const nir_shader *nir, const struct tg_key *key, size_t *by
 nir_shader *tg_plain(const nir_shader *nir)
 {
    nir_shader *s = nir_shader_clone(NULL, nir); s->options = &opts;
-   NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_u, nir_lower_io_use_interpolated_input_intrinsics); NIR_PASS(_, s, nir_lower_vars_to_ssa); better(s, true, 0); NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL); better(s, false, 0);
+   NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, type_size_u, nir_lower_io_use_interpolated_input_intrinsics); NIR_PASS(_, s, nir_lower_vars_to_ssa); better(s, true); NIR_PASS(_, s, nir_lower_alu_to_scalar, NULL, NULL); better(s, false);
    nir_index_ssa_defs(nir_shader_get_entrypoint(s)); return s;
 }
