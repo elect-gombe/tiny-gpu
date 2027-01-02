@@ -66,6 +66,7 @@ module core_pipe_wide #(
     parameter ICK = 0,
     parameter RF2X = 0,             // FPRF: the register files run on clk2, twice clk (1: rf_2x, half the block RAMs; 2 (DUAL = 0): rf_u2x, integers and F in one, a quarter)
 `ifdef TG_BIG
+    parameter SFU = 0,              // (RCN) 1: the unit knows more than 1 / x (sfu.sv): FRCP's ins[34:32] say what; 3 cycles more
     parameter RCN = 0,              // (RCP1, DUAL = 0) 4, 8, 16: a reciprocal unit every so many lanes, and only what would meet FRCP's result is held while it works. FRCP takes RCN cycles more
     parameter RCP1 = 0,             // 1 (FPRF, FMA, FP_FPIPE = 3): a reciprocal unit every four lanes; FRCP takes 4 cycles more, and no FP instruction issues in the 4 cycles after it
     parameter DSP1 = 0,             // 1 (I32, FP16 = 0): multipliers of 5 DSPs a lane, not 9: alu32f's DSP1, integers 32 x 26 bits; IMULHU is not there (gives nothing useful)
@@ -487,9 +488,13 @@ module core_pipe_wide #(
     reg [FPP:0] fp_hist;               // fp_hist[k]: an FP instruction issued k+1 cycles ago
     reg [3:0] rcp_hist; reg rcp_rec;   // rcp_rec: one of them (its own register: timing)
 `ifdef TG_BIG
-    localparam RN = RCS && RCN != 0, RK = RN ? RCN : 4;
+    localparam RN = RCS && RCN != 0, RK = RN ? RCN + (SFU != 0 ? 3 : 0) : 4;
     reg [RK-1:0] rc_d;                 // RCN: rc_d[k]: FRCP issued k + 1 cycles ago
     reg [WARPS-1:0] rc_w;              // .. whose it was
+    reg [1:0] sb_rc [WARPS-1:0]; reg [WARPS-1:0] rcx;      // FRCPs of a warp beside its others, under way (without the one that ends in this cycle); are there any (a register: timing)
+    wire [WARPS-1:0] ib_rcb;           // ibuf holds such a one
+    wire pre_bg, pre_n; wire [WB-1:0] pre_w; reg [WARPS-1:0] end_n;      // end_n: an FP instruction of the warp that is counted ends in this cycle (end_fp without those, a register)
+    always @(posedge clk) for (int w = 0; w < WARPS; w = w + 1) end_n[w] <= pre_n && pre_w == w;
     reg rc_busy;                       // the unit is taken in the next cycle as well (a register: timing)
 `endif
 `ifdef TG_BIG
@@ -530,11 +535,11 @@ module core_pipe_wide #(
     localparam SWAP = ((DUAL == 3) && (RF2X != 0)) || (RF2X == 2);     // rf_2x: reads half a cycle after the issue's end. LDC, whose constant's address comes from a register, then is in READ for two cycles (s1_l1: the first)
     reg s1_c1, s1_c2; wire s1_q4;      // P4: READ has an ST4 whose registers 1 (s1_q4), 2 (s1_c1), 3 (s1_c2) are asked for
     reg s1_l1; reg s1_bk; wire s1_b = (P2S != 0) ? s1_bk : s1_l1; reg [1:0] s1_sq /* synthesis syn_preserve = 1 */;      // P2S: s1_bk: nobody issues after an LDC or an ST2; s1_sq: READ has an ST2 for the first time
-    localparam DW = 29 + 2 * RSVN;
+    localparam DW = 30 + 2 * RSVN;
     function automatic [DW-1:0] pdec(input [IW-1:0] ins);
         pdec = {PXD != 0 && is_px(ins), CVD != 0 && is_fp(ins) && fp_i(ins) && !is_px(ins) && (is_fmai(ins) || ins[31:28] == OP_FCVT),      // takes a shared pixel unit, converter (ib_pxs, ib_cvs)
                 is_i32(ins) && ins[12],          // the second operand is the immediate (ib_im)
-                s_f(ins) || !spr(fs(ins)), !(is_i32(ins) && ins[12]) && (t_f(ins) || !spr(ft(ins))),          // rs, rt come from the register file, not special numbers or the immediate (ib_xr, ib_xt)
+                RCS && RCN != 0 && ins[31:28] == OP_FCVT && ins[11:10] == 2'd3 && ins[35], s_f(ins) || !spr(fs(ins)), !(is_i32(ins) && ins[12]) && (t_f(ins) || !spr(ft(ins))),          // rs, rt come from the register file, not special numbers or the immediate (ib_xr, ib_xt)
                 is_mem(ins), is_fp(ins), is_fmul(ins), is_tex(ins), is_emit(ins), is_last(ins), is_br(ins),
                 w_int(ins) && (wb_f(ins) || !spr(fd(ins))), wb_f(ins), ins[31:28] == OP_CMP,
                 r_rs(ins), r_rt(ins), s_f(ins), t_f(ins), f_src32(ins) && !FR, (ins[31:28] == OP_BR) || w_nzp(ins), (P2S != 0) && is_i32(ins) && ins[11:7] == I_ST && ins[27], is_ldc_f(ins), (is_i32(ins) && ins[11:7] == I_LDK) || is_ldc_f(ins), is_i32b(ins),
@@ -564,7 +569,7 @@ module core_pipe_wide #(
     wire [3:0] ib_wf [WARPS-1:0]; wire [RSVN-1:0] ib_ri [WARPS-1:0], ib_rf [WARPS-1:0];
     generate for (gw = 0; gw < WARPS; gw = gw + 1) begin : ibcls
         wire [3:0] z; assign ib_syn[gw] = z[0]; assign ib_ldk[gw] = z[1]; assign ib_ldc[gw] = z[2]; assign ib_st2[gw] = z[3];
-        assign {ib_pxs[gw], ib_cvs[gw], ib_im[gw], ib_xr[gw], ib_xt[gw], ib_mem[gw], ib_fp[gw], ib_fmul[gw], ib_tex[gw], ib_emit[gw], ib_last[gw], ib_br[gw], ib_hw[gw], ib_hf[gw], ib_cmp[gw],
+        assign {ib_pxs[gw], ib_cvs[gw], ib_im[gw], ib_rcb[gw], ib_xr[gw], ib_xt[gw], ib_mem[gw], ib_fp[gw], ib_fmul[gw], ib_tex[gw], ib_emit[gw], ib_last[gw], ib_br[gw], ib_hw[gw], ib_hf[gw], ib_cmp[gw],
                 ib_rs[gw], ib_rt[gw], ib_sf[gw], ib_tf[gw], ib_s32[gw], ib_nz[gw], z, ib_wf[gw], ib_ri[gw], ib_rf[gw]} = ibd[gw];
     end endgenerate
     wire iss_mem = |(iss_oh & ib_mem), iss_fp = |(iss_oh & ib_fp), iss_fmul = |(iss_oh & ib_fmul), iss_tex = |(iss_oh & ib_tex);
@@ -653,7 +658,7 @@ module core_pipe_wide #(
     end
     wire rc_i = (issue_fire || issue_f) && iss_rcp, rc_v = (RK > 4) ? rc_d[RK > 4 ? RK - 5 : 0] : rc_i;      // rc_v: RK - 4 cycles later; from here on it is the FRCP of four cycles
     always @(posedge clk) rcp_hist <= (rst_q || !RCS) ? 4'd0 : {rcp_hist[2:0], rc_v};
-    always @(posedge clk) begin rc_d <= (rst_q || !RN) ? '0 : RK'({rc_d, rc_i}); if (rc_i) rc_w <= iss_oh; rc_busy <= RN && !rst_q && (rc_i || (rc_busy && !rc_d[RK-2])); end
+    always @(posedge clk) begin rc_d <= (rst_q || !RN) ? '0 : RK'({rc_d, rc_i}); if (rc_i) rc_w <= iss_oh & ~ib_rcb; rc_busy <= RN && !rst_q && (rc_i || (rc_busy && !rc_d[RK-2])); end
     // the first ready warp from hm on, else the first ready one (DUAL = 0, 8 warps): LUTs named as such, three one after the other (timing: synthesis makes five or six of it)
     for (genvar w = 0; w < 8 && WARPS == 8 && DUAL == 0; w = w + 1) begin : pk
         wire hi, lo, nh, r0, r1;       // hi: ready and in hm; nh: a warp below is that; lo: ready, not in hm, no ready one below
@@ -916,7 +921,7 @@ module core_pipe_wide #(
                     assign hz_rs = FR ? ib_rs[gw] && ((w1 && (f1 == rsf) && qs[0]) || (w2 && (f2 == rsf) && qs[1]) || (w3 && (f3 == rsf) && qs[2])) : ib_rs[gw] && (hit(rs, p, w1 && (f1 == rsf), d1) || hit(rs, p, w2 && (f2 == rsf), d2) || hit(rs, p, w3 && (f3 == rsf), d3));
                     assign hz_rt = FR ? ib_rt[gw] && ((w1 && (f1 == rtf) && qt[0]) || (w2 && (f2 == rtf) && qt[1]) || (w3 && (f3 == rtf) && qt[2])) : ib_rt[gw] && (hit(rt, p, w1 && (f1 == rtf), d1) || hit(rt, p, w2 && (f2 == rtf), d2) || hit(rt, p, w3 && (f3 == rtf), d3));
 `endif
-                    assign hz_rd = ((wf[1:0] != 2'd3) && (sb_fpq[gw] > {1'b0, wf[1:0]})) || (!wf[2] && sb_ld[gw]) || (!wf[3] && sb_tex[gw]);
+                    assign hz_rd = ((wf[1:0] != 2'd3) && (sb_fpq[gw] > {1'b0, wf[1:0]})) || (!wf[2] && sb_ld[gw]) || (!wf[3] && (sb_tex[gw] || rcx[gw]));
                     assign st_op[gw] = hz_rs || hz_rt;
                     assign st_fpw[gw] = (wf[1:0] != 2'd3) && (sb_fpq[gw] > {1'b0, wf[1:0]});
                     assign st_mem[gw] = (!wf[2] && sb_ld[gw]) || (!OVM && ib_mem[gw] && sb_mem[gw]);
@@ -946,7 +951,7 @@ module core_pipe_wide #(
 `else
                 wire sb_empty = ((SB == 2) ? (sb_fpq[gw] == 3'd0 && !(s1_valid && s1_w == gw) && !(s2_valid && s2_w == gw) && !(s3_valid && s3_w == gw))
 `endif
-                                           : ((sb_busy[gw] == 32'd0) && !sb_nzp[gw])) && !sb_mem[gw] && !sb_tex[gw] && !sb_br[gw];
+                                           : ((sb_busy[gw] == 32'd0) && !sb_nzp[gw])) && !sb_mem[gw] && !sb_tex[gw] && !rcx[gw] && !sb_br[gw];
                 assign sb_ok[gw] = !sb_br[gw] && !hz_rs && !hz_rt && !hz_rd && !hz_nzp && !hz_port &&
                                    !((ib_last[gw] || ib_syn[gw]) && !sb_empty) && !(!OVM && ib_mem[gw] && sb_mem[gw]) && !(ib_tex[gw] && sb_tex[gw]);
                 assign fetch_target[gw] = sb_br[gw] ? pc[gw] + PB'(1) : pc[gw];
@@ -959,21 +964,21 @@ module core_pipe_wide #(
                     wire c_go = run_i && !warp_reset[gw] && !sb_br[gw] && ib_pc[gw];
                     wire [3:0] cw = ib_wf[gw];
                     // (what is written in this cycle is there for the next one)
-                    wire d1 = end_fp[gw], d2 = end_xi[gw]; wire [2:0] dn = {1'b0, d1 && d2, d1 ^ d2};
+                    wire d1 = RN ? end_n[gw] : end_fp[gw], d2 = end_xi[gw]; wire [2:0] dn = {1'b0, d1 && d2, d1 ^ d2};
                     wire ldw = ((NB != 0) ? sb_lq[gw] : 2'(sb_lc[gw])) != {1'b0, LKW && mem_take[gw] && ml_ldl[gw]}, mmw = sb_mc[gw] != SCW'(LKW && mem_take[gw]), txw = sb_tex[gw] && !(LKW && end_tx[gw]);
                     wire [3:0] fpw [2:0]; for (genvar k = 0; k < 3; k = k + 1) begin : fw assign fpw[k] = 4'(k) + (LKW ? 4'(dn) : 4'd0); end
                     wire [2:0] fgt, fge; for (genvar k = 0; k < 3; k = k + 1) begin : fc assign fgt[k] = sb_fpc[gw] > fpw[k]; assign fge[k] = sb_fpc[gw] >= fpw[k]; end      // more than k are on their way still; that with one more
                     wire c_op = hz(v1 && s1_hw, s1_hf, r1, ib_rs[gw], ib_sf[gw], rs) || hz(v2 && s2_hw, s2_hf, r2, ib_rs[gw], ib_sf[gw], rs) ||
                                 hz(v1 && s1_hw, s1_hf, r1 | RB'({ib_st4[gw], ib_st2[gw]}), ib_rt[gw], ib_tf[gw], rt | RB'({ib_st4[gw], ib_st2[gw]})) || hz(v2 && s2_hw, s2_hf, r2, ib_rt[gw], ib_tf[gw], rt) || (ib_nz[gw] && ((v1 && s1_cmp) || (v2 && s2_cmp)));
-                    wire c_wt = ((cw[1:0] != 2'd3) && fgt[cw[1:0]]) || (!cw[2] && ldw) || (!cw[3] && txw) || (!OVM && ib_mem[gw] && mmw) || (ib_tex[gw] && txw);
-                    wire c_em = sb_fpq[gw] == 3'd0 && !v1 && !v2 && !v3 && !sb_mem[gw] && !sb_tex[gw];
+                    wire c_wt = ((cw[1:0] != 2'd3) && fgt[cw[1:0]]) || (!cw[2] && ldw) || (!cw[3] && (txw || rcx[gw])) || (!OVM && ib_mem[gw] && mmw) || (ib_tex[gw] && txw);
+                    wire c_em = sb_fpq[gw] == 3'd0 && !v1 && !v2 && !v3 && !sb_mem[gw] && !sb_tex[gw] && !rcx[gw];
                     wire c_ok = !(rc_busy && (ib_rcp[gw] || (rc_w[gw] && ib_fp[gw]))) && c_go && ibuf_valid[gw] && !c_op && !c_wt && !((ib_last[gw] || ib_syn[gw]) && !c_em);
                     wire [IW-1:0] ni = nbuf[gw]; wire [RB-1:0] ns = fs(ni), nt = ft(ni); wire i_ld = is_ld(in);
-                    wire n_xr, n_xt, n_mem, n_fp, n_fmul, n_tex, n_emit, n_last, n_br, n_hw, n_hf, n_cmp, n_rs, n_rt, n_sf, n_tf, n_s32, n_nz; wire [3:0] n_z, nw; wire [RSVN-1:0] n_ri, n_rf;
-                    assign {n_xr, n_xt, n_mem, n_fp, n_fmul, n_tex, n_emit, n_last, n_br, n_hw, n_hf, n_cmp, n_rs, n_rt, n_sf, n_tf, n_s32, n_nz, n_z, nw, n_ri, n_rf} = nbd[gw];
+                    wire n_rcb, n_xr, n_xt, n_mem, n_fp, n_fmul, n_tex, n_emit, n_last, n_br, n_hw, n_hf, n_cmp, n_rs, n_rt, n_sf, n_tf, n_s32, n_nz; wire [3:0] n_z, nw; wire [RSVN-1:0] n_ri, n_rf;
+                    assign {n_rcb, n_xr, n_xt, n_mem, n_fp, n_fmul, n_tex, n_emit, n_last, n_br, n_hw, n_hf, n_cmp, n_rs, n_rt, n_sf, n_tf, n_s32, n_nz, n_z, nw, n_ri, n_rf} = nbd[gw];
                     wire n_op = hz(v1 && s1_hw, s1_hf, r1, n_rs, n_sf, ns) || hz(v2 && s2_hw, s2_hf, r2, n_rs, n_sf, ns) || hz(ib_hw[gw], ib_hf[gw], rd, n_rs, n_sf, ns) ||
                                 hz(v1 && s1_hw, s1_hf, r1 | RB'(n_z[3]), n_rt, n_tf, nt | RB'(n_z[3])) || hz(v2 && s2_hw, s2_hf, r2, n_rt, n_tf, nt) || hz(ib_hw[gw], ib_hf[gw], rd | RB'(n_z[3]), n_rt, n_tf, nt | RB'(n_z[3])) || (n_nz && (ib_cmp[gw] || (v1 && s1_cmp) || (v2 && s2_cmp)));
-                    wire n_wt = ((nw[1:0] != 2'd3) && (ib_fp[gw] ? fge[nw[1:0]] : fgt[nw[1:0]])) || (!nw[2] && (ldw || i_ld)) || (!nw[3] && (txw || ib_tex[gw])) ||
+                    wire n_wt = ((nw[1:0] != 2'd3) && (ib_fp[gw] && !ib_rcb[gw] ? fge[nw[1:0]] : fgt[nw[1:0]])) || (!nw[2] && (ldw || i_ld)) || (!nw[3] && (txw || ib_tex[gw] || rcx[gw] || ib_rcb[gw])) ||
                                 (!OVM && n_mem && (mmw || ib_mem[gw])) || (n_tex && (txw || ib_tex[gw]));
                     wire n_ok = LKA > 1 && UW && PF && c_go && nbuf_valid[gw] && !ib_br[gw] && !ib_last[gw] && !n_last && !n_z[0] && !n_op && !n_wt && !(rc_busy && (n_rf[RSVN-1-CVD] || (rc_w[gw] && n_fp)));
                     // the write ports, looked at in the cycle before: what is reserved by then, moved on by one. An instruction that issues now can only take the port of the next one if its
@@ -2213,11 +2218,11 @@ module core_pipe_wide #(
             wire [31:0] cq_m [TG-1:0], c2q_m [TG-1:0];
             for (gl = 0; gl < TG; gl = gl + 1) begin : cm assign cq_m[gl] = c_q[gl] & {16'hFFFF, FMSK}; assign c2q_m[gl] = c2_q[gl] & {16'hFFFF, FMSK}; end
 `ifdef TG_BIG
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .RCN(RCN), .FAST(DSP1), .DSP1(DSP1), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .XIN(DUAL != 0), .U16(I32), .ONLY32(!FP16), .GOP(UW)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .RCN(RCN), .SFU(SFU), .FAST(DSP1), .DSP1(DSP1), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .XIN(DUAL != 0), .U16(I32), .ONLY32(!FP16), .GOP(UW)) fp_exec_instance (
                 .clk(clk), .reset(rst_q),
                 .gop_p(go), .gz_p(gz), .start_p(e_fpv), .w_p(e_w), .op_p(e_op), .fmt_p(s2_f32),
                 .sub_p(e_ins[11:10]), .rd_p(fd(e_ins)), .rs_p(a), .rt_p(b), .busy(unused_busy),
-                .mul_p(e_op == OP_FMUL), .fma_p((e_op == OP_FMUL) && e_ins[11]), .cst_p(cq_m), .fmac_p(e_ins[6]), .fmai_p(is_fmai(e_ins)), .fk_p(e_ins[34:32]), .pre_fk(fp_pfk), .cst2_p(c2q_m), .ridx_e(ridx),
+                .mul_p(e_op == OP_FMUL), .fma_p((e_op == OP_FMUL) && e_ins[11]), .cst_p(cq_m), .fmac_p(e_ins[6]), .fmai_p(is_fmai(e_ins)), .fk_p(e_ins[34:32]), .bg_p(e_ins[35]), .pre_bg(pre_bg), .pre_n(pre_n), .pre_w(pre_w), .pre_fk(fp_pfk), .cst2_p(c2q_m), .ridx_e(ridx),
 `else
             fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .U16(I32), .ONLY32(!FP16), .FAST(RF2X == 2), .CM2X(CM2X), .RCPX(RCPX)) fp_exec_instance (
                 .clk(clk), .clk2(clk2), .mid(c_mid), .rcp_a(rcp_a), .rcp_q(rcp_q), .reset(rst_q),
@@ -2228,7 +2233,7 @@ module core_pipe_wide #(
                 .done(fp_done_r), .done_w(fp_done_w), .done_op(fp_done_op), .done_rd(fp_done_rd),
                 .done_wide(fp_done_wide), .res(fp_res), .lane_out(fp_lo), .done_nzp(fp_done_nzp));
         end else begin : nofpu
-            assign fp_done_r = 1'b0;
+            assign fp_done_r = 1'b0; assign pre_bg = 1'b0; assign pre_n = 1'b0; assign pre_w = '0;
 `ifndef TG_BIG
             assign rcp_a = 7'd0;
 `endif
@@ -2911,7 +2916,7 @@ module core_pipe_wide #(
                     mem_release[gw] <= 1'b0;
                     mem_rd[gw] <= 5'd0;
                     sb_busy[gw] <= 32'd0; sb_nzp[gw] <= 1'b0; sb_br[gw] <= 1'b0;
-                    sb_mc[gw] <= '0; sb_lc[gw] <= '0; sb_lq[gw] <= '0; sb_tex[gw] <= 1'b0; sb_rsv[gw] <= '0; sb_fpc[gw] <= 4'd0; sb_fpq[gw] <= 3'd0;
+                    sb_mc[gw] <= '0; sb_lc[gw] <= '0; sb_lq[gw] <= '0; sb_tex[gw] <= 1'b0; sb_rsv[gw] <= '0; sb_fpc[gw] <= 4'd0; sb_fpq[gw] <= 3'd0; sb_rc[gw] <= 2'd0; rcx[gw] <= 1'b0;
                 end else begin
                     // drop a buffered word that no longer matches the PC
                     ib_old[gw] <= s3_valid && s3_w == gw && s3_br && s3_tk && !ic_deliver[gw];
@@ -3049,7 +3054,7 @@ module core_pipe_wide #(
                     if (SB) begin : sbu
                         automatic reg [31:0] bset, bclr;
                         automatic reg [RSVN-1:0] rnew;
-                        automatic reg [3:0] fpn;
+                        automatic reg [3:0] fpn; automatic reg [1:0] rcn;
                         automatic reg [SCW-1:0] lcn;
                         automatic reg [IW-1:0] in;
                         automatic reg iss;
@@ -3071,7 +3076,8 @@ module core_pipe_wide #(
                         if (mem_take[gw] && ml_ld[gw]) bclr[ml_rd[gw]] = 1'b1;
                         if (SB != 2) sb_busy[gw] <= (sb_busy[gw] & ~bclr) | bset;
 `ifdef TG_BIG
-                        fpn = sb_fpc[gw] + ((iss && is_fp(in)) ? 4'd1 : 4'd0) - ((HAS_FP && fp_done && fp_done_w == gw) ? 4'd1 : 4'd0) - ((HAS_FP && xi_v && xi_w == gw) ? 4'd1 : 4'd0);
+                        rcn = sb_rc[gw] + 2'(iss && ib_rcb[gw]) - 2'(pre_bg && pre_w == gw); sb_rc[gw] <= rcn; rcx[gw] <= |rcn;
+                        fpn = sb_fpc[gw] + ((iss && is_fp(in) && !ib_rcb[gw]) ? 4'd1 : 4'd0) - ((RN ? end_n[gw] : HAS_FP && fp_done && fp_done_w == gw) ? 4'd1 : 4'd0) - ((HAS_FP && xi_v && xi_w == gw) ? 4'd1 : 4'd0);
 `else
                         fpn = sb_fpc[gw] + ((iss && ib_fp[gw]) ? 4'd1 : 4'd0) - ((HAS_FP && fp_done && fp_done_w == gw) ? 4'd1 : 4'd0) - ((HAS_FP && xi_v && xi_w == gw) ? 4'd1 : 4'd0);
 `endif

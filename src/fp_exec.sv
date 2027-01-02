@@ -29,6 +29,7 @@ module fp_exec #(
 `ifdef TG_BIG
     parameter RCP1 = 0,        // 1 (one pass, FMA, FPIPE = 3, ONLY32): a reciprocal unit every four lanes takes their threads one after another: FRCP comes 4 cycles
                                //    later than from a unit a lane, and nothing may start in the 4 cycles after it
+    parameter SFU = 0,         // (RCN) 1: sfu.sv instead of frcp.sv, which function: fk_p; 3 cycles more
     parameter RCN = 0,         // (RCP1) 4, 8, 16: a unit every so many lanes, FRCP comes RCN cycles later; multiplies and others may start in between, but for what would enter the lanes with its result
     parameter FAST = 0,        // alu32f's
     parameter DSP1 = 0,        // alu32f's
@@ -74,6 +75,7 @@ module fp_exec #(
     input  wire fma_p,               // FMA: rs * cst_p + rt
     input  wire [31:0] cst_p [(T+3)/4-1:0],        // FMA's constant (the same for all threads)
     input  wire fmai_p,              // FMAI: the core turns the result into an integer; done_op is 9 for it
+    input  wire bg_p, output wire pre_bg, output wire pre_n, output wire [WB-1:0] pre_w,      // FRCP beside its warp's others; its result comes in the next cycle; any other (no integer) does; whose
     input  wire [2:0] fk_p,          // ... the field it becomes; pre_fk: that of the result a cycle before done
     output wire [2:0] pre_fk,
     input  wire fmac_p,              // FMAC: rs * cst_p + cst2_p
@@ -181,15 +183,17 @@ module fp_exec #(
     // RCP1: the threads' x wait in sx, their results in sy (the last one comes straight from the unit)
     wire rcps = (RCP1 != 0) && start && !mul && op == 4'hE && sub == 2'd3;
 `ifdef TG_BIG
-    localparam RL = (RCN != 0) ? RCN : 4;
+    localparam RL = (RCN != 0) ? RCN : 4, RQ = RL + (SFU != 0 ? 3 : 0);
 `else
-    localparam RL = 4, RCN = 0;
+    localparam RL = 4, RCN = 0, RQ = 4;
 `endif
-    reg [RL-1:0] rcq;                // 1 << k: thread k of each four (RL) is in the unit's first stage
-    wire rcl = (RCP1 != 0) && rcq[RL-1];
-    always @(posedge clk) rcq <= reset ? '0 : RL'({rcq, rcps});
-    reg [WB-1:0] rc_w; reg [RW-1:0] rc_rd; reg rc_fmt;      // RCN: FRCP's own, others start behind it
-    always @(posedge clk) if (rcps) begin rc_w <= w; rc_rd <= rd; rc_fmt <= f_fmt0; end
+    reg [RQ-1:0] rcq;                // 1 << k: thread k of each four (RL) is in the unit's first stage
+    wire rcl = (RCP1 != 0) && rcq[RQ-1];
+    always @(posedge clk) rcq <= reset ? '0 : RQ'({rcq, rcps});
+    reg [WB-1:0] rc_w; reg [RW-1:0] rc_rd; reg rc_fmt; reg [2:0] rc_fn; reg bg_r, rc_bg; reg [LAT-1:0] bg_sh; assign pre_bg = bg_sh[LAT-2]; assign pre_n = !reset && v_sh[LAT-2] && !bg_sh[LAT-2] && op_sh[LAT-2] != 4'h9; assign pre_w = w_sh[LAT-2];
+    always @(posedge clk) begin bg_r <= bg_p; if (rcps) rc_bg <= IREG ? bg_r : bg_p; bg_sh <= reset ? '0 : LAT'({bg_sh, rcl && rc_bg}); end
+         // RCN: FRCP's own, others start behind it
+    always @(posedge clk) if (rcps) begin rc_w <= w; rc_rd <= rd; rc_fmt <= f_fmt0; rc_fn <= fk_s; end
 `ifdef SB_SIM
     always @(posedge clk) if (!reset && RCN != 0 && rcl && (mmain || start && !mul)) $display("SB_ERROR t=%0t RCN: two instructions enter the lanes", $time);
     always @(posedge clk) if (!reset && RCN != 0 && rcps && (|rcq)) $display("SB_ERROR t=%0t RCN: FRCP while the unit works", $time);
@@ -200,7 +204,7 @@ module fp_exec #(
         reg [3:0] lst; always @(posedge clk) lst <= {lst[2:0], rcl};
         assign sy_v = lst[3];
         wire [6:0] ta [NFP/RL-1:0]; wire [9:0] r0 [NFP/RL-1:0];
-        for (genvar u = 0; u < NFP / RL; u = u + 2) begin : tab      // (two units a table)
+        if (SFU == 0) for (genvar u = 0; u < NFP / RL; u = u + 2) begin : tab      // (two units a table)
             if (u + 1 < NFP / RL) begin : two frcp_tab u_tab (.clk(clk), .a(ta[u]), .q(r0[u]), .b(ta[u + 1]), .qb(r0[u + 1]));
             end else begin : alone frcp_tab u_tab (.clk(clk), .a(ta[u]), .q(r0[u]), .b(7'd0), .qb()); end
         end
@@ -211,7 +215,8 @@ module fp_exec #(
                 sh[RL-2] <= y[31:6]; for (int l = 0; l < RL - 2; l = l + 1) sh[l] <= sh[l + 1];
             end
             assign ta[u] = sx[0][16:10];
-            frcp #(.TABREG(1), .XREG(1)) u_rcp (.clk(clk), .fmt(1'b1), .x({sx[0], 6'd0}), .r0_in(r0[u]), .y(y));
+            if (SFU != 0) begin : sf sfu u_sfu (.clk(clk), .fn(rc_fn), .x({sx[0], 6'd0}), .y(y)); end
+            else begin : rc frcp #(.TABREG(1), .XREG(1)) u_rcp (.clk(clk), .fmt(1'b1), .x({sx[0], 6'd0}), .r0_in(r0[u]), .y(y)); end
             for (genvar l = 0; l < RL; l = l + 1) begin : o assign sy[RL*u + l] = l == RL - 1 ? {y[31:6], 6'd0} : {sh[l % (RL - 1)], 6'd0}; end
         end
     end else begin : nrc1
