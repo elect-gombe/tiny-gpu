@@ -7,9 +7,10 @@ sys.path.insert(0,os.environ['ASM']); import asm
 OUT=0x20000; INP=0x40000; LST=0x1000; PRG=0x10000; NOISE=0x80000; NN=0x10000; NL=6; NT=256; NR=40
 f2b=lambda x: struct.unpack('<I',struct.pack('<f',x))[0]
 class P:
-    def __init__(s,r): s.r=r; s.t=[]; s.nl=0; s.cut()
+    def __init__(s,r): s.r=r; s.g=random.Random(5); s.t=[]; s.nl=0; s.cut()
     def cut(s): s.fq=[]; s.ld=set(); s.tx=set(); s.all=True        # all: what came before is not known (a branch's end): wait for everything
-    def add(s,line,kind,rd,wr):        # rd, wr: registers read, written. fq: what the FP instructions write that may still be on their way, in order
+    def add(s,line,kind,rd,wr):
+        if kind=='fp' and 'FRCP' in line and BG and s.g.random()<.8: kind='bg'; line=line.replace('FRCP','FRCP_B')      # beside its warp's others: bit 35, waited for as a TEX is        # rd, wr: registers read, written. fq: what the FP instructions write that may still be on their way, in order
         u=set(rd)|set(wr); k=next((k for k in range(len(s.fq)) if s.fq[-1-k]&u),None); n=3 if k is None else min(k,2); l=not(s.ld&u); t=not(s.tx&u)
         if s.r.random()<.08: n=min(n,s.r.randrange(4))
         if kind=='ld' and s.r.random()<.05: l=False
@@ -19,12 +20,12 @@ class P:
         if n<3: s.fq=s.fq[len(s.fq)-n:] if n else []
         if kind=='fp': s.fq.append(set(wr))
         if kind=='ld': s.ld|=set(wr)
-        if kind=='tex': s.tx|=set(wr)
+        if kind in('tex','bg'): s.tx|=set(wr)
         s.all=False; s.t.append((line,n|l<<2|t<<3))
 def words(p):
-    L=[x[0] for x in p.t]; W=asm.assemble('\n'.join(l.replace('LD2','LD').replace('LD4','LD') for l in L)); I=[x for x in p.t if not x[0].strip().endswith(':')]; assert len(I)==len(W); o=[]
+    L=[x[0] for x in p.t]; W=asm.assemble('\n'.join(l.replace('LD2','LD').replace('LD4','LD').replace('FRCP_B','FRCP') for l in L)); I=[x for x in p.t if not x[0].strip().endswith(':')]; assert len(I)==len(W); o=[]
     for (l,w4),w in zip(I,W):
-        w|=(1<<17 if 'LD2' in l else 3<<16 if 'LD4' in l else 0); op=w>>28&15
+        w|=(1<<17 if 'LD2' in l else 3<<16 if 'LD4' in l else 1<<35 if 'FRCP_B' in l else 0); op=w>>28&15
         pos=16 if op==9 else 8 if op==1 else 0
         assert not w>>pos&15,(l,hex(w)); w|=w4<<pos; o+=[w&0xFFFFFFFF,w>>32]
     return o
@@ -78,7 +79,7 @@ def prog(r):
             x=r.choice([F(),'R6',G()]); a(f' ST R3, {x}, #{1024*st["out"]}','st',['R3',x],[]); st['out']+=1
     for x in ['R6']+[f'F{i}' for i in range(16)]+[f'R{i}' for i in range(8,16)]: a(f' ST R3, {x}, #{1024*st["out"]}','st',['R3',x],[]); st['out']+=1
     a(' RET','join',[],[]); assert st['out']<=NR; return p,C
-LD4=int(os.environ.get('LD4','0')); TEX=int(os.environ.get('TEX','1')); SFU=int(os.environ.get('SFU','0'))      # SFU=1: FRCP:n, a circuit with special_functions.py
+LD4=int(os.environ.get('LD4','0')); TEX=int(os.environ.get('TEX','1')); SFU=int(os.environ.get('SFU','0')); BG=int(os.environ.get('BG','0'))      # SFU=1: FRCP:n, a circuit with special_functions.py. BG=1: four of five FRCPs with bit 35 (frcp_aside.py); the same programs otherwise
 def main():
     d,f0,n=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]); os.makedirs(d,exist_ok=True); tot=0
     nr=random.Random(4711); noise={NOISE+i:(nr.getrandbits(32) if nr.random()<.4 else f2b(nr.uniform(-1,1)*nr.choice([1,2,40,300,1e-3]))) for i in range(NN)}

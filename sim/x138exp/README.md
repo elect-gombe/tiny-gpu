@@ -672,7 +672,7 @@ Cycles of the drawing job on the circuit (512 instructions at most, quiet memory
 | GTK 10 | 3 | 222 | 3,177,552 | -0.9 % | -1.6 % |
 | GTK 6-1 | 3 | 218 | 3,415,296 | -1.5 % | -1.5 % |
 
-One unit is the limit of programs with many functions: 19 cycles for 16 threads, busy 3.87 of 4.95 million cycles with the metal. Programs with 1/x only, two units: MMD 90 -0.1 %, MMD 245 -0.2 %, window 0, terrain -2.5 %, GTK 3-1 -2.7 %, 7-1 -4.2 %. The short program over small triangles loses with every unit that does not stop (one reciprocal unit alone: +12.7 %); the unit is busy 37 % of the time there, so it is not the number of units: nearly all of its 31 instructions are floating point, it fills 80 % of the issue slots today, and the core holds every floating-point instruction of the same warp until FRCP's result is there (4 cycles today, 11 or 19 then), also those that do not need it. A bit in FRCP that counts the result as a load's for the wait fields would let them go on; not built.
+One unit is the limit of programs with many functions: 19 cycles for 16 threads, busy 3.87 of 4.95 million cycles with the metal. Programs with 1/x only, two units: MMD 90 -0.1 %, MMD 245 -0.2 %, window 0, terrain -2.5 %, GTK 3-1 -2.7 %, 7-1 -4.2 %. The short program over small triangles loses with every unit that does not stop (one reciprocal unit alone: +12.7 %); the unit is busy 37 % of the time there, so it is not the number of units: nearly all of its 31 instructions are floating point, it fills 80 % of the issue slots today, and the core holds every floating-point instruction of the same warp until FRCP's result is there (4 cycles today, 11 or 19 then), also those that do not need it. A bit in FRCP that counts the result as a load's for the wait fields would let them go on: built, see the next section (as a texture, not as a load).
 
 GTK 3-1, 5-1 (blend) and 7-1 come below 512 instructions (473, 444, 440).
 
@@ -682,3 +682,31 @@ Size, whole circuit (source of f109): two units LUT 71165, registers 46738, MULT
 
 Checked, two units: each function as an instruction, 4 x 16,384 numbers, and 24 random runs of 16 programs (8 sets with 1/x only against today's circuit, 4 sets with every function at four paces), 0 unlike; one unit with the new values below 0: the same numbers and 6 random runs, 0 unlike.
 The scenes with 1/x only give today's pictures; MMD 245 differs from the older reference in the one pixel of equal depth, (423,126), with the value of today's circuit.
+
+## FRCP beside its warp's other instructions; the order of the instructions (2027-01-02, simulated and synthesized, not routed)
+
+`special-functions/frcp_aside.py` (behind `special_functions.py`, one unit or two): an FRCP with ins[35] set is not among the instructions that bits 1:0 of the wait field count, and its warp's other floating-point instructions go on while the unit works. Who reads or writes its register says so with bit 3 = 0, as for a TEX (Mesa's shaders use no TEX). Without the bit everything is as before.
+
+`mesa_special_functions.py`, TINYGPU_SFU: 1 the functions, 2 that bit, 4 a new order of the instructions between branches, after the registers are given (the one whose operands are there first, the longest way to the end before others, FRCPs 60 cycles apart if there is something else to do). 4 alone works on any circuit, today's too.
+
+Cycles of the drawing job against today's circuit with today's programs:
+
+| | order alone, today's circuit | two units | two units, bit and order | one unit, bit and order |
+|---|---:|---:|---:|---:|
+| Blinn-Phong | -3.4 % | -25.6 % | -27.6 % | -14.2 % |
+| water | -2.2 % | -38.4 % | -40.4 % | -30.7 % |
+| metal (GGX) | -3.0 % | -27.4 % | -27.9 % | -5.3 % |
+| colours by vertex, small triangles | -2.0 % | **+10.9 %** | **-2.3 %** | +5.1 % |
+| GTK 4-1 | -2.7 % | -6.6 % | -7.9 % | |
+| GTK 8 | -2.4 % | -9.0 % | -11.3 % | -8.0 % |
+| GTK 11-1 | -1.3 % | -15.3 % | -16.7 % | -15.1 % |
+| GTK 11 | -0.7 % | -20.6 % | -21.1 % | |
+| GTK 9 | -4.2 % | -4.1 % | -7.1 % | |
+| GTK 10 | -2.6 % | -1.6 % | -4.1 % | |
+| GTK 6-1 | -3.1 % | -1.5 % | -4.7 % | |
+
+(The bit without the order: small triangles +2.6 %, metal -28.7 %.) The order changes no pixel of the eleven pictures. MMD, window and terrain, whose programs have no such bit: the same cycles as with two units alone.
+
+Size, whole circuit (source of f109), two units with the bit: LUT 71270, registers 46799, MULTALU27X18 50, BSRAM 260; against today +1057 (1.5 %), +348, -4, +2; against two units without the bit +105, +61. Levels: as today's circuit (rdy_q 10, nbuf_valid 12, ibuf_valid 11, fpw 10, muw 9), only sb_fpq 9 -> 10 and one in the USB part 9 -> 10. A first form, with the FRCP's end looked at in the cycle itself, had rdy_q at 12; now the unit says a cycle ahead whose result comes (`end_n`, `rcx`: registers).
+
+Checked: `reciprocal-tests/rcp_random.py` with BG=1 (four of five FRCPs with the bit, else the same programs) against the same programs without the bit on the circuit without the change: 4 sets of 16 programs at four paces with two units, 4 runs with one unit, 2 runs of programs without the bit, 0 of 21.6 million words unlike. Two planted faults (a branch that does not wait for such an FRCP; the next instruction does not see the one just started) are both found. The pictures of MMD 90, window and terrain at two paces are today's; MMD 245 but for the known pixel of equal depth.
