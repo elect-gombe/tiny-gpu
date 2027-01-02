@@ -16,6 +16,7 @@ enum { K_OTHER = 1, K_FILL = 2, K_SAME565 = 4, K_COLOUR = 8, K_565 = 16, K_OPAQU
 #define DMA_LEAST (128 * 128)		/* pixels of a rectangle that the DMA takes: for a smaller one the interrupt between it and the passes costs more than the GPU's threads do */
 #endif
 struct rect { struct tg_2d_rect r; struct tg_2d_src src; int pass, dma, lot; };		/* dma: copied or filled without threads, before the pass of this number; lot: which of several boxes of tiles of this pass */
+enum { LUMP = 16 }; struct lump { struct tg_2d_rect r; int top; };		/* so many rectangles in a row: a box around them, the last pass */
 struct tg_2d { int copy; struct tg_winsys *ws; struct tg_bo scrap, prog, ring[RING]; unsigned long long job[RING]; int at, used; struct rect *r; u32 n, m; struct tg_2d_stats st; };
 
 /* ---- the program */
@@ -281,24 +282,30 @@ int tg_2d_flush(struct tg_2d *g, const struct tg_bo *frame, int w, int h)
 			continue;
 		g->r[n++] = q;
 	}
+	struct lump *lu = malloc(sizeof *lu * (n / LUMP + 1));		/* (a line of text is many rectangles: not each against each) */
+	if (!lu)
+		return -ENOMEM;
 	for (u32 k = 0; k < n; k++) {
-		struct rect *q = g->r + k;
+		struct rect *q = g->r + k; struct lump *l = lu + k / LUMP;
 
 		q->dma = by_dma(g, k, n, frame); nd += q->dma;
-		for (u32 i = 0; i < k; i++) {				/* (over a copy: it is done before the pass; a copy over a copy: after it) */
-			int p = g->r[i].pass + (q->dma || (q->r.blend && !g->r[i].dma));
+		for (u32 m = 0; m * LUMP < k; m++)
+			for (u32 i = m * LUMP; i < k && i < (m + 1) * LUMP && lu[m].top + 1 > q->pass && cross(&lu[m].r, &q->r); i++) {	/* (over a copy: it is done before the pass; a copy over a copy: after it) */
+				int p = g->r[i].pass + (q->dma || (q->r.blend && !g->r[i].dma));
 
-			if (p > q->pass && cross(&g->r[i].r, &q->r))
-				q->pass = p;
-		}
+				if (p > q->pass && cross(&g->r[i].r, &q->r))
+					q->pass = p;
+			}
+		if (k % LUMP == 0)
+			l->r = q->r, l->top = q->pass;
+		l->r.x0 = q->r.x0 < l->r.x0 ? q->r.x0 : l->r.x0; l->r.y0 = q->r.y0 < l->r.y0 ? q->r.y0 : l->r.y0; l->r.x1 = q->r.x1 > l->r.x1 ? q->r.x1 : l->r.x1; l->r.y1 = q->r.y1 > l->r.y1 ? q->r.y1 : l->r.y1; l->top = q->pass > l->top ? q->pass : l->top;
 		np = q->pass + 1 > np ? q->pass + 1 : np;
 	}
 	g->n = 0;
-	if (!n)
-		return 0;
-	int nl = 0, *lot = calloc(np + 1, sizeof *lot);			/* lot[p]: the boxes of pass p, in all nl; without the DMA one each */
-	if (!lot)
-		return -ENOMEM;
+	int nl = 0, *lot = n ? calloc(np + 1, sizeof *lot) : 0;			/* lot[p]: the boxes of pass p, in all nl; without the DMA one each */
+	if (!lot) {
+		free(lu); return n ? -ENOMEM : 0;
+	}
 	for (int p = 0; p < np; p++)
 		nl += lot[p] = nd ? lots(g, n, p) : 1;
 	for (int p = 0, l = 0; p < np; l + 1 < lot[p] ? l++ : (p++, l = 0)) {
@@ -309,7 +316,7 @@ int tg_2d_flush(struct tg_2d *g, const struct tg_bo *frame, int w, int h)
 		for (u32 k = 0; k < n; k++)
 			c += g->r[k].pass == p && !g->r[k].dma && g->r[k].lot == l;
 		if (c > 8000) {
-			free(lot); return -E2BIG;
+			free(lot); free(lu); return -E2BIG;
 		}
 		bytes += ROUND(128 * c + ROUND(4 * c, 256), 256);
 	}
@@ -328,7 +335,7 @@ int tg_2d_flush(struct tg_2d *g, const struct tg_bo *frame, int w, int h)
 			g->ws->destroy(g->ws, t);
 		*t = (struct tg_bo){ 0 };
 		if ((e = g->ws->create(g->ws, bytes * 2, 0, t))) {
-			*t = (struct tg_bo){ 0 }; free(lot); return e;
+			*t = (struct tg_bo){ 0 }; free(lot); free(lu); return e;
 		}
 	}
 	j.cmd = malloc(4 * (TINYGPU_P_WORDS * (nl + 1) + TINYGPU_C_WORDS * nd)); j.rel = malloc(sizeof *j.rel * (5 * nl + 5 + 2 * nd + 2 * (n + 4 * nl))); j.rel2 = malloc(sizeof *j.rel2 * 2 * (n + 4 * nl) + 1);
@@ -387,10 +394,9 @@ int tg_2d_flush(struct tg_2d *g, const struct tg_bo *frame, int w, int h)
 
 			if (g->r[k].pass != p || g->r[k].dma || g->r[k].lot != l)
 				continue;
-			for (u32 m = 0; m < k && !over; m++) {
-				const struct tg_2d_rect *o = &g->r[m].r;
-				over = g->r[m].pass == p && !g->r[m].dma && o->x0 < r->x1 && r->x0 < o->x1 && o->y0 < r->y1 && r->y0 < o->y1;
-			}
+			for (u32 m = 0; m * LUMP < k && !over; m++)
+				for (u32 i = m * LUMP; i < k && i < (m + 1) * LUMP && !over && cross(&lu[m].r, r); i++)
+					over = g->r[i].pass == p && !g->r[i].dma && cross(&g->r[i].r, r);
 			b[0] = r->x0 < b[0] ? r->x0 : b[0]; b[1] = r->y0 < b[1] ? r->y0 : b[1]; b[2] = r->x1 > b[2] ? r->x1 : b[2]; b[3] = r->y1 > b[3] ? r->y1 : b[3];
 			area += (u32)(r->x1 - r->x0) * (r->y1 - r->y0); c++;
 		}
@@ -457,5 +463,5 @@ int tg_2d_flush(struct tg_2d *g, const struct tg_bo *frame, int w, int h)
 	if (nl)
 		g->job[t - g->ring] = g->ws->sent;
 out:
-	free(lot); free(j.cmd); free(j.rel); free(j.rel2); return e;
+	free(lot); free(lu); free(j.cmd); free(j.rel); free(j.rel2); return e;
 }
