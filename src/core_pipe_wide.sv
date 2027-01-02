@@ -66,6 +66,7 @@ module core_pipe_wide #(
     parameter ICK = 0,
     parameter RF2X = 0,             // FPRF: the register files run on clk2, twice clk (1: rf_2x, half the block RAMs; 2 (DUAL = 0): rf_u2x, integers and F in one, a quarter)
 `ifdef TG_BIG
+    parameter RCN = 0,              // (RCP1, DUAL = 0) 4, 8, 16: a reciprocal unit every so many lanes, and only what would meet FRCP's result is held while it works. FRCP takes RCN cycles more
     parameter RCP1 = 0,             // 1 (FPRF, FMA, FP_FPIPE = 3): a reciprocal unit every four lanes; FRCP takes 4 cycles more, and no FP instruction issues in the 4 cycles after it
     parameter DSP1 = 0,             // 1 (I32, FP16 = 0): multipliers of 5 DSPs a lane, not 9: alu32f's DSP1, integers 32 x 26 bits; IMULHU is not there (gives nothing useful)
     parameter DUAL = 0,             // 1 (FPRF, SB = 2, RF2X = 1, I32): the FP unit's instructions issue on their own, beside another warp's instruction of any other kind; 2: and that one is rather one that leaves the F file alone;
@@ -486,6 +487,12 @@ module core_pipe_wide #(
     reg [FPP:0] fp_hist;               // fp_hist[k]: an FP instruction issued k+1 cycles ago
     reg [3:0] rcp_hist; reg rcp_rec;   // rcp_rec: one of them (its own register: timing)
 `ifdef TG_BIG
+    localparam RN = RCS && RCN != 0, RK = RN ? RCN : 4;
+    reg [RK-1:0] rc_d;                 // RCN: rc_d[k]: FRCP issued k + 1 cycles ago
+    reg [WARPS-1:0] rc_w;              // .. whose it was
+    reg rc_busy;                       // the unit is taken in the next cycle as well (a register: timing)
+`endif
+`ifdef TG_BIG
     reg fpr_q, mul_q; reg [WARPS-1:0] cvw /* synthesis syn_preserve = 1 */, fpw /* synthesis syn_preserve = 1 */, muw /* synthesis syn_preserve = 1 */; wire fp_recent = fpr_q;      // (fpw, muw: a copy a warp)      // (each said a cycle ahead, one register: the choice of a warp begins with them: timing)
 `else
     wire fp_recent = ((FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0])) || (RCS && rcp_rec);
@@ -644,7 +651,9 @@ module core_pipe_wide #(
         issue_w = '0;
         for (int w = 0; w < WARPS; w = w + 1) begin if (iss_ao[w]) issue_w = issue_w | WB'(w); if (iss_fo[w]) issue_fw = issue_fw | WB'(w); end
     end
-    always @(posedge clk) rcp_hist <= (rst_q || !RCS) ? 4'd0 : {rcp_hist[2:0], (issue_fire || issue_f) && iss_rcp};
+    wire rc_i = (issue_fire || issue_f) && iss_rcp, rc_v = (RK > 4) ? rc_d[RK > 4 ? RK - 5 : 0] : rc_i;      // rc_v: RK - 4 cycles later; from here on it is the FRCP of four cycles
+    always @(posedge clk) rcp_hist <= (rst_q || !RCS) ? 4'd0 : {rcp_hist[2:0], rc_v};
+    always @(posedge clk) begin rc_d <= (rst_q || !RN) ? '0 : RK'({rc_d, rc_i}); if (rc_i) rc_w <= iss_oh; rc_busy <= RN && !rst_q && (rc_i || (rc_busy && !rc_d[RK-2])); end
     // the first ready warp from hm on, else the first ready one (DUAL = 0, 8 warps): LUTs named as such, three one after the other (timing: synthesis makes five or six of it)
     for (genvar w = 0; w < 8 && WARPS == 8 && DUAL == 0; w = w + 1) begin : pk
         wire hi, lo, nh, r0, r1;       // hi: ready and in hm; nh: a warp below is that; lo: ready, not in hm, no ready one below
@@ -689,12 +698,12 @@ module core_pipe_wide #(
     // PXG: no FP instruction while the units are taken. It also keeps the results in the order of issue (sb_fpc counts on that)
     reg [1:0] px_h; wire iss_pxs = issue_fire && (|(iss_oh & ib_pxs)), sh_n = (PXD != 0 && (iss_pxs || (PXD > 1 && (|px_h))));
     always @(posedge clk) px_h <= (rst_q || PXD < 2) ? 2'd0 : {px_h[0], iss_pxs};
-    wire rcp_n = (RCS && ((|rcp_hist[2:0]) || ((issue_fire || issue_f) && iss_rcp))) || sh_n; wire [FPP:0] fph_n = {fp_hist[FPP-1:0], iss_fp};
+    wire rcp_n = (RCS && (rc_i || rcp_hist[0] || (!RN && (|rcp_hist[2:1])))) || sh_n; wire [FPP:0] fph_n = {fp_hist[FPP-1:0], iss_fp};
     always @(posedge clk) begin
         rcp_rec <= !rst_q && rcp_n;
         fpr_q <= !rst_q && (rcp_n || ((FPP > 1) && (|fph_n[(FPP > 1 ? FPP - 2 : 0):0]))); mul_q <= !rst_q && (FMA != 0) && ((|mul_hist[1:0]) || iss_fmul);
         fpw <= {WARPS{!rst_q && (rcp_n || ((FPP > 1) && (|fph_n[(FPP > 1 ? FPP - 2 : 0):0])))}} | ((CVD != 0 && !rst_q && issue_fire) ? iss_oh & ib_cvs : WARPS'(0));      // (CVG: the same warp's next FP instruction a cycle later: its result must not come first)
-        cvw <= {WARPS{CVD != 0 && !rst_q && issue_fire && (|(iss_oh & ib_cvs))}}; muw <= {WARPS{!rst_q && (FMA != 0) && ((|mul_hist[1:0]) || iss_fmul)}};
+        cvw <= {WARPS{CVD != 0 && !rst_q && issue_fire && (|(iss_oh & ib_cvs))}}; muw <= {WARPS{!rst_q && (FMA != 0) && ((|mul_hist[1:0]) || iss_fmul || (RN && rcp_hist[2]))}};
     end
 `ifdef SB_SIM
     always @(posedge clk) if (!rst_q && (fpr_q != (((FPP > 1) && (|fp_hist[(FPP > 1 ? FPP - 2 : 0):0])) || (RCS && rcp_rec)) || mul_q != ((FMA != 0) && (|mul_hist)))) $display("SB_ERROR t=%0t fpr_q, mul_q", $time);
@@ -800,6 +809,9 @@ module core_pipe_wide #(
     always @(*) begin
         iss_ri = '0; iss_rf = '0;
         for (int w = 0; w < WARPS; w = w + 1) if (iss_oh[w]) begin iss_ri = iss_ri | (ib_ri[w] & RIM); iss_rf = iss_rf | (ib_rf[w] & RFM); end
+`ifdef TG_BIG
+        if (RK > 4) iss_rf[RSVN-1-CVD] = rc_v;      // (RCN: reserved when the latency is down to what fits)
+`endif
     end
 
 `ifdef TG_BIG
@@ -955,7 +967,7 @@ module core_pipe_wide #(
                                 hz(v1 && s1_hw, s1_hf, r1 | RB'({ib_st4[gw], ib_st2[gw]}), ib_rt[gw], ib_tf[gw], rt | RB'({ib_st4[gw], ib_st2[gw]})) || hz(v2 && s2_hw, s2_hf, r2, ib_rt[gw], ib_tf[gw], rt) || (ib_nz[gw] && ((v1 && s1_cmp) || (v2 && s2_cmp)));
                     wire c_wt = ((cw[1:0] != 2'd3) && fgt[cw[1:0]]) || (!cw[2] && ldw) || (!cw[3] && txw) || (!OVM && ib_mem[gw] && mmw) || (ib_tex[gw] && txw);
                     wire c_em = sb_fpq[gw] == 3'd0 && !v1 && !v2 && !v3 && !sb_mem[gw] && !sb_tex[gw];
-                    wire c_ok = c_go && ibuf_valid[gw] && !c_op && !c_wt && !((ib_last[gw] || ib_syn[gw]) && !c_em);
+                    wire c_ok = !(rc_busy && (ib_rcp[gw] || (rc_w[gw] && ib_fp[gw]))) && c_go && ibuf_valid[gw] && !c_op && !c_wt && !((ib_last[gw] || ib_syn[gw]) && !c_em);
                     wire [IW-1:0] ni = nbuf[gw]; wire [RB-1:0] ns = fs(ni), nt = ft(ni); wire i_ld = is_ld(in);
                     wire n_xr, n_xt, n_mem, n_fp, n_fmul, n_tex, n_emit, n_last, n_br, n_hw, n_hf, n_cmp, n_rs, n_rt, n_sf, n_tf, n_s32, n_nz; wire [3:0] n_z, nw; wire [RSVN-1:0] n_ri, n_rf;
                     assign {n_xr, n_xt, n_mem, n_fp, n_fmul, n_tex, n_emit, n_last, n_br, n_hw, n_hf, n_cmp, n_rs, n_rt, n_sf, n_tf, n_s32, n_nz, n_z, nw, n_ri, n_rf} = nbd[gw];
@@ -963,7 +975,7 @@ module core_pipe_wide #(
                                 hz(v1 && s1_hw, s1_hf, r1 | RB'(n_z[3]), n_rt, n_tf, nt | RB'(n_z[3])) || hz(v2 && s2_hw, s2_hf, r2, n_rt, n_tf, nt) || hz(ib_hw[gw], ib_hf[gw], rd | RB'(n_z[3]), n_rt, n_tf, nt | RB'(n_z[3])) || (n_nz && (ib_cmp[gw] || (v1 && s1_cmp) || (v2 && s2_cmp)));
                     wire n_wt = ((nw[1:0] != 2'd3) && (ib_fp[gw] ? fge[nw[1:0]] : fgt[nw[1:0]])) || (!nw[2] && (ldw || i_ld)) || (!nw[3] && (txw || ib_tex[gw])) ||
                                 (!OVM && n_mem && (mmw || ib_mem[gw])) || (n_tex && (txw || ib_tex[gw]));
-                    wire n_ok = LKA > 1 && UW && PF && c_go && nbuf_valid[gw] && !ib_br[gw] && !ib_last[gw] && !n_last && !n_z[0] && !n_op && !n_wt;
+                    wire n_ok = LKA > 1 && UW && PF && c_go && nbuf_valid[gw] && !ib_br[gw] && !ib_last[gw] && !n_last && !n_z[0] && !n_op && !n_wt && !(rc_busy && (n_rf[RSVN-1-CVD] || (rc_w[gw] && n_fp)));
                     // the write ports, looked at in the cycle before: what is reserved by then, moved on by one. An instruction that issues now can only take the port of the next one if its
                     // latency is one more than that one's: LDC.F and integers. That alone is left for the cycle itself (timing)
                     wire c_pt = (|((rsv_i >> 2) & RIM & ib_ri[gw])) || (|((rsv_f >> 2) & RFM & ib_rf[gw])), n_pt = (|((rsv_i >> 2) & RIM & n_ri)) || (|((rsv_f >> 2) & RFM & n_rf));
@@ -2201,7 +2213,7 @@ module core_pipe_wide #(
             wire [31:0] cq_m [TG-1:0], c2q_m [TG-1:0];
             for (gl = 0; gl < TG; gl = gl + 1) begin : cm assign cq_m[gl] = c_q[gl] & {16'hFFFF, FMSK}; assign c2q_m[gl] = c2_q[gl] & {16'hFFFF, FMSK}; end
 `ifdef TG_BIG
-            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .FAST(DSP1), .DSP1(DSP1), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .XIN(DUAL != 0), .U16(I32), .ONLY32(!FP16), .GOP(UW)) fp_exec_instance (
+            fp_exec #(.T(T), .NFP(FP_LANES), .WB(WB), .HAS32(FP32), .RW(RB), .RCP(RCP), .RCP1(RCS), .RCN(RCN), .FAST(DSP1), .DSP1(DSP1), .IREG(FP_IREG), .FPIPE(FP_FPIPE), .FMA(FMA), .HASCMP(HASCMP), .XF2I(XF2I), .XIN(DUAL != 0), .U16(I32), .ONLY32(!FP16), .GOP(UW)) fp_exec_instance (
                 .clk(clk), .reset(rst_q),
                 .gop_p(go), .gz_p(gz), .start_p(e_fpv), .w_p(e_w), .op_p(e_op), .fmt_p(s2_f32),
                 .sub_p(e_ins[11:10]), .rd_p(fd(e_ins)), .rs_p(a), .rt_p(b), .busy(unused_busy),

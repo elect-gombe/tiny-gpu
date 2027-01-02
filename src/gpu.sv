@@ -548,7 +548,7 @@ module gpu #(
                     .RASTER(RA),
 `ifdef TG_BIG
                     .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .SMF(SMF), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? 1 : TEXQ),
-                    .ICK(ICK), .DUAL(DUAL), .PXG(PXG), .CVG(CVG), .RCP1(LEAN), .DSP1(LEAN), .RF2X(RF2X), .I32(I32), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
+                    .ICK(ICK), .DUAL(DUAL), .PXG(PXG), .CVG(CVG), .RCP1(LEAN), .RCN(16), .DSP1(LEAN), .RF2X(RF2X), .I32(I32), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)
 `else
                     .LOGIC(LOGIC), .RCP(RCP), .CSCALE(CSCALE), .FMA(FMA), .HASCMP(HASCMP), .FP_IREG(FP_IREG), .FP_FPIPE(FP_FPIPE), .SB(SB), .SBX(SBX), .SMH(SMH), .SMF(SMF), .ICFILL(ICFILL), .FP16(FP16), .FPRF(FPRF), .WRD(WRD), .SHLSU(SHL), .RB(RB), .TEXQ(XM ? (THREADS_PER_BLOCK > 8 ? 4 : 8) : TEXQ),
                     .ICK(ICK), .RF2X(RF2X), .CM2X(CM2X), .RCPX(RCPX), .I32(I32), .RCP1(RCP1), .STQ(STQ), .MEMQ(!XM),         // (XM: dmem_mb picks its beat from the addresses in the same cycle, so they come from registers)

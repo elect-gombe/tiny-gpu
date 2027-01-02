@@ -29,6 +29,7 @@ module fp_exec #(
 `ifdef TG_BIG
     parameter RCP1 = 0,        // 1 (one pass, FMA, FPIPE = 3, ONLY32): a reciprocal unit every four lanes takes their threads one after another: FRCP comes 4 cycles
                                //    later than from a unit a lane, and nothing may start in the 4 cycles after it
+    parameter RCN = 0,         // (RCP1) 4, 8, 16: a unit every so many lanes, FRCP comes RCN cycles later; multiplies and others may start in between, but for what would enter the lanes with its result
     parameter FAST = 0,        // alu32f's
     parameter DSP1 = 0,        // alu32f's
     parameter XIN = 0,               // XF2I: rt_p is the constant already for such an FCVT (timing)
@@ -163,7 +164,7 @@ module fp_exec #(
     reg [2:0] fk_r, mk_d [FMD-1:0], fk_sh [LAT-1:0]; wire [2:0] fk_s = IREG ? fk_r : fk_p; assign pre_fk = fk_sh[LAT-2];
     always @(posedge clk) begin
         fk_r <= fk_p; mk_d[0] <= fk_s; for (int i = 1; i < FMD; i = i + 1) mk_d[i] <= mk_d[i-1];
-        fk_sh[0] <= mstart && m0_d[FMD-1] ? mk_d[FMD-1] : fk_s; for (int i = 1; i < LAT; i = i + 1) fk_sh[i] <= fk_sh[i-1];
+        fk_sh[0] <= mstart && m0_d[FMD-1] ? mk_d[FMD-1] : (RCN != 0 && rcl) ? 3'd0 : fk_s; for (int i = 1; i < LAT; i = i + 1) fk_sh[i] <= fk_sh[i-1];
     end
     reg [FMD-1:0] mf_d, m0_d;        // a multiply pass / its pass 0, FMD-1 .. 0 cycles ago
     reg mfmt_d [FMD-1:0];
@@ -179,28 +180,39 @@ module fp_exec #(
     wire mmain = (FMA != 0) && mf_d[FMD-1];                // products enter the lanes now
     // RCP1: the threads' x wait in sx, their results in sy (the last one comes straight from the unit)
     wire rcps = (RCP1 != 0) && start && !mul && op == 4'hE && sub == 2'd3;
-    reg [3:0] rcq;                   // 1 << k: thread k of each four is in the unit's first stage
-    wire rcl = (RCP1 != 0) && rcq[3];
-    always @(posedge clk) rcq <= reset ? 4'd0 : {rcq[2:0], rcps};
+`ifdef TG_BIG
+    localparam RL = (RCN != 0) ? RCN : 4;
+`else
+    localparam RL = 4, RCN = 0;
+`endif
+    reg [RL-1:0] rcq;                // 1 << k: thread k of each four (RL) is in the unit's first stage
+    wire rcl = (RCP1 != 0) && rcq[RL-1];
+    always @(posedge clk) rcq <= reset ? '0 : RL'({rcq, rcps});
+    reg [WB-1:0] rc_w; reg [RW-1:0] rc_rd; reg rc_fmt;      // RCN: FRCP's own, others start behind it
+    always @(posedge clk) if (rcps) begin rc_w <= w; rc_rd <= rd; rc_fmt <= f_fmt0; end
+`ifdef SB_SIM
+    always @(posedge clk) if (!reset && RCN != 0 && rcl && (mmain || start && !mul)) $display("SB_ERROR t=%0t RCN: two instructions enter the lanes", $time);
+    always @(posedge clk) if (!reset && RCN != 0 && rcps && (|rcq)) $display("SB_ERROR t=%0t RCN: FRCP while the unit works", $time);
+`endif
     wire [31:0] sy [NFP-1:0]; wire sy_v;
     generate if (RCP1) begin : rc1
 `ifdef TG_BIG
         reg [3:0] lst; always @(posedge clk) lst <= {lst[2:0], rcl};
         assign sy_v = lst[3];
-        wire [6:0] ta [NFP/4-1:0]; wire [9:0] r0 [NFP/4-1:0];
-        for (genvar u = 0; u < NFP / 4; u = u + 2) begin : tab      // (two units a table)
-            if (u + 1 < NFP / 4) begin : two frcp_tab u_tab (.clk(clk), .a(ta[u]), .q(r0[u]), .b(ta[u + 1]), .qb(r0[u + 1]));
+        wire [6:0] ta [NFP/RL-1:0]; wire [9:0] r0 [NFP/RL-1:0];
+        for (genvar u = 0; u < NFP / RL; u = u + 2) begin : tab      // (two units a table)
+            if (u + 1 < NFP / RL) begin : two frcp_tab u_tab (.clk(clk), .a(ta[u]), .q(r0[u]), .b(ta[u + 1]), .qb(r0[u + 1]));
             end else begin : alone frcp_tab u_tab (.clk(clk), .a(ta[u]), .q(r0[u]), .b(7'd0), .qb()); end
         end
-        for (genvar u = 0; u < NFP / 4; u = u + 1) begin : un
-            reg [25:0] sx [3:0]; reg [25:0] sh [2:0]; wire [31:0] y;
+        for (genvar u = 0; u < NFP / RL; u = u + 1) begin : un
+            reg [25:0] sx [RL-1:0]; reg [25:0] sh [RL-2:0]; wire [31:0] y;
             always @(posedge clk) begin
-                for (int l = 0; l < 4; l = l + 1) if (rcps) sx[l] <= rs[4*u + l][31:6]; else if (l < 3) sx[l] <= sx[l + 1];
-                sh[2] <= y[31:6]; sh[1] <= sh[2]; sh[0] <= sh[1];
+                for (int l = 0; l < RL; l = l + 1) if (rcps) sx[l] <= rs[RL*u + l][31:6]; else if (l < RL - 1) sx[l] <= sx[l + 1];
+                sh[RL-2] <= y[31:6]; for (int l = 0; l < RL - 2; l = l + 1) sh[l] <= sh[l + 1];
             end
             assign ta[u] = sx[0][16:10];
             frcp #(.TABREG(1), .XREG(1)) u_rcp (.clk(clk), .fmt(1'b1), .x({sx[0], 6'd0}), .r0_in(r0[u]), .y(y));
-            for (genvar l = 0; l < 4; l = l + 1) begin : o assign sy[4*u + l] = l == 3 ? {y[31:6], 6'd0} : {sh[l % 3], 6'd0}; end
+            for (genvar l = 0; l < RL; l = l + 1) begin : o assign sy[RL*u + l] = l == RL - 1 ? {y[31:6], 6'd0} : {sh[l % (RL - 1)], 6'd0}; end
         end
     end else begin : nrc1
 `else
@@ -245,7 +257,7 @@ module fp_exec #(
         end
 `ifdef TG_BIG
         for (g = 0; g < (T + 7) / 8; g = g + 1) begin : grp       // GOP: what eight lanes share
-            reg mg /* synthesis syn_preserve = 1 */; always @(posedge clk) mg <= !reset && mf_d[FMD-2];
+            reg mg /* synthesis syn_preserve = 1 */; always @(posedge clk) mg <= mf_d[FMD-2];
             assign gop[g] = mg ? 4'hA : gop_i[g][5:2]; assign gsub[g] = mg ? 2'd0 : gop_i[g][1:0];
         end
 `endif
@@ -263,7 +275,7 @@ module fp_exec #(
             if (FMA) begin : fm
                 wire [31:0] pm_out;
                 reg mm /* synthesis syn_preserve = 1 */;   // mmain, one for each lane: near it, and off the slow lines nets with 1000 loads are put on
-                always @(posedge clk) mm <= !reset && mf_d[FMD-2];
+                always @(posedge clk) mm <= mf_d[FMD-2];      // (no reset: it only chooses operands, mf_d is cleared, and the reset came from far away: timing)
                 wire [31:0] mcst = st ? cst[g / 4] : cur_cst[(TG > 1) ? (bp * NFP + g) / 4 : 0], mcst2 = st ? cst2[g / 4] : cur_cst2[(TG > 1) ? (bp * NFP + g) / 4 : 0];
                 reg [31:0] ad_d [FMD-1:0];             // the addend travels beside the product
                 always @(posedge clk) begin
@@ -332,7 +344,7 @@ module fp_exec #(
     always @(posedge clk) begin
         if (reset) v_sh <= 0;
         else v_sh <= {v_sh[LAT-2:0], mstart};
-        if (mmain || rcl) begin
+        if (RCN != 0 && rcl) begin w_sh[0] <= rc_w; op_sh[0] <= 4'hC; rd_sh[0] <= rc_rd; wide_sh[0] <= rc_fmt; end else if (mmain || rcl) begin
             w_sh[0] <= mw_d[FMD-1]; op_sh[0] <= (mi_d[FMD-1] && !rcl) ? 4'h9 : 4'hC; rd_sh[0] <= mrd_d[FMD-1]; wide_sh[0] <= mfmt_d[FMD-1];
         end else begin
             w_sh[0] <= w; op_sh[0] <= (XF2I && op == 4'hE && sub == 2'd1) ? 4'h9 : op; rd_sh[0] <= rd;
