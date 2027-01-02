@@ -564,3 +564,22 @@ As fast as 16 lanes at 80 MHz (a line through the two clocks): blocks of 16 at 7
 - Blocks of 24 (`BLK = 24`, `blk24.py`): the block's first thread is R29 * 24, a MUL in place of the SHL, no instruction more; the list is the same. All four kernels of the frame have to be changed together.
 - Load/store unit taken, 245, vertices / setup: 16 lanes 86 / 94 %, 24 lanes with blocks of 16 86 / 94 % (the kernels take as long as before), blocks of 24 92 / 97 % (kernels' time -14 / -11 %). In the window 83 -> 87 %. In the drawing of 245 the wait for texels grows from 13 to 21 % of the cycles.
 - Fewer banks of the shared and the vertex memory (RH = 9 against 29): the same number of cycles in all six scenes.
+
+**The stop after an FRCP** (`rcpcount.py`; 2027-01-02, the circuit with BRV, quads put together, 8 misses, LD4/ST4, 80 MHz against the memory). Four lanes share a reciprocal unit, and no FP instruction issues in the 4 cycles after an FRCP. Idle: cycles in which nothing issues and a warp is held by nothing but that stop, of the picture's time. Bound: `RCP1 = 0`, a unit for every lane: no stop, and the result 4 cycles sooner as well.
+
+| | idle | bound, time |
+|---|---:|---:|
+| MMD 245 | 0.20 % | -0.50 % |
+| MMD 90 | 0.14 % | -0.03 % |
+| window (no FRCP) | 0 | 0 |
+| terrain | 0.08 % | -2.2 % |
+| GTK 3-1 | 3.8 % | -2.8 % |
+| GTK 11-1 | 0.97 % | -0.7 % |
+| GTK 8 | 1.5 % | -0.4 % |
+| GTK 7-1 | 1.9 % | -0.2 % |
+| GTK 4-1 | 1.3 % | +0.6 % |
+
+- The five GTK programs are the ones with many reciprocals; together -1.2 %. Not worth a larger unit for MMD or the window.
+- Pictures the same in both circuits; the GTK ones are the C++ model's in all 307,200 pixels.
+- `RCP1 = 0` with `PXG = 4` prints `SB_ERROR fpr_q, mul_q`: as far as read, the check looks at `rcp_rec` only with RCS, so it takes the pixel unit's stop for a fault.
+- FMIN / FMAX as one instruction: one place in MMD's programs (the setup's max(x, 4)), none in the pixels' and the vertices'.
