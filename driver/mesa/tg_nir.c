@@ -80,13 +80,14 @@ static void branch(struct cc *c, int kind, int s, int l, int j) { struct ins *i 
 static void join(struct cc *c, int l) { label(c, l); put(c, JOIN, word(JOIN, true, 0), -1, -1, -1); }
 
 /* ---- c[16] ..: numbers that are the same for all threads, each a formula for the driver */
-static int slot(struct cc *c, int n, ...)
+static int slot_of(struct cc *c, int n, const uint32_t *w)
 {
-   struct form f = { .n = n }; va_list a; va_start(a, n); for (int j = 0; j < n; j++) f.w[j] = va_arg(a, uint32_t); va_end(a);
+   struct form f = { .n = n }; memcpy(f.w, w, 4 * n);
    for (int j = 0; j < c->nslot; j++) if (!memcmp(&c->slot[j], &f, sizeof f)) return 16 + j;
    if (c->nslot == 16) { if (getenv("TINYGPU_LIVE")) for (int j = 0; j < 16; j++) fprintf(stderr, "slot %d: %x %x %x %x %x, %d\n", j, c->slot[j].w[0], c->slot[j].w[1], c->slot[j].w[2], c->slot[j].w[3], c->slot[j].w[4], c->slot[j].n); NO("more than 16 constants"); }
    c->slot[c->nslot] = f; return 16 + c->nslot++;
 }
+#define slot(c, n, ...) slot_of(c, n, (const uint32_t[n]){ __VA_ARGS__ })       /* (not with ...: an uint64_t among the numbers, as nir_src_as_uint() gives, shifts the later ones on rv32) */
 #define F_ADD 0x10u
 #define F_AND 0x13u
 #define F_SHL 0x16u
