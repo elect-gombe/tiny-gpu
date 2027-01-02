@@ -126,7 +126,7 @@ struct tgm {
 		if (!p) { p.reset(new Prog); p->i.resize(1024); for (u32 k = 0; k < 1024; k++) p->i[k] = decode((u64)m[(at + 2 * k + 1) % words] << 32 | m[(at + 2 * k) % words]); }
 		return p.get();
 	}
-	void launch(u32 at); void pass(); void records(u32 to, u32 n);
+	void launch(u32 at); void pass(u32 tiles = 0xF0F0, bool keep = false, bool deep = false, bool out = true); void records(u32 to, u32 n);
 };
 
 // 16 in TGM_HAS: F registers keep all 32 bits (the circuit's FALL); the FP unit takes the lowest 6 for 0 all the same
@@ -269,12 +269,16 @@ void tgm::launch(u32 at)
 		const u32 *d = m + at;
 		if (d[0] & 4) {							// a pass
 			if (at + 32 > words) { fail("a pass's words at %x", at, 0); return; }
-			if (d[0] >> 8 & 15) { fail("a group of passes: not in this model", 0, 0); return; }
-			static const uint8_t to[8] = { 0, 0x1a, 0x1b, 0x17, 2, 0x1c, 0x1d, 0x1f };
-			for (int j = 0; j < 8; j++) reg[to[j]] = d[8 + j];
-			memcpy(uni, d + 16, sizeof uni); pbase = d[6] % words; reg[24] = 0; reg[1] = (d[1] & 0xFFFF0000) | 0x10; pass();
-			if (d[0] & 1) break;
-			at += 32; continue;
+			static const uint8_t to[8] = { 0, 0x1a, 0x1b, 0x17, 2, 0x1c, 0x1d, 0x1f }; const int more = d[0] >> 8 & 15; u32 id[16]; bool end = d[0] & 1;
+			if (at + 32 * (more + 1) > words) { fail("a group's words at %x", at, 0); return; }
+			for (int g = 0; g <= more; g++, at += 32) {			// a group: the colours and depths stay, the memory gets them at its end (so a program that reads the picture finds the old one)
+				d = m + at;
+				for (int j = 0; j < 8; j++) if (!g || (j < 3 || j > 5)) reg[to[j]] = d[8 + j];
+				id[g] = d[6] << 4 | (d[7] >> 20 & 15); for (int j = 0; j < g; j++) if ((id[j] >> 4 == id[g] >> 4) != ((id[j] & 15) == (id[g] & 15))) fail("a group: the programs' numbers do not fit (pass %u)", g, 0);
+				memcpy(uni, d + 16, sizeof uni); pbase = d[6] % words; reg[24] = 0; reg[1] = (d[1] & 0xFFFF0000) | 0x10; pass(more ? d[7] & 0xFFFF : 0xF0F0, g, g && !(d[7] >> 16 & 1), g == more);
+			}
+			if (end) break;
+			continue;
 		}
 		u32 n = d[1] & 0x3FF, ent = d[1] >> 16 & 0x1FFF, half = d[1] >> 31, pairs = ent && d[4]; u32 rb[4] = { d[2], d[3], d[4], d[5] }, un[16] = {}, w = (n + L - 1) / L; const Prog *p = prog(d[6] % words);
 		if (ent) {							// its list comes into the shared memory
@@ -315,7 +319,8 @@ void tgm::records(u32 to, u32 n)						// what a launch of pairs has left goes ou
 	}
 }
 
-void tgm::pass()
+// tiles: what it may reach; keep: the colours of the pass before it stay; deep: its depths too; out: into the memory (the last one of a group)
+void tgm::pass(u32 tiles, bool keep, bool deep, bool out)
 {
 	bool big = reg[0] >> 5 & 1; u32 n = reg[1] >> 16 >> big, rec = reg[29], yt = reg[31], fb = reg[28]; const Prog *p = prog(pbase); std::vector<Tri> tri; 
 	const int W = (reg[2] & 15) * 64 + 64, H = (reg[2] >> 4 & 15) * 64 + (reg[2] >> 8 & 63) + 1, NX = (W + TW - 1) / TW, NY = (H + TH - 1) / TH; std::vector<std::vector<int>> bin(NX * NY);
@@ -361,9 +366,11 @@ void tgm::pass()
 		if (i.op == BAD && ends) break;
 		ends |= i.op == EMIT;
 	}
-	std::atomic<u64> ran{0}, wn{0}, px{0}; std::fill_n(zb.begin(), W * H, 0xFFFF); std::fill_n(cb.begin(), W * H, (uint16_t)reg[23]);
+	std::atomic<u64> ran{0}, wn{0}, px{0}; if (!deep) std::fill_n(zb.begin(), W * H, 0xFFFF);
+	if (!keep && reg[2] >> 18 & 1) for (int y = 0; y < H; y++) for (int a = 0; a < W; a++) cb[y * W + a] = m[fb + 512 * y + a / 2] >> 16 * (a & 1); else if (!keep) std::fill_n(cb.begin(), W * H, (uint16_t)reg[23]);
 	all(NX * NY, [&](int k, int id) {
 		static thread_local std::unique_ptr<Warp> own; if (!own) own.reset(new Warp()); Warp &x = *own; struct Quad { int x, y; u32 on, t; } q[L / 4]; int nq = 0; u64 cn = 0, cw = 0, cp = 0; int X0 = k % NX * TW, Y0 = k / NX * TH; if (bin[k].empty()) return;
+		if (u32 a = X0 / 64, b = Y0 / 64; a + TW / 64 - 1 < (tiles & 15) || a > (tiles >> 4 & 15) || b < (tiles >> 8 & 15) || b > tiles >> 12) return;
 		x.g = this; x.p = p; x.uni = uni; x.rb = 0; LANES x.R[29].v[l] = 0, x.R[30].v[l] = L | (u32)(id * L) << 16, x.R[31].v[l] = l, x.R[1].v[l] = 0;
 		auto send = [&]() {
 			if (!nq) return;
@@ -395,7 +402,7 @@ void tgm::pass()
 		}
 		send(); ran += cn; wn += cw; px += cp;
 	});
-	all(NY, [&](int k, int) { for (int y = k * TH; y < std::min(H, (k + 1) * TH); y++) for (int a = 0; a < W / 2; a++) m[fb + 512 * y + a] = cb[y * W + 2 * a] | (u32)cb[y * W + 2 * a + 1] << 16; });
+	if (out) all(NY, [&](int k, int) { for (int y = k * TH; y < std::min(H, (k + 1) * TH); y++) for (int a = 0; a < W / 2; a++) m[fb + 512 * y + a] = cb[y * W + 2 * a] | (u32)cb[y * W + 2 * a + 1] << 16; });
 	st.instructions += ran; st.warps += wn; st.pixels += px; st.passes++;
 }
 

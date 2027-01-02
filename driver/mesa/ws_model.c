@@ -69,12 +69,13 @@ static u8 *dma_at(u32 a) { static u8 none[4]; if (a < TG_WIDE_MEMORY) return (u8
 #include "../test/fake_dma.h"
 static u32 dma_done;
 static u32 dma_caps(void);
+static int lists(void) { const char *m = getenv("TINYGPU_MORE"); return m && (u32)atoi(m) & TG_MORE_GROUPS; }	/* (a job is one list, as on the circuits since one16p) */
 static int copy(void *p, u32 at) { (void)p; dma_done = fd_bad = 0; fd_no_split = !(dma_caps() & TG_CAP_SPLIT); for (; at && !fd_bad; dma_done++) at = fd_step(at); return 0; }
 static int copied(void *p, u32 n) { (void)p; return !fd_bad && dma_done == n ? 1 : -EIO; }
 static u32 dma_caps(void) { const char *s = getenv("TGM_COPY"); int c = getenv("TINYGPU_DUMP") ? 0 : s ? atoi(s) : 15; return (c & 1 ? TG_CAP_COPY : 0) | ((c & 3) == 3 ? TG_CAP_MERGE : 0) | ((c & 7) == 7 ? TG_CAP_HALF : 0) | ((c & 15) == 15 ? TG_CAP_SPLIT : 0); }	/* (the simulated circuit that takes a dump has no DMA) */
 static int submit(struct tg_winsys *w, const u32 *cmds, u32 words, const struct drm_tinygpu_reloc *rel, u32 nrel, const u32 *h, u32 nbo)
 {
-	struct tg_bo_range *bo = malloc(nbo * sizeof *bo + 1); u32 err, *c = malloc(4 * words); struct tg_op *ops = 0; struct tg_count n; struct tg_io io = { wr, rd, 0, copy, copied }; const u32 caps = dma_caps(); struct tg_run r; int e = -EINVAL; const char *say;
+	struct tg_bo_range *bo = malloc(nbo * sizeof *bo + 1); u32 err, *c = malloc(4 * words); struct tg_op *ops = 0; struct tg_count n; struct tg_io io = { wr, rd, 0, copy, copied }; const u32 caps = dma_caps() | (lists() ? TG_CAPS(1u << 20) : 0); struct tg_run r; int e = -EINVAL; const char *say;
 
 	(void)w; pthread_mutex_lock(&mx); memcpy(c, cmds, 4 * words);
 	for (u32 j = 0; j < nbo; j++)
@@ -130,7 +131,7 @@ static int import(struct tg_winsys *w, int fd, struct tg_bo *b)
 
 struct tg_winsys *tg_winsys_model(void)
 {
-	static struct tg_winsys w = { create, destroy, submit, finish, NULL, 1024, 1024 }; const char *im = getenv("TGM_IMPORT"), *old = getenv("TINYGPU_OLD_SIZE"); w.import = im && atoi(im) && !getenv("TINYGPU_DUMP") ? import : NULL; if (old) w.max_w = 640, w.max_h = 480; const char *m = getenv("TINYGPU_MORE"); w.more = (m ? (u32)atoi(m) & (TG_MORE_FIELDS | TG_MORE_PIXELS | TG_MORE_LD2 | TG_MORE_ST2 | TG_MORE_LONG | TG_MORE_FUNCTIONS) : 0) | TG_MORE_NEIGHBOURS | (dma_caps() & TG_CAP_COPY ? TG_MORE_COPY : 0) | (dma_caps() & TG_CAP_MERGE ? TG_MORE_MERGE : 0) | (dma_caps() & TG_CAP_HALF ? TG_MORE_HALF : 0);       /* (as the circuit whose size is fixed) */
+	static struct tg_winsys w = { create, destroy, submit, finish, NULL, 1024, 1024 }; const char *im = getenv("TGM_IMPORT"), *old = getenv("TINYGPU_OLD_SIZE"); w.import = im && atoi(im) && !getenv("TINYGPU_DUMP") ? import : NULL; if (old) w.max_w = 640, w.max_h = 480; const char *m = getenv("TINYGPU_MORE"); w.more = (m ? (u32)atoi(m) & (TG_MORE_FIELDS | TG_MORE_PIXELS | TG_MORE_LD2 | TG_MORE_ST2 | TG_MORE_LONG | TG_MORE_FUNCTIONS | TG_MORE_GROUPS) : 0) | TG_MORE_NEIGHBOURS | (dma_caps() & TG_CAP_COPY ? TG_MORE_COPY : 0) | (dma_caps() & TG_CAP_MERGE ? TG_MORE_MERGE : 0) | (dma_caps() & TG_CAP_HALF ? TG_MORE_HALF : 0);       /* (as the circuit whose size is fixed) */
   
 
 	pthread_mutex_lock(&mx);

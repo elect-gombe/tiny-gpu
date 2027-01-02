@@ -38,8 +38,9 @@ struct tg_bo_range { u32 addr, size; };	/* bytes, from the start of the GPU's me
 struct tg_count { u32 launches, ops, words, copies; };	/* what tg_build() will need: words of descriptors (a COPY's record is one, too) */
 
 /* what the circuit has (and how to use it) */
+#define TG_MAX_GROUP 16			/* passes into one picture, tile by tile */
 #define TG_CAP_FIXED	1u		/* it draws TG_WIDTH x TG_HEIGHT whatever is written, so there must be room for that */
-#define TG_CAP_ONE_LIST	2u		/* a launch list may have passes: a job is one list, with one interrupt at its end */
+#define TG_CAP_ONE_LIST	2u		/* a launch list may have passes: a job is one list, with one interrupt at its end. And groups of passes (TINYGPU_PASS_MORE) */
 #define TG_CAP_ONCHIP	4u		/* LAUNCH_DMA, TABLE and the short records (SREC = 3) */
 #define TG_CAP_FIELDS	8u		/* FSAT, and floats to and from a field of a pixel */
 #define TG_CAP_PIXELS	16u		/* SETF, LERP8, PK565, UP565 */

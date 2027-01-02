@@ -142,10 +142,24 @@ int main(void)
 		OK(d[1] == (512 | 512 << 16) && d[3] == (0x240000 + 128) / 4 - 8 && !d[4] && d[25] == (512 | 1024 << 16 | 1u << 31) && d[24 + 3] == (0x240000 + 32768) / 4 - 8 && d[24 + 4] == (0x400000 + 65536) / 4 && d[24 + 8 + 3] == (0x800000 + 0x240000 + 512) / 2 && d[48] == 5 && d[0] == 2 && d[24] == 2);
 		free(o); free(d);
 		BAD2(c[0] = 4 | 48 << 16); BAD2(c[V] = 3 | 19 << 16); BAD2(c[V + 2] = 8); BAD2(c[V + 2] = 528); BAD2(c[V + 2] = 992); BAD2(c[S + 2] = 528); BAD2(c[V + 3] = 2); BAD2(c[V + 5] = 8); BAD2(q[1].delta = 64); BAD2(q[4].delta = 65536 + 64); BAD2(q[1].delta = (1 << 18) - 512 * 32 + 128); BAD2(q[3].delta = (1 << 18) - 512 * 32 + 128);
-		BAD2(q[4].delta = (1 << 20) - 512 * 128 + 128); BAD2(q[1].mode = 2); BAD2(memmove(q + 4, q + 5, 5 * sizeof *q); nq--); BAD2(memmove(q + 1, q + 2, 8 * sizeof *q); nq--); BAD2(c[D + 1] = 5); BAD2(c[D + 1] = 16); BAD2(c[0] = 1 | 49 << 16); BAD2(c[S + 3] = 0);
+		BAD2(q[4].delta = (1 << 20) - 512 * 128 + 128); BAD2(q[1].mode = 2); BAD2(memmove(q + 4, q + 5, 5 * sizeof *q); nq--); BAD2(memmove(q + 1, q + 2, 8 * sizeof *q); nq--); BAD2(c[D + 1] = 5); BAD2(c[D + 1] = 128); BAD2(c[D + 1] = 32); BAD2(c[D + 1] = 64); BAD2(c[D + 7] = 1 << 16); BAD2(c[0] = 1 | 49 << 16); BAD2(c[S + 3] = 0);
 		NEW(); q[3].delta = (1 << 18) - 512 * 32; q[4].delta = (1 << 20) - 512 * 128; OK(!CHK(caps));
 		/* no table before the pass */
 		NEW(); for (int j = 0; j < nq; j++) q[j].at -= 49; OK(tg_check(c + 49, W - 49, q, nq, bo, 4, &n, &err, caps) == -EINVAL && err == D - 49 + 1); c[D + 1] = 0; OK(!tg_check(c + 49, W - 49, q, nq, bo, 4, &n, &err, caps) && n.ops == 3);
+		/* groups: 1 .. 16 passes as one of the list's, each with its tiles and its program's number */
+		for (int g = 1; g <= 17; g++) {
+			static u32 e[17 * 27]; static R x[17 * 4]; int m = 0; const int K = TINYGPU_PASS_KEEP, M = TINYGPU_PASS_MORE, A = TINYGPU_PASS_DEPTH_ANEW;
+#define GRP() do { NEW(); m = 0; for (int k = 0; k < g; k++) { memcpy(e + 27 * k, c + D, 27 * 4); e[27 * k + 1] = (k ? A : K) | (k < g - 1 ? M : 0); e[27 * k + 7] = g > 1 ? 0x1071u << 16 : 0; for (int j = nq - 4; j < nq; j++) { x[m] = q[j]; x[m].at += 27 * k - D; x[m].delta += j == nq - 4 && k & 1 ? 4096 : 0; m++; } } } while (0)
+#define CHG() tg_check(e, 27 * g, x, m, bo, 4, &n, &err, caps)
+			GRP(); OK((g == 17) == !!CHG()); if (g == 17) break;
+			OK(n.words == 32u * g && n.ops == 3); for (int j = 0; j < m; j++) e[x[j].at] = tg_reloc_value(x + j, bo, TG_SHADER_BASE(TG_MEMORY));
+			struct tg_op go[3]; u32 gd[16 * 32]; OK(tg_build(e, 27 * g, gd, 0x7f0000, 0x7d0000, go, caps) == 3 && gd[0] == (5u | (u32)(g - 1) << 8) && gd[12] >> 18 == 1);
+			for (u32 k = 0; k < (u32)g; k++) OK(gd[32 * k + 7] == (g == 1 ? 0 : 0x1071u | (k ? 1 << 16 : 0) | (k & 1) << 20) && gd[32 * k + 4] == 0);
+			OK(tg_check(e, 27 * g, x, 0, bo, 4, &n, &err, caps) == -EINVAL);
+#define BADG(...) do { GRP(); __VA_ARGS__; if (CHG() != -EINVAL) { printf("allowed in a group of %d: %s\n", g, #__VA_ARGS__); exit(1); } bad++; } while (0)
+			BADG(e[27 * g - 26] |= M); BADG(e[1] |= A); BADG(e[27 * g - 26] |= 128); GRP(); OK(tg_check(e, 27 * g, x, m, bo, 4, &n, &err, 0) == -EINVAL);
+			if (g > 1) { BADG(e[27 + 1] |= K); BADG(e[27 + 10] = 64 | 32 << 16); BADG(x[5].delta += 4096); BADG(e[7] = 0x1017u << 16); BADG(e[7] = 0x0171u << 16 | 1u << 24); BADG(e[27] = 1 | 27 << 16); }
+		}
 		/* random ones */
 		unsigned long ok = 0;
 		for (u32 z = 0; z < 1000000; z++) {

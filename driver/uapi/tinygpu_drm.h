@@ -85,7 +85,7 @@ struct drm_tinygpu_gem_mmap {
 #define TINYGPU_P_RECORDS	4	/* @ 128 bytes a pair of triangles, with RECORDS_64 256; from a multiple of 256 bytes on */
 #define TINYGPU_P_YTABLE	5	/* @ a word a pair, with RECORDS_64 two; from a multiple of 128 bytes on, read up to one of 32 */
 #define TINYGPU_P_PAIRS		6	/* 1 .. 16383, with RECORDS_64 .. 8191 */
-#define TINYGPU_P_CLEAR		7	/* RGB565 */
+#define TINYGPU_P_CLEAR		7	/* RGB565; in a group also << 16: the tiles of 64 x 64 that it reaches, first column | last column << 4 | first row << 8 | last row << 12 */
 #define TINYGPU_P_TEX		8	/* @? the raster unit's texture, or 0 */
 #define TINYGPU_P_TEXSIZE	9	/* log2 of its width | log2 of its height << 4: 3 .. 8 each */
 #define TINYGPU_P_SIZE		10	/* width | height << 16: a multiple of 64, one of 32, up to 1024 each; 0: 640 x 480 */
@@ -96,6 +96,11 @@ struct drm_tinygpu_gem_mmap {
 #define TINYGPU_PASS_PIXEL_Y	0x2	/* the program wants the pixel's row in R3 (its column is always in R2) */
 #define TINYGPU_PASS_NEIGHBOURS	0x8	/* (INFO_NEIGHBOURS) the program looks at what the other three threads of its 2 x 2 pixels have (dFdx, dFdy, fwidth done that way). A circuit that puts the
 				 * pixels of two such squares together then leaves this pass alone; without the flag some pixels come out wrong there. The other circuits do not care */
+/* (INFO_GROUPS) A group: up to 16 PASSes, one right behind the other, into one picture. The circuit goes from tile to tile and draws all of them in each, so the colours and depths of one are still there
+ * for the next, and a tile is read and written once. All have the same FB and SIZE; the first one's CLEAR and KEEP count. No program of a group may read its picture: what the group draws is not in the memory yet */
+#define TINYGPU_PASS_KEEP	0x10	/* no clear: where nothing is drawn the picture stays. (The depth begins anew.) Not in the later ones of a group */
+#define TINYGPU_PASS_MORE	0x20	/* the next command is a PASS of the same group */
+#define TINYGPU_PASS_DEPTH_ANEW	0x40	/* in the later ones of a group: the depths so far are forgotten */
 #define TINYGPU_PASS_SHORT_RECORDS 0x4	/* the words of YTABLE may have a kind in their bits 1 .. 0 (and the records in theirs): a TABLE has to come before it in this job. Not with RECORDS_64 */
 
 /* COPY, 10 words. It begins when all commands before it are done, those behind it begin when it is done; COPYs one after the other may run as one. Every byte that it names has to lie in the buffer of its
@@ -176,6 +181,7 @@ struct drm_tinygpu_info {
 #define TINYGPU_INFO_NEIGHBOURS	0x800	/* (the driver, not the circuit) PASS_NEIGHBOURS is allowed */
 #define TINYGPU_INFO_LD4	0x1000	/* LD4 and ST4: four words of the same 16 bytes */
 #define TINYGPU_INFO_LONG	0x2000	/* programs of up to 1024 instructions. A circuit without it reads instruction 512 + n as n, and may never end: 512 at most */
+#define TINYGPU_INFO_GROUPS	0x8000	/* PASS_KEEP, PASS_MORE, PASS_DEPTH_ANEW */
 #define TINYGPU_INFO_FUNCTIONS	0x4000	/* FRCP with bits 34:32: 0 1 / x, 1 1 / sqrt, 2 sqrt, 3 2^x, 4 log2, 5 sin, 6 cos (of turns); bit 35: what follows goes on, wait bit 3 waits for it. Older circuits make 1 / x of them all */
 
 #define DRM_IOCTL_TINYGPU_GEM_CREATE	DRM_IOWR(DRM_COMMAND_BASE + DRM_TINYGPU_GEM_CREATE, struct drm_tinygpu_gem_create)

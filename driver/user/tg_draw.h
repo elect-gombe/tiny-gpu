@@ -21,6 +21,7 @@ struct tg_bo { u32 handle, size; void *map; };
 #define TG_MORE_ST2	64u	/* ST2 */
 #define TG_MORE_LONG	256u	/* programs of up to 1024 instructions. Without it 512: older circuits read instruction 512 + n as n, and may never end */
 #define TG_MORE_FUNCTIONS 512u	/* FRCP with bits 34:32 (1 / sqrt, sqrt, 2^x, log2, sin and cos of turns), and with bit 35. Without it they are all 1 / x */
+#define TG_MORE_GROUPS	1024u	/* PASS_KEEP, PASS_MORE: passes one after the other in each tile. Without it each pass begins with no depths (tg_stats.lost_depth) */
 #define TG_MORE_NEIGHBOURS 128u	/* PASS_NEIGHBOURS: the kernel's driver knows it (an older one refuses the job) */
 struct tg_winsys {
 	int (*create)(struct tg_winsys *, u32 size, u32 flags, struct tg_bo *);		/* mapped too */
@@ -74,6 +75,6 @@ void tg_part(struct tg_ctx *, int how);
 int tg_prepare(struct tg_ctx *);							/* the first half of tg_flush(), if the box is wanted before the picture is read: the vertices; then tg_stats.box is there */
 int tg_flush(struct tg_ctx *);								/* 0 or -errno; waits only for the vertices */
 
-struct tg_stats { u32 draws, vertices, launches, triangles, clipped, culled, pairs, passes, kept, lost_depth, tiles; int box[4]; };	/* box: x0, y0, x1, y1 of what may have changed, from the upper left corner; tiles: drawn by all passes; kept: passes that went on with the picture; lost_depth: .. where a depth test had needed the last one's depths */
+struct tg_stats { u32 draws, vertices, launches, triangles, clipped, culled, pairs, passes, kept, lost_depth, kept_depth, tiles; int box[4]; };	/* box: x0, y0, x1, y1 of what may have changed, from the upper left corner; tiles: drawn by all passes; kept: passes that went on with the picture; lost_depth: .. where a depth test had needed the last one's depths (only on circuits without groups); kept_depth: how often the depths were written down for later passes */
 const struct tg_stats *tg_stats(const struct tg_ctx *);
 #endif

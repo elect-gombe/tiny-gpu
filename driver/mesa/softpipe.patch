@@ -203,6 +203,28 @@ diff -ru a/src/gallium/drivers/softpipe/sp_image.c b/src/gallium/drivers/softpip
  
     for (j = 0; j < TGSI_QUAD_SIZE; j++) {
        int s_coord, t_coord, r_coord;
+diff -ru a/src/gallium/drivers/softpipe/sp_quad_depth_test_tmp.h b/src/gallium/drivers/softpipe/sp_quad_depth_test_tmp.h
+--- a/src/gallium/drivers/softpipe/sp_quad_depth_test_tmp.h
++++ b/src/gallium/drivers/softpipe/sp_quad_depth_test_tmp.h
+@@ -64,12 +64,13 @@
+    const float scale = 65535.0;
+ 
+    /* compute scaled depth of the four pixels in first quad */
+-   init_idepth[0] = (uint16_t)((z0) * scale);
+-   init_idepth[1] = (uint16_t)((z0 + dzdx) * scale);
+-   init_idepth[2] = (uint16_t)((z0 + dzdy) * scale);
+-   init_idepth[3] = (uint16_t)((z0 + dzdx + dzdy) * scale);
++   init_idepth[0] = (uint16_t)(int)((z0) * scale);
++   init_idepth[1] = (uint16_t)(int)((z0 + dzdx) * scale);
++   init_idepth[2] = (uint16_t)(int)((z0 + dzdy) * scale);
++   init_idepth[3] = (uint16_t)(int)((z0 + dzdx + dzdy) * scale);
+ 
+-   depth_step = (uint16_t)(dzdx * scale);
++   /* (through int: a falling depth is a negative number, and that as an unsigned one is 0 on RISC-V) */
++   depth_step = (uint16_t)(int)(dzdx * scale);
+ 
+    tile = sp_get_cached_tile(qs->softpipe->zsbuf_cache, ix, iy, quads[0]->input.layer);
+ 
 diff -ru a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpipe/sp_screen.c
 --- a/src/gallium/drivers/softpipe/sp_screen.c
 +++ b/src/gallium/drivers/softpipe/sp_screen.c

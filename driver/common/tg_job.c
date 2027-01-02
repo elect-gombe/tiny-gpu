@@ -7,6 +7,7 @@ struct tg_ck {
 	const struct drm_tinygpu_reloc *r; u32 nr, ir;	/* ir: the first relocation of the commands not yet used */
 	const struct tg_bo_range *bo;
 	u32 bad, caps; int table;	/* table: there was one */
+	u32 group, size; const struct drm_tinygpu_reloc *fb;	/* passes of a group so far that ends behind this command; its picture */
 };
 
 /* the relocation at word w, or NULL. Words are asked for in rising order; one that nobody asked for is an error */
@@ -80,13 +81,16 @@ static int tg_launch(struct tg_ck *k, u32 w)
 
 static int tg_pass(struct tg_ck *k, u32 w)
 {
-	const u32 *c = k->c + w; u32 f = c[TINYGPU_P_FLAGS], big = f & TINYGPU_PASS_RECORDS_64, n = c[TINYGPU_P_PAIRS], pw = c[TINYGPU_P_SIZE] & 0xffff, ph = c[TINYGPU_P_SIZE] >> 16, a, b;
+	const u32 *c = k->c + w; u32 f = c[TINYGPU_P_FLAGS], big = f & TINYGPU_PASS_RECORDS_64, n = c[TINYGPU_P_PAIRS], pw = c[TINYGPU_P_SIZE] & 0xffff, ph = c[TINYGPU_P_SIZE] >> 16, a, b; const struct drm_tinygpu_reloc *r;
 
 	k->bad = w;
 	if (c[0] >> 16 != TINYGPU_P_WORDS)
 		return -EINVAL;
 	k->bad = w + TINYGPU_P_FLAGS;
-	if (f & ~(TINYGPU_PASS_RECORDS_64 | TINYGPU_PASS_PIXEL_Y | TINYGPU_PASS_SHORT_RECORDS | TINYGPU_PASS_NEIGHBOURS))
+	if (f & ~(TINYGPU_PASS_RECORDS_64 | TINYGPU_PASS_PIXEL_Y | TINYGPU_PASS_SHORT_RECORDS | TINYGPU_PASS_NEIGHBOURS |
+		  (k->caps & TG_CAP_ONE_LIST ? TINYGPU_PASS_KEEP | TINYGPU_PASS_MORE | TINYGPU_PASS_DEPTH_ANEW : 0)))
+		return -EINVAL;
+	if (f & (k->group ? TINYGPU_PASS_KEEP : TINYGPU_PASS_DEPTH_ANEW) || (f & TINYGPU_PASS_MORE && k->group == TG_MAX_GROUP - 1))
 		return -EINVAL;
 	if (f & TINYGPU_PASS_SHORT_RECORDS && (big || !k->table))	/* (no table: it would be drawn with another job's) */
 		return -EINVAL;
@@ -94,8 +98,14 @@ static int tg_pass(struct tg_ck *k, u32 w)
 	if (!n || n > (big ? 8191 : 16383))
 		return -EINVAL;
 	k->bad = w + TINYGPU_P_CLEAR;
-	if (c[TINYGPU_P_CLEAR] >> 16)
+	if (k->group || f & TINYGPU_PASS_MORE) {
+		u32 t = c[TINYGPU_P_CLEAR] >> 16;
+
+		if ((t & 15) > (t >> 4 & 15) || (t >> 8 & 15) > t >> 12)
+			return -EINVAL;
+	} else if (c[TINYGPU_P_CLEAR] >> 16) {
 		return -EINVAL;
+	}
 	k->bad = w + TINYGPU_P_SIZE;
 	if (!c[TINYGPU_P_SIZE])
 		pw = TG_WIDTH, ph = TG_HEIGHT;
@@ -103,9 +113,16 @@ static int tg_pass(struct tg_ck *k, u32 w)
 		return -EINVAL;
 	if (k->caps & TG_CAP_FIXED)
 		pw = TG_WIDTH, ph = TG_HEIGHT;
+	if (k->group && c[TINYGPU_P_SIZE] != k->size)
+		return -EINVAL;
 	if (tg_addr(k, w + TINYGPU_P_PROG, 4096, 4096) ||
-	    tg_addr(k, w + TINYGPU_P_FB, (u64)TG_STRIDE * (ph - 1) + 2 * pw, TG_FB_ALIGN) ||
-	    tg_addr(k, w + TINYGPU_P_RECORDS, (u64)n * (big ? 256 : 128), 256) ||
+	    tg_addr(k, w + TINYGPU_P_FB, (u64)TG_STRIDE * (ph - 1) + 2 * pw, TG_FB_ALIGN))
+		return -EINVAL;
+	r = k->r + k->ir - 1;				/* (the picture's) */
+	if (k->group && (r->bo != k->fb->bo || r->delta != k->fb->delta))
+		return -EINVAL;
+	k->fb = r; k->size = c[TINYGPU_P_SIZE]; k->group = f & TINYGPU_PASS_MORE ? k->group + 1 : 0;
+	if (tg_addr(k, w + TINYGPU_P_RECORDS, (u64)n * (big ? 256 : 128), 256) ||
 	    tg_addr(k, w + TINYGPU_P_YTABLE, ((u64)n * (big ? 8 : 4) + 31) & ~31ull, 128))
 		return -EINVAL;
 	a = c[TINYGPU_P_TEXSIZE] & 15; b = c[TINYGPU_P_TEXSIZE] >> 4;
@@ -198,7 +215,7 @@ static u32 tg_in_two(const u32 *c, u32 caps) { return (c[TINYGPU_C_FLAGS] & 15) 
 int tg_check(const u32 *cmds, u32 words, const struct drm_tinygpu_reloc *rel, u32 nrel,
 	     const struct tg_bo_range *bo, u32 nbo, struct tg_count *count, u32 *err, u32 caps)
 {
-	struct tg_ck k = { cmds, words, rel, nrel, 0, bo, 0, caps, 0 }; u32 j, w, own = 1; int list = 0, chain = 0, e = 0;	/* list, chain: one is being made */
+	struct tg_ck k = { cmds, words, rel, nrel, 0, bo, 0, caps, 0, 0, 0, 0 }; u32 j, w, own = 1; int list = 0, chain = 0, e = 0;	/* list, chain: one is being made */
 
 	count->launches = count->ops = count->words = count->copies = 0;
 	*err = 0;
@@ -225,7 +242,7 @@ int tg_check(const u32 *cmds, u32 words, const struct drm_tinygpu_reloc *rel, u3
 		k.bad = w;
 		if (type != TINYGPU_CMD_COPY)
 			chain = 0;
-		if (!n || n > words - w) {
+		if (!n || n > words - w || (k.group && type != TINYGPU_CMD_PASS)) {
 			e = -EINVAL;
 		} else if (type == TINYGPU_CMD_LAUNCH || type == TINYGPU_CMD_LAUNCH_DMA) {
 			e = tg_launch(&k, w); count->launches++; count->words += TG_DESC_WORDS;
@@ -247,6 +264,9 @@ int tg_check(const u32 *cmds, u32 words, const struct drm_tinygpu_reloc *rel, u3
 		if (e)
 			break;
 	}
+	if (!e && k.group) {					/* the rest of a group is missing */
+		k.bad = words - TINYGPU_P_WORDS; e = -EINVAL;
+	}
 	if (!e && k.ir < nrel && rel[k.ir].where == TINYGPU_RELOC_CMDS) {	/* one that points at a word that is no address */
 		k.bad = rel[k.ir].at; e = -EINVAL;
 	}
@@ -263,7 +283,7 @@ u32 tg_reloc_value(const struct drm_tinygpu_reloc *r, const struct tg_bo_range *
 
 u32 tg_build(const u32 *cmds, u32 words, u32 *desc, u32 desc_at, u32 region, struct tg_op *ops, u32 caps)
 {
-	struct tg_op *o = ops; u32 w, j, *d = desc, *last = 0, *chain = 0, pw, ph, mode, size, pairs;
+	struct tg_op *o = ops; u32 w, j, *d = desc, *last = 0, *chain = 0, pw, ph, mode, size, pairs, group = 0, *first = 0, prog[TG_MAX_GROUP];	/* group: passes so far of the one that first begins */
 #define OP(k, r, v) (*o++ = (struct tg_op){ (k), (r), (v) })
 
 	for (w = 0; w < words; w += cmds[w] >> 16) {
@@ -300,7 +320,7 @@ u32 tg_build(const u32 *cmds, u32 words, u32 *desc, u32 desc_at, u32 region, str
 			OP(TG_REG, 0, 0);
 			continue;
 		}
-		if (type != TINYGPU_CMD_PASS || caps & TG_CAP_ONE_LIST) {	/* goes into a list: the one that is there or a new one */
+		if (!group && (type != TINYGPU_CMD_PASS || caps & TG_CAP_ONE_LIST)) {	/* goes into a list: the one that is there or a new one. (A group is one of the list's: its first word says whether it is the last) */
 			if (!last) {
 				OP(TG_REG, 0, 0);
 				OP(TG_LIST, 0, (desc_at >> 2) + (u32)(d - desc));
@@ -334,8 +354,20 @@ u32 tg_build(const u32 *cmds, u32 words, u32 *desc, u32 desc_at, u32 region, str
 			d[0] = 5; d[1] = pairs;
 			d[2] = d[3] = d[4] = d[5] = 0;
 			d[6] = c[TINYGPU_P_PROG]; d[7] = 0;
-			d[8] = mode; d[9] = c[TINYGPU_P_TEX]; d[10] = c[TINYGPU_P_TEXSIZE]; d[11] = c[TINYGPU_P_CLEAR];
-			d[12] = size; d[13] = c[TINYGPU_P_FB]; d[14] = c[TINYGPU_P_RECORDS]; d[15] = c[TINYGPU_P_YTABLE];
+			if (group || c[TINYGPU_P_FLAGS] & TINYGPU_PASS_MORE) {
+				prog[group] = d[6];
+				for (j = 0; prog[j] != d[6]; j++)	/* (programs have numbers; the same one has the same number) */
+					;
+				d[7] = c[TINYGPU_P_CLEAR] >> 16 | (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_DEPTH_ANEW ? 1u << 16 : 0) | j << 20;
+				if (!group)
+					first = d;
+				if (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_MORE)
+					group++;
+				else
+					*first |= group << 8, group = 0;
+			}
+			d[8] = mode; d[9] = c[TINYGPU_P_TEX]; d[10] = c[TINYGPU_P_TEXSIZE]; d[11] = c[TINYGPU_P_CLEAR] & 0xffff;
+			d[12] = size | (c[TINYGPU_P_FLAGS] & TINYGPU_PASS_KEEP ? 1u << 18 : 0); d[13] = c[TINYGPU_P_FB]; d[14] = c[TINYGPU_P_RECORDS]; d[15] = c[TINYGPU_P_YTABLE];
 			for (j = 0; j < 16; j++)
 				d[16 + j] = c[TINYGPU_P_CONST + j];
 			d += TG_PASS_WORDS;

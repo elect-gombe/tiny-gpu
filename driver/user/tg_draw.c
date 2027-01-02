@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../common/tg_waits.h"
 #include "tg_draw.h"
 
 enum { W = 640, H = 480, MAXN = 28, MAXV = 76, GUARD = 64, LAUNCH = 992, DRAW = 4096, DEST = 152, UBO = 256, FAR = DRAW + 64 };
@@ -13,7 +14,7 @@ static u32 bits(float f) { u32 u; memcpy(&u, &f, 4); return u; }
 static float flt(u32 u) { float f; memcpy(&f, &u, 4); return f; }
 
 /* ---- shaders */
-struct tg_shader { u32 *file, stage, pixel_y, neighbours, record, frame, numbers, wants_consts; struct { const u32 *w; u32 n; } prog, data, in, out, slot, derived, scaled, desc, form; struct tg_bo code; u32 data_at; };
+struct tg_shader { u32 *file, stage, pixel_y, neighbours, record, frame, numbers, wants_consts; struct { const u32 *w; u32 n; } prog, data, in, out, slot, derived, scaled, desc, form; struct tg_bo code, deep; u32 data_at; };	/* deep: the same program, but its colour is its depth (made when it is needed: deeper()) */
 
 /* ---- a number that may be an address: v = the number for a buffer at 0, bo: which one, or NULL */
 struct num { u32 v; const struct tg_bo *bo; int mode; };
@@ -37,7 +38,7 @@ struct draw {
 struct pair { int16_t x0, y0, x1, y1; uint16_t pass, nv; u32 rec; };				/* the box around it, 12.4; rec: where its record is */
 struct lump { int16_t x0, y0, x1, y1; int top; };						/* 32 of them in a row: a box around all, the highest pass */
 struct adr { u32 pair; int word; struct num a; };						/* an address among a record's numbers; mode & FARS: behind the records, a is where in far */
-struct pass { const struct tg_shader *fs; struct num slot[16]; u32 n, from, at, y, j, adr, nadr; int depth, restore, apart, x0, y0, x1, y1; };	/* records from byte from on, one behind the other, or (apart) others between them; adr: those of its first polygon */
+struct pass { const struct tg_shader *fs; struct num slot[16]; u32 n, from, at, y, j, adr, nadr; int depth, restore, plain, apart, x0, y0, x1, y1; };	/* records from byte from on, one behind the other, or (apart) others between them; adr: those of its first polygon; plain: no program of it looks at the picture (only with TG_MORE_GROUPS) */
 enum { LUMP = 32, FARS = 0x100 };
 /* what all polygons of a draw call have in common, for the program it has in the first pass or the one for the others */
 struct chosen { u32 draw; int ok, level[4], pass, nfix, fix_n[MAXN], na, adr_n[4], nfar, far_n[MAXN]; const struct tg_shader *fs; struct num slot[16], adr[4]; u32 fix[MAXN]; float add[MAXN]; struct cmem m; };	/* pass: one with the same slots, or -1; fix: numbers that are the same for every triangle */
@@ -46,7 +47,7 @@ struct tg_ctx {
 	struct tg_winsys *ws; const struct tg_bo *frame; int cleared; u32 clear;
 	int w, h, fw, fh, part, ready; u32 off; struct draw *d;	/* off: where in the frame what is drawn begins */
 	 u32 nd, md; struct pair *p; u32 np, mp; struct pass *ps; u32 nps, mps; struct lump *lu; u32 nlu, mlu; struct adr *ad; u32 nad, mad; u32 at; int open; struct chosen ch[2];	/* at: how much of tmp[1] is full; open: the pass that the last record belongs to */
-	struct tg_bo tmp[2]; struct tg_stats st;
+	struct tg_bo tmp[4]; struct tg_stats st; u32 keep_at, keep_n;				/* tmp[2], [3]: the program that gives depths back, the picture of depths; keep_at: the records of those passes */
 	u32 *far, nfar, mfar;									/* flat inputs that have no room among a triangle's numbers: they go behind the records */
 	u32 *cmds, nc, mc; struct drm_tinygpu_reloc *rel, *rel2; u32 nr, mr, nr2, mr2; const struct tg_bo **bos; u32 nb, mb;		/* rel2: those in buffers (they come behind the others) */
 };
@@ -61,7 +62,7 @@ static void forget(struct tg_ctx *c) { for (u32 k = 0; k < c->nd; k++) free(c->d
 
 void tg_destroy(struct tg_ctx *c)
 {
-	forget(c); c->ws->finish(c->ws); drop(c, c->tmp); drop(c, c->tmp + 1);
+	forget(c); c->ws->finish(c->ws); for (int k = 0; k < 4; k++) drop(c, c->tmp + k);
 	free(c->d); free(c->p); free(c->lu); free(c->ad); free(c->ps); free(c->cmds); free(c->rel); free(c->rel2); free(c->bos); free(c->far); free(c);
 }
 
@@ -96,7 +97,7 @@ bad:
 		free(s->file);
 	free(s); return 0;
 }
-void tg_shader_free(struct tg_ctx *c, struct tg_shader *s) { if (s) { c->ws->finish(c->ws); drop(c, &s->code); free(s->file); free(s); } }
+void tg_shader_free(struct tg_ctx *c, struct tg_shader *s) { if (s) { c->ws->finish(c->ws); drop(c, &s->code); drop(c, &s->deep); free(s->file); free(s); } }
 
 /* a formula of the file. Addresses take part as numbers: worked out for the buffer at 0 and at 65536; how much that changes the result says what became of the address (all of it, or half) */
 struct env { const struct cmem *c; u32 sr[6]; const struct tg_bo *sr_bo; const struct tg_bo *cbo; u32 cat; const struct tg_bo *own; u32 own_at; const u32 *tri; };
@@ -590,21 +591,22 @@ static int add(struct tg_ctx *c, u32 dn, const struct corner *const *v, const in
 
 	/* Which pass. One that has the same program and constants and is not before anything that lies under the polygon; behind it if the polygon wants to know the colour there, or if the depth would
 	 * not tell which is nearer. The first pass may begin with a cleared picture and then has the plain program; it can not blend */
-	int lo = 0, at = -1, last = c->nps - 1;
+	int lo = 0, at = -1, last = c->nps - 1; const int plain = !blend && c->ws->more & TG_MORE_GROUPS;	/* (the circuit keeps the picture then: no pass needs the other program for that, nor its last polygon) */
 
 	if (!c->nps && blend && c->cleared) {
 		struct num none[16] = { { 0 } };
 
 		if (!new_pass(c, d->s.fs, none, 0))
 			return -ENOMEM;
+		c->ps[0].plain = !!(c->ws->more & TG_MORE_GROUPS);
 		last = 0;
 	}
 	later = 1;
 	for (int turn = 0; turn < 2 && at < 0; turn++) {				/* first with the plain program (only the first pass can have it), then with the other */
-		later = !c->cleared || turn;
-		if (turn && !c->cleared)
+		later = !plain && (!c->cleared || turn);
+		if (turn && (plain || !c->cleared))
 			break;
-		if (!later && (blend || last > 0 || (last == 0 && !c->ps[0].n)))
+		if (!later && !plain && (blend || last > 0 || (last == 0 && !c->ps[0].n)))
 			continue;
 		h = c->ch + later;
 		if ((r = choose(c, dn, blend, later, level, h)))
@@ -613,7 +615,7 @@ static int add(struct tg_ctx *c, u32 dn, const struct corner *const *v, const in
 			at = 0;
 		} else if (!blend && fits(c, last, h, d->s.depth_test)) {
 			at = last;							/* (always right; a mesh does not need to look at all that was drawn before) */
-		} else if (later) {
+		} else if (later || plain) {
 			for (u32 k = c->nlu; k-- > 0 && lo <= last;) {
 				const struct lump *l = c->lu + k; u32 j = (k + 1) * LUMP < c->np ? (k + 1) * LUMP : c->np;
 
@@ -629,20 +631,16 @@ static int add(struct tg_ctx *c, u32 dn, const struct corner *const *v, const in
 						lo = after;
 				}
 			}
-			for (int j = lo > 1 || !c->cleared ? lo : 1; j <= last && at < 0; j++)
+			for (int j = lo > 1 || !c->cleared || plain ? lo : 1; j <= last && at < 0; j++)
 				if (fits(c, j, h, d->s.depth_test))
 					at = j;
 			at = at < 0 ? last + 1 : at;
 		}
 	}
 	if (at > last) {
-		for (int j = 0; j <= last && d->s.depth_test; j++)
-			if (c->ps[j].depth && c->ps[j].n) {
-				c->st.lost_depth++; break;
-			}
 		if (!new_pass(c, h->fs, h->slot, d->s.depth_test))
 			return -ENOMEM;
-		c->ps[at].restore = later;
+		c->ps[at].restore = later; c->ps[at].plain = plain;
 	}
 	h->pass = at; q = c->ps + at;
 	/* without a depth test: each draw call nearer than the last one, and in one that overlaps itself each polygon */
@@ -964,6 +962,121 @@ static void whole(const struct tg_ctx *c, const struct tg_shader *fs, const int 
 		w[13 + k] = (X[k] & 0xffff) | (u32)Y[k] << 16;
 }
 
+/* the tiles of 64 x 64 that a pass reaches, as PASS wants them in a group */
+static u32 reach(const struct pass *q, const int *b)
+{
+	const int a[4] = { q->x0, q->x1 + 15, q->y0, q->y1 + 15 }; u32 t = 0;
+
+	for (int j = 0; j < 4; j++) {
+		const int most = (b[2 + j / 2] - 1) / 64; int v = q->n ? ((a[j] >> 4) - b[j / 2]) >> 6 : 0;
+
+		v = v < 0 ? 0 : v > most ? most : v; t |= (u32)v << (16 + 4 * j);
+	}
+	return t;
+}
+
+/* the commands of a pass: with this program and into this picture. off: from there to the drawing's part b of it, in bytes */
+static int one(struct tg_ctx *c, const struct pass *q, const struct tg_bo *prog, struct num to, const int *b, u32 off, u32 how, u32 clear, u32 n)
+{
+	const struct tg_shader *fs = q->fs; const struct tg_bo *t = c->tmp + 1; int r = 0;
+	const struct num h[TINYGPU_P_CONST] = { N(TINYGPU_CMD_PASS | TINYGPU_P_WORDS << 16), N(how | (fs->numbers > 12 ? TINYGPU_PASS_RECORDS_64 : 0) | (fs->pixel_y ? TINYGPU_PASS_PIXEL_Y : 0) | (fs->neighbours && c->ws->more & TG_MORE_NEIGHBOURS ? TINYGPU_PASS_NEIGHBOURS : 0)), AT(prog, 0), to, AT(t, q->at), AT(t, q->y), N(n), N(clear), N(0), N(0x66), N((u32)b[2] | (u32)b[3] << 16) };
+
+	for (int j = 0; j < TINYGPU_P_CONST && !r; j++)
+		r = put(c, h[j]);
+	for (int j = 0; j < 16 && !r; j++) {
+		struct num a = q->slot[j];
+
+		a.v += a.bo == c->frame ? off : 0; r = put(c, a);
+	}
+	return r;
+}
+
+/* ---- Depths that outlive a group. They are written down as a picture of 16 bits (rows of 2048 bytes, like all): the passes once more, each with its program as it is, but the last instruction gives the depth for the colour.
+ * It is the number that the circuit compares, so nothing is lost; what was never drawn has 0x7fff. A pass over the whole part, first in its group, gives picture and depths back */
+enum { KEPT_PROG = 4096, KEPT_ROWS = 1024 };
+static int kept(struct tg_ctx *c)
+{
+	enum { X = 2, Y = 3, A, S, C, Z }; u32 w[64]; int n = 0, r; struct tg_bo *t = c->tmp + 3, *p = c->tmp + 2;
+#define RR(op, d, s, t) (w[n++] = 6u << 28 | (d) << 23 | (s) << 18 | (t) << 13 | (op) << 7, w[n++] = 0)
+#define RI(op, d, s, i) (w[n++] = 6u << 28 | (d) << 23 | (s) << 18 | 1 << 12 | (op) << 7, w[n++] = (i))
+
+	if (t->map)
+		return 0;
+	if (!p->map) {
+		if ((r = c->ws->create(c->ws, KEPT_PROG, TINYGPU_BO_PROGRAM, p)))
+			return r;
+		RI(5, A, Y, 10); RI(2, S, X, ~1u); RR(0, A, A, S); RI(2, S, X, 1); RI(5, S, S, 4);		/* SHL, AND, ADD: in 16-bit words; what to shift a word by */
+		RI(19, C, 0, 16); RR(0, C, C, A); RI(17, C, C, 0); RI(19, Z, 0, 17); RR(0, Z, Z, A); RI(17, Z, Z, 0);	/* LDK c[16], LD: the picture; c[17]: the depths */
+		RR(6, C, C, S); RR(6, Z, Z, S); w[n++] = 0x1210 | C << 18 | Z << 13; w[n++] = 0;			/* SHR; the end: colour, depth */
+		tg_waits(w, n / 2, false); memset(p->map, 0, KEPT_PROG); memcpy(p->map, w, 4 * n);
+	}
+#undef RR
+#undef RI
+	return c->ws->create(c->ws, 2048 * KEPT_ROWS, 0, t);
+}
+
+/* picture and depths as the first pass of a group of those that follow. to: the picture; its part b begins `off` bytes behind its corner */
+static int load(struct tg_ctx *c, struct num to, const int *b, u32 off)
+{
+	const u32 at = c->keep_at + 512 * c->keep_n++; u32 *w = (u32 *)((char *)c->tmp[1].map + at), *y = w + 64; const int W = 16 * b[2], H = 16 * b[3]; struct pass q = { .n = 1, .at = at, .y = at + 256, .x1 = W + 16 * b[0], .y1 = H + 16 * b[1], .x0 = 16 * b[0], .y0 = 16 * b[1] };
+	static const struct tg_shader plain = { .pixel_y = 1, .numbers = 1 };
+
+	memset(w, 0, 512); w[12] = 0x8000; w[14] = W; w[15] = W | (u32)H << 16; w[16] = (u32)H << 16; y[0] = rows(0, 0, W, H);
+	for (int j = 1; j < 64; j++)
+		y[j] = NOLINES;
+	q.fs = &plain; q.slot[0] = (struct num){ to.v, to.bo, TINYGPU_RELOC_HALF }; q.slot[1] = (struct num){ off, c->tmp + 3, TINYGPU_RELOC_HALF };
+	return one(c, &q, c->tmp + 2, to, b, 0, TINYGPU_PASS_KEEP | TINYGPU_PASS_MORE, (u32)((b[2] - 1) / 64) << 20 | (u32)((b[3] - 1) / 64) << 28, 1);
+}
+
+/* the program whose colour is its depth */
+static int deeper(struct tg_ctx *c, struct tg_shader *s)
+{
+	int r = s->deep.map ? 0 : c->ws->create(c->ws, 4 * s->prog.n, TINYGPU_BO_PROGRAM, &s->deep); u32 *w = s->deep.map;
+
+	if (r)
+		return r;
+	memcpy(w, s->prog.w, 4 * s->prog.n);
+	for (u32 j = 0; j < s->prog.n; j += 2)
+		if ((w[j] & 0xf0001fe0) == 0x1200)							/* the end of a pixel */
+			w[j] = (w[j] & ~(31u << 18)) | (w[j] >> 13 & 31) << 18;
+	return 0;
+}
+
+/* the depths of all passes from *from to before k into the picture of depths */
+static int save(struct tg_ctx *c, u32 *from, u32 k, int (*box)[4], const unsigned char *more)
+{
+	static const struct tg_shader none = { .numbers = 1 }; int r = kept(c); const int all[4] = { 0, 0, c->fw, c->fh };
+
+	if (!r && !*from) {										/* the picture empty */
+		const u32 at = c->keep_at + 512 * c->keep_n++; u32 *w = (u32 *)((char *)c->tmp[1].map + at); struct pass q = { .fs = &none, .at = at, .y = at + 256 };
+
+		memset(w, 0, 256);
+		for (int j = 0; j < 64; j++)
+			w[64 + j] = NOLINES;
+		r = one(c, &q, c->tmp + 2, AT(c->tmp + 3, 0), all, 0, 0, 0x7fff, 1);
+	}
+	for (u32 j = *from, e; j < k && !r; j = e) {							/* the same groups: their parts of the picture are the same */
+		u32 last = 0, any = 0;
+
+		e = j + more[j] + 1;
+		for (u32 i = j; i < e; i++)
+			if (c->ps[i].depth && c->ps[i].n)
+				last = i, any = 1;
+		if (!any)
+			continue;
+		const u32 off = 2048 * box[j][1] + 2 * box[j][0];
+
+		r = load(c, AT(c->tmp + 3, off), box[j], off);
+		for (u32 i = j; i <= last && !r; i++) {
+			const struct pass *q = c->ps + i;
+
+			if (q->depth && q->n && !(r = deeper(c, (struct tg_shader *)q->fs)))
+				r = one(c, q, &q->fs->deep, AT(c->tmp + 3, off), box[j], 2048 * box[j][1] + 2 * box[j][0], i < last ? TINYGPU_PASS_MORE : 0, reach(q, box[j]), q->n);
+		}
+	}
+	*from = k; c->st.kept_depth++; return r;
+}
+
 static int passes(struct tg_ctx *c)
 {
 	int r = 0; struct tg_bo *t = c->tmp + 1; struct tg_shader *any = c->d ? c->d[0].s.fs : 0;
@@ -977,6 +1090,7 @@ static int passes(struct tg_ctx *c)
 
 		if (!new_pass(c, any, none, 0))
 			return -ENOMEM;
+		c->ps[0].plain = !!(c->ws->more & TG_MORE_GROUPS);
 	}
 	/* where all of it is: the records of most passes are where they have to be; then the others', the tables, and what has no room in the records */
 	u32 at = c->at + (c->open < 0 ? 0 : 256), fa; char *m;
@@ -990,6 +1104,10 @@ static int passes(struct tg_ctx *c)
 	at = ROUND(at, 256);
 	for (u32 k = 0; k < c->nps; k++)
 		c->ps[k].y = at, at += ROUND((c->ps[k].n + 1) * (c->ps[k].fs->numbers > 12 ? 8 : 4), 256);
+	c->keep_at = at; c->keep_n = 0;
+	if (c->ws->more & TG_MORE_GROUPS)								/* (each pass is drawn back once at most, and begins at most one group with depths; an empty picture) */
+		for (u32 k = 0, any = 0; k < c->nps; k++)
+			at += c->ps[k].depth ? any++ ? 1024 : 1536 : 512;
 	fa = at; at += 4 * c->nfar;
 	if ((r = need(c, at)))
 		return r;
@@ -999,6 +1117,28 @@ static int passes(struct tg_ctx *c)
 	int (*box)[4] = malloc(sizeof *box * c->nps); if (!box) return -ENOMEM;
 	for (u32 k = 0; k < c->nps; k++)
 		tiles(c, k, box[k]);
+	/* Passes one after the other that do not look at the picture: a group, in which the depths stay. All of it has the same part of the picture. A pass that wants depths which are forgotten by then (more than a group
+	 * can have, or one with another test or that looks at the picture came between) begins a group, with the depths from memory before it: save(), load() */
+	unsigned char *more = calloc(c->nps, 2), *back = more + c->nps; int deep = 0; const int groups = !!(c->ws->more & TG_MORE_GROUPS); if (!more) { free(box); return -ENOMEM; }	/* more: how many of its group come behind it; back: the depths come first */
+	for (u32 k = 0, e; k < c->nps; k = e) {
+		int *b = box[k], x1 = b[0] + b[2], y1 = b[1] + b[3], lost = deep && c->ps[k].depth && c->ps[k].n, live = c->ps[k].depth;	/* live: the circuit has all depths so far */
+
+		back[k] = lost && groups; c->st.lost_depth += lost && !groups; deep |= c->ps[k].depth && c->ps[k].n;
+		for (e = k + 1; e < c->nps && e < k + 15 && c->ps[k].plain && c->ps[e].plain; e++) {
+			const int *a = box[e]; const struct pass *q = c->ps + e;
+
+			if (q->depth && q->n && deep && !live)
+				break;
+			live = q->depth && (live || !deep); deep |= q->depth && q->n;
+			b[0] = a[0] < b[0] ? a[0] : b[0]; b[1] = a[1] < b[1] ? a[1] : b[1]; x1 = a[0] + a[2] > x1 ? a[0] + a[2] : x1; y1 = a[1] + a[3] > y1 ? a[1] + a[3] : y1;
+		}
+		b[2] = x1 - b[0]; b[3] = y1 - b[1];
+		for (u32 j = k; j < e; j++) {
+			if (j > k)
+				memcpy(box[j], b, sizeof box[j]);
+			more[j] = e - 1 - j;
+		}
+	}
 	for (u32 i = 0; i < c->np; i++) {
 		struct pair *p = c->p + i; struct pass *q = c->ps + p->pass; const int big = q->fs->numbers > 12, *b = box[p->pass], dx = 16 * b[0], dy = 16 * b[1]; const u32 j = q->j++; u32 *y = (u32 *)(m + q->y) + (j << big);
 
@@ -1023,6 +1163,7 @@ static int passes(struct tg_ctx *c)
 			a.v += a.bo == c->frame ? 2048 * b[1] + 2 * b[0] : 0;
 		r = put_at(c, t, p->rec + 4 * q->word, a);
 	}
+	u32 saved = 0;
 	for (u32 k = 0; k < c->nps && !r; k++) {
 		struct pass *q = c->ps + k; const struct tg_shader *fs = q->fs; const int big = fs->numbers > 12, *b = box[k]; const u32 n = q->n + (q->restore || !q->n), off = 2048 * b[1] + 2 * b[0], end = ROUND(n * (1 << big), 64), ra = q->at + q->n * (128 << big); u32 *y = (u32 *)(m + q->y);
 
@@ -1039,17 +1180,22 @@ static int passes(struct tg_ctx *c)
 					a.v += a.bo == c->frame ? off : 0; r = put_at(c, t, ra + 4 * (!s ? g : g > 31 ? g + 16 : g == 11 ? 29 : 17 + g), a);
 				}
 		}
-		u32 clear = c->clear; struct num h[TINYGPU_P_CONST] = { N(TINYGPU_CMD_PASS | TINYGPU_P_WORDS << 16), N((big ? TINYGPU_PASS_RECORDS_64 : 0) | (fs->pixel_y ? TINYGPU_PASS_PIXEL_Y : 0) | (fs->neighbours && c->ws->more & TG_MORE_NEIGHBOURS ? TINYGPU_PASS_NEIGHBOURS : 0)), AT(&fs->code, 0), AT(c->frame, c->off + off), AT(t, q->at), AT(t, q->y), N(n), N(clear), N(0), N(0x66), N((u32)b[2] | (u32)b[3] << 16) };
-		for (int j = 0; j < TINYGPU_P_CONST && !r; j++)
-			r = put(c, h[j]);
-		for (int j = 0; j < 16 && !r; j++) {
-			struct num a = q->slot[j];
+		const int first = !k || !more[k - 1], head = back[k]; u32 tl = 0, how = (q->plain && first && !head && (k || !c->cleared) ? TINYGPU_PASS_KEEP : 0) | (more[k] ? TINYGPU_PASS_MORE : 0);
 
-			a.v += a.bo == c->frame ? off : 0; r = put(c, a);
+		if (head) {
+			if (!r)
+				r = save(c, &saved, k, box, more);
+			if (!r)
+				r = load(c, AT(c->frame, c->off + off), b, off);
 		}
-		c->st.passes++; c->st.kept += q->restore; c->st.pairs += n; c->st.tiles += b[2] / 64 * (b[3] / 32);
+		if (!first || more[k] || head)
+			tl = reach(q, b);
+		if (!first && !(q->depth && c->ps[k - 1].depth))
+			how |= TINYGPU_PASS_DEPTH_ANEW;
+		r = r ? r : one(c, q, &fs->code, AT(c->frame, c->off + off), b, off, how, (first && !head ? c->clear & 0xffff : 0) | tl, n);
+		c->st.passes++; c->st.kept += q->restore; c->st.pairs += n; c->st.tiles += first ? b[2] / 64 * (b[3] / 32) : 0;
 	}
-	free(box); return r ? r : send(c);
+	free(box); free(more); return r ? r : send(c);
 }
 
 void tg_part(struct tg_ctx *c, int how) { c->part = how; }
