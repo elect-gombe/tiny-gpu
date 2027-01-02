@@ -67,7 +67,7 @@ module gpu #(
     parameter CWARPS = 4,                    // most warps a kernel runs on (the others only draw): the shared memory's slots do for 5
     parameter HASCMP = 1,                    // 0: no FCMP
     parameter PAIRS = 0,                     // 1: triangle records of two triangles (band_ctl)
-    parameter P2L = 0, parameter P2S = 0, parameter FM3 = 0, parameter BRV = 0, parameter QMG = 0, parameter P4 = 0, parameter AHD = 2,    // core_pipe_wide: LD2, ST2
+    parameter P2L = 0, parameter P2S = 0, parameter FM3 = 0, parameter P4H = 0, parameter WKP = 0, parameter BRV = 0, parameter QMG = 0, parameter P4 = 0, parameter AHD = 2,    // core_pipe_wide: LD2, ST2
     parameter PXG = 1, parameter CVG = 1,    // core_pipe_wide: lanes that share a pixel unit, a converter
     parameter FALL = 0,                      // core_pipe_wide: F registers of 32 bits
     parameter NB = 0, parameter NS = 2,      // core_pipe_wide: the data cache goes on during misses (dcache_dp.sv)
@@ -540,7 +540,7 @@ module gpu #(
 
             if (PIPELINE && WIDE) begin : wide
                 core_pipe_wide #(
-                    .NB(NB), .NS(NS), .P2L(P2L), .P2S(P2S), .FM3(FM3), .BRV(BRV), .P4(P4), .AHD(AHD), .FALL(FALL),
+                    .NB(NB), .NS(NS), .P2L(P2L), .P2S(P2S), .FM3(FM3), .P4H(P4H), .WKP(WKP), .BRV(BRV), .P4(P4), .AHD(AHD), .FALL(FALL),
                     .ICACHE(ICACHE),
                     .FP_LANES(FP_LANES),
                     .FP32(FP32),
