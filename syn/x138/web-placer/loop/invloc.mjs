@@ -1,7 +1,11 @@
 // invloc.mjs DATA PLACE CST INVS.json : inverters are not in the placer's data, so Gowin puts them where it likes (the one behind rst_q went 47 rows away: -0.76 ns). Every inverter with two or more loads on data pins
 // (invs.py; of a carry chain only its head has a place in CST) gets a free slot where the way from its source over it to the farthest load is shortest. Writes INS_LOC lines to the end of CST.
-import fs from 'fs';const [dn,pl,cst,js]=process.argv.slice(2),C=fs.readFileSync(cst,'utf8'),J=JSON.parse(fs.readFileSync(js,'utf8'));
+import fs from 'fs';const A='C:/fpga/gpu-place/';
+globalThis.fetch=async(u)=>{const b=fs.readFileSync(A+u);return{ok:true,json:async()=>JSON.parse(b),arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length),text:async()=>b.toString()}};
+const core=await import('file:///'+A+'core.js'),[dn,pl,cst,js]=process.argv.slice(2),C=fs.readFileSync(cst,'utf8'),J=JSON.parse(fs.readFileSync(js,'utf8'));
 const at=new Map(),used=new Set(),bad=new Set(),brow=new Set([19,28,37,46,55,64,73,82,91,100]);for(const m of C.matchAll(/^INS_LOC "(.+?)" (R(\d+)C(\d+)(?:\[(\d)\](?:\[([AB])\])?)?|(?:BSRAM|DSP)_R(\d+)\[(\d+)\])/gm)){if(m[7]){at.set(m[1],[+m[7],Math.round(+m[8]*(m[2][0]==='D'?3:3))]);continue;}const t=+m[3]<<8|+m[4];at.set(m[1],[+m[3],+m[4]]);if(m[6]===undefined)bad.add(t);else used.add(t<<3|+m[5]<<1|(m[6]==='B'?1:0));if(/ALU|RAMREG|RAMOUT|_RAM|shlsu\.qn\.tb/i.test(m[1]))bad.add(t);}
+// the placement itself: CST names only the head of a carry chain, and a cell in the rest of it would make Gowin move the whole chain
+{const d=await core.load('data/'+dn+'/'),b=fs.readFileSync(pl),pos=new(d.pos0.constructor)(b.buffer.slice(b.byteOffset,b.byteOffset+b.length)),k=d.a.kind;for(let i=0;i<k.length;i++){const p=pos[i],t=p>>11<<8|p>>3&255;if(k[i]===core.ALU){bad.add(t);bad.add(t+1);}else if(k[i]===core.RAM)bad.add(t);else if(k[i]===core.LUT||k[i]===core.FF||k[i]===core.MUX)used.add(t<<3|p&7);}}
 const D=(y,x,q)=>Math.abs(y-q[0])+Math.abs(x-q[1]);J.sort((a,b)=>b[2].length-a[2].length);let n=0,add=0,far=0,worst='';const out=[];
 for(const[name,src,to]of J){const S=at.get(src),E=to.map(k=>at.get(k)).filter(Boolean);if(at.has(name))continue;if(!S||!E.length){console.log('no places around',name.split('/').pop(),!!S,E.length,'of',to.length);continue;}
  const Y=[S,...E].map(e=>e[0]),X=[S,...E].map(e=>e[1]),direct=Math.max(...E.map(e=>D(S[0],S[1],e)));let best=null;
